@@ -5,18 +5,20 @@ import IslandSearch from "@/features/navigation/IslandSearch";
 import AdminPreviewBridge from "./AdminPreviewBridge";
 import SiteNavigation from "@/features/navigation/SiteNavigation";
 import BlogHomeExperience from "@/features/home/BlogHomeExperience";
+import InlineSiteEditorSlot from "@/features/navigation/InlineSiteEditorSlot";
+import { CONTENT_LIMITS } from "@/domain/site/config";
 
 export const dynamic = "force-dynamic";
 
 export default async function Home({ searchParams }: { searchParams: PageSearchParams }) {
   const search = await searchParams;
   const category = typeof search.category === "string" ? search.category : "all";
+  const adminPreview = search.adminPreview === "home";
   const settings = await getSiteSettings();
   const [categories, rows] = await Promise.all([
     getCategories(),
-    listHomePosts(category, settings.homePostLimit),
+    listHomePosts(category, adminPreview ? CONTENT_LIMITS.homeMaximum : settings.homePostLimit),
   ]);
-  const adminPreview = search.adminPreview === "home";
 
   return (
     <main>
@@ -25,8 +27,8 @@ export default async function Home({ searchParams }: { searchParams: PageSearchP
         <IslandSearch initialText={`${settings.heroLead}${settings.heroTail}`} />
       </SiteNavigation>
 
-      <BlogHomeExperience settings={settings} categories={categories} posts={rows} selectedCategory={category}/>
-      {adminPreview && <AdminPreviewBridge kind="home" />}
+      <BlogHomeExperience settings={settings} categories={categories} posts={rows} selectedCategory={category} previewPostLimit={adminPreview ? settings.homePostLimit : undefined}/>
+      {adminPreview ? <AdminPreviewBridge kind="home" /> : <InlineSiteEditorSlot kind="home" settings={settings} />}
     </main>
   );
 }

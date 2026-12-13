@@ -60,6 +60,7 @@ export default function BlogHomeExperience({
   onOpenArticles,
   onOpenSpaces,
   personalAccount=false,
+  previewPostLimit,
 }:{
   settings:BlogHomeSettings;
   categories:BlogCategory[];
@@ -74,13 +75,13 @@ export default function BlogHomeExperience({
   onOpenArticles?:()=>void;
   onOpenSpaces?:()=>void;
   personalAccount?:boolean;
+  previewPostLimit?:number;
 }){
   const admin=mode==="admin";
   const heroLength=Math.max(Array.from(settings.heroLead).length,Array.from(settings.heroTail).length);
   const heroDensity=heroLength>15?" dense":heroLength>10?" compact":"";
   const selected=categories.find((item)=>item.slug===selectedCategory);
   const adminReaderContext={range:visibility,category:selectedCategory,status:"all",source:"browse"} as const;
-  const [featured,...rest]=posts;
 
   const categoryControl=(item:BlogCategory|null)=>{
     const slug=item?.slug??"all";
@@ -91,7 +92,8 @@ export default function BlogHomeExperience({
       :<StableLink key={slug} className={active?"active":""} href={slug==="all"?"/":`/?category=${slug}`}>{content}</StableLink>;
   };
 
-  const card=(post:BlogHomePost,featuredCard=false)=>{
+  const card=(post:BlogHomePost,index:number)=>{
+    const featuredCard=index===0;
     const cardClass=cardClassName({featured:featuredCard,className:"post-card"});
     const cardContent=<>
       <div className="card-copy">
@@ -106,7 +108,7 @@ export default function BlogHomeExperience({
         ? <Card as={Link} className={cardClass} href={`/posts/${post.publicId}/${post.slug}`}>{cardContent}</Card>
         : <Card as="button" type="button" className={cardClass} onClick={()=>onEdit?.(post.id)}>{cardContent}</Card>
       : <Card as={ModalPostLink} className={cardClass} readerScope={admin?"admin":"public"} adminReaderContext={admin?adminReaderContext:undefined} publicId={post.publicId} slug={post.slug} onEdit={onEdit}>{cardContent}</Card>;
-    return <div className={`shared-post-card${featuredCard?" featured":""}${admin?" admin-card":""}`} key={post.id}>
+    return <div className={`shared-post-card${featuredCard?" featured":""}${admin?" admin-card":""}`} key={post.id} data-preview-home-post={previewPostLimit===undefined ? undefined : index} style={previewPostLimit!==undefined&&index>=previewPostLimit ? {display:"none"} : undefined}>
       {link}
       {admin&&<div className="admin-card-actions"><span>{personalAccount ? (post.visibility==="public"?"公开文章":"个人文章") : post.spaceId?"私有知识":post.status==="draft"?"草稿":"已发布"}</span>{(!personalAccount||post.canEdit)&&<button type="button" onClick={()=>onEdit?.(post.id)}>编辑 ↗</button>}</div>}
     </div>;
@@ -152,7 +154,7 @@ export default function BlogHomeExperience({
         </details>
       </div>
 
-      {!posts.length?<Card className="empty-state"><b>没有找到文章</b><p>{admin?"当前范围还没有内容，可以切换分类或开始写作。":"换一个关键词或分类试试看。"}</p></Card>:<div className="post-grid">{featured&&card(featured,true)}{rest.map((post)=>card(post,false))}</div>}
+      {!posts.length?<Card className="empty-state"><b>没有找到文章</b><p>{admin?"当前范围还没有内容，可以切换分类或开始写作。":"换一个关键词或分类试试看。"}</p></Card>:<div className="post-grid">{posts.map(card)}</div>}
       {posts.length>0&&<div className="archive-cta"><span>{personalAccount?"同一套管理界面，内容按当前账号权限隔离":admin?"这里使用与公开博客完全相同的阅读体验":"首页只保留精选与最新文章"}</span>{admin?<Button variant="link" size="sm" onClick={onOpenArticles}>管理全部文章 <b>→</b></Button>:<Link {...buttonAttrs({variant:"link",size:"sm"})} href={selectedCategory==="all"?"/archive":`/archive?category=${selectedCategory}`}>浏览全部文章 <b>→</b></Link>}</div>}
     </section>
 

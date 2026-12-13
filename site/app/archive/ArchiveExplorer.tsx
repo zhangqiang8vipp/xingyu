@@ -1,6 +1,13 @@
 "use client";
 
+import dynamic from "next/dynamic";
+import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useRef, useState } from "react";
+
+const UnifiedArticleStudioOverlay = dynamic(
+  () => import("@/features/reader/UnifiedArticleStudioOverlay"),
+  { ssr: false },
+);
 import type { CursorPost } from "@/db/queries";
 import ModalPostLink from "@/features/reader/ModalPostLink";
 import { CONTENT_LIMITS } from "@/domain/site/config";
@@ -13,9 +20,12 @@ type Props = {
   initialNextCursor: string | null;
   category: string;
   query: string;
+  canEditPublic?: boolean;
 };
 
-export default function ArchiveExplorer({ initialRows, initialNextCursor, category, query }: Props) {
+export default function ArchiveExplorer({ initialRows, initialNextCursor, category, query, canEditPublic = false }: Props) {
+  const router = useRouter();
+  const [editingPostId, setEditingPostId] = useState<number | null>(null);
   const [rows, setRows] = useState(initialRows);
   const [hasMore, setHasMore] = useState(Boolean(initialNextCursor));
   const [loading, setLoading] = useState(false);
@@ -127,11 +137,27 @@ export default function ArchiveExplorer({ initialRows, initialNextCursor, catego
         id={`archive-post-${post.id}`}
         data-archive-post
         className="archive-row"
+        wideTrailing={canEditPublic}
         publicId={post.publicId}
         slug={post.slug}
         leading={<time>{formatMonthDay(post.publishedAt)}</time>}
-        trailing={<b>↗</b>}
-        trailingHidden
+        trailing={canEditPublic ? (
+          <span className="archive-row-actions">
+            <button
+              type="button"
+              className="archive-row-edit-link"
+              onClick={(event) => {
+                event.preventDefault();
+                event.stopPropagation();
+                setEditingPostId(post.id);
+              }}
+            >
+              编辑
+            </button>
+            <span className="archive-row-arrow" aria-hidden="true">↗</span>
+          </span>
+        ) : <b>↗</b>}
+        trailingHidden={!canEditPublic}
       >
         <span style={{ color: post.categoryColor ?? undefined }}>{post.categoryName}</span>
         <h2>{post.title}</h2>
@@ -142,6 +168,16 @@ export default function ArchiveExplorer({ initialRows, initialNextCursor, catego
     <div className={`archive-auto-loader ${loading ? "loading" : ""}`} ref={sentinelRef} aria-live="polite">
       {loading ? <><i /><i /><i /><span>正在沿时间向前加载</span></> : hasMore ? <span>继续下滑，自动加载更早文章</span> : <><b>✦</b><span>已经抵达文章起点 · {yearOf(rows[rows.length - 1]?.publishedAt)}</span></>}
     </div>
+    {editingPostId !== null ? (
+      <UnifiedArticleStudioOverlay
+        postId={editingPostId}
+        onClose={() => setEditingPostId(null)}
+        onSaved={(patch) => {
+          setRows((prev) => prev.map((row) => row.id === editingPostId ? { ...row, title: patch.title, excerpt: patch.excerpt } : row));
+          router.refresh();
+        }}
+      />
+    ) : null}
   </>;
 }
 

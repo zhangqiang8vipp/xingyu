@@ -12,6 +12,8 @@ import PostTableOfContents from "./PostTableOfContents";
 import PostSideNavigation from "./PostSideNavigation";
 import PostViewTracker from "./PostViewTracker";
 import MarkdownRenderer from "../markdown/MarkdownRenderer";
+import { getAdminIdentity } from "@/server/auth/admin-auth";
+import PostInlineEditTrigger from "./PostInlineEditTrigger";
 import { adminReaderReturnHref, normalizeAdminReaderContext, type AdminReaderContext } from "@/domain/reader/admin-reader-context";
 
 type PublicPost = NonNullable<Awaited<ReturnType<typeof getPostByPublicId>>>;
@@ -22,12 +24,20 @@ export default async function PostPageView({ post, adminPreview = false, readerS
   const sharedPreview=readerScope==="preview";
   const readerContext=normalizeAdminReaderContext(adminReaderContext);
   const articleIndexHref=admin?adminReaderReturnHref(readerContext):"/archive";
-  const [previousPost, nextPost, settings] = await Promise.all([
+  const [previousPost, nextPost, settings, isSiteAdmin] = await Promise.all([
     post.id < 0||sharedPreview ? Promise.resolve(null) : admin?getPreviousAdminPost("updatedAt" in post?post.updatedAt:new Date(0).toISOString(),post.id,readerContext):getPreviousPublishedPost(post.publishedAt,post.id),
     post.id < 0||sharedPreview ? Promise.resolve(null) : admin?getNextAdminPost("updatedAt" in post?post.updatedAt:new Date(0).toISOString(),post.id,readerContext):getNextPublishedPost(post.publishedAt,post.id),
     getSiteSettings(),
+    (!admin && !adminPreview && !sharedPreview && post.id > 0)
+      ? getAdminIdentity().then(Boolean).catch(() => false)
+      : Promise.resolve(false),
   ]);
-  return <main className="post-page">
+  const isPrivatePost = Boolean(("spaceId" in post && post.spaceId) || ("status" in post && post.status === "draft"));
+  return <main className="post-page"
+    data-article-public-id={post.publicId}
+    data-article-id={post.id > 0 ? String(post.id) : ""}
+    data-article-title={post.title}
+    data-article-private={isPrivatePost ? "true" : "false"}>
     {!adminPreview&&!admin&&!sharedPreview&&<PostViewTracker publicId={post.publicId}/>}
     <SiteNavigation brandName={settings.brandName} current="archive"><PostReadingChrome title={post.title} category={post.categoryName} color={post.categoryColor}/>{!sharedPreview&&<IslandSearch scope={admin?"admin":"public"} initialText={post.title} excludeSlug={post.slug}/>}</SiteNavigation>
     {admin&&<nav className="admin-reader-return" aria-label="管理阅读操作"><Link href={articleIndexHref}>← 返回管理端</Link><Link href={`/admin?edit=${post.id}`}>编辑文章 ↗</Link></nav>}
@@ -37,6 +47,7 @@ export default async function PostPageView({ post, adminPreview = false, readerS
       <h1 data-preview-field="title">{post.title}</h1><p data-preview-field="excerpt">{post.excerpt}</p>
       <div className="post-byline"><img className="mini-avatar" data-preview-src="avatarUrl" src={avatarSource(settings.avatarUrl,"small")} width="28" height="28" decoding="async" alt={settings.authorName} /><b data-preview-field="authorName">{settings.authorName}</b><i />
         <time data-preview-field="publishedLabel">{formatLongDate(post.publishedAt)}</time><i /><span>{post.viewCount.toLocaleString("zh-CN")} 阅读</span>
+        {isSiteAdmin && <PostInlineEditTrigger postId={post.id} />}
       </div>
     </header>
     {!sharedPreview&&<PostSideNavigation previousPost={previousPost} nextPost={nextPost} readerScope={admin?"admin":"public"} adminReaderContext={readerContext}/>}

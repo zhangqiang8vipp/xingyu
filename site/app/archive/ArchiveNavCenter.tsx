@@ -46,7 +46,7 @@ export default function ArchiveNavCenter({ categories, category, query }: { cate
         <span>{selected?.name ?? "全部"}</span>
       </StableLink>
       <details className="archive-nav-menu" data-dismiss-outside>
-        <summary aria-label="选择文章分类"><span>分类</span><b>{categories.length}</b><i>⌄</i></summary>
+        <summary aria-label="选择文章分类"><span>分类</span><b>{categories.length}</b><i aria-hidden="true"><svg viewBox="0 0 12 12" width="11" height="11" fill="none"><path d="M4.25 2.5L7.75 6l-3.5 3.5" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" /></svg></i></summary>
         <div>
           <header><span>浏览分类</span><b>{categories.length} 个</b></header>
           <div className="archive-nav-options">

@@ -41,13 +41,14 @@ test("writing modes use the same real preview and protect unsaved drafts", () =>
   assert.match(client, /addEventListener\("beforeunload"/);
   assert.match(client, /saveInFlightRef\.current/);
   assert.match(client, /网络异常，修改仍保留在编辑器里/);
-  for (const mode of ["code", "split", "reading"])
-    assert.ok(editor.includes('onOpenStudio("' + mode + '")'), "editor one-click mode " + mode);
+  for (const mode of ["live", "source", "split", "reading"])
+    assert.ok(editor.includes('setViewMode("' + mode + '")'), "editor one-click mode " + mode);
   assert.match(client, /dirty=\{editorDirty\}/);
   assert.match(editor, /aria-busy=\{saving\}/);
-  assert.match(studio, /<ArticleFrontstage/);
-  assert.match(studio, /aria-pressed=\{mode==="reading"\}/);
-  assert.match(studio, /返回编辑/);
+  assert.match(editor, /<ArticleFrontstage/);
+  assert.match(editor, /aria-pressed=\{viewMode === "reading"\}/);
+  assert.match(editor, /← 返回/);
+  assert.match(studio, /<FrontstagePreviewPane/);
 });
 
 test("knowledge cards are keyboard reachable without relaxing permissions", () => {

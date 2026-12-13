@@ -78,15 +78,35 @@ function isResizableLocalImage(url: string) {
     && !/\.gif(?:\?|$)/i.test(url);
 }
 
+function remarkSourceLineAnchors() {
+  return (tree: Root) => {
+    for (const child of tree.children) {
+      const line = child.position?.start?.line;
+      if (!line) continue;
+      const data = (child.data ??= {}) as { hProperties?: Record<string, unknown> };
+      data.hProperties = { ...(data.hProperties ?? {}), "data-source-line": String(line) };
+    }
+  };
+}
+
+function extractDirectiveLabel(node: { children?: Array<{ data?: { directiveLabel?: boolean }; children?: Array<{ value?: string }> }> }): string | undefined {
+  const first = node.children?.[0];
+  if (!first?.data?.directiveLabel) return undefined;
+  const text = (first.children ?? []).map((child) => child.value ?? "").join("").trim();
+  node.children?.shift();
+  return text || undefined;
+}
+
 function remarkXingyuDirectives() {
   return (tree: Root) => {
     visit(tree, "containerDirective", (node) => {
+      const label = extractDirectiveLabel(node as Parameters<typeof extractDirectiveLabel>[0]) || (node as { label?: string }).label;
       if (node.name === "details") {
-        node.data = { hName: "details", hProperties: { className: ["md-details"], dataSummary: (node as { label?: string }).label || "展开补充" } };
+        node.data = { hName: "details", hProperties: { className: ["md-details"], dataSummary: label || "展开补充" } };
       } else if (calloutNames.has(node.name)) {
         node.data = {
           hName: "aside",
-          hProperties: { className: ["md-callout", `md-callout-${node.name}`], dataTitle: (node as { label?: string }).label || calloutLabels[node.name] },
+          hProperties: { className: ["md-callout", `md-callout-${node.name}`], dataTitle: label || calloutLabels[node.name] },
         };
       }
     });
@@ -98,7 +118,7 @@ const markdownSchema = {
   tagNames: [...(defaultSchema.tagNames || []), "aside", "details", "summary", "figure", "figcaption", "mark", "kbd", "sub", "sup", "video", "audio", "source"],
   attributes: {
     ...defaultSchema.attributes,
-    "*": [...(defaultSchema.attributes?.["*"] || []), "className", "dataTitle", "dataSummary"],
+    "*": [...(defaultSchema.attributes?.["*"] || []), "className", "dataTitle", "dataSummary", "dataSourceLine"],
     a: [...(defaultSchema.attributes?.a || []), "target", "rel"],
     img: [...(defaultSchema.attributes?.img || []), "width", "height", "loading"],
     video: ["src", "controls", "preload", "poster", "width", "height"],
@@ -107,14 +127,17 @@ const markdownSchema = {
   },
 };
 
-const MarkdownRenderer = memo(function MarkdownRenderer({ children, previewToken }: { children: string; previewToken?: string }) {
+const MarkdownRenderer = memo(function MarkdownRenderer({ children, previewToken, sourceLineAnchors = false }: { children: string; previewToken?: string; sourceLineAnchors?: boolean }) {
   const hasMath = /(^|[^\\])\$\$[\s\S]+?\$\$|(^|[^\\])\$(?!\s)(?:\\.|[^$\n])+\$/m.test(children);
   const hasDocument = /^```xingyu-document\s*$/m.test(children);
+  const remarkPlugins = sourceLineAnchors
+    ? [remarkGfm, remarkMath, remarkDirective, remarkXingyuDirectives, remarkSourceLineAnchors]
+    : [remarkGfm, remarkMath, remarkDirective, remarkXingyuDirectives];
   return <>
     {hasMath && <MarkdownKatexStyles />}
     {hasDocument && <XingyuDocumentStyles />}
     <ReactMarkdown
-      remarkPlugins={[remarkGfm, remarkMath, remarkDirective, remarkXingyuDirectives]}
+      remarkPlugins={remarkPlugins}
       rehypePlugins={[
         rehypeRaw,
         [rehypeSanitize, markdownSchema],
@@ -143,18 +166,20 @@ const MarkdownRenderer = memo(function MarkdownRenderer({ children, previewToken
       pre({ children: preChildren, node, ...props }) {
         const source = readNodeText(preChildren).replace(/\n$/, "");
         const language = languageFromPreNode(node) || codeLanguage(preChildren);
-        if (language === "mermaid") return <>{preChildren}</>;
+        const sourceLine = sourceLineAnchors ? (node as { position?: { start?: { line?: number } } })?.position?.start?.line : undefined;
+        const lineAttr = sourceLine ? { "data-source-line": String(sourceLine) } : {};
+        if (language === "mermaid") return sourceLine ? <div {...lineAttr}>{preChildren}</div> : <>{preChildren}</>;
         if (language === "xingyu-block") {
           const block = parseXingyuBlock(source);
-          if (block) return <XingyuBlockView block={block} />;
+          if (block) return sourceLine ? <div {...lineAttr}><XingyuBlockView block={block} /></div> : <XingyuBlockView block={block} />;
           // Malformed/unknown blocks remain visible as ordinary fenced code.
         }
         if (language === "xingyu-document") {
           const document = parseXingyuDocument(source);
-          if (document.ok) return <XingyuDocumentView source={source} />;
+          if (document.ok) return sourceLine ? <div {...lineAttr}><XingyuDocumentView source={source} /></div> : <XingyuDocumentView source={source} />;
           // Malformed/unknown documents remain visible as ordinary fenced code.
         }
-        return <div className="md-code-block"><span className="md-code-language">{languageLabel(language)}</span><pre {...props}>{preChildren}</pre><MarkdownCodeCopyButton value={source} /></div>;
+        return <div className="md-code-block" {...lineAttr}><span className="md-code-language">{languageLabel(language)}</span><pre {...props}>{preChildren}</pre><MarkdownCodeCopyButton value={source} /></div>;
       },
       code({ className, children: codeChildren, ...props }) {
         const language = /language-(\S+)/.exec(className || "")?.[1];
@@ -170,7 +195,7 @@ const MarkdownRenderer = memo(function MarkdownRenderer({ children, previewToken
         return <aside {...props}><strong>{title}</strong>{asideChildren}</aside>;
       },
       }}
-    >{children}</ReactMarkdown>
+    >{children.replace(/^(:{3,})(tip|note|warning|quote|details)[ \t]+([^[\r\n][^\r\n]*)$/gm, "$1$2[$3]")}</ReactMarkdown>
   </>;
 });
 

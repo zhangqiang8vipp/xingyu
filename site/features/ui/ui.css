@@ -10,7 +10,7 @@
     border-color var(--dur-fast) ease,box-shadow var(--dur-fast) ease,transform var(--dur-fast) ease;
 }
 .ui-button:disabled { opacity:.45; cursor:not-allowed; }
-.ui-button[data-variant="primary"] { color:var(--on-fill-inverse); border-color:var(--primary-border); background:var(--blue); box-shadow:0 8px 22px var(--blue-soft); }
+.ui-button[data-variant="primary"] { color:#fff; border-color:var(--primary-border); background:var(--blue); box-shadow:0 8px 22px var(--blue-soft); }
 .ui-button[data-variant="primary"]:hover:not(:disabled) { background:var(--blue-hover); transform:translateY(-1px); }
 .ui-button[data-variant="secondary"] { border-color:var(--line); background:var(--surface); box-shadow:0 4px 14px rgba(0,0,0,.04); }
 .ui-button[data-variant="secondary"]:hover:not(:disabled) { border-color:var(--line-strong); background:var(--soft); }
@@ -115,7 +115,7 @@
   transition:color var(--dur-fast) ease,background var(--dur-fast) ease,
     border-color var(--dur-fast) ease,transform var(--dur-fast) ease;
 }
-.ui-list-row:hover .ui-list-row-trailing {
+.ui-list-row:not([data-wide-trailing="true"]):hover .ui-list-row-trailing {
   color:var(--on-fill-inverse); border-color:var(--fill-inverse);
   background:var(--fill-inverse); transform:translate(1px,-1px);
 }

@@ -114,10 +114,10 @@ test("Markdown Plus routes only valid fences into the new renderer", async () =>
   assert.match(markdown, /rehypeSanitize/);
   assert.match(markdown, /plainText: \["mermaid", "xingyu-block", "xingyu-document"/);
   assert.match(markdown, /parseXingyuBlock\(source\)/);
-  assert.match(markdown, /if \(block\) return <XingyuBlockView block=\{block\} \/>/);
+  assert.match(markdown, /if \(block\) return .*<XingyuBlockView block=\{block\} \/>/);
   assert.match(markdown, /Malformed\/unknown blocks remain visible/);
   assert.match(markdown, /parseXingyuDocument\(source\)/);
-  assert.match(markdown, /if \(document\.ok\) return <XingyuDocumentView source=\{source\} \/>/);
+  assert.match(markdown, /if \(document\.ok\) return .*<XingyuDocumentView source=\{source\} \/>/);
   assert.match(markdown, /Malformed\/unknown documents remain visible/);
   assert.match(markdown, /previewAuthorizedUrl/);
   assert.match(mcp, /xingyu-block 或 xingyu-document JSON/);

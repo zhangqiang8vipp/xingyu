@@ -208,15 +208,15 @@ test("editor assets and post parsing stay scoped to their owners", async () => {
   const [rootLayout, adminLayout, postRoute, postInput, categoriesRoute, editor, transitions] = await Promise.all([
     source("app/layout.tsx"), source("app/admin/layout.tsx"), source("app/api/posts/route.ts"),
     source("domain/posts/post-input.ts"), source("db/categories.ts"),
-    source("features/admin/VditorEditor.tsx"), source("app/RouteTransition.tsx"),
+    source("features/admin/editor/MarkdownEditor.tsx"), source("app/RouteTransition.tsx"),
   ]);
-  assert.doesNotMatch(rootLayout, /vditor\/index\.css/);
-  assert.doesNotMatch(adminLayout, /vditor\/dist\/index\.css/);
-  assert.match(editor, /import "vditor\/dist\/index\.css"/);
+  assert.doesNotMatch(rootLayout, /admin-studio\.css|vditor/);
+  assert.doesNotMatch(adminLayout, /vditor/);
   assert.match(postRoute, /parsePostPayload/);
   assert.match(postInput, /export function slugify/);
   assert.match(categoriesRoute, /domain\/posts\/post-input/);
-  assert.match(editor, /await import\("vditor"\)/);
+  assert.match(editor, /import\("@codemirror\/view"\)/);
+  assert.match(editor, /import\("\.\/live-preview-plugin"\)/);
   assert.match(transitions, /const HTMLFlipBook = lazy\(loadFlipBook\)/);
 });
 
@@ -273,12 +273,13 @@ test("admin search cancels stale work and avoids refetching stable stats", async
 });
 
 test("admin previews unsaved content through the real public pages", async () => {
-  const [admin, sidebar, articles, articleEditor, homeSettings, aboutEditor, studio, previewEntry, vditor, livePreview, bridge, postPage] = await Promise.all([
+  const [admin, sidebar, articles, articleEditor, homeSettings, aboutEditor, studio, previewEntry, editor, previewPane, bridge, postPage] = await Promise.all([
     source("features/admin/AdminClient.tsx"), source("features/admin/AdminSidebar.tsx"),
     source("features/admin/AdminArticlesPanel.tsx"), source("features/admin/AdminArticleEditor.tsx"),
     source("features/admin/AdminSettingsPanel.tsx"),
     source("features/admin/AdminPageEditor.tsx"), source("features/admin/ArticleWritingStudio.tsx"),
-    source("app/admin/article-preview/page.tsx"), source("features/admin/VditorEditor.tsx"), source("features/admin/AdminLivePreview.tsx"),
+    source("app/admin/article-preview/page.tsx"), source("features/admin/editor/MarkdownEditor.tsx"),
+    source("features/admin/FrontstagePreviewPane.tsx"),
     source("app/AdminPreviewBridge.tsx"), source("features/reader/PostPageView.tsx"),
   ]);
   assert.ok(sidebar.indexOf('label: "浏览"') < sidebar.indexOf('label: "文章"'));
@@ -292,48 +293,47 @@ test("admin previews unsaved content through the real public pages", async () =>
   assert.match(sidebar, /更多/);
   assert.match(admin, /className="admin-search-island"/, "global AXIS search remains a floating island");
   assert.doesNotMatch(admin, /className="admin-workspace-bar"/, "legacy sticky toolbar must not return");
-  assert.match(homeSettings, /HomeLivePreview settings=\{form\}/);
-  assert.match(aboutEditor, /ContentPageLivePreview page=\{form\}/);
-  assert.match(articleEditor, /onOpenStudio\("reading"\)/);
+  assert.match(homeSettings, /FrontstagePreviewPane/);
+  assert.match(homeSettings, /src="\/\?adminPreview=home"/);
+  assert.match(aboutEditor, /FrontstagePreviewPane/);
+  assert.match(aboutEditor, /kind:\s*"about"\s*\|\s*"connect"/);
   assert.match(articleEditor, /ArticleFrontstage/);
-  assert.match(admin, /useSplitScrollSync/);
-  assert.match(admin, /articleEditorPreviewRef/);
-  assert.match(articleEditor, /previewMode="editor"/);
+  assert.match(articleEditor, /setViewMode\("live"\)/);
+  assert.match(articleEditor, /setViewMode\("source"\)/);
+  assert.match(articleEditor, /setViewMode\("split"\)/);
+  assert.match(articleEditor, /setViewMode\("reading"\)/);
   assert.match(articles, /onBrowse\(post\.id\)/);
-  assert.match(articleEditor, /onOpenStudio\("split"\)/);
-  assert.match(studio, /type Mode="code"\|"split"\|"reading"/);
-  assert.match(studio, /writing-frontstage-frame/);
   assert.match(studio, /export function ArticleFrontstage/);
   assert.match(studio, /article-preview\?draft=/);
-  assert.match(studio, /key=\{draft\.publicId \?\? draft\.id/);
-  assert.match(studio, /onSourceScroll/);
-  assert.match(studio, /onFrameScroll/);
-  assert.match(studio, /autoFocus/);
-  assert.match(vditor, /preventScroll:true/);
+  assert.match(studio, /key=\{String\(identity\)\}/);
+  assert.match(previewPane, /writing-frontstage-frame/);
+  assert.match(previewPane, /xingyu:admin-preview-scroll/);
+  assert.match(previewPane, /xingyu:admin-preview-focus/);
+  assert.match(editor, /autoFocus/);
+  assert.match(editor, /compartment\.reconfigure/);
   assert.match(previewEntry, /id:-1/);
   assert.match(previewEntry, /正在预览草稿/);
   assert.doesNotMatch(previewEntry, /listHomePosts/);
-  assert.match(livePreview, /src="\/\?adminPreview=home"/);
-  assert.match(livePreview, /kind==="about"/);
-  assert.match(livePreview, /kind:\s*"about"\|"connect"/);
   assert.match(bridge, /createPortal/);
-  assert.match(bridge, /MarkdownRenderer/);
+  assert.match(bridge, /MarkdownRenderer sourceLineAnchors/);
+  assert.match(bridge, /xingyu:admin-preview-focus/);
   assert.match(postPage, /AdminPreviewBridge kind="article"/);
-  assert.match(vditor, /previewMode="both"/);
 });
 
 test("knowledge-space previews reuse the exact normal article frontstage, including invited members and revisions",async()=>{
-  const [spacePanel,coauthor,frontstage,previewDialog,previewPage,styles] = await Promise.all([
+  const [spacePanel,coauthor,frontstage,previewPane,previewDialog,previewPage,styles] = await Promise.all([
     source("features/admin/AdminSpacesPanel.tsx"),
     source("features/admin/AdminSpaceCoauthorDialog.tsx"),
     source("features/admin/ArticleWritingStudio.tsx"),
+    source("features/admin/FrontstagePreviewPane.tsx"),
     source("features/admin/AdminDocumentPreviewDialog.tsx"),
     source("app/admin/article-preview/page.tsx"),
     source("app/admin/admin.css"),
   ]);
   assert.match(previewDialog,/import \{ ArticleFrontstage/);
   assert.match(previewDialog,/<ArticleFrontstage/);
-  assert.match(frontstage,/postMessage\(\{type:"xingyu:admin-preview",kind:"article"/);
+  assert.match(frontstage,/kind="article"/);
+  assert.match(previewPane,/type: "xingyu:admin-preview"/);
   assert.match(frontstage,/\/admin\/article-preview\?draft=/);
   assert.match(spacePanel,/<AdminDocumentPreviewDialog/);
   assert.match(spacePanel,/onClick=\{\(\)=>setPreviewTarget\(post\)\}>预览/);
@@ -401,24 +401,18 @@ test("Markdown Plus is rendered through one safe, shared pipeline", async () => 
 });
 
 test("admin and markdown editor share the site theme palette", async () => {
-  const [publicStyles,adminStyles,editor,toggle,mermaidTheme]=await Promise.all([
-    source("app/globals.css"),source("app/admin/admin.css"),source("features/admin/VditorEditor.tsx"),source("features/navigation/ThemeToggle.tsx"),source("features/markdown/mermaid-theme.ts"),
+  const [publicStyles,adminStyles,studioStyles,editor,toggle,mermaidTheme]=await Promise.all([
+    source("app/globals.css"),source("app/admin/admin.css"),source("app/admin/admin-studio.css"),source("features/admin/editor/MarkdownEditor.tsx"),source("features/navigation/ThemeToggle.tsx"),source("features/markdown/mermaid-theme.ts"),
   ]);
-  const styles=`${publicStyles}\n${adminStyles}`;
+  const styles=`${publicStyles}\n${adminStyles}\n${studioStyles}`;
   assert.match(styles,/--admin-canvas:/);
   assert.match(styles,/--admin-panel:/);
-  assert.match(styles,/\.vditor-host\.vditor\{/);
-  assert.match(styles,/--panel-background-color:var\(--admin-panel\)/);
+  assert.match(styles,/\.xy-writing-studio\s*\{/);
   assert.match(styles,/The admin navigation belongs to the active appearance/);
   assert.match(styles,/html\[data-theme="dark"\] \.admin-sidebar/);
-  assert.match(adminStyles,/\.editor-backdrop \{ position:fixed; z-index:110/);
-  assert.match(adminStyles,/\.editor-panel\{height:100dvh\}/);
   assert.match(publicStyles,/\.reader-layout,\.reader-layout \.reader-panel\{height:100dvh;min-height:100dvh\}/);
   assert.match(publicStyles,/\.island-search-results\{max-height:min\(430px,calc\(100dvh - 84px\)\)\}/);
-  assert.match(editor,/vditor--dark/);
-  assert.match(editor,/MutationObserver/);
-  assert.match(editor,/vditorMermaidScript/);
-  assert.match(editor,/mermaidAppearance/);
+  assert.match(editor,/xy-editor-shell/);
   assert.match(mermaidTheme,/clusterBkg/);
   assert.match(mermaidTheme,/clusterBorder/);
   assert.match(mermaidTheme,/wrappingWidth: 220/);
@@ -557,7 +551,7 @@ test("admin global search covers every article through the shared authenticated 
   assert.match(postsApi,/scope === "all" \? "all"/);
   assert.match(admin,/xingyu:admin-reader-open/);
   assert.match(admin,/controllerOnly readerScope="admin"/);
-  assert.match(admin,/disabled=\{Boolean\(form\|\|studio\)\}/);
+  assert.match(admin,/disabled=\{Boolean\(form\)\}/);
   assert.doesNotMatch(admin,/setForm\(data\.post\);setStudio\("reading"\)/);
   assert.match(browse,/<BlogHomeExperience/);
   assert.match(homeExperience,/readerScope=\{admin\?"admin":"public"\}/);
@@ -586,7 +580,7 @@ test("admin global search covers every article through the shared authenticated 
 });
 
 test("attachments inherit article visibility and are available to editors and MCP", async () => {
-  const [schema, bootstrap, attachments, attachmentCache, uploadRoute, manageRoute, downloadRoute, mediaRoute, renderer, editor, mcp, wrangler, toastProvider] = await Promise.all([
+  const [schema, bootstrap, attachments, attachmentCache, uploadRoute, manageRoute, downloadRoute, mediaRoute, renderer, editor, drawer, mcp, wrangler, toastProvider] = await Promise.all([
     source("db/schema.ts"),
     source("db/bootstrap.ts"),
     source("db/attachments.ts"),
@@ -596,7 +590,8 @@ test("attachments inherit article visibility and are available to editors and MC
     source("app/api/attachments/[publicId]/[...name]/route.ts"),
     source("app/api/media/[...key]/route.ts"),
     source("features/markdown/MarkdownRenderer.tsx"),
-    source("features/admin/VditorEditor.tsx"),
+    source("features/admin/editor/MarkdownEditor.tsx"),
+    source("features/admin/editor/EditorAttachmentDrawer.tsx"),
     mcpSource(),
     source("wrangler.production.jsonc"),
     source("features/ui/ToastProvider.tsx"),
@@ -624,7 +619,7 @@ test("attachments inherit article visibility and are available to editors and MC
   assert.match(wrangler, /"images"\s*:\s*\{\s*"binding"\s*:\s*"IMAGES"/);
   assert.match(wrangler, /"cache"\s*:\s*\{\s*"enabled"\s*:\s*true/);
   assert.match(renderer, /md-attachment-card/);
-  assert.match(editor, /attachment-manager/);
+  assert.match(drawer, /attachment-manager/);
   assert.match(editor, /toast\.error\(/);
   assert.match(editor, /toast\.success\(/);
   assert.match(toastProvider, /role=\{item\.tone === "error" \? "alert" : "status"\}/);

@@ -2,7 +2,7 @@
 
 import { useCallback,useEffect,useRef,useState } from "react";
 import { useModalFocus } from "../ui/useModalFocus";
-import VditorEditor from "./VditorEditor";
+import MarkdownEditor, { type EditorDisplayMode } from "./editor/MarkdownEditor";
 import AdminDocumentPreviewDialog from "./AdminDocumentPreviewDialog";
 
 type Document={publicId:string;title:string;content:string;version:number;canRead?:boolean;canWrite:boolean;canManage:boolean};
@@ -163,6 +163,7 @@ export default function AdminSpaceCoauthorDialog({spaceId,spaceName,publicId,can
     }catch(e){setNotice(e instanceof Error?e.message:"文档删除失败");}
     finally{setBusy(false);}
   }
+  const [editorMode,setEditorMode]=useState<EditorDisplayMode>("live");
   const editable=publicId?Boolean(doc?.canWrite):canWrite;
   return <div className="space-dialog-backdrop" onMouseDown={event=>event.target===event.currentTarget&&onClose()}>
     <section ref={dialogRef} className="space-dialog space-coauthor-dialog" role="dialog" aria-modal="true" aria-label={publicId?"协作文档":"新建协作文档"}>
@@ -176,9 +177,15 @@ export default function AdminSpaceCoauthorDialog({spaceId,spaceName,publicId,can
           placeholder="例如：项目交接清单" value={title} onChange={e=>setTitle(e.target.value)} disabled={busy}/></label>:null}
         {(!publicId||doc)&&<section className="space-coauthor-content">
           <div className="space-collab-section-heading"><h3>Markdown 正文</h3>
-            <button type="button" className="space-collab-subtle" onClick={()=>{setPreview(null);setPreviewMode(true);}}>
-              真实前台预览</button></div>
-          {editable?<VditorEditor key={editorKey} value={content} onChange={setContent} attachments={false}/>:<pre className="space-coauthor-readonly">{content||"（文档暂无正文）"}</pre>}
+            <div style={{display:"inline-flex",alignItems:"center",gap:8}}>
+              {editable&&<div className="xy-segmented-mini" role="group" aria-label="编辑器形态">
+                <button type="button" className={editorMode==="live"?"active":undefined} aria-pressed={editorMode==="live"} onClick={()=>setEditorMode("live")}>即时渲染</button>
+                <button type="button" className={editorMode==="source"?"active":undefined} aria-pressed={editorMode==="source"} onClick={()=>setEditorMode("source")}>源码</button>
+              </div>}
+              <button type="button" className="space-collab-subtle" onClick={()=>{setPreview(null);setPreviewMode(true);}}>
+                真实前台预览</button>
+            </div></div>
+          {editable?<MarkdownEditor key={editorKey} value={content} onChange={setContent} mode={editorMode} compact onToggleMode={()=>setEditorMode(m=>m==="live"?"source":"live")}/>:<pre className="space-coauthor-readonly">{content||"（文档暂无正文）"}</pre>}
         </section>}
         {conflict?<section className="space-coauthor-conflict">
           <div className="space-collab-section-heading"><h3>需要人工审核的并发冲突</h3><span>当前 V{conflict.headVersion}</span></div>

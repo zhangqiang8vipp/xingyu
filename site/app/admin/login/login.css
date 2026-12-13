@@ -1,13 +1,26 @@
 .admin-mark {
-  width: 64px;
-  height: 64px;
+  width: 60px;
+  height: 60px;
+  margin: 0 auto;
   display: grid;
   place-items: center;
-  color: #fff;
-  border-radius: 20px;
-  background: var(--ink);
-  font-size: 25px;
-  font-weight: 700;
+  color: var(--ink);
+  border: 1px solid var(--line-strong);
+  border-radius: 18px;
+  background: var(--surface);
+  box-shadow: 0 10px 26px rgba(24, 30, 44, .08), inset 0 1px 0 rgba(255, 255, 255, .75);
+}
+
+.admin-mark svg {
+  width: 30px;
+  height: 30px;
+  display: block;
+}
+
+html[data-theme="dark"] .admin-mark {
+  border-color: rgba(255, 255, 255, .12);
+  background: rgba(255, 255, 255, .06);
+  box-shadow: 0 12px 28px rgba(0, 0, 0, .32), inset 0 1px 0 rgba(255, 255, 255, .08);
 }
 
 .admin-signin {
@@ -176,16 +189,19 @@ html[data-theme="dark"] .admin-login-locked span { color: #8f8f97; }
 .admin-signin .admin-login-form>p{margin:7px 0 0;color:var(--muted);font-size:12px;line-height:1.7}
 .admin-signin .admin-login-form>p a{color:var(--blue);font-weight:650}
 .admin-signin .admin-login-form [role="status"]{
-  padding:10px 12px;border:1px solid var(--admin-line);
-  border-radius:10px;color:var(--admin-accent);background:var(--admin-accent-soft)
+  padding:10px 12px;border:1px solid color-mix(in srgb,var(--blue) 28%,transparent);
+  border-radius:10px;color:var(--blue);background:color-mix(in srgb,var(--blue) 10%,transparent)
 }
-.admin-signin .admin-login-form [role="alert"]{color:#b63e4a}
+.admin-signin .admin-login-form [role="alert"]{color:#e5484d}
 .admin-signin .admin-login-form button[type="button"]{
-  color:var(--ink);border:1px solid var(--admin-line);
-  background:var(--admin-control)
+  color:var(--ink);border:1px solid var(--line-strong);
+  background:var(--control)
 }
-html[data-theme="dark"] .admin-signin .admin-login-form>p{color:var(--admin-copy)}
-html[data-theme="dark"] .admin-signin .admin-login-form button[type="button"]{color:var(--admin-ink)}
+.admin-signin .admin-login-form button[type="button"]:hover{background:var(--control-hover)}
+.admin-login-back{display:inline-flex;align-items:center;gap:6px;margin-top:18px;color:var(--muted);font-size:12.5px;font-weight:500;text-decoration:none;transition:color .16s ease}
+.admin-login-back:hover{color:var(--ink)}
+html[data-theme="dark"] .admin-signin .admin-login-form>p{color:var(--muted)}
+html[data-theme="dark"] .admin-signin .admin-login-form button[type="button"]{color:var(--ink);border-color:rgba(255,255,255,.12);background:rgba(255,255,255,.06)}
 .admin-signin .admin-login-form :is(a,button,input):focus-visible{
-  outline:2px solid var(--admin-accent);outline-offset:2px
+  outline:2px solid var(--blue);outline-offset:2px
 }

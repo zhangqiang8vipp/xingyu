@@ -1,6 +1,7 @@
 "use client";
 
 import {useEffect,useState,type ReactNode} from "react";
+import "@/app/admin/admin-studio.css";
 import AdminSidebar from "./AdminSidebar";
 
 type AccountArea="workspace"|"organizations"|"ai-connections";

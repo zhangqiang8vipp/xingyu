@@ -124,7 +124,7 @@ test("knowledge-space invitations and AI coauthoring reuse product cards, menus,
   assert.match(spaces,/<AdminSpaceCollaborationDialog/);
   assert.match(spaces,/<AdminSpaceCoauthorDialog/);
   assert.match(manager,/className="space-dialog space-collab-dialog"/);
-  assert.match(writer,/<VditorEditor/,"use the product's original Markdown editor");
+  assert.match(writer,/<MarkdownEditor/,"use the product's unified Markdown editor");
   assert.match(css,/\.space-card-actions/);
   assert.match(css,/\.space-collab-dialog/);
   assert.match(css,/\.space-coauthor-dialog/);

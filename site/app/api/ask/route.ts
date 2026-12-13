@@ -3,7 +3,7 @@ import { readLimitedAskBody } from "@/domain/knowledge/qa-request";
 import { identityFromRequest } from "@/server/auth/identity-session";
 import { requestHasAdminSession } from "@/db/admin-session";
 import { isPasswordLoginConfigured, isLegacyAdminPasswordAllowed } from "@/server/auth/admin-auth";
-import { findAskSources, type AskScope } from "@/server/qa-retrieval";
+import { findAskSources, type AskArticleContext, type AskScope } from "@/server/qa-retrieval";
 import { answerWithOpenRouter, qaFailureDetails } from "@/server/qa-openrouter";
 import { getQaModelConfig } from "@/server/qa-runtime-config";
 import { AskQuotaError, takeAskVisitorQuota } from "@/server/qa-quotas";
@@ -89,7 +89,16 @@ export async function POST(request: Request) {
         modelQuotaReached=true;
       } else throw error;
     }
-    const sources=await findAskSources(question,scope as AskScope,user,new URL(request.url).origin);
+  let articleContext: AskArticleContext = null;
+  if (body.articleContext && typeof body.articleContext === "object" && !Array.isArray(body.articleContext)) {
+    const ctx = body.articleContext as Record<string, unknown>;
+    const publicId = typeof ctx.publicId === "string" && /^[A-Za-z0-9_-]{4,64}$/.test(ctx.publicId.trim())
+      ? ctx.publicId.trim() : undefined;
+    const postId = typeof ctx.postId === "number" && Number.isSafeInteger(ctx.postId) && ctx.postId > 0
+      ? ctx.postId : undefined;
+    if (publicId || postId) articleContext = { publicId, postId };
+  }
+  const sources=await findAskSources(question,scope as AskScope,user,new URL(request.url).origin,articleContext);
     if(!sources.length)return Response.json({
       answer:"没有找到足够相关的文章。请换一个更具体的关键词试试。",
       sources:[],model:null,degraded:false,

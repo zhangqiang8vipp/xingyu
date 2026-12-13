@@ -6,6 +6,12 @@ import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 
 export type AskScope = "public" | "mine" | "all";
+export type ActiveArticleContext = {
+  title: string;
+  publicId?: string;
+  postId?: number;
+  isPrivate?: boolean;
+};
 type Mode = "answer" | "sources";
 type Source = {
   id: number; title: string; excerpt: string; snippet: string;
@@ -24,6 +30,12 @@ const SUGGESTIONS = [
   "这个网站主要分享哪些技术经验？",
   "有哪些 Cloudflare 和 AI 实践？",
   "分享过哪些设计与开发经验？",
+];
+
+const ARTICLE_SUGGESTIONS = [
+  "总结这篇文章的核心观点",
+  "这篇文章有哪些关键结论或步骤？",
+  "帮我提炼这篇文章的重点清单",
 ];
 
 function TrustedAnswer({ answer, sources }: { answer: string; sources: Source[] }) {
@@ -51,12 +63,13 @@ function TrustedAnswer({ answer, sources }: { answer: string; sources: Source[] 
 }
 
 export default function AskChat({
-  authenticated, defaultScope = "public", variant = "page",
+  authenticated, defaultScope = "public", variant = "page", activeArticle = null,
 }: {
-  authenticated: boolean; defaultScope?: AskScope; variant?: "page" | "panel";
+  authenticated: boolean; defaultScope?: AskScope; variant?: "page" | "panel"; activeArticle?: ActiveArticleContext | null;
 }) {
   const [question, setQuestion] = useState("");
   const [scope, setScope] = useState<AskScope>(authenticated ? defaultScope : "public");
+  const [focusCurrentArticle, setFocusCurrentArticle] = useState(Boolean(activeArticle));
   const [privateConsent, setPrivateConsent] = useState(false);
   const [turns, setTurns] = useState<Turn[]>([]);
   const [busy, setBusy] = useState(false);
@@ -66,7 +79,24 @@ export default function AskChat({
   const inFlight = useRef(false);
   const threadRef = useRef<HTMLDivElement>(null);
   const inputId = useId();
-  const effectiveScope = authenticated ? scope : "public";
+  const activeKey = activeArticle ? `${activeArticle.publicId ?? ""}:${activeArticle.postId ?? ""}` : "";
+  const prevArticleKeyRef = useRef(activeKey);
+
+  useEffect(() => {
+    if (prevArticleKeyRef.current !== activeKey) {
+      prevArticleKeyRef.current = activeKey;
+      const frame = window.requestAnimationFrame(() => {
+        setFocusCurrentArticle(Boolean(activeArticle));
+      });
+      return () => window.cancelAnimationFrame(frame);
+    }
+  }, [activeKey, activeArticle]);
+
+  const usingCurrentArticle = Boolean(activeArticle && focusCurrentArticle);
+  const effectiveScope: AskScope = usingCurrentArticle
+    ? (activeArticle?.isPrivate && authenticated ? "mine" : "public")
+    : (authenticated ? scope : "public");
+  const needsPrivateConsent = effectiveScope !== "public";
 
   useEffect(() => {
     // Never scroll the main document when new assistant turns arrive.
@@ -114,6 +144,12 @@ export default function AskChat({
         body: JSON.stringify({
           question: value, scope: effectiveScope, mode,
           confirmedExternalProcessing: effectiveScope === "public" || privateConsent,
+          ...(usingCurrentArticle && activeArticle ? {
+            articleContext: {
+              publicId: activeArticle.publicId,
+              postId: activeArticle.postId,
+            },
+          } : {}),
         }),
       });
       const data = await response.json() as Partial<AskResult> & { error?: string };
@@ -154,7 +190,11 @@ export default function AskChat({
     <div className="xy-ai-chat-top">
       <div className="xy-ai-chat-title">
         <span className="xy-ai-status" aria-hidden="true" />
-        <span>基于星屿真实知识库</span>
+        <span>
+          {usingCurrentArticle && activeArticle
+            ? `当前文章 · ${activeArticle.title.slice(0, 18)}${activeArticle.title.length > 18 ? "…" : ""}`
+            : "基于星屿真实知识库"}
+        </span>
       </div>
       {turns.length ? <button type="button" className="xy-ai-reset" onClick={reset}
         aria-label="清空当前问答并开始新对话">＋ 新对话</button> : <small>有来源 · 可核对</small>}
@@ -163,11 +203,15 @@ export default function AskChat({
     <div ref={threadRef} className="xy-ai-thread" role="log" aria-live="polite" aria-relevant="additions text">
       {!turns.length ? <div className="xy-ai-welcome">
         <span className="xy-ai-welcome-mark" aria-hidden="true">✦</span>
-        <h2>有什么想了解的？</h2>
-        <p>搜索本站公开文章，或在登录后检索你有权访问的私人知识。每条答案都可以返回原文核对。</p>
+        <h2>{usingCurrentArticle && activeArticle ? `聊聊《${activeArticle.title}》` : "有什么想了解的？"}</h2>
+        <p>
+          {usingCurrentArticle && activeArticle
+            ? "已优先关联当前正在浏览的文章，你也可以在下方随时切换到全部公开或个人知识。"
+            : "搜索本站公开文章，或在登录后检索你有权访问的私人知识。每条答案都可以返回原文核对。"}
+        </p>
         <div className="xy-ai-suggestions">
           <span>可以试试</span>
-          {SUGGESTIONS.map(example => <button type="button" key={example}
+          {(usingCurrentArticle ? ARTICLE_SUGGESTIONS : SUGGESTIONS).map(example => <button type="button" key={example}
             onClick={() => void ask("answer", example)} disabled={busy}>
             {example} <span aria-hidden="true">↗</span>
           </button>)}
@@ -222,18 +266,41 @@ export default function AskChat({
 
     <div className="xy-ai-composer">
       <div className="xy-ai-scopes" role="group" aria-label="知识来源范围">
-        <button type="button" className={effectiveScope === "public" ? "selected" : ""}
-          aria-pressed={effectiveScope === "public"} onClick={() => { setScope("public"); setComposerError(""); }}>
+        {activeArticle ? (
+          <button
+            type="button"
+            className={usingCurrentArticle ? "selected" : ""}
+            aria-pressed={usingCurrentArticle}
+            title={`仅针对《${activeArticle.title}》提问`}
+            onClick={() => { setFocusCurrentArticle(true); setComposerError(""); }}
+          >
+            当前文章
+          </button>
+        ) : null}
+        <button
+          type="button"
+          className={!usingCurrentArticle && effectiveScope === "public" ? "selected" : ""}
+          aria-pressed={!usingCurrentArticle && effectiveScope === "public"}
+          onClick={() => { setFocusCurrentArticle(false); setScope("public"); setComposerError(""); }}
+        >
           公开文章
         </button>
         {authenticated ? <>
-          <button type="button" className={effectiveScope === "mine" ? "selected" : ""}
-            aria-pressed={effectiveScope === "mine"} onClick={() => { setScope("mine"); setComposerError(""); }}>
+          <button
+            type="button"
+            className={!usingCurrentArticle && effectiveScope === "mine" ? "selected" : ""}
+            aria-pressed={!usingCurrentArticle && effectiveScope === "mine"}
+            onClick={() => { setFocusCurrentArticle(false); setScope("mine"); setComposerError(""); }}
+          >
             我的知识
           </button>
-          <button type="button" className={effectiveScope === "all" ? "selected" : ""}
-            aria-pressed={effectiveScope === "all"} onClick={() => { setScope("all"); setComposerError(""); }}>
-            全部授权
+          <button
+            type="button"
+            className={!usingCurrentArticle && effectiveScope === "all" ? "selected" : ""}
+            aria-pressed={!usingCurrentArticle && effectiveScope === "all"}
+            onClick={() => { setFocusCurrentArticle(false); setScope("all"); setComposerError(""); }}
+          >
+            全部（公开+个人）
           </button>
         </> : <Link href="/login?return_to=%2Fadmin" className="xy-ai-signin">登录后查私人知识 ↗</Link>}
       </div>
@@ -255,7 +322,7 @@ export default function AskChat({
           </div>
         </div>
       </form>
-      {effectiveScope !== "public" ? <label className="xy-ai-consent">
+      {needsPrivateConsent ? <label className="xy-ai-consent">
         <input type="checkbox" checked={privateConsent} onChange={event => setPrivateConsent(event.target.checked)} />
         <span>我同意本次问题及匹配的私人文章片段发送给 OpenRouter 与其模型提供方；未勾选时可选择「仅检索」。</span>
       </label> : null}

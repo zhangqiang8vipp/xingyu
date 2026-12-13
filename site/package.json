@@ -37,6 +37,14 @@
     "predev:production": "node scripts/stage-account-styles.mjs"
   },
   "dependencies": {
+    "@codemirror/autocomplete": "^6.20.4",
+    "@codemirror/commands": "^6.11.2",
+    "@codemirror/lang-markdown": "^6.5.3",
+    "@codemirror/language": "^6.13.1",
+    "@codemirror/language-data": "^6.5.2",
+    "@codemirror/state": "^6.7.6",
+    "@codemirror/view": "^6.44.2",
+    "@lezer/highlight": "^1.2.5",
     "@modelcontextprotocol/sdk": "^1.29.0",
     "@noble/hashes": "2.4.0",
     "agents": "^0.18.0",
@@ -47,6 +55,7 @@
     "react-dom": "^19.2.8",
     "react-markdown": "^10.1.0",
     "react-pageflip": "^2.0.3",
+    "react-resizable-panels": "^4.27.1",
     "rehype-highlight": "^7.0.2",
     "rehype-katex": "^7.0.1",
     "rehype-raw": "^7.0.0",
@@ -55,7 +64,6 @@
     "remark-gfm": "^4.0.1",
     "remark-math": "^6.0.0",
     "unist-util-visit": "^5.1.0",
-    "vditor": "^3.11.2",
     "zod": "^4.4.3"
   },
   "devDependencies": {

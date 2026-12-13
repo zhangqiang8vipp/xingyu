@@ -1,4 +1,5 @@
 import Link from "next/link";
+import IslandAccountSlot from "../IslandAccountSlot";
 import NavTools from "./NavTools";
 import { NAV_DESTINATIONS, type NavCurrent } from "./nav-destinations";
 
@@ -14,6 +15,6 @@ export default function DesktopIslandNav({ current }: { current?: NavCurrent }) 
         prefetch={false}
       >{item.label}</Link>)}
     </div>
-    <NavTools />
+    <NavTools trailing={<IslandAccountSlot />} />
   </div>;
 }

@@ -1,5 +1,7 @@
 import Link from "next/link";
 import { getContentPage, getSiteSettings } from "@/db/queries";
+import { currentIdentity } from "@/server/auth/identity";
+import { getAdminIdentity } from "@/server/auth/admin-auth";
 import { copyrightText } from "@/domain/site/config";
 import type { PageSearchParams } from "../content-utils";
 import SiteNavigation from "@/features/navigation/SiteNavigation";
@@ -8,6 +10,8 @@ import IslandSearch from "@/features/navigation/IslandSearch";
 import MarkdownRenderer from "@/features/markdown/MarkdownRenderer";
 import AdminPreviewBridge from "../AdminPreviewBridge";
 import ConnectMethodPicker from "./ConnectMethodPicker";
+import ConnectSignedInHub from "./ConnectSignedInHub";
+import InlineSiteEditorSlot from "@/features/navigation/InlineSiteEditorSlot";
 
 export const dynamic = "force-dynamic";
 
@@ -17,6 +21,17 @@ export default async function ConnectPage({ searchParams }: { searchParams: Page
   const search = await searchParams;
   const [settings, page] = await Promise.all([getSiteSettings(), getContentPage("connect")]);
   if (!page) return null;
+
+  let user: Awaited<ReturnType<typeof currentIdentity>> = null;
+  let admin: Awaited<ReturnType<typeof getAdminIdentity>> = null;
+  try {
+    user = await currentIdentity();
+    admin = await getAdminIdentity(user);
+  } catch {
+    // Public cacheable render without request cookies/DB.
+  }
+  const isSignedIn = Boolean(user || admin);
+  const displayName = user?.displayName || admin?.displayName || "星屿用户";
 
   // Until existing public copy is edited in content_pages, avoid rendering the
   // historical single-Token/Codex-only hero over the new dual-auth experience.
@@ -40,14 +55,18 @@ export default async function ConnectPage({ searchParams }: { searchParams: Page
 
     <section className="xy-market-hero">
       <div className="xy-market-hero-copy">
-        <p className="xy-market-eyebrow" data-preview-field="eyebrow">XINGYU / MCP CONNECT</p>
+        <p className="xy-market-eyebrow" data-preview-field="eyebrow">{page.eyebrow}</p>
         <h1 id="connect-hero-title">
           <span data-preview-field="titleLead">{split.lead}</span>
           <span data-preview-field="titleTail">{split.tail}</span>
         </h1>
         <p className="xy-market-lede" data-preview-field="excerpt">{excerpt}</p>
         <div className="xy-market-hero-actions">
-          <a className="xy-market-button" href="#connection-methods">了解接入方式 <span>↗</span></a>
+          {isSignedIn ? (
+            <a className="xy-market-button" href="#my-connections">管理我的 AI 连接 <span>↓</span></a>
+          ) : (
+            <a className="xy-market-button" href="#connection-methods">了解接入方式 <span>↗</span></a>
+          )}
           <span>同一个 MCP 服务 · 两种授权方式</span>
         </div>
       </div>
@@ -61,6 +80,15 @@ export default async function ConnectPage({ searchParams }: { searchParams: Page
         <p>账号级授权 · 工作区隔离 · 每个凭据均可管理</p>
       </aside>
     </section>
+
+    {isSignedIn && search.adminPreview !== "connect" ? (
+      <ConnectSignedInHub
+        hasIdentity={Boolean(user)}
+        isAdmin={Boolean(admin)}
+        displayName={displayName}
+        endpoint={endpoint}
+      />
+    ) : null}
 
     <section id="connection-methods" className="xy-market-section">
       <div className="xy-market-section-head">
@@ -111,14 +139,18 @@ export default async function ConnectPage({ searchParams }: { searchParams: Page
 
     <section className="xy-market-bottom">
       <div><small>START CONNECTING</small><h2>让 AI 帮你记录，<br />让决定始终属于你。</h2><p>你的账号、你的空间、你的连接。</p></div>
-      <Link href="/ai-connections" className="xy-market-button">进入 AI 连接 <span>↗</span></Link>
+      {isSignedIn ? (
+        <a href="#my-connections" className="xy-market-button">回到我的连接 <span>↑</span></a>
+      ) : (
+        <Link href="/login?return_to=%2Fconnect%23my-connections" className="xy-market-button">登录后开始连接 <span>↗</span></Link>
+      )}
     </section>
     <footer className="xy-market-footer">
       <b><span data-preview-field="brandName">{settings.brandName}</span>。</b>
       <span data-preview-field="footerCopyright">{copyrightText(settings.brandName, settings.footerText)}</span>
       <Link href="/">返回首页</Link>
     </footer>
-    {search.adminPreview === "connect" && <AdminPreviewBridge kind="connect" />}
+    {search.adminPreview === "connect" ? <AdminPreviewBridge kind="connect" /> : <InlineSiteEditorSlot kind="connect" page={page} />}
   </main>;
 }
 

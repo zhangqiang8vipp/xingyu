@@ -2,6 +2,7 @@
 
 import "@/app/admin/admin.css";
 import "@/app/admin/axis-evolution.css";
+import "@/app/admin/admin-studio.css";
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import AdminSettingsPanel, { type SiteSettingsForm } from "./AdminSettingsPanel";
@@ -10,7 +11,6 @@ import { CONTENT_LIMITS } from "@/domain/site/config";
 import AdminCategoriesPanel from "./AdminCategoriesPanel";
 import AdminIntegrationsPanel from "./AdminIntegrationsPanel";
 import AdminSpacesPanel from "./AdminSpacesPanel";
-import ArticleWritingStudio, { useSplitScrollSync } from "./ArticleWritingStudio";
 import AdminArticleSearch from "./AdminArticleSearch";
 import AdminBrowsePanel, { type AdminBrowseVisibility } from "./AdminBrowsePanel";
 import AdminArticlesPanel from "./AdminArticlesPanel";
@@ -67,12 +67,14 @@ function mapKnowledgePost(post: Record<string, unknown>, visibility: "personal" 
   };
 }
 
-export default function AdminClient({ categories:initialCategories, settings, connectPage, aboutPage, stats:initialStats, connections, activation, initialArticle, initialLocation, userName, signOutPath, isPersonalAccount = false }: { categories: AdminCategory[]; settings:SiteSettingsForm; connectPage:EditablePage; aboutPage:EditablePage; stats:AdminStats; connections:AdminMcpConnection[]; activation:BetaActivationSignal; initialArticle:ArticleForm|null; initialLocation:AdminInitialLocation; userName: string; signOutPath: string; isPersonalAccount?: boolean }) {
-  const articleEditorPreviewRef=useRef<HTMLDivElement>(null);
+export default function AdminClient({ categories:initialCategories, settings:initialSettings, connectPage:initialConnectPage, aboutPage:initialAboutPage, stats:initialStats, connections, activation, initialArticle, initialCreate = false, initialLocation, userName, signOutPath, isPersonalAccount = false }: { categories: AdminCategory[]; settings:SiteSettingsForm; connectPage:EditablePage; aboutPage:EditablePage; stats:AdminStats; connections:AdminMcpConnection[]; activation:BetaActivationSignal; initialArticle:ArticleForm|null; initialCreate?: boolean; initialLocation:AdminInitialLocation; userName: string; signOutPath: string; isPersonalAccount?: boolean }) {
   const [section,setSection]=useState<AdminSection>(isPersonalAccount&&isSiteAdminSection(initialLocation.section)?"browse":initialLocation.section);
   const [spaceLandingId,setSpaceLandingId]=useState<number|null>(initialLocation.spaceId);
   const [createSpaceOnOpen,setCreateSpaceOnOpen]=useState(false);
   const [categories,setCategories]=useState(initialCategories);
+  const [settings, setSettings] = useState(initialSettings);
+  const [connectPage, setConnectPage] = useState(initialConnectPage);
+  const [aboutPage, setAboutPage] = useState(initialAboutPage);
   const [posts, setPosts] = useState<AdminPost[]>([]);
   const [cursor, setCursor] = useState<string | null>(null);
   const [cursorStack, setCursorStack] = useState<Array<string | null>>([]);
@@ -83,18 +85,21 @@ export default function AdminClient({ categories:initialCategories, settings, co
   const [browseCategory,setBrowseCategory]=useState(initialLocation.browseCategory);
   const [browseVisibility,setBrowseVisibility]=useState<AdminBrowseVisibility>(initialLocation.browseVisibility);
   const [loading, setLoading] = useState(true);
-  const [form, setForm] = useState<ArticleForm | null>(initialArticle);
+  const initialDraft = initialArticle ?? (initialCreate
+    ? (isPersonalAccount
+      ? emptyForm(initialCategories.find((item) => item.slug.startsWith("user-"))?.id ?? initialCategories[0]?.id, 0, "个人知识空间")
+      : emptyForm(initialCategories[0]?.id))
+    : null);
+  const [form, setForm] = useState<ArticleForm | null>(initialDraft);
   const [message, setMessage] = useState("");
   const [saving,setSaving]=useState(false);
   const saveInFlightRef=useRef(false);
-  const [editorBaseline,setEditorBaseline]=useState(()=>editorSnapshot(initialArticle));
+  const [editorBaseline,setEditorBaseline]=useState(()=>editorSnapshot(initialDraft));
   const editorDirty=Boolean(form&&editorSnapshot(form)!==editorBaseline);
   const [stats,setStats]=useState(initialStats);
-  const [studio,setStudio]=useState<null|"code"|"split"|"reading">(null);
   const [sidebarCollapsed,setSidebarCollapsed]=useState(false);
   const [sharePost,setSharePost]=useState<{id:number;title:string}|null>(null);
   const readerReturnRef=useRef<AdminReaderReturnTarget|null>(null);
-  useSplitScrollSync(articleEditorPreviewRef,Boolean(form));
   const editableCategories = isPersonalAccount ? categories.filter((item) => item.slug.startsWith("user-")) : categories;
   const selectedFormCategory = form ? editableCategories.find((item) => item.id === form.categoryId) ?? categories.find((item) => item.id === form.categoryId) : undefined;
 
@@ -188,7 +193,6 @@ export default function AdminClient({ categories:initialCategories, settings, co
       setCreateSpaceOnOpen(false);
       setCursor(null);
       setCursorStack([]);
-      setStudio(null);
       setForm(null);
       readerReturnRef.current=null;
     };
@@ -221,7 +225,6 @@ export default function AdminClient({ categories:initialCategories, settings, co
     if(editorDirty&&!window.confirm("这篇内容还有未保存的更改。确定放弃修改并退出吗？"))return;
     const returnTarget=readerReturnRef.current;
     readerReturnRef.current=null;
-    setStudio(null);
     setForm(null);
     writeLocation(currentLocation());
     if(returnTarget)window.requestAnimationFrame(()=>openAdminReader(returnTarget));
@@ -229,7 +232,6 @@ export default function AdminClient({ categories:initialCategories, settings, co
 
   function openNewArticle(spaceId:number|null=null,spacePath="") {
     readerReturnRef.current=null;
-    setStudio(null);
     const draft=isPersonalAccount ? emptyForm(editableCategories[0]?.id,0,"个人知识空间") : emptyForm(categories[0]?.id,spaceId,spacePath);
     setEditorBaseline(editorSnapshot(draft));
     setForm(draft);
@@ -267,7 +269,7 @@ export default function AdminClient({ categories:initialCategories, settings, co
       if (!response.ok) {setMessage(data.error ?? "保存失败，修改仍保留在编辑器里");return;}
       const returnTarget=readerReturnRef.current;
       readerReturnRef.current=null;
-      setMessage("保存成功"); setStudio(null); setForm(null);
+      setMessage("保存成功"); setForm(null);
       setEditorBaseline("");
       window.dispatchEvent(new Event("xingyu:spaces-changed"));
       writeLocation(currentLocation());
@@ -323,7 +325,7 @@ export default function AdminClient({ categories:initialCategories, settings, co
       setMessage("公开文章只读；你只能编辑自己的文章。");
       return;
     }
-    if(article){readerReturnRef.current=returnTarget??null;setEditorBaseline(editorSnapshot(article));setStudio(null);setForm(article);setMessage("")}
+    if(article){readerReturnRef.current=returnTarget??null;setEditorBaseline(editorSnapshot(article));setForm(article);setMessage("")}
   }
 
   function openAdminReader(target:AdminReaderReturnTarget){
@@ -339,10 +341,10 @@ export default function AdminClient({ categories:initialCategories, settings, co
         return;
       }
       setEditorBaseline(editorSnapshot(article));
-      setStudio(null);setForm(article);setMessage("");
+      setForm(article);setMessage("");
       return;
     }
-    setStudio(null);setForm(null);setMessage("");
+    setForm(null);setMessage("");
     window.dispatchEvent(new CustomEvent("xingyu:admin-reader-open",{detail:{publicId:article.publicId,adminReaderContext}}));
   }
 
@@ -464,15 +466,14 @@ export default function AdminClient({ categories:initialCategories, settings, co
       {/* The global search belongs to the original floating AXIS island, not
           the old sticky workspace toolbar. Keep it outside scrolling content. */}
       <div className="admin-search-island">
-        <AdminArticleSearch disabled={Boolean(form||studio)} articleCount={isPersonalAccount?stats.total:stats.total+stats.privateArticles} onBrowse={(postId,publicId)=>void browseById(postId,undefined,publicId)} isPersonalAccount={isPersonalAccount}/>
+        <AdminArticleSearch disabled={Boolean(form)} articleCount={isPersonalAccount?stats.total:stats.total+stats.privateArticles} onBrowse={(postId,publicId)=>void browseById(postId,undefined,publicId)} isPersonalAccount={isPersonalAccount}/>
       </div>
       <div id="axis-admin-content" className="admin-workspace" data-axis-section={section} tabIndex={-1}>
         <span className="axis-admin-route-announcement" role="status" aria-live="polite">当前页面：{section==="browse"?"浏览":section==="articles"?"文章管理":section==="spaces"?"知识空间":section==="files"?"文件管理":section==="home"?"首页设置":section==="about"?"关于页面":section==="connect"?"接入指南":section==="integrations"?"AI 连接":"分类管理"}</span>
-      {section==="browse" ? <AdminBrowsePanel settings={settings} categories={categories} stats={stats} category={browseCategory} visibility={browseVisibility} onCategoryChange={changeBrowseCategory} onVisibilityChange={changeBrowseVisibility} onEdit={(postId)=>void editById(postId)} onWrite={()=>openNewArticle()} onOpenArticles={()=>changeSection("articles")} onOpenSpaces={(spaceId)=>openSpaces(spaceId??null)} isPersonalAccount={isPersonalAccount} /> : section==="home" ? <AdminSettingsPanel initial={settings} readOnly={isPersonalAccount} /> : section==="articles" ? <AdminArticlesPanel brandName={settings.brandName} stats={stats} posts={posts} categories={categories} loading={loading} message={message} query={query} category={category} status={status} batch={cursorStack.length+1} hasPrevious={cursorStack.length>0} hasNext={Boolean(nextCursor)} onQueryChange={changeArticleQuery} onCategoryChange={changeArticleCategory} onStatusChange={changeArticleStatus} onResetFilters={resetArticleFilters} onNew={()=>openNewArticle()} onBrowse={(postId)=>void browseById(postId,{range:"all",query,category,status:status as "all"|"draft"|"published",source:"articles"})} onShare={setSharePost} onEdit={(postId)=>void editById(postId)} onRemove={(post)=>void remove(post)} onPrevious={previousBatch} onNext={nextBatch} isPersonalAccount={isPersonalAccount}/> : section==="files" ? <AdminFilesPanel isPersonalAccount={isPersonalAccount}/> : section==="spaces" ? <AdminSpacesPanel initialSpaceId={spaceLandingId} createOnOpen={createSpaceOnOpen} onLocationChange={changeSpaceLocation} onCreateArticle={(spaceId,spacePath)=>openNewArticle(spaceId,spacePath)} onEditArticle={(postId)=>void editById(postId)} onBrowseArticle={(postId,readerContext)=>void browseById(postId,readerContext)} onShareArticle={setSharePost} isPersonalAccount={isPersonalAccount} authorName={settings.authorName} avatarUrl={settings.avatarUrl} /> : section==="connect" ? <AdminPageEditor key="connect" initial={connectPage} settings={settings} kind="connect" label="接入" readOnly={isPersonalAccount} /> : section==="integrations" ? <AdminIntegrationsPanel initial={connections} initialActivation={activation} isPersonalAccount={isPersonalAccount} /> : section==="about" ? <AdminPageEditor key="about" initial={aboutPage} settings={settings} kind="about" label="关于" readOnly={isPersonalAccount} /> : <AdminCategoriesPanel initial={isPersonalAccount?categories.filter((item)=>!item.slug.startsWith("user-")):categories} onChange={setCategories} readOnly={isPersonalAccount} />}
+      {section==="browse" ? <AdminBrowsePanel settings={settings} categories={categories} stats={stats} category={browseCategory} visibility={browseVisibility} onCategoryChange={changeBrowseCategory} onVisibilityChange={changeBrowseVisibility} onEdit={(postId)=>void editById(postId)} onWrite={()=>openNewArticle()} onOpenArticles={()=>changeSection("articles")} onOpenSpaces={(spaceId)=>openSpaces(spaceId??null)} isPersonalAccount={isPersonalAccount} /> : section==="home" ? <AdminSettingsPanel initial={settings} readOnly={isPersonalAccount} onSaved={setSettings} /> : section==="articles" ? <AdminArticlesPanel brandName={settings.brandName} stats={stats} posts={posts} categories={categories} loading={loading} message={message} query={query} category={category} status={status} batch={cursorStack.length+1} hasPrevious={cursorStack.length>0} hasNext={Boolean(nextCursor)} onQueryChange={changeArticleQuery} onCategoryChange={changeArticleCategory} onStatusChange={changeArticleStatus} onResetFilters={resetArticleFilters} onNew={()=>openNewArticle()} onBrowse={(postId)=>void browseById(postId,{range:"all",query,category,status:status as "all"|"draft"|"published",source:"articles"})} onShare={setSharePost} onEdit={(postId)=>void editById(postId)} onRemove={(post)=>void remove(post)} onPrevious={previousBatch} onNext={nextBatch} isPersonalAccount={isPersonalAccount}/> : section==="files" ? <AdminFilesPanel isPersonalAccount={isPersonalAccount}/> : section==="spaces" ? <AdminSpacesPanel initialSpaceId={spaceLandingId} createOnOpen={createSpaceOnOpen} onLocationChange={changeSpaceLocation} onCreateArticle={(spaceId,spacePath)=>openNewArticle(spaceId,spacePath)} onEditArticle={(postId)=>void editById(postId)} onBrowseArticle={(postId,readerContext)=>void browseById(postId,readerContext)} onShareArticle={setSharePost} isPersonalAccount={isPersonalAccount} authorName={settings.authorName} avatarUrl={settings.avatarUrl} /> : section==="connect" ? <AdminPageEditor key="connect" initial={connectPage} settings={settings} kind="connect" label="接入" readOnly={isPersonalAccount} onSaved={setConnectPage} /> : section==="integrations" ? <AdminIntegrationsPanel initial={connections} initialActivation={activation} isPersonalAccount={isPersonalAccount} /> : section==="about" ? <AdminPageEditor key="about" initial={aboutPage} settings={settings} kind="about" label="关于" readOnly={isPersonalAccount} onSaved={setAboutPage} /> : <AdminCategoriesPanel initial={isPersonalAccount?categories.filter((item)=>!item.slug.startsWith("user-")):categories} onChange={setCategories} readOnly={isPersonalAccount} />}
       </div>
 
-      {form&&<AdminArticleEditor form={form} category={selectedFormCategory} categories={isPersonalAccount?editableCategories:categories} settings={settings} message={message} saving={saving} dirty={editorDirty} previewRef={articleEditorPreviewRef} onChange={setForm} onChangeSpace={changeSpace} onClose={closeEditor} onOpenStudio={setStudio} onSharePreview={!isPersonalAccount&&form.id?()=>setSharePost({id:form.id!,title:form.title}):undefined} onSave={save} onRetry={save} isPersonalAccount={isPersonalAccount}/>}
-      {form&&studio&&<ArticleWritingStudio draft={form} categoryName={selectedFormCategory?.name??"随笔"} categoryColor={selectedFormCategory?.color??"#8E8E93"} authorName={settings.authorName} avatarUrl={settings.avatarUrl} initialMode={studio} onChange={(content)=>setForm(current=>current?{...current,content}:current)} onPostVersionChange={(version)=>setForm(current=>current?{...current,version}:current)} onClose={()=>setStudio(null)}/>}
+      {form&&<AdminArticleEditor form={form} category={selectedFormCategory} categories={isPersonalAccount?editableCategories:categories} settings={settings} message={message} saving={saving} dirty={editorDirty} onChange={setForm} onChangeSpace={changeSpace} onClose={closeEditor} onSharePreview={!isPersonalAccount&&form.id?()=>setSharePost({id:form.id!,title:form.title}):undefined} onSave={save} onRetry={save} isPersonalAccount={isPersonalAccount}/>}
       <ModalPostLink controllerOnly readerScope="admin" publicId="" slug="" onEdit={(postId,returnTarget)=>void editById(postId,returnTarget)}/>
       {sharePost&&<AdminPreviewShareDialog post={sharePost} onClose={()=>setSharePost(null)}/>}
     </main>

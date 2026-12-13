@@ -9,6 +9,7 @@ import AdminPreviewBridge from "../AdminPreviewBridge";
 import SiteNavigation from "@/features/navigation/SiteNavigation";
 import MarkdownRenderer from "@/features/markdown/MarkdownRenderer";
 import { buttonAttrs } from "@/features/ui/Button";
+import InlineSiteEditorSlot from "@/features/navigation/InlineSiteEditorSlot";
 
 export const dynamic = "force-dynamic";
 
@@ -31,7 +32,7 @@ export default async function AboutPage({searchParams}:{searchParams:PageSearchP
 
     <section className="about-next"><div><p>KEEP EXPLORING</p><h2>继续从文章认识<span data-preview-field="authorName">{settings.authorName}</span>。</h2></div><Link {...buttonAttrs({variant:"primary",size:"lg"})} href="/archive">阅读全部文章 <span>→</span></Link></section>
     <footer><b><span data-preview-field="brandName">{settings.brandName}</span>。</b><span data-preview-field="footerCopyright">{copyrightText(settings.brandName,settings.footerText)}</span><Link href="/">返回首页</Link></footer>
-    {search.adminPreview === "about" && <AdminPreviewBridge kind="about" />}
+    {search.adminPreview === "about" ? <AdminPreviewBridge kind="about" /> : <InlineSiteEditorSlot kind="about" page={page} />}
   </main>;
 }
 

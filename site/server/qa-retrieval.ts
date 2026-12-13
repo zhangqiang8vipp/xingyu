@@ -6,6 +6,7 @@ import { askSearchTerms } from "@/domain/knowledge/qa-terms";
 
 export type AskScope = "public" | "mine" | "all";
 export type AskIdentity = { userId: number } | null;
+export type AskArticleContext = { publicId?: string; postId?: number } | null;
 export type AskSource = {
   id: number;
   title: string;
@@ -96,9 +97,93 @@ async function queryOverviewRows(where: string, args: unknown[]) {
   ).bind(...args).all<Row>();
   return result.results ?? [];
 }
-export async function findAskSources(
-  question: string, scope: AskScope, identity: AskIdentity, origin: string,
+async function findFocusedArticleSource(
+  articleContext: NonNullable<AskArticleContext>,
+  identity: AskIdentity,
+  origin: string,
+  terms: string[],
 ): Promise<AskSource[]> {
+  const select = "SELECT p.id,p.public_id AS publicId,p.title,p.slug,p.excerpt," +
+    "substr(p.content,1,24000) AS content,p.updated_at AS updatedAt ";
+  // 1. Public published article lookup (safe for all visitors)
+  if (articleContext.publicId) {
+    const publicRow = await env.DB.prepare(
+      select + "FROM posts p WHERE p.public_id=? AND p.workspace_id=1 AND p.space_id IS NULL AND p.status='published' LIMIT 1"
+    ).bind(articleContext.publicId).first<Row>();
+    if (publicRow) {
+      return [toFocusedSource(publicRow, "public", origin, terms)];
+    }
+  } else if (articleContext.postId) {
+    const publicRow = await env.DB.prepare(
+      select + "FROM posts p WHERE p.id=? AND p.workspace_id=1 AND p.space_id IS NULL AND p.status='published' LIMIT 1"
+    ).bind(articleContext.postId).first<Row>();
+    if (publicRow) {
+      return [toFocusedSource(publicRow, "public", origin, terms)];
+    }
+  }
+  // 2. Authorized private / draft / space article lookup for signed-in users
+  if (!identity) return [];
+  const workspaceId = identity.userId === 1 ? 1 : await ensurePersonalWorkspace(identity.userId);
+  await workspaceGrant(identity.userId, workspaceId);
+  const accessible = await accessibleSpaceIds(identity.userId, workspaceId);
+  const constraints = ["p.workspace_id=?"];
+  const args: unknown[] = [workspaceId];
+  if (articleContext.postId) {
+    constraints.push("p.id=?");
+    args.push(articleContext.postId);
+  } else if (articleContext.publicId) {
+    constraints.push("p.public_id=?");
+    args.push(articleContext.publicId);
+  } else {
+    return [];
+  }
+  if (identity.userId !== 1) {
+    constraints.push("(p.author_id=? OR p.created_by=? OR (p.author_id IS NULL AND p.created_by IS NULL))");
+    args.push(identity.userId, identity.userId);
+  }
+  if (accessible !== null) {
+    if (!accessible.length) return [];
+    constraints.push("p.space_id IN (" + accessible.map(() => "?").join(",") + ")");
+    args.push(...accessible);
+  }
+  const privateRow = await env.DB.prepare(
+    select + "FROM posts p WHERE " + constraints.join(" AND ") + " LIMIT 1"
+  ).bind(...args).first<Row>();
+  if (!privateRow) return [];
+  return [toFocusedSource(privateRow, "personal", origin, terms)];
+}
+
+function toFocusedSource(row: Row, visibility: "public" | "personal", origin: string, terms: string[]): AskSource {
+  const plain = row.content.replace(/<[^>]*>/g, " ")
+    .replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1")
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
+    .replace(/[#*|>{}]/g, " ")
+    .replace(/\s+/g, " ").trim();
+  const lower = plain.toLocaleLowerCase("en-US");
+  const hits = terms.map(term => lower.indexOf(term)).filter(index => index >= 0);
+  const start = hits.length ? Math.max(0, Math.min(...hits) - 260) : 0;
+  const maxLen = 3200;
+  const fragment = plain.slice(start, start + maxLen);
+  const snippet = (start > 0 ? "…" : "") + fragment + (start + maxLen < plain.length ? "…" : "");
+  return {
+    id: 1,
+    title: row.title,
+    excerpt: row.excerpt.slice(0, 280),
+    snippet,
+    visibility,
+    url: visibility === "public"
+      ? origin + "/posts/" + encodeURIComponent(row.publicId) + "/" + encodeURIComponent(row.slug)
+      : "/admin?section=articles&edit=" + row.id,
+  };
+}
+
+export async function findAskSources(
+  question: string, scope: AskScope, identity: AskIdentity, origin: string, articleContext?: AskArticleContext,
+): Promise<AskSource[]> {
+  if (articleContext && (articleContext.publicId || articleContext.postId)) {
+    const terms = askSearchTerms(question);
+    return findFocusedArticleSource(articleContext, identity, origin, terms);
+  }
   if ((scope === "mine" || scope === "all") && !identity) throw new Error("ASK_LOGIN_REQUIRED");
   const terms = askSearchTerms(question);
   const overview = isKnowledgeOverviewQuestion(question);

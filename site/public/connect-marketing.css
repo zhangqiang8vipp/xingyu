@@ -132,3 +132,13 @@ button.xy-market-method:focus-visible { outline:2px solid var(--xy-p-blue);outli
   .xy-market-client-strip { padding:15px; }
 }
 @media(prefers-reduced-motion:reduce) {.xy-market-button { transition:none; }}
+
+/* ---------- Signed-in Connect Hub ---------- */
+.xy-connect-signed-in{display:grid;gap:20px}
+.xy-connect-signed-actions{display:flex;flex-wrap:wrap;align-items:center;gap:10px}
+.xy-connect-copy-btn,.xy-connect-secondary-btn{display:inline-flex;align-items:center;height:34px;padding:0 14px;border:1px solid var(--line-strong);border-radius:999px;background:var(--control);color:var(--ink);font:500 13px/1 var(--font-sans);text-decoration:none;cursor:pointer;transition:border-color .15s ease,color .15s ease}
+.xy-connect-copy-btn:hover,.xy-connect-secondary-btn:hover{border-color:var(--blue);color:var(--blue)}
+.xy-connect-panels{display:grid;gap:20px}
+.xy-connect-legacy-note{padding:20px 22px;border:1px solid var(--line);border-radius:18px;background:var(--surface);display:grid;gap:14px}
+html[data-theme="dark"] .xy-marketing-page .site-nav nav>.island-search:not(.active) .island-search-trigger{border-color:rgba(255,255,255,.12);background:rgba(255,255,255,.06);color:#d1d1d6}
+html[data-theme="dark"] .xy-marketing-page .site-nav nav>.island-search:not(.active) .island-search-trigger>span{color:#d1d1d6}

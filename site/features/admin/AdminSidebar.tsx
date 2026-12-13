@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useEffect, useId, useRef, useState } from "react";
 import ThemeToggle from "../navigation/ThemeToggle";
 import AxisMark from "../navigation/AxisMark";
+import IslandAvatarIcon from "../navigation/IslandAvatarIcon";
 import type { AdminSection, AdminStats } from "./admin-types";
 
 type NavItem = {
@@ -85,8 +86,6 @@ function NavButton({
 
 export default function AdminSidebar({
   brandName,
-  avatarUrl,
-  authorName,
   userName,
   section,
   stats,
@@ -100,8 +99,8 @@ export default function AdminSidebar({
   isPersonalAccount=false,
 }: {
   brandName: string;
-  avatarUrl: string;
-  authorName: string;
+  avatarUrl?: string;
+  authorName?: string;
   userName: string;
   section?: AdminSection;
   stats?: AdminStats;
@@ -115,12 +114,16 @@ export default function AdminSidebar({
   onSignOut: () => void;
 }) {
   const [moreOpen, setMoreOpen] = useState(false);
+  const [hubOpen, setHubOpen] = useState(false);
   const moreRef = useRef<HTMLDivElement>(null);
+  const hubRef = useRef<HTMLDivElement>(null);
   const moreSheetId = useId();
+  const hubMenuId = useId();
   const moreActive = !accountArea && MORE_SECTIONS.has(section??"browse");
   const visibleGroups = isPersonalAccount ? NAV_GROUPS.filter((group) => group.id !== "site") : NAV_GROUPS;
   const dockItems = visibleGroups.flatMap((group) => group.items).filter((item) => item.dock);
   const moreItems = visibleGroups.flatMap((group) => group.items).filter((item) => !item.dock);
+  const activeMoreItem = moreItems.find((item) => item.section === section);
 
   useEffect(() => {
     if (!moreOpen) return;
@@ -138,8 +141,25 @@ export default function AdminSidebar({
     };
   }, [moreOpen]);
 
+  useEffect(() => {
+    if (!hubOpen) return;
+    const close = (event: PointerEvent) => {
+      if (!hubRef.current?.contains(event.target as Node)) setHubOpen(false);
+    };
+    const closeWithEscape = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setHubOpen(false);
+    };
+    document.addEventListener("pointerdown", close);
+    document.addEventListener("keydown", closeWithEscape);
+    return () => {
+      document.removeEventListener("pointerdown", close);
+      document.removeEventListener("keydown", closeWithEscape);
+    };
+  }, [hubOpen]);
+
   const select = (next: AdminSection) => {
     setMoreOpen(false);
+    setHubOpen(false);
     onSectionChange?.(next);
   };
 
@@ -156,14 +176,14 @@ export default function AdminSidebar({
       <ThemeToggle />
     </div>
     <nav className="admin-nav-desktop">
-      {accountArea ? <div className="admin-nav-block">
+      {accountArea ? <div className="admin-nav-block admin-nav-primary-inline">
         <div className="admin-nav-group">协作</div>
         {ACCOUNT_LINKS.map(item=><Link key={item.area} href={item.href}
           data-icon={item.icon} title={item.label} aria-current={accountArea===item.area?"page":undefined}
           className={accountArea===item.area?"selected":undefined}><span>{item.label}</span></Link>)}
         {isLegacyAdmin?<Link data-icon="⌂" href="/admin" title="原写作后台">
           <span>原写作后台</span></Link>:null}
-      </div> : visibleGroups.map((group) => <div className="admin-nav-block" key={group.id}>
+      </div> : visibleGroups.map((group) => <div className={`admin-nav-block${group.id === "content" ? " admin-nav-primary-inline" : " admin-nav-secondary-group"}`} key={group.id}>
         <div className="admin-nav-group">{group.label}</div>
         {group.items.map((item) => <NavButton
           key={item.section}
@@ -178,10 +198,104 @@ export default function AdminSidebar({
       <Link data-icon="↗" title="查看前台" className="admin-desktop-utility" href="/" target="_blank">查看前台</Link>
       <button data-icon="⏻" title="安全退出" className="admin-desktop-utility" type="button" onClick={onSignOut}>安全退出</button>
     </nav>
-    <div className="admin-user">{accountArea || isPersonalAccount
-      ? <span aria-hidden="true">{userName.trim().slice(0,1)||"星"}</span>
-      : <img src={avatarUrl} alt={`${authorName}管理员`}/>}
-      <div><b>{userName}</b><small>{accountArea?"星屿账号":isPersonalAccount?"个人账号":"管理员"}</small></div></div>
+    <div className="xy-admin-island-right" ref={hubRef}>
+      <ThemeToggle />
+      <button
+        type="button"
+        className={`admin-user xy-admin-hub-trigger${hubOpen ? " open" : ""}${moreActive ? " has-active" : ""}`}
+        aria-expanded={hubOpen}
+        aria-controls={hubOpen ? hubMenuId : undefined}
+        aria-haspopup="menu"
+        aria-label={`${userName} 工作区与管理菜单`}
+        onClick={() => setHubOpen((prev) => !prev)}
+      >
+        <span aria-hidden="true"><IslandAvatarIcon size={15} isAdmin={!accountArea && !isPersonalAccount} /></span>
+        <div>
+          <b>{activeMoreItem ? activeMoreItem.label : userName}</b>
+          <small>{activeMoreItem ? "更多管理" : accountArea?"星屿账号":isPersonalAccount?"个人账号":"管理员"}</small>
+        </div>
+        <i className="xy-admin-hub-caret" aria-hidden="true">▾</i>
+      </button>
+
+      {hubOpen ? (
+        <div className="xy-admin-hub-popover" id={hubMenuId} role="menu" aria-label="工作区与管理功能">
+          <div className="xy-admin-hub-head">
+            <span className="xy-admin-hub-avatar" aria-hidden="true"><IslandAvatarIcon size={17} isAdmin={!accountArea && !isPersonalAccount} /></span>
+            <div className="xy-admin-hub-meta">
+              <b>{userName}</b>
+              <small>{accountArea ? "星屿账号" : isPersonalAccount ? "个人账号" : "站点管理员"}</small>
+            </div>
+          </div>
+
+          {!accountArea ? (
+            <>
+              <div className="xy-admin-hub-group">
+                <span className="xy-admin-hub-label">内容与分类</span>
+                {moreItems.filter((item) => item.section === "files" || item.section === "categories").map((item) => (
+                  <NavButton
+                    key={item.section}
+                    item={item}
+                    selected={section === item.section}
+                    stats={stats ?? EMPTY_STATS}
+                    categoryCount={categoryCount ?? 0}
+                    onSelect={select}
+                  />
+                ))}
+              </div>
+
+              {!isPersonalAccount ? (
+                <div className="xy-admin-hub-group">
+                  <span className="xy-admin-hub-label">站点页面（实时画布）</span>
+                  {moreItems.filter((item) => item.section === "home" || item.section === "about").map((item) => (
+                    <NavButton
+                      key={item.section}
+                      item={item}
+                      selected={section === item.section}
+                      stats={stats ?? EMPTY_STATS}
+                      categoryCount={categoryCount ?? 0}
+                      onSelect={select}
+                    />
+                  ))}
+                </div>
+              ) : null}
+
+              <div className="xy-admin-hub-group">
+                <span className="xy-admin-hub-label">连接与 AI</span>
+                {moreItems.filter((item) => item.section === "connect" || item.section === "integrations").map((item) => (
+                  <NavButton
+                    key={item.section}
+                    item={item}
+                    selected={section === item.section}
+                    stats={stats ?? EMPTY_STATS}
+                    categoryCount={categoryCount ?? 0}
+                    onSelect={select}
+                  />
+                ))}
+              </div>
+            </>
+          ) : null}
+
+          <div className="xy-admin-hub-group">
+            <span className="xy-admin-hub-label">快捷入口</span>
+            <Link href="/ask?scope=mine" role="menuitem" onClick={() => setHubOpen(false)}>
+              <span>问问知识库</span>
+              <i>✧</i>
+            </Link>
+            <Link href="/" target="_blank" role="menuitem" onClick={() => setHubOpen(false)}>
+              <span>查看前台</span>
+              <i>↗</i>
+            </Link>
+          </div>
+
+          <div className="xy-admin-hub-foot">
+            <button type="button" role="menuitem" onClick={() => { setHubOpen(false); onSignOut(); }}>
+              <span>安全退出</span>
+              <i>⏻</i>
+            </button>
+          </div>
+        </div>
+      ) : null}
+    </div>
     <button className="admin-sidebar-collapse" type="button" onClick={onToggle} aria-expanded={!collapsed} aria-label={collapsed ? "展开管理栏" : "收起管理栏"} title={collapsed ? "展开管理栏" : "收起管理栏"}><span aria-hidden="true">{collapsed ? "›" : "‹"}</span></button>
   </aside>
     <div className="admin-more" ref={moreRef}>

@@ -1,11 +1,37 @@
 "use client";
 
-import { lazy, Suspense, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { usePathname } from "next/navigation";
 import AxisMark from "@/features/navigation/AxisMark";
 import DraggableAxisLauncher from "./DraggableAxisLauncher";
+import type { ActiveArticleContext } from "./AskChat";
 
 const AskChat = lazy(() => import("./AskChat"));
+
+function detectActiveArticle(): ActiveArticleContext | null {
+  if (typeof document === "undefined") return null;
+  // Priority 1: Currently open article preview modal
+  const modal = document.querySelector<HTMLElement>(".reader-modal[data-article-title]");
+  if (modal) {
+    const title = modal.dataset.articleTitle?.trim() || "";
+    const publicId = modal.dataset.articlePublicId?.trim() || undefined;
+    const rawId = Number(modal.dataset.articleId);
+    const postId = Number.isSafeInteger(rawId) && rawId > 0 ? rawId : undefined;
+    const isPrivate = modal.dataset.articlePrivate === "true";
+    if (title && (publicId || postId)) return { title, publicId, postId, isPrivate };
+  }
+  // Priority 2: Currently open article page
+  const page = document.querySelector<HTMLElement>(".post-page[data-article-title]");
+  if (page) {
+    const title = page.dataset.articleTitle?.trim() || "";
+    const publicId = page.dataset.articlePublicId?.trim() || undefined;
+    const rawId = Number(page.dataset.articleId);
+    const postId = Number.isSafeInteger(rawId) && rawId > 0 ? rawId : undefined;
+    const isPrivate = page.dataset.articlePrivate === "true";
+    if (title && (publicId || postId)) return { title, publicId, postId, isPrivate };
+  }
+  return null;
+}
 
 /** Mounted once in the root layout, so page navigation does not create AI memory or duplicate launchers. */
 export default function GlobalAskAssistant() {
@@ -13,14 +39,27 @@ export default function GlobalAskAssistant() {
   const [open, setOpen] = useState(false);
   const [mounted, setMounted] = useState(false);
   const [authenticated, setAuthenticated] = useState(false);
+  const [activeArticle, setActiveArticle] = useState<ActiveArticleContext | null>(null);
   const closeRef = useRef<HTMLButtonElement>(null);
   const panelRef = useRef<HTMLElement>(null);
   const lastFocus = useRef<HTMLElement | null>(null);
-  const isAskPage = pathname === "/ask";
+  const isAskPage = pathname === "/ask"
+    || pathname === "/login"
+    || pathname === "/register"
+    || pathname === "/forgot-password"
+    || pathname === "/reset-password"
+    || pathname === "/verify-email"
+    || pathname === "/admin/login";
+  const isAdminPreviewFrame = typeof window !== "undefined" && window.location.search.includes("adminPreview=");
+
+  const refreshActiveArticle = useCallback(() => {
+    setActiveArticle(detectActiveArticle());
+  }, []);
 
   useEffect(() => {
     const openFromNavigation = () => {
       lastFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      refreshActiveArticle();
       setMounted(true);
       setOpen(true);
     };
@@ -29,6 +68,7 @@ export default function GlobalAskAssistant() {
         if (event.altKey || event.shiftKey || event.repeat || document.activeElement?.tagName === "TEXTAREA") return;
         event.preventDefault();
         if (pathname !== "/ask") {
+          refreshActiveArticle();
           setMounted(true);
           setOpen(value => !value);
         }
@@ -41,7 +81,7 @@ export default function GlobalAskAssistant() {
       window.removeEventListener("xingyu:ask-open", openFromNavigation);
       window.removeEventListener("keydown", onKeyboard);
     };
-  }, [pathname]);
+  }, [pathname, refreshActiveArticle]);
 
   useEffect(() => {
     if (!open) return;
@@ -112,11 +152,12 @@ export default function GlobalAskAssistant() {
     // Always return focus to the AXIS logo that actually opened this dialog.
     lastFocus.current = document.querySelector<HTMLButtonElement>(".xy-ai-launcher")
       ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null);
+    refreshActiveArticle();
     setMounted(true);
     setOpen(true);
   }
 
-  if (isAskPage) return null;
+  if (isAskPage || isAdminPreviewFrame) return null;
   return <>
     <DraggableAxisLauncher hidden={open} expanded={open} onActivate={openPanel} route={pathname} />
     {mounted ? <>
@@ -142,7 +183,7 @@ export default function GlobalAskAssistant() {
           </div>
         </div>
         <Suspense fallback={<div className="xy-ai-panel-loading">正在准备知识助手…</div>}>
-          <AskChat variant="panel" authenticated={authenticated} />
+          <AskChat variant="panel" authenticated={authenticated} activeArticle={activeArticle} />
         </Suspense>
       </aside>
     </> : null}

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, type RefObject } from "react";
+import { useEffect, useRef, type RefObject } from "react";
 
 const FOCUSABLE = [
   "a[href]",
@@ -47,6 +47,11 @@ export function installFocusTracker() {
 installFocusTracker();
 
 export function useModalFocus(ref: RefObject<HTMLElement | null>, active = true, onEscape?: () => void) {
+  const onEscapeRef = useRef(onEscape);
+  useEffect(() => {
+    onEscapeRef.current = onEscape;
+  }, [onEscape]);
+
   useEffect(() => {
     if (!active) return;
     const root = ref.current;
@@ -67,9 +72,9 @@ export function useModalFocus(ref: RefObject<HTMLElement | null>, active = true,
     if (!root.contains(document.activeElement)) visible()[0]?.focus();
 
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && onEscape) {
+      if (event.key === "Escape" && onEscapeRef.current) {
         event.preventDefault();
-        onEscape();
+        onEscapeRef.current();
         return;
       }
       if (event.key !== "Tab" || event.defaultPrevented) return;
@@ -111,5 +116,5 @@ export function useModalFocus(ref: RefObject<HTMLElement | null>, active = true,
       document.removeEventListener("focusin", onFocusIn, true);
       if (previous && document.contains(previous)) previous.focus({ preventScroll: true });
     };
-  }, [active, onEscape, ref]);
+  }, [active, ref]);
 }

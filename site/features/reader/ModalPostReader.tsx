@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import dynamic from "next/dynamic";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import ArticleEndMark from "./ArticleEndMark";
 import IslandSearch from "../navigation/IslandSearch";
@@ -8,6 +9,8 @@ import { formatLongDate, isEditableTarget } from "@/app/content-utils";
 import MarkdownRenderer from "../markdown/MarkdownRenderer";
 import { useModalFocus } from "../ui/useModalFocus";
 import { adminReaderHref, adminReaderSearchParams, DEFAULT_ADMIN_READER_CONTEXT, normalizeAdminReaderContext, type AdminReaderContext, type AdminReaderReturnTarget } from "@/domain/reader/admin-reader-context";
+
+const UnifiedArticleStudioOverlay = dynamic(() => import("./UnifiedArticleStudioOverlay"), { ssr: false });
 
 type ReaderPost = {
   id: number;
@@ -43,6 +46,10 @@ type Props = {
 export default function ModalPostReader({ initialPublicId, readerScope="public", adminReaderContext, onEdit, onClose }: Props) {
   const [activePublicId, setActivePublicId] = useState(initialPublicId);
   const [activeAdminReaderContext,setActiveAdminReaderContext]=useState(()=>normalizeAdminReaderContext(adminReaderContext));
+  const [seamlessEditing, setSeamlessEditing] = useState(false);
+  const canPublicAdminEdit = readerScope === "public"
+    && typeof document !== "undefined"
+    && Boolean(document.querySelector(".xy-island-role-dot"));
   const [post, setPost] = useState<ReaderPost | null>(null);
   const [previousPost, setPreviousPost] = useState<ReaderNeighbor | null>(null);
   const [nextPost, setNextPost] = useState<ReaderNeighbor | null>(null);
@@ -335,7 +342,12 @@ export default function ModalPostReader({ initialPublicId, readerScope="public",
     setTocOpen(false);
   };
 
-  return <div ref={dialogRef} className="reader-modal" role="dialog" aria-modal="true" aria-label={post?.title ?? "正在打开文章"} onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}>
+  return <div ref={dialogRef} className="reader-modal" role="dialog" aria-modal="true" aria-label={post?.title ?? "正在打开文章"}
+    data-article-public-id={post?.publicId ?? ""}
+    data-article-id={post?.id ? String(post.id) : ""}
+    data-article-title={post?.title ?? ""}
+    data-article-private={post && (post.spaceId || post.status === "draft") ? "true" : "false"}
+    onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}>
       <div className="reader-layout" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}>
        <section className="reader-panel">
         <header className={`reader-toolbar${readerScope==="admin"?" admin-reader-toolbar":""}`}>
@@ -343,6 +355,7 @@ export default function ModalPostReader({ initialPublicId, readerScope="public",
           {post && <button className="reader-toolbar-title" type="button" onClick={returnToTop} aria-label={`${post.title}，已阅读 ${Math.round(readingProgress * 100)}%，返回文章顶部`} title="返回文章顶部"><span>{post.title}</span><i>↑</i><b>{Math.round(readingProgress * 100)}%</b></button>}
           {post && <IslandSearch variant="reader" scope={readerScope} initialText={post.title} excludeSlug={post.slug} onSelect={(result) => { resetReaderState(); setTocOpen(false); if(readerScope==="admin")setActiveAdminReaderContext(DEFAULT_ADMIN_READER_CONTEXT); setActivePublicId(result.publicId); }} />}
           {post&&readerScope==="admin"&&onEdit&&<button className="reader-toolbar-edit" type="button" onClick={editPost} title="编辑文章（E）">编辑</button>}
+          {post&&canPublicAdminEdit&&<button className="reader-toolbar-edit" type="button" onClick={() => setSeamlessEditing(true)} title="无缝切换编辑模式">编辑</button>}
           <button className="reader-toolbar-close" type="button" onClick={onClose} autoFocus aria-label="关闭阅读弹窗">×</button>
           <span className="reader-toolbar-progress" style={{ "--reader-progress": readingProgress } as React.CSSProperties} aria-hidden="true" />
         </header>
@@ -385,6 +398,15 @@ export default function ModalPostReader({ initialPublicId, readerScope="public",
         <footer><span>显示 {visibleTocItems.length.toLocaleString()} / {tocItems.length.toLocaleString()}</span>{tocItems.some((item) => item.hasChildren) && <button type="button" onClick={() => setCollapsedHeadings((current) => current.size ? new Set() : new Set(tocItems.filter((item) => item.hasChildren).map((item) => item.id)))}>{collapsedHeadings.size ? "全部展开" : "全部折叠"}</button>}</footer>
        </aside>}
       </div>
+      {seamlessEditing && post ? (
+        <UnifiedArticleStudioOverlay
+          postId={post.id}
+          onClose={() => setSeamlessEditing(false)}
+          onSaved={(patch) => {
+            setPost((prev) => prev ? { ...prev, title: patch.title, excerpt: patch.excerpt, content: patch.content } : prev);
+          }}
+        />
+      ) : null}
     </div>;
 }
 
