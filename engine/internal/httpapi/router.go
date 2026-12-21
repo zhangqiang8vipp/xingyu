@@ -302,7 +302,27 @@ func (r *Router) registerRoutes() {
 	// Core Authenticated REST API (/api/v1/*)
 	// ============================================================
 	r.mux.HandleFunc("GET /api/v1/me", r.withAuth(func(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
-		domain.WriteJSON(w, http.StatusOK, pc)
+		if pc.ActorType != "user" {
+			domain.WriteJSON(w, http.StatusOK, pc)
+			return
+		}
+		var profile struct {
+			*domain.PrincipalContext
+			Name   string `json:"display_name"`
+			Email  string `json:"email"`
+			Handle string `json:"handle"`
+			Role   string `json:"role"`
+		}
+		profile.PrincipalContext = pc
+		profile.Role = "member"
+		if pc.HasScope("admin:manage") {
+			profile.Role = "admin"
+		}
+		if err := r.svc.AdminPool.QueryRow(req.Context(), "SELECT display_name,COALESCE(email,''),COALESCE(handle,'') FROM principals WHERE id=$1", pc.ActorID).Scan(&profile.Name, &profile.Email, &profile.Handle); err != nil {
+			domain.WriteError(w, pc.RequestID, err)
+			return
+		}
+		domain.WriteJSON(w, http.StatusOK, profile)
 	}))
 	r.mux.HandleFunc("POST /api/v1/rooms/heartbeat", r.withAuth(func(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
 		var in struct {

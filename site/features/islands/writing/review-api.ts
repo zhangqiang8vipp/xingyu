@@ -53,16 +53,16 @@ export function reviewApi(api: Writer, doc: Draft) {
   return {
     async read(): Promise<Review> {
       if (demo) return sample(doc.id, t);
-      const [proposals, conflicts, relations, stale] = await Promise.all([
+      const [proposals, conflicts, relations, details] = await Promise.all([
         request<{ proposals: Proposal[] }>(path + "/proposals"),
         request<{ conflicts: Conflict[] }>(path + "/conflicts"),
         request<{ relations: Relation[] }>(path + "/relations"),
-        request<{ stale_documents: Verification[] }>("/api/v1/verifications/stale"),
+        request<Pick<Review,"verification" | "annotations">>(path + "/review"),
       ]);
       return {
         proposals: proposals.proposals ?? [], conflicts: conflicts.conflicts ?? [],
-        relations: relations.relations ?? [], verification: stale.stale_documents?.find(v => v.document_id === doc.id),
-        annotations: [],
+        relations: relations.relations ?? [], verification: details.verification,
+        annotations: details.annotations ?? [],
       };
     },
     async propose(title: string, content: string, reason: string) {

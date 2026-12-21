@@ -285,11 +285,11 @@ function ComposerInner({
           placeholder={
             isDispatch
               ? zh
-                ? `给 ${activeAgent ? `@${activeAgent}` : "智能体"} 发指令（@ 切换对象，Ctrl+Enter 发送）…`
-                : `Message ${activeAgent ? `@${activeAgent}` : "agent"} (@ switch, Ctrl+Enter send)…`
+                ? `给 ${activeAgent ? `@${activeAgent}` : "智能体"} 发指令…`
+                : `Message ${activeAgent ? `@${activeAgent}` : "agent"}…`
               : kind === "decision"
-                ? t("记录技术决策或团队约束（Ctrl+Enter 提交）…", "Record decision or constraint (Ctrl+Enter)…")
-                : t("输入交接说明或同步进展（Ctrl+Enter 提交）…", "Write handoff or status update (Ctrl+Enter)…")
+                ? t("记录决策或团队约束…", "Record a decision…")
+                : t("填写交接或进展…", "Share an update…")
           }
         />
 
@@ -332,7 +332,7 @@ function ComposerInner({
                 variant="compact"
                 value={nativeSessionId}
                 options={[
-                  { value: "", label: t("+ 新建隔离会话", "+ Fresh session") },
+                  { value: "", label: t("新会话", "New chat"), description: t("新建隔离会话", "New isolated session") },
                   ...liveNativeSessions.map(s => ({
                     value: s.id,
                     label: `${s.title || s.id.slice(0, 8)}`,

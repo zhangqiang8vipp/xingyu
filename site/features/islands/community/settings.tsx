@@ -179,7 +179,7 @@ function Pages(props: SectionProps & { dirtyRef: { current: boolean }; abandonCh
     title: t("接入星屿", "Connect to Xingyu"), subtitle: t("和常用的 AI 助手一起写作", "Write with your AI assistant"),
     content_markdown: t("在工作台中打开 **AI 连接**，选择适合的授权方式。", "Open **AI connections** in your studio to choose how to grant access."),
   };
-  const page = useResource<PublicPage>(props, "/public/v1/pages/" + slug, sample, true);
+  const page = useResource<PublicPage>(props, "/api/v1/pages/" + slug, sample, true);
   return <section className="st-panel st-stack">
     <Tabs value={slug} choose={next => { if (next !== slug && props.abandonChanges()) setSlug(next); }}
       items={{ about: t("关于", "About"), connect: t("接入指南", "Connection guide") }} />

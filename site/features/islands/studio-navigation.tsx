@@ -6,6 +6,7 @@ import { Icon, Wordmark, type SymbolName } from "./icons";
 import { request, studioUrl, type StudioProps } from "./studio-kit";
 import { setE2eeAccountScope } from "@/features/crypto/vault";
 import { readSample } from "./community/shared";
+import { openGlobalAsk } from "./global-ask/context-bus";
 
 function prefetchView(view: string) {
   if (view === "library" || view === "editor" || view === "publish") void import("./writing");
@@ -128,13 +129,14 @@ export function Topbar(props: StudioProps & { open: () => void; openCommand: () 
     <div className="st-crumb">{viewTitle(view,locale)}</div>
     {demo && <a className="st-badge" style={{ background: "var(--wash)", color: "var(--body)", border: "1px solid var(--rule)" }}
       title={t("当前为本地工作区，点击登录云端账号", "Local workspace active. Click to sign in.")} href="/studio" data-route-transition="none">
-      <i style={{ background: "var(--sea)" }}/>{t("本地工作区", "Local")}</a>}
+      <i style={{ background: "var(--sea)" }}/>{t("示例 · 登录", "Demo · Sign in")}</a>}
     <div className="st-controls">
       <button type="button" className="st-search-open" onClick={props.openCommand} aria-label={t("搜索与命令面板", "Search & command palette")}>
         <Icon name="search"/><span>{t("搜索命令…", "Search…")}</span><kbd>Ctrl K</kbd>
       </button>
       <Preferences locale={locale} />
       <Notifications {...props} />
+      <button className="st-inline-ask is-icon" type="button" onClick={() => openGlobalAsk()} aria-label={t("打开 AI 助手", "Ask AI")}><Icon name="stars" size={19}/></button>
     </div>
   </header>;
 }

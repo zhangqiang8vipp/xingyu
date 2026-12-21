@@ -12,6 +12,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/xingyu/engine/internal/db"
 	"github.com/xingyu/engine/internal/domain"
 	"github.com/xingyu/engine/internal/security"
@@ -81,6 +82,20 @@ func (s *Service) BootstrapAdmin(ctx context.Context, email, handle, displayName
 		return nil, domain.NewError(http.StatusConflict, domain.ErrConflict, "bootstrap already completed; refusing to run again", nil)
 	}
 
+	return s.createPersonal(ctx, email, handle, displayName, password, true)
+}
+
+// RegisterPersonal 在一个事务内创建个人租户、空间和博客，不签发初始化管理令牌。
+func (s *Service) RegisterPersonal(ctx context.Context, email, name, password string) error {
+	_, err := s.createPersonal(ctx, email, "island-"+domain.RandomHex(6), name, password, false)
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+		return domain.NewError(http.StatusConflict, domain.ErrConflict, "邮箱已注册", nil)
+	}
+	return err
+}
+
+func (s *Service) createPersonal(ctx context.Context, email, handle, displayName, password string, bootstrap bool) (*BootstrapResult, error) {
 	pwHash, err := security.HashPassword(password)
 	if err != nil {
 		return nil, err
@@ -92,10 +107,8 @@ func (s *Service) BootstrapAdmin(ctx context.Context, email, handle, displayName
 	spaceID := domain.NewID()
 	siteID := domain.NewID()
 
-	patPrefix := "xy_pat_" + domain.RandomHex(4)
-	patPlain := patPrefix + "_" + domain.RandomHex(24)
-	patHash := security.SHA256Hex(patPlain)
-
+	var patPlain string
+	action, reason := "account.register", "self_registration"
 	tx, err := s.adminPool.Begin(ctx)
 	if err != nil {
 		return nil, err
@@ -115,18 +128,24 @@ func (s *Service) BootstrapAdmin(ctx context.Context, email, handle, displayName
 		return nil, fmt.Errorf("create principal: %w", err)
 	}
 	_, err = tx.Exec(ctx, `
-		INSERT INTO principal_credentials (id, principal_id, credential_type, identifier, secret_hash, label)
-		VALUES ($1, $2, 'password', $3, $4, 'primary')
-	`, domain.NewID(), principalID, email, pwHash)
+		INSERT INTO principal_credentials (id, principal_id, tenant_id, credential_type, identifier, secret_hash, label)
+		VALUES ($1, $2, $5, 'password', $3, $4, 'primary')
+	`, domain.NewID(), principalID, email, pwHash, tenantID)
 	if err != nil {
 		return nil, fmt.Errorf("create password credential: %w", err)
 	}
-	_, err = tx.Exec(ctx, `
+	if bootstrap {
+		action, reason = "system.bootstrap_admin", "initial_bootstrap"
+		patPrefix := "xy_pat_" + domain.RandomHex(4)
+		patPlain = patPrefix + "_" + domain.RandomHex(24)
+		patHash := security.SHA256Hex(patPlain)
+		_, err = tx.Exec(ctx, `
 		INSERT INTO principal_credentials (id, principal_id, tenant_id, credential_type, identifier, secret_hash, scopes, tool_profiles, label)
 		VALUES ($1, $2, $3, 'pat', $4, $5, $6, $7, 'bootstrap-admin')
 	`, domain.NewID(), principalID, tenantID, patPrefix, patHash, []string{"*"}, []string{"reader", "writer", "publisher", "admin"})
-	if err != nil {
-		return nil, fmt.Errorf("create bootstrap pat: %w", err)
+		if err != nil {
+			return nil, fmt.Errorf("create bootstrap pat: %w", err)
+		}
 	}
 	_, err = tx.Exec(ctx, `
 		INSERT INTO workspaces (id, tenant_id, workspace_type, slug, name, owner_principal_id)
@@ -175,8 +194,8 @@ func (s *Service) BootstrapAdmin(ctx context.Context, email, handle, displayName
 	}
 	_, err = tx.Exec(ctx, `
 		INSERT INTO audit_events (id, tenant_id, actor_principal_id, action, resource_type, resource_id, result, reason_code)
-		VALUES ($1, $2, $3, 'system.bootstrap_admin', 'tenant', $2, 'allow', 'initial_bootstrap')
-	`, domain.NewID(), tenantID, principalID)
+		VALUES ($1, $2, $3, $4, 'tenant', $2, 'allow', $5)
+	`, domain.NewID(), tenantID, principalID, action, reason)
 	if err != nil {
 		return nil, fmt.Errorf("write bootstrap audit: %w", err)
 	}

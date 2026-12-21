@@ -111,8 +111,13 @@
 .cm-shell .cm-loading { padding: 20px 0; }
 @media (max-width: 700px) {
   .cm-shell .cm-tabs { gap: 2px; }
-  .cm-shell > .cm-tabs { width: 100%; display: grid; grid-template-columns: repeat(4, minmax(0,1fr)); }
-  .cm-shell .cm-tabs button { padding: 9px 5px; font-size: 13px; }
+  .cm-shell > .cm-tabs { width: 100%; display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 4px; }
+  .cm-shell .cm-tabs button { padding: 9px 5px; font-size: 13px; min-width: 0; white-space: normal; line-height: 1.4; }
+  .cm-shell .cm-provider .st-btn { margin-left: 48px; flex: 0 0 calc(100% - 48px); }
+  .cm-shell .cm-provider .cm-main { flex-basis: calc(100% - 48px); }
+  .cm-shell .cm-provider .cm-main p { overflow-wrap: anywhere; }
+  .cm-shell .cm-line:has(code) > div { width: 100%; text-align: left; }
+  .cm-shell .cm-line code { display: block; overflow-wrap: anywhere; white-space: normal; width: 100%; }
   .cm-shell .cm-person, .cm-shell .cm-notice { gap: 10px; flex-wrap: wrap; padding-block: 16px; }
   .cm-shell .cm-person > .cm-actions { flex-basis: 100%; padding-left: 49px; }
   .cm-shell .cm-person > .cm-badge { max-width: 31%; }
@@ -127,7 +132,6 @@
   .cm-shell .cm-search input, .cm-shell input.st-field, .cm-shell textarea.st-field { font-size: 16px; }
 }
 @media(max-width: 390px) {
-  .cm-shell > .cm-tabs { grid-template-columns: repeat(2, minmax(0,1fr)); }
   .cm-shell .cm-inline { flex-wrap: wrap; }
   .cm-shell .cm-profile .cm-badge { display: none; }
 }

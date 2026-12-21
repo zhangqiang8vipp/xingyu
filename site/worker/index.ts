@@ -83,6 +83,7 @@ async function handleDirectEngineProxy(request: Request, url: URL, env: Env, ctx
   const isCacheablePublicGet =
     env.APP_ENV !== "development" &&
     method === "GET" &&
+    !targetPath.startsWith("/public/v1/preview/") &&
     (targetPath.startsWith("/public/v1/") || /^\/api\/v1\/blobs\/[0-9a-f-]{36}$/i.test(targetPath)) &&
     !request.headers.has("authorization") &&
     !hasSessionCookie(request) &&
@@ -118,6 +119,10 @@ async function handleDirectEngineProxy(request: Request, url: URL, env: Env, ctx
     if (val) fwdHeaders.set(h, val);
   }
   const hasBody = method !== "GET" && method !== "HEAD";
+  // 保持下载文件字节不变，避免本地 Worker 解压后沿用压缩前的长度。
+  if (targetPath === "/api/v1/export" || targetPath.startsWith("/api/v1/blobs/")) {
+    fwdHeaders.set("Accept-Encoding", "identity");
+  }
   const acceptHeader = (request.headers.get("accept") || "").toLowerCase();
   const isStreamRequest =
     acceptHeader.includes("text/event-stream") ||
@@ -132,7 +137,7 @@ async function handleDirectEngineProxy(request: Request, url: URL, env: Env, ctx
       signal: isStreamRequest ? undefined : AbortSignal.timeout(20_000),
     });
     const outHeaders = new Headers();
-    for (const h of ["content-type", "content-encoding", "vary", "etag", "last-modified"]) {
+    for (const h of ["content-type", "content-disposition", "content-encoding", "vary", "etag", "last-modified"]) {
       const val = upstream.headers.get(h);
       if (val) outHeaders.set(h, val);
     }

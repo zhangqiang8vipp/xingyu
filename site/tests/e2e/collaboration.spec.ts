@@ -70,6 +70,7 @@ test.describe("XINGYU Landing & Single-Screen Multi-Endpoint Collaboration", () 
     await expect(page.getByRole("region", { name: "多端智能体实时编排图" })).toHaveCount(0);
 
     // 3. Devin-style DVR Step Timeline Scrubber on @codex Desk
+    await fleetRail.getByRole("button", { name: /@codex/i }).click();
     const scrubber = page.getByRole("navigation", { name: "步骤时光轴" });
     await expect(scrubber).toBeVisible();
     await scrubber.getByRole("button", { name: /1\. @grok/ }).click();
@@ -94,6 +95,7 @@ test.describe("XINGYU Landing & Single-Screen Multi-Endpoint Collaboration", () 
 
     // 5. Three-Tab Right Inspector (Diff | File Locks | CLI & Docs) + Rail Folding
     const inspector = page.getByRole("complementary", { name: "协作护栏" });
+    await page.getByRole("button", { name: "护栏", exact: true }).click();
     await expect(inspector).toBeVisible();
     await inspector.getByRole("tab", { name: /文件锁/ }).click();
     await inspector.getByRole("button", { name: "+ 锁定" }).click();
@@ -110,13 +112,13 @@ test.describe("XINGYU Landing & Single-Screen Multi-Endpoint Collaboration", () 
     await expect(inspector).toBeVisible();
 
     // 6. Global views & timeline folding
-    await fleetRail.getByRole("button", { name: /全部动态/ }).click();
-    await expect(page.locator(".rm-feed")).toBeVisible();
-    await page.getByRole("button", { name: "折叠为单行" }).click();
+    await fleetRail.getByRole("button", { name: /全员对话/ }).click();
+    await expect(page.locator(".rm-thread")).toBeVisible();
+    await page.getByRole("button", { name: "全折叠" }).click();
     await expect(page.locator(".rm-stamp").first()).toBeVisible();
 
     await fleetRail.getByRole("button", { name: /关键决策/ }).click();
-    await expect(page.locator(".rm-feed")).toContainText("已排除：");
+    await expect(page.locator(".rm-feed")).toContainText("已排除方案：");
 
     expect(errors).toEqual([]);
   });

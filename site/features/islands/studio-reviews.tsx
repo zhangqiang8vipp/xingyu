@@ -2,17 +2,18 @@ import { useCallback, useMemo, useState } from "react";
 import { request, type StudioProps } from "./studio-kit";
 import { ClampedProse, WarmTooltip } from "./overflow-kit";
 import { SelectMenu } from "./ui-kit";
-import { demoMessages, publicMessages, storeMessages } from "./discussion";
+import { demoMessages, storeMessages, type CommentRecord } from "./discussion";
 import { writingApi, type Writer } from "./writing/api";
 import { Pending, useRead, useTask } from "./writing/common";
 import type { Site } from "./writing/demo";
 import ReviewDesk from "./writing/review-desk";
 
-function Thread({ api, handle, slug }: { api:Writer; handle:string; slug:string }) {
+function Thread({ api, publication, slug }: { api:Writer; publication:string; slug:string }) {
   const { t, demo } = api;
-  const items = useRead(useCallback(async () => demo ? demoMessages(slug) : publicMessages(handle,slug),[demo,handle,slug]));
+  const items = useRead(useCallback(async () => demo ? demoMessages(slug) :
+    (await request<{ comments: CommentRecord[] | null }>("/api/v1/publications/"+encodeURIComponent(publication)+"/comments")).comments ?? [],
+    [demo,publication,slug]));
   const task = useTask(t);
-  const [id,setId] = useState("");
   const [note,setNote] = useState("");
   const labels = { approved:t("通过","Approve"),rejected:t("拒绝","Reject"),spam:t("标为垃圾","Mark spam") };
   function decide(comment:string, decision:keyof typeof labels) {
@@ -23,7 +24,6 @@ function Thread({ api, handle, slug }: { api:Writer; handle:string; slug:string 
         method:"PATCH",body:JSON.stringify({ decision }),
       });
       setNote(t("留言已处理。","Comment moderated."));
-      setId("");
       items.retry();
     });
   }
@@ -32,13 +32,6 @@ function Thread({ api, handle, slug }: { api:Writer; handle:string; slug:string 
       <button key={key} disabled={task.busy || !comment.trim()} className="st-btn" onClick={()=>decide(comment.trim(),key)}>{labels[key]}</button>)}</div>;
   }
   return <>
-    {!demo && <details><summary>{t("通过留言 ID 审核","Moderate by comment ID")}</summary>
-      <div className="st-stack">
-        <p className="st-muted">{t("输入待审核留言的唯一 ID，可直接执行通过、拒绝或垃圾标记。","Enter a pending comment ID to approve, reject, or mark as spam directly.")}</p>
-        <input className="st-field" placeholder={t("留言 ID","Comment ID")} value={id} onChange={e=>setId(e.target.value)}/>
-        {actions(id)}
-      </div>
-    </details>}
     {task.error && <p role="alert">{task.error}</p>}
     {note && <p role="status">{note}</p>}
     {!items.data && <Pending state={items} t={t}/>}
@@ -82,7 +75,7 @@ function SiteThreads({
   const post = posts.data.find(p=>p.slug === slug) ?? posts.data[0];
   if (!post) return <p>{api.t("暂无公开文章。","No posts yet.")}</p>;
   return <>
-    <div style={{ display: "grid", gridTemplateColumns: "minmax(180px, 0.9fr) minmax(220px, 1.5fr) auto", gap: 12, alignItems: "end" }}>
+    <div className="st-review-pickers">
       <label>{api.t("站点","Blog")}
         <SelectMenu
           ariaLabel={api.t("站点","Blog")}
@@ -102,7 +95,7 @@ function SiteThreads({
       <a className="st-btn" style={{ minHeight: 40 }} href={api.demo ? "/studio/blog?demo=1#read/" + encodeURIComponent(post.slug) : "/blog/" + encodeURIComponent(site.handle) + "/" + encodeURIComponent(post.slug)}
         rel="noreferrer" target="_blank">{api.t("阅读文章","Read post")} ↗</a>
     </div>
-    <Thread key={post.slug} slug={post.slug} handle={site.handle} api={api}/>
+    <Thread key={post.logical_publication_id} slug={post.slug} publication={post.logical_publication_id} api={api}/>
   </>;
 }
 

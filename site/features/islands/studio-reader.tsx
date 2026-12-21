@@ -4,7 +4,7 @@ import { getUnlockedKeySession, openE2eeDocument, parseE2eeDocument, subscribeKe
 import { Icon } from "./icons";
 import { MinimapOutline, OverflowTags, WarmTooltip } from "./overflow-kit";
 import { studioUrl, type StudioProps } from "./studio-kit";
-import { useRegisterAskContext } from "./global-ask/context-bus";
+import { openGlobalAsk, useRegisterAskContext } from "./global-ask/context-bus";
 import { writingApi } from "./writing/api";
 import { extractOutline } from "./writing/blocks-catalog";
 import type { Draft } from "./writing/demo";
@@ -24,7 +24,7 @@ export function StudioReader({ docId, demo, locale, close }: {
   const scrollerRef = useRef<HTMLDivElement>(null);
   const articleRef = useRef<HTMLElement>(null);
   const [state, setState] = useState<{ id: string; doc?: Draft; error?: string }>({ id: "" });
-  const [showToc, setShowToc] = useState(true);
+  const [showToc, setShowToc] = useState(() => !window.matchMedia("(max-width: 900px)").matches);
   const [progress, setProgress] = useState(0);
   const [keySession, setKeySession] = useState<UnlockedKeyIdentity | null>(() => getUnlockedKeySession());
 
@@ -109,6 +109,7 @@ export function StudioReader({ docId, demo, locale, close }: {
   );
 
   function jumpToHeading(text: string, idx: number) {
+    if (window.matchMedia("(max-width: 900px)").matches) setShowToc(false);
     if (!articleRef.current) return;
     const nodes = Array.from(articleRef.current.querySelectorAll<HTMLElement>("h1, h2, h3"));
     const target = nodes[idx] ?? nodes.find(n => n.textContent?.trim() === text);
@@ -141,7 +142,8 @@ export function StudioReader({ docId, demo, locale, close }: {
             </span>
           )}
         </div>
-        <div className="st-row" style={{ gap: 8 }}>
+        <div className="st-row cmd-reader-actions" style={{ gap: 8 }}>
+          <button className="st-inline-ask is-icon" type="button" onClick={() => openGlobalAsk()} aria-label={t("打开 AI 助手", "Ask AI")}><Icon name="stars" size={19}/></button>
           {headings.length > 0 && (
             <button
               type="button"
@@ -159,7 +161,7 @@ export function StudioReader({ docId, demo, locale, close }: {
               data-route-transition="none"
               onClick={close}
             >
-              <Icon name="pen" size={15} />{t("编辑文档", "Edit")}
+              <Icon name="pen" size={15} />{t("编辑", "Edit")}
             </a>
           )}
           <button type="button" className="is-icon" onClick={close} aria-label={t("关闭", "Close")}>
@@ -169,6 +171,10 @@ export function StudioReader({ docId, demo, locale, close }: {
         <div className="rd-modal-progress" aria-hidden="true"><span style={{ width: `${progress}%` }} /></div>
       </header>
 
+      {hasToc && <nav className="cmd-mobile-toc" aria-label={t("章节目录", "Contents")}>
+        {headings.map((h, i) => <button type="button" key={i} onClick={() => jumpToHeading(h.text,i)}
+          style={{paddingInlineStart: 16 + (h.level - 1) * 12}}>{h.text}</button>)}
+      </nav>}
       <div
         ref={scrollerRef}
         className="cmd-reader-stage"

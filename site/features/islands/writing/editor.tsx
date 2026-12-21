@@ -309,7 +309,7 @@ function Workspace({ api, spaces, draft, spaceId }: { api: Writer; spaces: Space
   const insertBtnRef = useRef<HTMLButtonElement>(null);
   const headingRef = useRef<HTMLInputElement>(null);
 
-  const metaEditable = !saved || demo || isE2EE;
+  const metaEditable = sealedUnlocked;
   const dirty = sealedUnlocked && (
     isE2EE !== baseline.isE2EE ||
     (isE2EE && maskTitle !== baseline.maskTitle) ||
@@ -486,7 +486,9 @@ function Workspace({ api, spaces, draft, spaceId }: { api: Writer; spaces: Space
       setNotice(t("私密加密文章禁止公开发布。如需公开文章并只加密其中几段凭据，请切换为公开文档并嵌入“国密密码组件”。", "Encrypted documents cannot be published publicly. Switch to normal mode and embed Vault cards instead."));
       return;
     }
-    if (saved && !dirty) {
+    // 保存快捷键可能早于编辑器的延迟输入回调，直接取当前 Markdown。
+    const markdown = surfaceRef.current?.currentMarkdown() ?? text;
+    if (saved && !dirty && markdown === text) {
       if (after) setDialog(after);
       return;
     }
@@ -502,7 +504,7 @@ function Workspace({ api, spaces, draft, spaceId }: { api: Writer; spaces: Space
           title: title.trim(),
           summary: summary.trim(),
           tags: tagList,
-          content_markdown: text,
+          content_markdown: markdown,
         };
         const env = sealE2eeDocument(payload, recipients, maskTitle.trim() || undefined);
         const next = await api.save({
@@ -545,7 +547,7 @@ function Workspace({ api, spaces, draft, spaceId }: { api: Writer; spaces: Space
       const next = await api.save({
         title: title.trim(),
         space_id: selected,
-        content_markdown: text,
+        content_markdown: markdown,
         summary: summary.trim(),
         tags: tagList,
         ...(saved?.e2ee_enabled ? { e2ee_enabled: false, e2ee_kid: "", e2ee_alg: "" } : {}),
@@ -912,7 +914,7 @@ function Workspace({ api, spaces, draft, spaceId }: { api: Writer; spaces: Space
             disabled={task.busy || !sealedUnlocked}
             onClick={() => chooseDocumentMode(false)}
           >
-            {t("明文 · 可发布", "Standard · Public OK")}
+            {t("普通文档", "Standard")}
           </button>
           <button
             type="button"
@@ -920,7 +922,7 @@ function Workspace({ api, spaces, draft, spaceId }: { api: Writer; spaces: Space
             disabled={task.busy || !sealedUnlocked}
             onClick={() => chooseDocumentMode(true)}
           >
-            🔐 {t("私密 · 仅私钥", "Private · E2EE")}
+            {t("私密文档", "Private")}
           </button>
         </div>
         {(saved?.e2ee_enabled || markdownContainsVault(saved?.content_markdown || "")) && sealedUnlocked && (
@@ -1044,12 +1046,12 @@ function Workspace({ api, spaces, draft, spaceId }: { api: Writer; spaces: Space
             onClick={handleEncryptSelection}
             title={t("拖选正文后点击，不弹窗直接就地加密选中文本 (Ctrl+Shift+E)", "Highlight text and click to encrypt in-place with zero modal (Ctrl+Shift+E)")}
           >
-            🔒 {t("加密选中", "Encrypt selection")}
+            {t("加密选区", "Encrypt selection")}
           </button>
           <span className="wr-slash-tip" style={{ fontSize: 12 }}>
             {isE2EE
-              ? t("当前：私密文档（端到端加密保存 · 禁止公开发布）", "Mode: Private E2EE (encrypted at rest · publishing disabled)")
-              : t("当前：普通文档（明文存储 · 可发布博客与多人协同，局部机密可用「加密选中」）", "Mode: Standard (publishable plaintext · highlight text to seal secrets)")}
+              ? t("加密保存 · 不可发布", "Encrypted · publishing off")
+              : t("明文保存", "Plaintext")}
           </span>
         </div>
         <div className="wr-modes" role="group" aria-label={t("视图模式", "Editor view mode")}>

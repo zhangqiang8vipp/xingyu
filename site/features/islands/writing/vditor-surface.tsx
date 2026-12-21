@@ -12,6 +12,7 @@ import { request } from "../studio-kit";
 import { EDITOR_BLOCKS } from "./blocks-catalog";
 
 export type VditorSurfaceHandle = {
+  currentMarkdown: () => string;
   insertBlock: (snippet: string) => void;
   replaceSelection: (snippet: string, inline?: boolean) => boolean;
   setMarkdown: (next: string) => void;
@@ -100,6 +101,9 @@ export default function VditorSurface({
   }, [onChange, onUploadError, onEditVaultSource]);
 
   useImperativeHandle(ref, () => ({
+    currentMarkdown() {
+      return readyRef.current && editorRef.current ? editorRef.current.getValue() : latestValueRef.current;
+    },
     insertBlock(snippet: string) {
       const editor = editorRef.current;
       const clean = snippet.startsWith("\n") ? snippet : "\n" + snippet + "\n";
@@ -410,6 +414,7 @@ export default function VditorSurface({
       };
     });
 
+    host.inert = true;
     void (async () => {
       const { default: VditorRuntime } = await import("vditor");
       if (disposed || !hostRef.current) return;
@@ -520,6 +525,7 @@ export default function VditorSurface({
             instance.setValue(latestValueRef.current);
           }
           if (disabled) instance.disabled();
+          host.inert = false;
           scheduleVaultSync();
         },
       });

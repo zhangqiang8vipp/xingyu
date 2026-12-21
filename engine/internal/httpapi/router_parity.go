@@ -950,31 +950,7 @@ func (r *Router) registerParityRoutes() {
 		if strings.TrimSpace(in.DisplayName) == "" {
 			in.DisplayName = strings.Split(email, "@")[0]
 		}
-		var tenantID uuid.UUID
-		if err := r.svc.AdminPool.QueryRow(req.Context(), `SELECT id FROM tenants ORDER BY created_at ASC LIMIT 1`).Scan(&tenantID); err != nil {
-			domain.WriteError(w, "", err)
-			return
-		}
-		hash, err := security.HashPassword(in.Password)
-		if err != nil {
-			domain.WriteError(w, "", err)
-			return
-		}
-		pid := domain.NewID()
-		handle := strings.Split(email, "@")[0] + "-" + randomHexToken(3)
-		_, err = r.svc.AdminPool.Exec(req.Context(), `
-			INSERT INTO principals (id, principal_type, handle, display_name, email, status)
-			VALUES ($1, 'user', $2, $3, $4, 'active')
-		`, pid, handle, strings.TrimSpace(in.DisplayName), email)
-		if err != nil {
-			domain.WriteError(w, "", domain.WrapError(http.StatusConflict, domain.ErrConflict, "该邮箱已注册", err))
-			return
-		}
-		_, err = r.svc.AdminPool.Exec(req.Context(), `
-			INSERT INTO principal_credentials (id, principal_id, tenant_id, credential_type, secret_hash)
-			VALUES ($1, $2, $3, 'password', $4)
-		`, domain.NewID(), pid, tenantID, hash)
-		if err != nil {
+		if err := r.svc.Auth.RegisterPersonal(req.Context(), email, strings.TrimSpace(in.DisplayName), in.Password); err != nil {
 			domain.WriteError(w, "", err)
 			return
 		}
@@ -1000,25 +976,12 @@ func (r *Router) registerParityRoutes() {
 		}
 		_ = json.NewDecoder(req.Body).Decode(&in)
 		email := strings.ToLower(strings.TrimSpace(in.Email))
-		var pid, tenantID uuid.UUID
-		err := r.svc.AdminPool.QueryRow(req.Context(), `
-			SELECT p.id, c.tenant_id FROM principals p JOIN principal_credentials c ON c.principal_id = p.id
-			WHERE LOWER(p.email) = $1 LIMIT 1
-		`, email).Scan(&pid, &tenantID)
-		if err != nil {
-			domain.WriteJSON(w, http.StatusOK, map[string]any{"status": "sent", "message": "若该邮箱已注册，重置令牌已生成"})
+		// 未配置邮件投递时不向匿名调用方泄露重置凭证。
+		if email == "" {
+			domain.WriteError(w, "", domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "email required", nil))
 			return
 		}
-		rawTok := "rst_" + randomHexToken(18)
-		_, _ = r.svc.AdminPool.Exec(req.Context(), `
-			INSERT INTO password_reset_tokens (id, tenant_id, principal_id, token_hash, expires_at)
-			VALUES ($1, $2, $3, $4, NOW() + INTERVAL '2 hours')
-		`, domain.NewID(), tenantID, pid, security.SHA256Hex(rawTok))
-		domain.WriteJSON(w, http.StatusOK, map[string]any{
-			"status":      "sent",
-			"reset_token": rawTok,
-			"message":     "本地环境已直接返回重置令牌，请立即使用",
-		})
+		domain.WriteJSON(w, http.StatusOK, map[string]any{"status": "manual_recovery"})
 	})
 
 	r.mux.HandleFunc("POST /api/v1/auth/reset-password", func(w http.ResponseWriter, req *http.Request) {
@@ -1030,22 +993,10 @@ func (r *Router) registerParityRoutes() {
 			domain.WriteError(w, "", domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "新密码不少于 8 位", nil))
 			return
 		}
-		var pid uuid.UUID
-		err := r.svc.AdminPool.QueryRow(req.Context(), `
-			SELECT principal_id FROM password_reset_tokens
-			WHERE token_hash = $1 AND used_at IS NULL AND expires_at > NOW()
-		`, security.SHA256Hex(strings.TrimSpace(in.Token))).Scan(&pid)
-		if err != nil {
-			domain.WriteError(w, "", domain.WrapError(http.StatusBadRequest, domain.ErrBadRequest, "重置令牌无效或已过期", err))
-			return
-		}
-		hash, err := security.HashPassword(in.NewPassword)
-		if err != nil {
+		if err := r.svc.Auth.ResetPassword(req.Context(), strings.TrimSpace(in.Token), in.NewPassword); err != nil {
 			domain.WriteError(w, "", err)
 			return
 		}
-		_, _ = r.svc.AdminPool.Exec(req.Context(), `UPDATE principal_credentials SET secret_hash = $2 WHERE principal_id = $1 AND credential_type = 'password'`, pid, hash)
-		_, _ = r.svc.AdminPool.Exec(req.Context(), `UPDATE password_reset_tokens SET used_at = NOW() WHERE token_hash = $1`, security.SHA256Hex(strings.TrimSpace(in.Token)))
 		domain.WriteJSON(w, http.StatusOK, map[string]any{"status": "reset_ok"})
 	})
 
@@ -1057,7 +1008,7 @@ func (r *Router) registerParityRoutes() {
 		var title, subtitle, content string
 		var updatedAt time.Time
 		err := r.svc.AdminPool.QueryRow(req.Context(), `
-			SELECT title, subtitle, content_markdown, updated_at FROM site_pages WHERE slug = $1 ORDER BY updated_at DESC LIMIT 1
+			SELECT title, subtitle, content_markdown, updated_at FROM site_pages WHERE slug = $1 AND tenant_id=(SELECT id FROM tenants ORDER BY created_at ASC LIMIT 1)
 		`, slug).Scan(&title, &subtitle, &content, &updatedAt)
 		if err != nil {
 			if slug == "about" {
@@ -1081,6 +1032,21 @@ func (r *Router) registerParityRoutes() {
 		})
 	})
 
+	r.mux.HandleFunc("GET /api/v1/pages/{slug}", r.withAuth(func(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
+		var title, subtitle, content string
+		err := r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
+			return tx.QueryRow(req.Context(), "SELECT title,subtitle,content_markdown FROM site_pages WHERE tenant_id=$1 AND slug=$2", pc.TenantID, req.PathValue("slug")).Scan(&title, &subtitle, &content)
+		})
+		if err == pgx.ErrNoRows {
+			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusNotFound, domain.ErrNotFound, "page not found", nil))
+			return
+		}
+		if err != nil {
+			domain.WriteError(w, pc.RequestID, err)
+			return
+		}
+		domain.WriteJSON(w, http.StatusOK, map[string]any{"title": title, "subtitle": subtitle, "content_markdown": content})
+	}))
 	r.mux.HandleFunc("PUT /api/v1/pages/{slug}", r.withAuth(func(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
 		slug := strings.TrimSpace(req.PathValue("slug"))
 		var in struct {
@@ -1143,12 +1109,12 @@ func (r *Router) registerParityRoutes() {
 			return
 		}
 		domain.WriteJSON(w, http.StatusOK, map[string]any{
-			"spaces":       spaceCnt,
-			"documents":    docCnt,
-			"publications": pubCnt,
-			"blobs":        blobCnt,
+			"spaces":        spaceCnt,
+			"documents":     docCnt,
+			"publications":  pubCnt,
+			"blobs":         blobCnt,
 			"organizations": orgCnt,
-			"total_views":  totalViews,
+			"total_views":   totalViews,
 		})
 	}))
 

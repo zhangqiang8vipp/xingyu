@@ -419,6 +419,13 @@ export default function ExecutionCard({
     );
   }
 
+  const rejected = message.rejected_alternatives?.length ? (
+    <div className="rm-rejected-line">
+      <span>{t("已排除方案：", "Rejected: ")}</span>
+      {message.rejected_alternatives.join(" / ")}
+    </div>
+  ) : null;
+
   // Role A: User Prompt / Dispatch / Roundtable Topic Bubble (ChatGPT / Claude style)
   if (isPromptTurn) {
     const rawPromptBody = roundStart.isRoundStart ? roundStart.body : telemetry.cleanMarkdown;
@@ -451,6 +458,7 @@ export default function ExecutionCard({
               <Markdown>{promptBody || roundStart.title || telemetry.cleanMarkdown}</Markdown>
             </Suspense>
           </div>
+          {rejected}
           {promptTruncated && (
             <div className="rm-truncated-note">
               {t("议题摘要已由后端截断，完整记录可在「详情」查看 CLI 命令。", "Summary truncated by server; check Details for CLI log.")}
@@ -579,7 +587,7 @@ export default function ExecutionCard({
           </span>
           <strong>{displayName}</strong>
           {message.kind === "question" && message.status === "open" && (
-            <span className="rm-side-badge is-warn">{t("待拍板", "Choice")}</span>
+            <span className="rm-side-badge is-warn">{t("待确认", "Pending")}</span>
           )}
           {message.kind === "question" && message.status !== "open" && (
             <span className="rm-side-badge is-qa">{t("开题/议题", "Proposal")}</span>
@@ -679,12 +687,7 @@ export default function ExecutionCard({
         </div>
       )}
 
-      {message.rejected_alternatives && message.rejected_alternatives.length > 0 && (
-        <div className="rm-rejected-line">
-          <span>{t("已排除方案：", "Rejected: ")}</span>
-          {message.rejected_alternatives.join(" / ")}
-        </div>
-      )}
+      {rejected}
 
       {/* Claude / ChatGPT Quiet Bottom Action Strip */}
       <footer className="rm-ai-actions">

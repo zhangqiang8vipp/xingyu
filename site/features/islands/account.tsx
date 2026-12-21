@@ -1,12 +1,14 @@
 "use client";
 
-import { useState } from "react";
+import { useState, useSyncExternalStore } from "react";
 import { Preferences, useLanguage } from "./chrome";
 import { Icon, Wordmark } from "./icons";
 import type { Language } from "./publication";
 import "./account.css";
 
+const subscribe = () => () => {};
 export default function Account({ language, initial, unavailable }: { language: Language; initial: string; unavailable: boolean }) {
+  const ready = useSyncExternalStore(subscribe, () => true, () => false);
   const locale = useLanguage(language);
   const { lang, t } = locale;
   const [mode, setMode] = useState(initial);
@@ -46,7 +48,7 @@ export default function Account({ language, initial, unavailable }: { language: 
         return;
       }
       if (forgot) {
-        show("reset-password", t("重置申请已记录。请联系空间管理员获取一次性重置码。", "Reset request recorded. Contact your workspace administrator for a one-time reset code."));
+        show("reset-password", t("本地服务未配置邮件投递，请向管理员获取一次性重置码。", "Email delivery is unavailable. Contact the administrator for a one-time reset code."));
       } else if (reset) {
         show("login", t("密码已更新，请重新登录。", "Password changed. Please sign in."));
       } else {
@@ -76,10 +78,10 @@ export default function Account({ language, initial, unavailable }: { language: 
         <h1>{login ? t("欢迎回来", "Welcome back") : registration ? t("创建星屿账号", "Create an account")
           : forgot ? t("找回密码", "Recover your account") : t("设置新密码", "Set a new password")}</h1>
         <p>{login ? t("登录以继续你的创作。", "Sign in to pick up where you left off.")
-          : registration ? t("注册后可凭邀请加入知识空间。", "Join a workspace by invitation after signing up.")
+          : registration ? t("注册后将自动创建你的个人空间和博客。", "Your personal workspace and blog will be created when you sign up.")
           : forgot ? t("使用注册邮箱申请重置码。", "Request a reset code with your account email.")
           : t("请输入有效的重置码和新密码。", "Enter a valid code and your new password.")}</p>
-        <form key={mode} onSubmit={submit}>
+        <form key={mode} method="post" onSubmit={submit}>
           {registration && <label>{t("昵称", "Name")}<input name="name" autoComplete="nickname" placeholder={t("如何称呼你", "Your name")} required /></label>}
           {!reset && <label>{t("邮箱", "Email")}<input autoComplete="email" name="email" type="email" placeholder="you@example.com" required /></label>}
           {reset && <label>{t("重置码", "Reset code")}<input name="token" autoComplete="one-time-code" required /></label>}
@@ -92,7 +94,7 @@ export default function Account({ language, initial, unavailable }: { language: 
           </div>}
           {notice && <p role="status">{notice}</p>}
           {(error || unavailable) && <p role="alert">{error || t("无法连接到 Go 服务。", "The Go service is unavailable.")}</p>}
-          <button className="is-btn is-primary" disabled={busy || unavailable} type="submit">{busy ? t("请稍候…", "Please wait…")
+          <button className="is-btn is-primary" disabled={!ready || busy || unavailable} type="submit">{busy ? t("请稍候…", "Please wait…")
             : login ? t("登录", "Sign in") : registration ? t("创建账号", "Create account")
             : forgot ? t("申请重置", "Request reset") : t("更新密码", "Change password")}<Icon name="arrow" /></button>
         </form>

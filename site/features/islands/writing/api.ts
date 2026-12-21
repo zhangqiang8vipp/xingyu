@@ -108,6 +108,8 @@ export function writingApi(demo: boolean, lang: Language) {
         title: change.title,
         content_markdown: change.content_markdown,
         base_version: doc.head_version,
+        ...(change.summary !== doc.summary ? { summary: change.summary } : {}),
+        ...(JSON.stringify(change.tags) !== JSON.stringify(doc.tags ?? []) ? { tags: change.tags } : {}),
       };
       if (change.e2ee_enabled !== undefined) {
         body.e2ee_enabled = change.e2ee_enabled;
@@ -172,8 +174,7 @@ export function writingApi(demo: boolean, lang: Language) {
     },
     async posts(site: Site) {
       if (demo) return local().posts;
-      const data = await request<{ site: Site; posts: Post[] }>("/public/v1/sites/" + encodeURIComponent(site.handle) + "/posts");
-      if (data.site.id !== site.id) throw new Error(t("站点信息不匹配。", "Blog mismatch."));
+      const data = await request<{ posts: Post[] }>("/api/v1/sites/" + encodeURIComponent(site.id) + "/publications");
       return data.posts ?? [];
     },
     async publish(doc: Draft, site: Site, slug: string) {

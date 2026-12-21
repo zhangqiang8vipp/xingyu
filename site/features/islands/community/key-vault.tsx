@@ -64,7 +64,7 @@ export function SecurityKeys({ demo, locale }: SectionProps) {
   const [rotPass, setRotPass] = useState("");
   const [rotLabel, setRotLabel] = useState("");
   const [rotSyncCloud, setRotSyncCloud] = useState(true);
-  const [rotPurgeHistory, setRotPurgeHistory] = useState(true);
+  const [rotPurgeHistory, setRotPurgeHistory] = useState(false);
   const [rotRevokeOld, setRotRevokeOld] = useState(true);
   const [mcpTtl, setMcpTtl] = useState<15 | 30 | 60>(15);
   const [showPrivateHex, setShowPrivateHex] = useState(false);

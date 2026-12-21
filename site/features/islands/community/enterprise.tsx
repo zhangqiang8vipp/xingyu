@@ -110,7 +110,7 @@ export function Enterprise({ demo, locale }: SectionProps) {
       {action.feedback}
       {authUrl && <div className="st-row"><code>{authUrl}</code><Copy value={authUrl} t={t} /></div>}
       {!providers.length ? <p className="st-muted">{t("暂未绑定企业单点登录提供商。", "No enterprise SSO providers configured yet.")}</p> :
-        providers.map(p => <div className="cm-person" key={p.id}>
+        providers.map(p => <div className="cm-person cm-provider" key={p.id}>
           <span className="cm-icon"><Icon name="users" /></span>
           <div className="cm-main">
             <h3>{p.name} <small>{p.protocol.toUpperCase()}</small></h3>

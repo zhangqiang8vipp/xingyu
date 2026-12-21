@@ -47,6 +47,25 @@ function findLiveStreamForMsg(msg: Message, streams?: LiveAgentStream[]): LiveAg
   });
 }
 
+// 同一次确认和唤醒在对话里合并为一条，保留派单入口和被排除的方案，决策档案不变。
+function conversationTurns(messages: Message[]) {
+  const pairKey = (m: Message) => JSON.stringify([m.reply_to_id,m.room,m.session,m.from_agent,m.to_agent,m.body]);
+  const decisions = new Map<string, Message>();
+  for (const m of messages) {
+    if (m.kind === "decision" && m.reply_to_id && !m.retracted) decisions.set(pairKey(m),m);
+  }
+  if (!decisions.size) return messages;
+  const merged = new Set<string>();
+  const turns = messages.map(m => {
+    if (m.kind !== "dispatch" || !m.reply_to_id || m.retracted) return m;
+    const decision = decisions.get(pairKey(m));
+    if (!decision || merged.has(decision.id)) return m;
+    merged.add(decision.id);
+    return { ...m, rejected_alternatives: decision.rejected_alternatives ?? m.rejected_alternatives };
+  });
+  return turns.filter(m => !merged.has(m.id));
+}
+
 function isRedundantHandoff(msg: Message, all: Message[], streams?: LiveAgentStream[]): boolean {
   if (msg.kind !== "handoff" || msg.retracted) return false;
   if (findLiveStreamForMsg(msg, streams)) return false;
@@ -75,10 +94,10 @@ function LiveRooms({
   room: string;
   onData: (s: { data?: Snapshot; rooms: string[]; failure: string; live: boolean; refresh: () => void }) => void;
 }) {
-  const state = useRoom(room);
+  const { data, failure, live, rooms, refresh } = useRoom(room);
   useEffect(() => {
-    onData(state);
-  }, [state.data, state.failure, state.live, state.rooms, state.refresh, onData]);
+    onData({ data, failure, live, rooms, refresh });
+  }, [data, failure, live, rooms, refresh, onData]);
   return null;
 }
 
@@ -177,7 +196,8 @@ export default function Rooms(props: StudioProps) {
     };
   }, []);
 
-  const data = demo ? demoState : liveState.data;
+  const snapshot = demo ? demoState : liveState.data;
+  const data = useMemo(() => snapshot && ({ ...snapshot, messages: conversationTurns(snapshot.messages) }), [snapshot]);
   const rooms = demo ? demoState.rooms : liveState.rooms;
   const failure = demo ? "" : liveState.failure;
   const liveConnected = demo ? true : liveState.live;
@@ -506,6 +526,11 @@ export default function Rooms(props: StudioProps) {
 
   function handleChoiceResolved(targetRoom: string, decisionPost: Post, wakeupPost?: Post, warning?: string) {
     setFreePromptOverride(false);
+    if (wakeupPost?.to_agent) {
+      setSelectedAgent(wakeupPost.to_agent.toLowerCase());
+      setSelectedNode(wakeupPost.target_node || "");
+      setConsoleTarget(undefined);
+    }
     setNotice(
       warning ||
         (wakeupPost?.to_agent
@@ -767,12 +792,20 @@ export default function Rooms(props: StudioProps) {
     return combined.sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
   }, [activeAgentName, data]);
 
-  // Smoothly auto-scroll the reading canvas to the latest turn when messages or streams update
+  const currentStepId = currentStepMsg?.id;
+  // 回看步骤时保留定位，避免实时消息刷新把阅读位置拉回末尾。
   useEffect(() => {
     const el = canvasRef.current;
     if (!el || (stage !== "desk" && stage !== "timeline")) return;
+    if (stage === "desk" && stepCursor >= 0 && currentStepId) {
+      const turn = Array.from(el.querySelectorAll<HTMLElement>("[data-msg-id]")).find(item => item.dataset.msgId === currentStepId);
+      if (turn) {
+        turn.scrollIntoView({block:"start",behavior:"smooth"});
+        return;
+      }
+    }
     el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
-  }, [activeAgentName, room, stage, deskThreadMessages.length, data?.messages.length, data?.live_streams?.length]);
+  }, [activeAgentName, room, stage, deskThreadMessages.length, data?.messages.length, data?.live_streams?.length, stepCursor, currentStepId]);
 
   const gridClass = [
     "rm-panes",
@@ -845,7 +878,7 @@ export default function Rooms(props: StudioProps) {
           )}
 
           {/* Pane 2: Multi-Agent Collaboration Desk */}
-          <main className="rm-desk">
+          <section className="rm-desk">
             {/* Compact Real-Time Agent Status & Focus Pill Strip (Always visible, including 668px half-screen) */}
             {data && (
               <div className="rm-member-strip" role="navigation" aria-label={t("成员实时状态与筛选", "Member live status & filter")}>
@@ -1353,6 +1386,18 @@ export default function Rooms(props: StudioProps) {
               )}
             </div>
 
+            {stage === "desk" && agentSteps.length > 1 && (
+              <nav className="rm-scrubber" aria-label={t("步骤时光轴","Step timeline")}>
+                <div className="rm-scrubber-track">
+                  {agentSteps.map((step, index) => <button type="button" key={step.id}
+                    className={"rm-scrub-node" + (effectiveStepIdx === index ? " is-active" : "")}
+                    aria-current={effectiveStepIdx === index ? "step" : undefined}
+                    onClick={() => setStepCursor(index === agentSteps.length - 1 ? -1 : index)}>
+                    {index + 1}. {step.kind === "question" && step.status === "open" ? t("待确认","Pending") : "@" + step.from_agent}
+                  </button>)}
+                </div>
+              </nav>
+            )}
             {/* Bottom Slot: Morphs in-place between Choice Bar and Prompt Box */}
             {data &&
               (activeOpenQuestion && !freePromptOverride ? (
@@ -1383,7 +1428,7 @@ export default function Rooms(props: StudioProps) {
                   sent={handleConsoleSent}
                 />
               ))}
-          </main>
+          </section>
 
           {/* Pane 3: OpenHands / Zed Single-Screen Three-Tab Inspector */}
           {showRail && (

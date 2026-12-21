@@ -44,7 +44,7 @@ function PublishedList({ api, site }: { api: Writer; site: Site }) {
       <label className="wr-search"><Icon name="search" size={17}/><input type="search" placeholder={t("搜索标题或地址", "Search posts")}
         aria-label={t("搜索公开文章", "Search public posts")} value={query} onChange={e => setQuery(e.target.value)}/></label>
     </div>
-    {!demo && posts.length >= 20 && <p className="wr-desc">{t("当前显示最近发布的 20 篇文章。", "Showing the 20 most recent public posts.")}</p>}
+    {!demo && posts.length >= 100 && <p className="wr-desc">{t("当前显示最近发布的 100 篇文章。", "Showing the 100 most recent posts.")}</p>}
     {message && <p role="status" className="wr-info">{message}</p>}
     {!matches.length && <div className="wr-empty">{query ? t("没有匹配的文章。", "No matching posts.") : t("保存文档后，从编辑器中选择发布。", "Save a document, then publish from the editor.")}</div>}
     <div className="wr-pub-list">{matches.map(post => <article key={post.logical_publication_id} className="wr-pub-card">
@@ -101,7 +101,7 @@ export function Publishing({ api, siteId }: { api: Writer; siteId: string }) {
             <span className="wr-status-pill is-saved"><i />{t("在线运行", "Live")}</span>
           </div>
           <p className="wr-space-sub">
-            {t("管理公开站点已签发的文章快照，自动提供 RSS、JSON Feed 与 llms.txt 索引。", "Manage published snapshots on your public site with built-in RSS, JSON Feed, and llms.txt.")}
+            {t("管理已发布的文章与订阅源。", "Manage posts and feeds.")}
           </p>
         </div>
       </div>

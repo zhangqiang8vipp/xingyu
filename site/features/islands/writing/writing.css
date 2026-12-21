@@ -456,8 +456,10 @@ html[data-theme="dark"] [data-shade="3"]:is(.wr-space-dot, .wr-space-emblem, .wr
   align-items: flex-start;
   gap: 16px;
   min-width: 0;
-  flex: 1;
+  flex: 1 1 320px;
 }
+.wr-space-hero-main > :first-child { flex-shrink: 0; }
+.wr-space-hero .wr-name { flex-wrap: wrap; min-width: 0; }
 .wr-space-hero-copy {
   min-width: 0;
   display: flex;
@@ -628,6 +630,25 @@ html[data-theme="dark"] [data-shade="3"]:is(.wr-space-dot, .wr-space-emblem, .wr
 .wr-pub-card-main { flex: 1; min-width: 220px; display: flex; flex-direction: column; gap: 5px; }
 .wr-pub-card-main small { font-size: 12px; color: var(--faint); }
 .wr-pub-summary { font-size: 13.5px; color: var(--body); margin: 0; line-height: 1.55; }
+@media (max-width: 700px) {
+  .wr-pub-root .wr-space-hero { display: grid; grid-template-columns: minmax(0,1fr); gap: 15px; }
+  .wr-pub-root .wr-space-hero-main { gap: 12px; align-items: center; }
+  .wr-pub-root .wr-name { gap: 5px 9px; }
+  .wr-pub-root .wr-name h2 { max-width: 100%; }
+  .wr-pub-root .wr-space-hero .wr-name small { max-width: 100%; overflow-wrap: anywhere; }
+  .wr-pub-root .wr-space-sub { margin-top: 3px; font-size: 13px; }
+  .wr-pub-root .wr-space-hero > .wr-actions { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 9px; }
+  .wr-pub-root .wr-space-hero .ui-select { grid-column: 1 / -1; width: 100%; }
+  .wr-pub-root .wr-actions .st-btn { font-size: 13px; padding-inline: 8px; width: 100%; min-height: 41px; gap: 5px; }
+  .wr-pub-root .wr-pub-card { padding: 14px 12px; gap: 12px; align-items: stretch; flex-direction: column; }
+  .wr-pub-root .wr-pub-card-main { min-width: 0; }
+  .wr-pub-card .wr-doc-row-title { flex-wrap: wrap; align-items: flex-start; flex-direction: column; }
+  .wr-pub-card .wr-doc-row-title > * { min-width: 0; max-width: 100% !important; }
+  .wr-pub-card .wr-actions { display: grid; grid-template-columns: 1fr 1.25fr .8fr; gap: 6px; }
+  .wr-pub-card .wr-actions .st-btn { min-width: 0; white-space: normal; padding-inline: 4px; }
+  .wr-pub-card .wr-actions a:first-child svg:last-child { display: none; }
+  .wr-pub-root .wr-search { width: 100%; }
+}
 .wr-slug-pill {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: 11.5px; padding: 1px 7px; border-radius: 6px;
@@ -706,7 +727,9 @@ html[data-theme=dark] .wr-paper { box-shadow: 0 8px 30px rgba(0, 0, 0, .28); }
   border-bottom: 1px solid var(--rule);
   background: color-mix(in srgb, var(--wash) 45%, var(--paper));
 }
-.wr-ribbon-left { display: flex; align-items: center; gap: 12px; min-width: 0; flex-wrap: wrap; }
+.wr-ribbon-left { display: flex; align-items: center; gap: 8px; min-width: 0; flex-wrap: wrap; }
+.wr-toolbar .wr-ribbon-left .st-btn { background: transparent; border-color: transparent; color: var(--body); }
+.wr-toolbar .wr-ribbon-left .st-btn:hover { background: var(--hint); color: var(--sea); }
 .wr-insert-btn {
   display: inline-flex; align-items: center; gap: 7px;
   height: 35px; padding: 0 11px 0 12px; border-radius: 10px;

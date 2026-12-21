@@ -61,8 +61,12 @@ html[data-theme="dark"] .ga-root {
   touch-action: none;
   transition: transform 0.24s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.2s ease;
 }
-body[data-xingyu-rooms="true"] .ga-orb-wrap {
-  display: none;
+body[data-xingyu-rooms="true"] .ga-orb-wrap:not(.is-dragging) {
+  bottom: max(88px, 12vh) !important;
+}
+@media (max-width: 900px) {
+  /* 手机工作台与阅读窗在操作栏中提供 AI 入口，避免浮球遮住正文与发送按钮。 */
+  body:has(.st-shell) .ga-orb-wrap { display: none; }
 }
 
 .ga-orb-wrap.is-dragging {

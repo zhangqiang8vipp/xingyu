@@ -315,6 +315,7 @@ func SliceLines(markdown string, startLine, endLine int) string {
 }
 
 type UpdateInput struct {
+	Summary         *string   `json:"summary,omitempty"`
 	DocumentID      uuid.UUID `json:"document_id"`
 	BaseVersion     int       `json:"base_version"`
 	Title           string    `json:"title,omitempty"`
@@ -414,6 +415,9 @@ func (s *Service) Update(ctx context.Context, pc *domain.PrincipalContext, in Up
 	changeSrc := "direct"
 
 	// Encrypted documents never run plaintext 3-way line merge
+	if in.BaseVersion < curVer && (in.Summary != nil || in.Tags != nil) {
+		return nil, domain.NewError(http.StatusConflict, domain.ErrVersionMismatch, "reload latest metadata before saving", nil)
+	}
 	if in.BaseVersion < curVer && (curE2EE || nextE2EE) {
 		return nil, domain.NewError(http.StatusConflict, domain.ErrVersionMismatch, "version conflict on encrypted document; reload latest ciphertext", map[string]any{"head_version": curVer})
 	}
@@ -494,13 +498,13 @@ func (s *Service) Update(ctx context.Context, pc *domain.PrincipalContext, in Up
 		if _, err := tx.Exec(ctx, `
 			UPDATE documents
 			SET title = $2,
-			    summary = CASE WHEN $9 THEN '' ELSE summary END,
-			    tags = CASE WHEN $9 THEN '{}'::text[] ELSE tags END,
+			    summary = CASE WHEN $9 THEN '' ELSE COALESCE($12::text,summary) END,
+			    tags = CASE WHEN $9 THEN '{}'::text[] ELSE COALESCE($13::text[],tags) END,
 			    content_markdown = $3, content_sha256 = $4, component_warnings = $5,
 			    e2ee_enabled = $9, e2ee_kid = $10, e2ee_alg = $11,
 			    head_version = $6, head_version_id = $7, updated_by = $8, updated_at = NOW()
 			WHERE id = $1
-		`, in.DocumentID, finalTitle, finalContent, newSHA, warnJSON, newVer, newVerID, pc.ActorID, nextE2EE, nextKID, nextAlg); err != nil {
+		`, in.DocumentID, finalTitle, finalContent, newSHA, warnJSON, newVer, newVerID, pc.ActorID, nextE2EE, nextKID, nextAlg, in.Summary, in.Tags); err != nil {
 			return err
 		}
 		if nextE2EE {

@@ -523,7 +523,7 @@ export function ModeSwitchDialog({
   onConfirm: (autoPurgeOnSave: boolean) => void;
   onClose: () => void;
 }) {
-  const [autoPurge, setAutoPurge] = useState(true);
+  const [autoPurge, setAutoPurge] = useState(false);
 
   return (
     <Modal

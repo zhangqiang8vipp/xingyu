@@ -181,6 +181,48 @@ func (s *Service) LogoutSession(ctx context.Context, sessionToken string) error 
 	return err
 }
 
+// ResetPassword 原子消费一次性重置码并注销账户旧会话。
+func (s *Service) ResetPassword(ctx context.Context, token, password string) error {
+	tx, err := s.adminPool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	var pid uuid.UUID
+	err = tx.QueryRow(ctx, "UPDATE password_reset_tokens SET used_at=NOW() WHERE token_hash=$1 AND used_at IS NULL AND expires_at>NOW() RETURNING principal_id", security.SHA256Hex(token)).Scan(&pid)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "重置码无效或已过期", nil)
+	}
+	if err != nil {
+		return err
+	}
+	hash, err := security.HashPassword(password)
+	if err != nil {
+		return err
+	}
+	tag, err := tx.Exec(ctx, "UPDATE principal_credentials SET secret_hash=$2 WHERE principal_id=$1 AND credential_type='password' AND revoked_at IS NULL", pid, hash)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() != 1 {
+		return domain.NewError(http.StatusConflict, domain.ErrConflict, "密码记录不可用", nil)
+	}
+	if _, err = tx.Exec(ctx, "UPDATE auth_sessions SET revoked_at=NOW() WHERE principal_id=$1 AND revoked_at IS NULL", pid); err != nil {
+		return err
+	}
+	if err = tx.Commit(ctx); err != nil {
+		return err
+	}
+	s.sessMu.Lock()
+	defer s.sessMu.Unlock()
+	for k, v := range s.sessCache {
+		if v.principalID == pid {
+			delete(s.sessCache, k)
+		}
+	}
+	return nil
+}
+
 type PATSummary struct {
 	ID           uuid.UUID  `json:"id"`
 	Label        string     `json:"label"`

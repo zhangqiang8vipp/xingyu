@@ -26,9 +26,9 @@ export async function POST(request: Request) {
   try {
     const upstream = await fetch(goEngineBaseUrl() + "/api/v1/auth/" + action, {
       method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload),
-      cache: "no-store", redirect: "error",
+      cache: "no-store", redirect: "manual",
     });
-    if (!upstream.ok) return Response.json({ ok: false }, { status: upstream.status, headers });
+    if (!upstream.ok) return Response.json({ ok: false }, { status: upstream.status < 400 ? 502 : upstream.status, headers });
     if (action !== "register") return Response.json({ ok: true }, { headers });
     const { session_token: session } = await upstream.json() as { session_token?: string };
     if (!session) return Response.json({ ok: false }, { status: 502, headers });
