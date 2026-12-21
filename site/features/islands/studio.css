@@ -310,6 +310,22 @@ html[data-theme=dark] .st-banner {
 .cmd-dialog { width: min(620px, calc(100vw - 28px)); margin-top: min(12vh, 96px); }
 .cmd-reader { width: min(880px, calc(100vw - 28px)); height: min(88dvh, 840px); transition: width .18s ease; }
 .cmd-reader.has-toc { width: min(1080px, calc(100vw - 28px)); }
+.cmd-reader.is-expanded {
+  width: 100vw;
+  height: 100dvh;
+  max-width: none;
+  max-height: none;
+  border: 0;
+  border-radius: 0;
+  background: var(--paper);
+}
+.cmd-reader.is-expanded :is(.rd-article-head, .rd-prose > :not(.md-table-sandbox)) {
+  max-width: 780px;
+  margin-inline: auto;
+}
+.cmd-reader-head .cmd-reader-actions { flex: none; flex-wrap: nowrap; }
+.cmd-reader-meta .st-row > :first-child { min-width: 0; }
+.cmd-reader-meta .st-row strong { max-width: 100% !important; }
 .cmd-dialog::backdrop, .cmd-reader::backdrop { background: rgba(6, 22, 38, 0.44); backdrop-filter: blur(4px); }
 .cmd-box { display: flex; flex-direction: column; }
 .cmd-input-row {
@@ -420,6 +436,7 @@ html[data-theme=dark] .st-banner {
   .cmd-reader-head .cmd-reader-actions { flex: none; flex-wrap: nowrap; gap: 5px !important; }
   .cmd-reader-actions .st-btn { padding: 6px 9px; font-size: 13px; min-height: 38px; gap: 4px; }
   .cmd-reader-actions .is-icon { min-width: 36px; }
+  .cmd-reader-actions .cmd-expand { display: none; }
   .cmd-reader-stage { min-height: 0; }
   .cmd-reader-body { padding: 18px 16px max(32px, env(safe-area-inset-bottom)); }
   .st-doc-row > button { flex: none; }

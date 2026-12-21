@@ -515,7 +515,16 @@ html:not([data-theme="dark"]) .md-code-block.is-collapsible:not(.is-expanded) {
   border: 1px solid var(--rule, #e4eaf1);
 }
 
-.md-table-sandbox table {
+.markdown-body .md-table-sandbox table {
   margin: 0 !important;
+  width: max-content;
   min-width: 100%;
+}
+
+.markdown-body .md-table-sandbox :is(th, td) {
+  max-width: min(32em, 74vw);
+  vertical-align: top;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+  word-break: normal;
 }

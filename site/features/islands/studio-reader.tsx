@@ -13,7 +13,8 @@ import "./blog.css";
 
 const Markdown = lazy(() => import("@/features/markdown/MarkdownRenderer"));
 
-export function StudioReader({ docId, demo, locale, close }: {
+export function StudioReader({ docId, demo, locale, close, standalone }: {
+  standalone: boolean;
   docId: string;
   demo: boolean;
   locale: StudioProps["locale"];
@@ -24,7 +25,10 @@ export function StudioReader({ docId, demo, locale, close }: {
   const scrollerRef = useRef<HTMLDivElement>(null);
   const articleRef = useRef<HTMLElement>(null);
   const [state, setState] = useState<{ id: string; doc?: Draft; error?: string }>({ id: "" });
-  const [showToc, setShowToc] = useState(() => !window.matchMedia("(max-width: 900px)").matches);
+  const [expanded, setExpanded] = useState(standalone);
+  const [showToc, setShowToc] = useState(() => !standalone && !window.matchMedia("(max-width: 900px)").matches);
+  const expandLabel = expanded ? t("退出全屏", "Exit full screen") : t("全屏阅读", "Full screen");
+  const tabLabel = t("在新标签页打开", "Open in new tab");
   const [progress, setProgress] = useState(0);
   const [keySession, setKeySession] = useState<UnlockedKeyIdentity | null>(() => getUnlockedKeySession());
 
@@ -120,9 +124,13 @@ export function StudioReader({ docId, demo, locale, close }: {
 
   return <dialog
     ref={dialog}
-    className={"cmd-reader" + (hasToc ? " has-toc" : "")}
+    className={"cmd-reader" + (hasToc ? " has-toc" : "") + (expanded ? " is-expanded" : "")}
     aria-label={doc?.title || t("阅读文档", "Read document")}
-    onCancel={e => { e.preventDefault(); close(); }}
+    onCancel={e => {
+      e.preventDefault();
+      if (expanded && !window.matchMedia("(max-width: 640px)").matches) setExpanded(false);
+      else close();
+    }}
     onClick={e => { if (e.target === e.currentTarget) close(); }}
   >
     <div className="cmd-reader-box">
@@ -143,6 +151,14 @@ export function StudioReader({ docId, demo, locale, close }: {
           )}
         </div>
         <div className="st-row cmd-reader-actions" style={{ gap: 8 }}>
+          <button className="is-icon cmd-expand" type="button" title={expandLabel} aria-label={expandLabel}
+            onClick={() => setExpanded(v => !v)}>
+            <Icon name={expanded ? "restore" : "expand"} size={19} />
+          </button>
+          {!standalone && <a className="is-icon" title={tabLabel} aria-label={tabLabel}
+            href={studioUrl("library", demo, { reader: docId })} target="_blank" rel="noopener noreferrer">
+            <Icon name="external" size={19} />
+          </a>}
           <button className="st-inline-ask is-icon" type="button" onClick={() => openGlobalAsk()} aria-label={t("打开 AI 助手", "Ask AI")}><Icon name="stars" size={19}/></button>
           {headings.length > 0 && (
             <button

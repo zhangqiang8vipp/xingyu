@@ -65,6 +65,17 @@ export default function Studio({ demo, language, view: initialView, account, ini
   const [cmdOpen, setCmdOpen] = useState(false);
   const [readDocId, setReadDocId] = useState("");
   const mounted = useSyncExternalStore(subscribe, () => true, () => false);
+  const linkedDoc = mounted ? new URLSearchParams(window.location.search).get("reader") : null;
+  const readerId = linkedDoc || readDocId;
+  function closeReader() {
+    if (linkedDoc) {
+      const url = new URL(window.location.href);
+      url.searchParams.delete("reader");
+      window.history.replaceState(window.history.state, "", url);
+      setNavSeq(n => n + 1);
+    }
+    setReadDocId("");
+  }
   const title = viewTitle(view,locale);
 
   useRegisterAskContext(5, {
@@ -145,6 +156,6 @@ export default function Studio({ demo, language, view: initialView, account, ini
       </main>
     </div>
     {cmdOpen && <CommandPalette demo={demo} locale={locale} close={() => setCmdOpen(false)} onReadDoc={id => setReadDocId(id)} />}
-    {readDocId && <StudioReader docId={readDocId} demo={demo} locale={locale} close={() => setReadDocId("")} />}
+    {readerId && <StudioReader key={readerId} docId={readerId} standalone={!!linkedDoc} demo={demo} locale={locale} close={closeReader} />}
   </div>;
 }

@@ -14,6 +14,8 @@ const strokes = {
   eye: "M2 12s3-7 10-7 10 7 10 7-3 7-10 7S2 12 2 12Zm13 0a3 3 0 1 1-6 0 3 3 0 1 1 6 0Z",
   arrow: "M4 12h16m-6-6 6 6-6 6",
   external: "M5.5 18.5 18 6M6.5 6H18v11.5",
+  expand: "M4 9V4h5m6 0h5v5m0 6v5h-5m-6 0H4v-5",
+  restore: "M9 4v5H4m16 0h-5V4m0 16v-5h5M4 15h5v5",
   down: "m6 9 6 6 6-6",
   check: "m4 12 5 5 11-11",
   plus: "M12 4v16M4 12h16",
