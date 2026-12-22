@@ -1,0 +1,784 @@
+// 星屿节点 · Xingyu Node (desktop client v0)
+// - 托盘常驻：关窗口只隐藏，退出走托盘菜单
+// - 拉起并守护本机 relay（engine/scripts/xingyu.py up，或打包后的 xingyu-relay.exe）
+// - 读取/保存 ~/.xingyu/config.json，一键打开 Web 指挥台
+
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+use serde::{Deserialize, Serialize};
+use std::collections::VecDeque;
+use std::io::{BufRead, BufReader};
+use std::path::PathBuf;
+use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, Mutex};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{AppHandle, Manager, State};
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
+
+const RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
+const RUN_VALUE: &str = "XingyuNode";
+const BUILTIN_ORDER: [&str; 11] = [
+    "claude", "claude-us", "codex", "agy", "gemini", "grok", "dsh", "opencode", "qwen", "kimi", "hermes",
+];
+
+struct Inner {
+    child: Option<Child>,
+    logs: VecDeque<String>,
+    last_error: Option<String>,
+    clis: Option<Vec<CliDto>>,
+    clis_at: Option<Instant>,
+}
+
+#[derive(Clone)]
+struct AppState(Arc<Mutex<Inner>>);
+
+#[derive(Serialize, Deserialize, Clone)]
+struct ProjectDto {
+    #[serde(default)]
+    room: String,
+    #[serde(default)]
+    path: String,
+    #[serde(default)]
+    exists: bool,
+}
+
+#[derive(Serialize, Clone)]
+struct CliDto {
+    name: String,
+    ok: bool,
+    note: String,
+}
+
+#[derive(Serialize)]
+struct StateDto {
+    running: bool,
+    node_id: String,
+    url: String,
+    cockpit_url: String,
+    has_pat: bool,
+    pat_tail: String,
+    projects: Vec<ProjectDto>,
+    logs: Vec<String>,
+    error: Option<String>,
+    autostart: bool,
+    version: String,
+    runner: String,
+    engine_ready: bool,
+    clis: Vec<CliDto>,
+}
+
+#[derive(Deserialize)]
+struct BindingPayload {
+    node_id: String,
+    url: String,
+    pat: String,
+    projects: Vec<ProjectDto>,
+}
+
+#[derive(Deserialize)]
+struct AutostartPayload {
+    enabled: bool,
+}
+
+// ---------------------------------------------------------------- helpers
+
+fn home_dir() -> PathBuf {
+    std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+
+fn xingyu_dir() -> PathBuf {
+    home_dir().join(".xingyu")
+}
+
+fn config_path() -> PathBuf {
+    xingyu_dir().join("config.json")
+}
+
+fn read_config() -> serde_json::Value {
+    std::fs::read_to_string(config_path())
+        .ok()
+        .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+        .unwrap_or_else(|| serde_json::json!({}))
+}
+
+fn clock() -> String {
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+        + 8 * 3600;
+    let s = secs % 86400;
+    format!("{:02}:{:02}:{:02}", s / 3600, (s % 3600) / 60, s % 60)
+}
+
+fn push_log(inner: &Arc<Mutex<Inner>>, line: impl Into<String>) {
+    if let Ok(mut g) = inner.lock() {
+        g.logs.push_back(format!("{} {}", clock(), line.into()));
+        while g.logs.len() > 320 {
+            g.logs.pop_front();
+        }
+    }
+}
+
+fn find_python() -> Option<PathBuf> {
+    if let Ok(p) = std::env::var("XINGYU_PYTHON") {
+        let pb = PathBuf::from(p);
+        if pb.is_file() {
+            return Some(pb);
+        }
+    }
+    // 优先 mise 管理的稳定 Python（避免命中其他应用自带的 runtime）
+    if let Ok(out) = Command::new("mise").args(["which", "python"]).output() {
+        if out.status.success() {
+            let p = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if !p.is_empty() && PathBuf::from(&p).is_file() {
+                return Some(PathBuf::from(p));
+            }
+        }
+    }
+    if let Some(paths) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&paths) {
+            let dir_s = dir.to_string_lossy().to_lowercase();
+            if dir_s.contains("sandbox_runtime") || dir_s.contains("windowsapps") {
+                continue;
+            }
+            let cand = dir.join("python.exe");
+            if cand.is_file() {
+                return Some(cand);
+            }
+        }
+    }
+    None
+}
+
+/// 找到 engine/scripts/xingyu.py（未打包时的开发 / 脚本模式）
+fn find_engine_script() -> Option<PathBuf> {
+    let mut cands: Vec<PathBuf> = Vec::new();
+    if let Ok(v) = std::env::var("XINGYU_ENGINE_DIR") {
+        let d = PathBuf::from(v);
+        cands.push(d.join("xingyu.py"));
+        cands.push(d.join("scripts").join("xingyu.py"));
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        cands.push(cwd.join("engine").join("scripts").join("xingyu.py"));
+        cands.push(cwd.join("..").join("engine").join("scripts").join("xingyu.py"));
+        cands.push(cwd.join("..").join("..").join("engine").join("scripts").join("xingyu.py"));
+        cands.push(cwd.join("..").join("..").join("..").join("engine").join("scripts").join("xingyu.py"));
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        let mut dir = exe.parent().map(|p| p.to_path_buf());
+        for _ in 0..7 {
+            if let Some(d) = dir.clone() {
+                cands.push(d.join("engine").join("scripts").join("xingyu.py"));
+                cands.push(d.join("xingyu.py"));
+                dir = d.parent().map(|p| p.to_path_buf());
+            }
+        }
+    }
+    cands.into_iter().find(|p| p.is_file())
+}
+
+fn find_packaged_sidecar() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let dir = exe.parent()?;
+    for rel in [
+        "xingyu-relay.exe",
+        "sidecar/xingyu-relay.exe",
+        "resources/xingyu-relay.exe",
+        "resources/sidecar/xingyu-relay.exe",
+    ] {
+        let p = dir.join(rel);
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    None
+}
+
+fn resolve_script(sub: &str) -> Result<(PathBuf, Vec<String>), String> {
+    let script = find_engine_script().ok_or_else(|| {
+        "未找到 engine/scripts/xingyu.py（开发模式请在仓库内运行，或设置 XINGYU_ENGINE_DIR）".to_string()
+    })?;
+    let py = find_python().ok_or_else(|| {
+        "未找到 Python 运行时（设置 XINGYU_PYTHON 指向 python.exe，或安装 mise python）".to_string()
+    })?;
+    Ok((py, vec![script.to_string_lossy().to_string(), sub.to_string()]))
+}
+
+fn describe_runner() -> (String, bool) {
+    if let Some(p) = find_packaged_sidecar() {
+        return (format!("sidecar · {}", p.display()), true);
+    }
+    match (find_engine_script(), find_python()) {
+        (Some(s), Some(py)) => (
+            format!("script · {} → {}", py.display(), s.display()),
+            true,
+        ),
+        (None, _) => ("未找到 engine/scripts/xingyu.py".into(), false),
+        (_, None) => ("未找到 Python 运行时".into(), false),
+    }
+}
+
+// ---------------------------------------------------------------- config
+
+fn config_projects(cfg: &serde_json::Value) -> Vec<ProjectDto> {
+    let mut out = Vec::new();
+    if let Some(obj) = cfg.get("projects").and_then(|v| v.as_object()) {
+        for (room, path) in obj {
+            let p = path.as_str().unwrap_or("").to_string();
+            let exists = !p.is_empty() && PathBuf::from(&p).is_dir();
+            out.push(ProjectDto { room: room.clone(), path: p, exists });
+        }
+    }
+    out
+}
+
+fn cockpit_url_from(cfg: &serde_json::Value) -> String {
+    let raw = cfg
+        .get("url")
+        .and_then(|v| v.as_str())
+        .unwrap_or("https://zhangwansen.click/mcp")
+        .trim()
+        .trim_end_matches('/');
+    let base = raw.strip_suffix("/mcp").unwrap_or(raw).trim_end_matches('/');
+    format!("{base}/studio?view=rooms")
+}
+
+// ---------------------------------------------------------------- cli probe
+
+fn probe_clis() -> Vec<CliDto> {
+    let (py, args) = match resolve_script("agents") {
+        Ok(v) => v,
+        Err(e) => {
+            return vec![CliDto { name: "probe".into(), ok: false, note: e }];
+        }
+    };
+    let mut cmd = Command::new(&py);
+    cmd.args(&args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .env("PYTHONIOENCODING", "utf-8");
+    #[cfg(windows)]
+    {
+        cmd.creation_flags(0x08000000);
+    }
+    let output = match cmd.output() {
+        Ok(o) => o,
+        Err(e) => return vec![CliDto { name: "probe".into(), ok: false, note: format!("探测失败: {e}") }],
+    };
+    let text = String::from_utf8_lossy(&output.stdout);
+    let json_start = text.find('{').unwrap_or(0);
+    let parsed: Option<serde_json::Value> = serde_json::from_str(&text[json_start..]).ok();
+    let Some(v) = parsed else {
+        return vec![CliDto { name: "probe".into(), ok: false, note: "探测输出无法解析".into() }];
+    };
+    let active: Vec<String> = v
+        .get("active_agents")
+        .and_then(|a| a.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|x| x.as_str().map(|s| s.to_lowercase()))
+                .collect()
+        })
+        .unwrap_or_default();
+    let report = v.get("probe_report").and_then(|r| r.as_object());
+    let mut clis: Vec<CliDto> = Vec::new();
+    let mut seen: Vec<String> = Vec::new();
+    let mut push = |name: &str, note: &str| {
+        if seen.iter().any(|s| s == name) {
+            return;
+        }
+        seen.push(name.to_string());
+        clis.push(CliDto {
+            name: name.to_string(),
+            ok: active.iter().any(|a| a == &name.to_lowercase()),
+            note: note.to_string(),
+        });
+    };
+    if let Some(rep) = report {
+        for name in BUILTIN_ORDER {
+            if let Some(note) = rep.get(name).and_then(|v| v.as_str()) {
+                push(name, note);
+            }
+        }
+        for (name, val) in rep {
+            if !BUILTIN_ORDER.contains(&name.as_str()) {
+                push(name, val.as_str().unwrap_or(""));
+            }
+        }
+    }
+    for a in &active {
+        push(a, "ready");
+    }
+    if clis.is_empty() {
+        clis.push(CliDto { name: "probe".into(), ok: false, note: "没有探测结果".into() });
+    }
+    clis
+}
+
+// ---------------------------------------------------------------- relay process
+
+fn stop_relay_inner(inner: &Arc<Mutex<Inner>>) {
+    let taken = inner.lock().ok().and_then(|mut g| g.child.take());
+    if let Some(mut child) = taken {
+        let pid = child.id();
+        #[cfg(windows)]
+        {
+            let _ = Command::new("taskkill")
+                .args(["/PID", &pid.to_string(), "/T", "/F"])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .creation_flags(0x08000000)
+                .status();
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+        push_log(inner, format!("[node] 已停止 relay (pid {pid})"));
+    }
+}
+
+fn child_running(inner: &mut Inner) -> bool {
+    let mut exited: Option<String> = None;
+    if let Some(child) = inner.child.as_mut() {
+        match child.try_wait() {
+            Ok(Some(status)) => exited = Some(status.to_string()),
+            Ok(None) => {}
+            Err(e) => exited = Some(format!("wait error: {e}")),
+        }
+    }
+    if let Some(s) = exited {
+        inner.child = None;
+        inner
+            .logs
+            .push_back(format!("{} [node] relay 已退出（{}）", clock(), s));
+    }
+    inner.child.is_some()
+}
+
+fn spawn_relay(state: &AppState) -> Result<(), String> {
+    let arc = state.0.clone();
+    let stdout;
+    let stderr;
+    {
+        let mut inner = arc.lock().map_err(|_| "state lock poisoned".to_string())?;
+        if child_running(&mut inner) {
+            return Ok(());
+        }
+        let cfg = read_config();
+        let has_pat = cfg
+            .get("pat")
+            .and_then(|v| v.as_str())
+            .map(|s| !s.trim().is_empty())
+            .unwrap_or(false);
+        if !has_pat {
+            let msg = "缺少绑定：请先填写并保存 PAT（~/.xingyu/config.json）".to_string();
+            inner.last_error = Some(msg.clone());
+            return Err(msg);
+        }
+        if config_projects(&cfg).is_empty() {
+            let msg = "缺少项目映射：请至少绑定一个 项目房间 → 本地目录".to_string();
+            inner.last_error = Some(msg.clone());
+            return Err(msg);
+        }
+
+        let (program, args) = if let Some(exe) = find_packaged_sidecar() {
+            (exe, Vec::<String>::new())
+        } else {
+            resolve_script("up")?
+        };
+
+        let mut cmd = Command::new(&program);
+        cmd.args(&args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .env("PYTHONIOENCODING", "utf-8");
+        #[cfg(windows)]
+        {
+            cmd.creation_flags(0x08000000);
+        }
+        let mut child = cmd.spawn().map_err(|e| format!("启动 relay 失败: {e}"))?;
+        stdout = child.stdout.take();
+        stderr = child.stderr.take();
+        let pid = child.id();
+        inner.child = Some(child);
+        inner.last_error = None;
+        inner
+            .logs
+            .push_back(format!("{} [node] 启动 relay (pid {pid}) ← {}", clock(), program.display()));
+    }
+
+    if let Some(s) = stdout {
+        pump_stream(s, "[relay]", arc.clone());
+    }
+    if let Some(s) = stderr {
+        pump_stream(s, "[relay:err]", arc.clone());
+    }
+    Ok(())
+}
+
+fn pump_stream<R: std::io::Read + Send + 'static>(stream: R, tag: &'static str, arc: Arc<Mutex<Inner>>) {
+    std::thread::spawn(move || {
+        for line in BufReader::new(stream).lines().map_while(Result::ok) {
+            push_log(&arc, format!("{tag} {line}"));
+        }
+    });
+}
+
+// ---------------------------------------------------------------- commands
+
+#[tauri::command]
+fn get_state(state: State<'_, AppState>) -> StateDto {
+    let refresh_clis = {
+        let mut inner = state.0.lock().unwrap();
+        let _ = child_running(&mut inner);
+        let stale = inner
+            .clis_at
+            .map(|t| t.elapsed().as_secs() > 30)
+            .unwrap_or(true);
+        if inner.clis.is_none() || stale {
+            inner.clis_at = Some(Instant::now());
+            true
+        } else {
+            false
+        }
+    };
+    if refresh_clis {
+        let clis = probe_clis();
+        if let Ok(mut inner) = state.0.lock() {
+            inner.clis = Some(clis);
+        }
+    }
+
+    let cfg = read_config();
+    let (runner, engine_ready) = describe_runner();
+    let inner = state.0.lock().unwrap();
+    let running = inner.child.is_some();
+    let pat = cfg.get("pat").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let pat_tail = if pat.len() > 8 {
+        format!("…{}", &pat[pat.len() - 4..])
+    } else {
+        String::new()
+    };
+    StateDto {
+        running,
+        node_id: cfg.get("node_id").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+        url: cfg
+            .get("url")
+            .and_then(|v| v.as_str())
+            .unwrap_or("https://zhangwansen.click/mcp")
+            .to_string(),
+        cockpit_url: cockpit_url_from(&cfg),
+        has_pat: !pat.trim().is_empty(),
+        pat_tail,
+        projects: config_projects(&cfg),
+        logs: inner.logs.iter().cloned().collect(),
+        error: inner.last_error.clone(),
+        autostart: autostart_enabled(),
+        version: env!("CARGO_PKG_VERSION").to_string(),
+        runner,
+        engine_ready,
+        clis: inner.clis.clone().unwrap_or_default(),
+    }
+}
+
+#[tauri::command]
+fn start_relay(state: State<'_, AppState>) -> Result<(), String> {
+    spawn_relay(&state)
+}
+
+#[tauri::command]
+fn stop_relay(state: State<'_, AppState>) -> Result<(), String> {
+    stop_relay_inner(&state.0);
+    Ok(())
+}
+
+#[tauri::command]
+fn restart_relay(state: State<'_, AppState>) -> Result<(), String> {
+    stop_relay_inner(&state.0);
+    std::thread::sleep(std::time::Duration::from_millis(250));
+    spawn_relay(&state)
+}
+
+#[tauri::command]
+fn refresh_clis(state: State<'_, AppState>) -> Vec<CliDto> {
+    let clis = probe_clis();
+    if let Ok(mut inner) = state.0.lock() {
+        inner.clis = Some(clis.clone());
+        inner.clis_at = Some(Instant::now());
+    }
+    clis
+}
+
+#[tauri::command]
+fn open_cockpit() -> Result<String, String> {
+    let cfg = read_config();
+    let url = cockpit_url_from(&cfg);
+    #[cfg(windows)]
+    {
+        Command::new("cmd")
+            .args(["/C", "start", "", &url])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(0x08000000)
+            .status()
+            .map_err(|e| format!("打开浏览器失败: {e}"))?;
+    }
+    Ok(url)
+}
+
+#[tauri::command]
+fn open_config_dir() -> Result<String, String> {
+    let dir = xingyu_dir();
+    let _ = std::fs::create_dir_all(&dir);
+    #[cfg(windows)]
+    {
+        Command::new("explorer")
+            .arg(&dir)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| format!("打开目录失败: {e}"))?;
+    }
+    Ok(dir.to_string_lossy().to_string())
+}
+
+#[tauri::command]
+fn save_binding(state: State<'_, AppState>, payload: BindingPayload) -> Result<(), String> {
+    let mut cfg = read_config();
+    let obj = cfg
+        .as_object_mut()
+        .ok_or_else(|| "config.json 内容不是对象".to_string())?;
+
+    let url = payload.url.trim();
+    if !url.is_empty() {
+        obj.insert("url".into(), serde_json::Value::String(url.to_string()));
+    }
+    let node_id = payload.node_id.trim();
+    if !node_id.is_empty() {
+        obj.insert("node_id".into(), serde_json::Value::String(node_id.to_string()));
+    }
+    let pat = payload.pat.trim();
+    if !pat.is_empty() {
+        obj.insert("pat".into(), serde_json::Value::String(pat.to_string()));
+    }
+    let mut projects = serde_json::Map::new();
+    for p in payload.projects {
+        let room = p.room.trim().to_lowercase();
+        let path = p.path.trim().to_string();
+        if room.is_empty() || path.is_empty() {
+            continue;
+        }
+        projects.insert(room, serde_json::Value::String(path));
+    }
+    if !projects.is_empty() {
+        obj.insert("projects".into(), serde_json::Value::Object(projects));
+    }
+    if !obj.contains_key("agents") {
+        obj.insert("agents".into(), serde_json::Value::String("auto".into()));
+    }
+
+    let dir = xingyu_dir();
+    std::fs::create_dir_all(&dir).map_err(|e| format!("创建 ~/.xingyu 失败: {e}"))?;
+    let text = serde_json::to_string_pretty(&cfg).map_err(|e| e.to_string())?;
+    std::fs::write(config_path(), text).map_err(|e| format!("写入 config.json 失败: {e}"))?;
+    if !node_id.is_empty() {
+        let node_cfg = serde_json::json!({ "node_id": node_id });
+        let _ = std::fs::write(
+            dir.join("relay-node.json"),
+            serde_json::to_string_pretty(&node_cfg).unwrap_or_default(),
+        );
+    }
+    if let Ok(mut inner) = state.0.lock() {
+        inner.last_error = None;
+    }
+    push_log(&state.0, "[node] 已保存绑定到 ~/.xingyu/config.json");
+    Ok(())
+}
+
+#[tauri::command]
+fn set_autostart(payload: AutostartPayload) -> Result<bool, String> {
+    #[cfg(windows)]
+    {
+        if payload.enabled {
+            let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+            let cmdline = format!("\"{}\" --minimized", exe.display());
+            let status = Command::new("reg")
+                .args([
+                    "add", RUN_KEY, "/v", RUN_VALUE, "/t", "REG_SZ", "/d", &cmdline, "/f",
+                ])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .creation_flags(0x08000000)
+                .status()
+                .map_err(|e| format!("写入开机自启失败: {e}"))?;
+            if !status.success() {
+                return Err("写入开机自启失败（reg add 非零退出）".into());
+            }
+        } else {
+            let _ = Command::new("reg")
+                .args(["delete", RUN_KEY, "/v", RUN_VALUE, "/f"])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .creation_flags(0x08000000)
+                .status();
+        }
+    }
+    Ok(autostart_enabled())
+}
+
+fn autostart_enabled() -> bool {
+    #[cfg(windows)]
+    {
+        Command::new("reg")
+            .args(["query", RUN_KEY, "/v", RUN_VALUE])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(0x08000000)
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false)
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+// ---------------------------------------------------------------- app
+
+fn main() {
+    let state = AppState(Arc::new(Mutex::new(Inner {
+        child: None,
+        logs: VecDeque::new(),
+        last_error: None,
+        clis: None,
+        clis_at: None,
+    })));
+    let state_for_setup = state.clone();
+
+    tauri::Builder::default()
+        .manage(state)
+        .invoke_handler(tauri::generate_handler![
+            get_state,
+            start_relay,
+            stop_relay,
+            restart_relay,
+            refresh_clis,
+            open_cockpit,
+            open_config_dir,
+            save_binding,
+            set_autostart
+        ])
+        .setup(move |app| {
+            let handle = app.handle().clone();
+            build_tray(&handle)?;
+
+            if let Some(w) = app.get_webview_window("main") {
+                if std::env::args().any(|a| a == "--minimized") {
+                    let _ = w.hide();
+                }
+            }
+
+            // 启动时：若有配置则自动拉起 relay（失败写入日志，不阻塞界面）
+            let st = state_for_setup.clone();
+            std::thread::spawn(move || {
+                if let Err(e) = spawn_relay(&st) {
+                    push_log(&st.0, format!("[node] 自动启动跳过：{e}"));
+                }
+            });
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                api.prevent_close();
+                let _ = window.hide();
+            }
+        })
+        .run(tauri::generate_context!())
+        .expect("error while running xingyu-node");
+}
+
+fn toggle_main_window(app: &AppHandle) {
+    if let Some(w) = app.get_webview_window("main") {
+        match w.is_visible() {
+            Ok(true) => {
+                let _ = w.hide();
+            }
+            _ => {
+                let _ = w.show();
+                let _ = w.set_focus();
+            }
+        }
+    }
+}
+
+fn build_tray(app: &AppHandle) -> tauri::Result<()> {
+    let show = MenuItem::with_id(app, "show", "显示主窗口", true, None::<&str>)?;
+    let cockpit = MenuItem::with_id(app, "cockpit", "打开指挥台", true, None::<&str>)?;
+    let restart = MenuItem::with_id(app, "restart", "重启节点", true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "quit", "退出星屿节点", true, None::<&str>)?;
+    let sep1 = PredefinedMenuItem::separator(app)?;
+    let sep2 = PredefinedMenuItem::separator(app)?;
+    let menu = Menu::with_items(app, &[&show, &sep1, &cockpit, &restart, &sep2, &quit])?;
+
+    let mut builder = TrayIconBuilder::with_id("xingyu-node-tray")
+        .tooltip("星屿节点 · Xingyu Node")
+        .menu(&menu)
+        .show_menu_on_left_click(false)
+        .on_menu_event(|app, event| match event.id.as_ref() {
+            "show" => {
+                if let Some(w) = app.get_webview_window("main") {
+                    let _ = w.show();
+                    let _ = w.set_focus();
+                }
+            }
+            "cockpit" => {
+                let _ = open_cockpit();
+            }
+            "restart" => {
+                if let Some(st) = app.try_state::<AppState>() {
+                    stop_relay_inner(&st.0);
+                    std::thread::sleep(std::time::Duration::from_millis(250));
+                    if let Err(e) = spawn_relay(&st) {
+                        push_log(&st.0, format!("[node] 重启失败：{e}"));
+                    }
+                }
+            }
+            "quit" => {
+                if let Some(st) = app.try_state::<AppState>() {
+                    stop_relay_inner(&st.0);
+                }
+                app.exit(0);
+            }
+            _ => {}
+        })
+        .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = event
+            {
+                toggle_main_window(tray.app_handle());
+            }
+        });
+
+    if let Some(icon) = app.default_window_icon().cloned() {
+        builder = builder.icon(icon);
+    }
+    builder.build(app)?;
+    Ok(())
+}

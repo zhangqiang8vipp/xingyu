@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>星屿节点 · Xingyu Node</title>
+    <link rel="stylesheet" href="./style.css" />
+  </head>
+  <body>
+    <div class="xn-app">
+      <header class="xn-top">
+        <div class="xn-brand">
+          <img class="xn-logo" src="./logo.png" alt="" />
+          <div class="xn-brand-text">
+            <strong>星屿节点</strong>
+            <span>Xingyu Node · 本机常驻客户端</span>
+          </div>
+        </div>
+        <div class="xn-top-right">
+          <span id="statusPill" class="xn-pill is-idle"><i></i><b>读取中…</b></span>
+          <span class="xn-ver" id="verText">v0.1.0</span>
+        </div>
+      </header>
+
+      <main class="xn-main">
+        <section class="xn-col">
+          <article class="xn-card">
+            <div class="xn-card-head">
+              <h2>节点运行时</h2>
+              <span class="xn-hint" id="runnerText">—</span>
+            </div>
+            <div id="errBox" class="xn-err" hidden></div>
+            <div class="xn-actions">
+              <button id="btnStart" class="xn-btn is-primary" type="button">启动节点</button>
+              <button id="btnStop" class="xn-btn" type="button">停止</button>
+              <button id="btnRestart" class="xn-btn" type="button">重启</button>
+            </div>
+            <p class="xn-note">
+              窗口关闭后节点继续在托盘常驻；退出请从托盘菜单选择「退出星屿节点」。
+            </p>
+          </article>
+
+          <article class="xn-card">
+            <div class="xn-card-head">
+              <h2>绑定与项目</h2>
+              <span class="xn-hint">保存到 ~/.xingyu/config.json</span>
+            </div>
+            <div class="xn-form">
+              <label class="xn-field">
+                <span>这台电脑的名字</span>
+                <input id="fNodeId" type="text" placeholder="例如 家里台式机 / 公司笔记本" autocomplete="off" />
+              </label>
+              <label class="xn-field">
+                <span>星屿服务地址（MCP）</span>
+                <input id="fUrl" type="text" placeholder="https://zhangwansen.click/mcp" autocomplete="off" />
+              </label>
+              <label class="xn-field">
+                <span>访问令牌 PAT <em id="patState">未配置</em></span>
+                <input id="fPat" type="password" placeholder="粘贴 xy_pat_… 后保存；留空表示不修改" autocomplete="off" />
+              </label>
+              <div class="xn-field">
+                <span>项目映射（房间 → 本地目录）</span>
+                <div id="projList" class="xn-projects"></div>
+                <button id="btnAddProj" class="xn-link" type="button">+ 添加项目映射</button>
+              </div>
+              <div class="xn-actions">
+                <button id="btnSave" class="xn-btn is-primary" type="button">保存绑定</button>
+                <span id="saveNote" class="xn-saved" role="status"></span>
+              </div>
+            </div>
+          </article>
+        </section>
+
+        <section class="xn-col">
+          <article class="xn-card">
+            <div class="xn-card-head">
+              <h2>本机 CLI 适配</h2>
+              <button id="btnProbe" class="xn-link" type="button">重新探测</button>
+            </div>
+            <ul id="cliList" class="xn-clis"></ul>
+          </article>
+
+          <article class="xn-card xn-log-card">
+            <div class="xn-card-head">
+              <h2>节点日志</h2>
+              <span class="xn-hint" id="logHint">实时输出</span>
+            </div>
+            <pre id="logBox" class="xn-log"></pre>
+          </article>
+        </section>
+      </main>
+
+      <footer class="xn-foot">
+        <button id="btnCockpit" class="xn-btn is-primary" type="button">打开指挥台 ↗</button>
+        <button id="btnConfigDir" class="xn-btn" type="button">打开配置目录</button>
+        <label class="xn-check">
+          <input id="chkAutostart" type="checkbox" />
+          <span>开机自启（最小化到托盘）</span>
+        </label>
+      </footer>
+    </div>
+    <script src="./app.js"></script>
+  </body>
+</html>
