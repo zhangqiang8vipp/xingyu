@@ -127,13 +127,23 @@ func ChunkDocument(catalog *components.Catalog, docTitle, spacePath, markdown st
 		if curBuf.Len() == 0 {
 			curStart = lineNum
 			curRunes = 0
+		} else if curRunes+utf8.RuneCountInString(line)+1 > maxChunkRunes {
+			// Flush BEFORE appending the line that would push the chunk over the hard cap.
+			// The old post-append check overshot by the last line's length (nearly every long
+			// code block / table produced 1200-1350-rune chunks, which then got truncated by
+			// the 1200-char snippet cap). Only a single physical line longer than the cap can
+			// still produce an oversized chunk.
+			emit(lineNum-1, "", curBuf.String())
+			curBuf.Reset()
+			curStart = lineNum
+			curRunes = 0
 		}
 		curBuf.WriteString(line)
 		curBuf.WriteByte('\n')
 		curRunes += utf8.RuneCountInString(line) + 1
 
-		// Flush on paragraph break once target size is reached, or earlier at the hard cap
-		// (includes long tables/lists/code fences with no blank lines).
+		// Flush on paragraph break once target size is reached, or immediately for a single
+		// physical line that alone exceeds the hard cap.
 		if curRunes >= maxChunkRunes || (!inCode && trimmed == "" && curRunes >= targetChunkRunes) {
 			emit(lineNum, "", curBuf.String())
 			curBuf.Reset()

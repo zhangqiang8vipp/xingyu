@@ -57,8 +57,9 @@ func TestChunkerBoundsOversizedUnbrokenSections(t *testing.T) {
 		t.Fatalf("expected oversized section to be split into multiple chunks, got %d", len(chunks))
 	}
 	for i, ch := range chunks {
-		if n := len([]rune(strings.TrimSpace(ch.RawContent))); n > maxChunkRunes+100 {
-			t.Fatalf("chunk %d still oversized: %d runes", i, n)
+		// Pre-append flushing guarantees no multi-line chunk exceeds the hard cap at all.
+		if n := len([]rune(strings.TrimSpace(ch.RawContent))); n > maxChunkRunes {
+			t.Fatalf("chunk %d still oversized: %d runes (cap %d)", i, n, maxChunkRunes)
 		}
 	}
 }
