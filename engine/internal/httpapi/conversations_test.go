@@ -100,3 +100,15 @@ func TestResolveConversationRecipients(t *testing.T) {
 		t.Fatalf("group default should be broadcast, got (%q,%v)", to, list)
 	}
 }
+
+func TestRestrictMentionsToMembers(t *testing.T) {
+	handles := []string{"agy-app", "Codex"}
+	in := []string{"@AGY-APP", "codex", "@unknown", "agy-app", "", "@Codex"}
+	got := restrictMentionsToMembers(in, handles)
+	if !reflect.DeepEqual(got, []string{"agy-app", "Codex"}) {
+		t.Fatalf("restrictMentionsToMembers = %v", got)
+	}
+	if got := restrictMentionsToMembers([]string{"ghost"}, nil); len(got) != 0 {
+		t.Fatalf("expected no mentions without members, got %v", got)
+	}
+}

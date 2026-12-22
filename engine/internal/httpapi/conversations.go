@@ -1114,6 +1114,34 @@ func extractMentions(body string, handles []string) []string {
 	return out
 }
 
+// restrictMentionsToMembers keeps only handles that are active agent members of
+// the conversation (case-insensitive), returning the member's canonical ID.
+// Explicit mentions supplied in the request body must not route to non-members.
+func restrictMentionsToMembers(in []string, handles []string) []string {
+	known := map[string]string{}
+	for _, h := range handles {
+		h = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(h), "@"))
+		if h != "" {
+			known[strings.ToLower(h)] = h
+		}
+	}
+	if len(known) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(in))
+	seen := map[string]bool{}
+	for _, raw := range normalizeMentions(in) {
+		key := strings.ToLower(raw)
+		canonical, ok := known[key]
+		if !ok || seen[key] {
+			continue
+		}
+		seen[key] = true
+		out = append(out, canonical)
+	}
+	return out
+}
+
 // resolveRoomRecipients mirrors mcp.resolveRoomRecipients: merge to_agent + to_agents,
 // trim '@', de-duplicate case-insensitively; broadcast clears the list (empty = everyone).
 func resolveRoomRecipients(toAgent string, toAgents []string, broadcast bool) (string, []string) {
@@ -1240,7 +1268,11 @@ func (r *Router) postConversationMessage(w http.ResponseWriter, req *http.Reques
 		if err := rows.Err(); err != nil {
 			return err
 		}
-		mentions := normalizeMentions(append(append([]string{}, in.Mentions...), extractMentions(body, agentHandles)...))
+		mentions := normalizeMentions(append([]string{}, in.Mentions...))
+		for _, m := range extractMentions(body, agentHandles) {
+			mentions = append(mentions, m)
+		}
+		mentions = restrictMentionsToMembers(mentions, agentHandles)
 		toAgent, toAgents := resolveConversationRecipients(c.Kind, in.ToAgent, in.ToAgents, in.Broadcast, mentions, members)
 		replyTo := strings.TrimSpace(in.ReplyToID)
 		meta := map[string]any{}

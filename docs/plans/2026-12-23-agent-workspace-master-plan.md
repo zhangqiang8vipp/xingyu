@@ -627,3 +627,8 @@
 
 - `internal/mcp/conversations.go`：`conversation_list` 与 `resolveConversationRoom`（供 `conversation_read`/`conversation_send`）增加 `deleted_at IS NULL` 条件，避免 Agent 通过 MCP 继续发现或读写已软删除的会话。
 - 测试：`go test ./internal/mcp ./internal/httpapi` 通过；arm64 引擎已部署（备份 `.bak-mcpdel`）。
+
+### 2026-12-23 @ 提及防注入（Phase 4 安全加固）
+
+- `internal/httpapi/conversations.go`：新增 `restrictMentionsToMembers`，将请求 `mentions` 与正文提取的 `@handle` 合并后，仅保留当前会话 active agent 成员并返回成员规范 ID（大小写不敏感、去重）；未知/非成员提及不再参与收件人路由。
+- 测试：新增 `TestRestrictMentionsToMembers`，`go test ./...` 全绿；arm64 引擎已重建并强制重建容器（备份 `.bak-mention`），容器 healthy。
