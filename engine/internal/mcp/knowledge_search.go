@@ -181,15 +181,11 @@ func (s *Server) handleKnowledgeSearch(ctx context.Context, pc *domain.Principal
 		items = append(items, item)
 	}
 
-	hint := searchDetailHint(detail)
+	// total/detail/hint echo request metadata or tool-description guidance; omit them by default to
+	// keep every payload lean. Only truncation (an actionable anomaly) adds a hint.
+	out := map[string]any{"hits": items}
 	if anyTruncated {
-		hint += " Truncated: raise max_snippet_chars or document_get(mode='hit', before=0, after=0)."
-	}
-
-	// total/detail merely echo request/len(hits); omit them to keep each payload lean.
-	out := map[string]any{
-		"hits": items,
-		"hint": hint,
+		out["hint"] = "Truncated: raise max_snippet_chars (<=4000) or document_get(mode='hit', before=0, after=0)."
 	}
 	if len(res.AutoScopedSpaces) > 0 {
 		ids := make([]string, 0, len(res.AutoScopedSpaces))
@@ -197,7 +193,6 @@ func (s *Server) handleKnowledgeSearch(ctx context.Context, pc *domain.Principal
 			ids = append(ids, id.String())
 		}
 		out["auto_scoped_space_ids"] = ids
-		out["hint"] = hint + " Auto-scoped; pass space_id to override."
 	}
 	// Diagnostics (strategy/timings) are only paid for when explicitly requested; normal
 	// agent search payloads stay lean.
@@ -215,21 +210,6 @@ func (s *Server) handleKnowledgeSearch(ctx context.Context, pc *domain.Principal
 		}
 	}
 	return out, nil
-}
-
-// searchDetailHint returns the shortest instruction that still tells an agent whether a hit can
-// be cited directly and how to drill into a directory row.
-func searchDetailHint(detail string) string {
-	switch detail {
-	case "brief":
-		return "Rows; read via document_get(mode='hit')."
-	case "auto":
-		return "Top1 full; rest rows; read via document_get(mode='hit')."
-	case "full":
-		return "Full + timings; cite if snippet_complete."
-	default:
-		return "cite if snippet_complete; context via document_get(mode='hit', before=6, after=6)."
-	}
 }
 
 // resolveSearchSpaceIDs turns space_id references (uuid, slug or name) into UUIDs.
