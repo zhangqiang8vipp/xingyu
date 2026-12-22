@@ -183,14 +183,13 @@ func (s *Server) handleKnowledgeSearch(ctx context.Context, pc *domain.Principal
 
 	hint := searchDetailHint(detail)
 	if anyTruncated {
-		hint += " Truncated: raise max_snippet_chars (<=4000) or document_get(mode='hit', chunk_id, before=0, after=0)."
+		hint += " Truncated: raise max_snippet_chars or document_get(mode='hit', before=0, after=0)."
 	}
 
+	// total/detail merely echo request/len(hits); omit them to keep each payload lean.
 	out := map[string]any{
-		"hits":   items,
-		"total":  len(items),
-		"detail": detail,
-		"hint":   hint,
+		"hits": items,
+		"hint": hint,
 	}
 	if len(res.AutoScopedSpaces) > 0 {
 		ids := make([]string, 0, len(res.AutoScopedSpaces))
@@ -223,13 +222,13 @@ func (s *Server) handleKnowledgeSearch(ctx context.Context, pc *domain.Principal
 func searchDetailHint(detail string) string {
 	switch detail {
 	case "brief":
-		return "Directory rows; read chunk via document_get(mode='hit', chunk_id, before=0, after=0)."
+		return "Rows; read via document_get(mode='hit')."
 	case "auto":
-		return "Top1 full (cite if snippet_complete); rest brief; read rows via document_get(mode='hit', chunk_id, before=0, after=0)."
+		return "Top1 full; rest rows; read via document_get(mode='hit')."
 	case "full":
-		return "Full incl. timings; cite if snippet_complete."
+		return "Full + timings; cite if snippet_complete."
 	default:
-		return "snippet_complete=true → cite; context → document_get(mode='hit', chunk_id, before=6, after=6)."
+		return "cite if snippet_complete; context via document_get(mode='hit', before=6, after=6)."
 	}
 }
 
