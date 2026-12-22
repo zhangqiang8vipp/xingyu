@@ -31,14 +31,14 @@ const (
 	spaceMetaCacheTTL = 60 * time.Second
 	spaceMetaCacheMax = 4096
 
-	// Query embedding is an external API call (measured ~210-245ms from the Oracle VPS, worst
+	// Query embedding is an external API call (measured ~210-320ms from the Oracle VPS, worst
 	// ~1s) while BM25 is a local index scan (~10-20ms). When BM25 already produced enough
 	// candidates we wait this long for the embedding before answering BM25-only; the embedding
-	// keeps running in the background and warms the cache. 300ms lands nearly all cold queries
-	// on the hybrid path (fixing BM25-only top1 drift) while keeping the worst case bounded.
-	// When BM25 found nothing (semantic-only query) we wait longer because the vector branch is
-	// needed for recall.
-	embedBudgetFast        = 300 * time.Millisecond
+	// keeps running in the background and warms the cache. 400ms catches the observed 300-320ms
+	// tail so cold queries land on the hybrid path (avoiding BM25-only top1 drift) while keeping
+	// the worst case bounded. When BM25 found nothing (semantic-only query) we wait longer because
+	// the vector branch is needed for recall.
+	embedBudgetFast        = 400 * time.Millisecond
 	embedBudgetRecallNeed  = 2500 * time.Millisecond
 	embedBackgroundTimeout = 20 * time.Second
 )
