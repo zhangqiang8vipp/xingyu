@@ -125,3 +125,22 @@ export async function removeMember(id: string, memberId: string, memberType: "ag
     { method: "DELETE" },
   );
 }
+export type DigestResult = {
+  document_id: string;
+  space_id: string;
+  title: string;
+  slug: string;
+  head_version: number;
+  head_version_id?: string;
+  message_count: number;
+  highlights: number;
+  redacted: boolean;
+  redaction_findings: number;
+};
+
+export async function digestConversation(id: string, spaceId?: string): Promise<DigestResult> {
+  return request<DigestResult>("/api/v1/conversations/" + encodeURIComponent(id) + "/digest", {
+    method: "POST",
+    body: JSON.stringify(spaceId ? { space_id: spaceId } : {}),
+  });
+}

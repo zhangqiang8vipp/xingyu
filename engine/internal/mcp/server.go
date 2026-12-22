@@ -251,6 +251,9 @@ func registerCoreTools() []ToolDef {
 		{Name: "room_read", Profile: "reader", Toolset: "core", Description: "Read War Room messages, leases and online relays. Use before posting/dispatch/claim. Pass for_agent to read only messages addressed to you (to_agent / to_agents) plus broadcasts; others are excluded from results and unread counts. Persistent read cursors: pass reader + unread=true to resume after your last mark_read, or after/before=<cursor id> to page newer/older history. Response includes next_cursor, has_more, unread_remaining, read_cursor. compact folds history; full lifts body cap; claim_for+node_id claims.", InputSchema: obj(map[string]any{"room": str, "session": str, "for_agent": str, "kind": str, "only_open": boolT, "claim_for": str, "node_id": str, "compact": boolT, "full": boolT, "max_body_chars": num, "include_archived": boolT, "limit": num, "reader": str, "unread": boolT, "after": str, "before": str, "mark_read": boolT})},
 		{Name: "room_post", Profile: "writer", Toolset: "core", Description: "Post a War Room message (handoff/decision/question/status/review/dispatch/result). Use to coordinate multi-agent work; optional session/model@effort/git_commit; addressing: to_agent for one recipient, to_agents array for multiple, broadcast=true for everyone (never put routing in title/body); returns message id.", InputSchema: obj(map[string]any{"room": str, "session": str, "session_title": str, "native_session_id": str, "auto_attach": boolT, "model": str, "effort": str, "snapshot_sha": str, "turn_watermark": num, "supersedes_id": str, "rewind_ack_id": str, "git_commit": str, "rejected_alternatives": strArr, "from_agent": str, "to_agent": str, "to_agents": strArr, "broadcast": boolT, "to_human": str, "target_node": str, "confirm_stale": boolT, "kind": enum("handoff", "decision", "question", "status", "review", "dispatch", "result"), "document_id": str, "reply_to_id": str, "body": str}, "body")},
 
+		// Conversation inbox (Agent Desk): discover conversations and read/send through room semantics.
+		{Name: "conversation_list", Profile: "reader", Toolset: "core", Description: "List DM/group/room conversations for an agent (for_agent = your handle). Use it to discover which conversation and room key to read, instead of scanning unrelated rooms.", InputSchema: obj(map[string]any{"for_agent": str, "limit": num})},
+
 		// Knowledge (4): opt in with ?toolset=knowledge (or profile=core,knowledge).
 		{Name: "document_list", Title: "文档目录（检索未命中时兜底）", Profile: "reader", Toolset: "knowledge", Description: "Fallback directory browsing. Use only when knowledge_search misses or the query is too broad; do not start here for a specific section question. Returns compact title/summary/slug; then use document_get(mode='hit'|'section') only for chosen docs.", InputSchema: obj(map[string]any{"space_id": str, "limit": num})},
 		{Name: "context_pack", Profile: "reader", Toolset: "knowledge", Description: "One-call budgeted context bundle: search hits + memories + relations + ADR decisions. Use for broad onboarding/research instead of many searches; format='markdown' saves ~35% tokens. Returns a pack within token_budget.", InputSchema: obj(map[string]any{"query": str, "space_id": str, "tier": str, "token_budget": num, "format": enum("json", "markdown"), "include_memories": boolT, "include_relations": boolT, "private_key": str}, "query")},
@@ -1294,6 +1297,9 @@ func (s *Server) callTool(ctx context.Context, pc *domain.PrincipalContext, name
 
 	case "knowledge_check_contradictions":
 		return s.handleCheckContradictions(ctx, pc, raw)
+
+	case "conversation_list":
+		return s.handleConversationList(ctx, pc, raw)
 
 	case "room_post":
 		return s.handleRoomPost(ctx, pc, raw)

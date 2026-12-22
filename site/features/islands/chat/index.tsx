@@ -6,6 +6,7 @@ import type { StudioProps } from "../studio-kit";
 import {
   addMember,
   createConversation,
+  digestConversation,
   getConversation,
   isBroadcast,
   listAgents,
@@ -110,6 +111,8 @@ export default function AgentChat({ demo, locale }: StudioProps) {
   const [msgOlderLoading, setMsgOlderLoading] = useState(false);
   const [input, setInput] = useState("");
   const [sending, setSending] = useState(false);
+  const [digesting, setDigesting] = useState(false);
+  const [digestNote, setDigestNote] = useState("");
   const [error, setError] = useState("");
   const [mentionOpen, setMentionOpen] = useState(false);
   const [mentionQuery, setMentionQuery] = useState("");
@@ -492,6 +495,21 @@ export default function AgentChat({ demo, locale }: StudioProps) {
     return who + "：" + c.last_message;
   }
 
+  async function runDigest() {
+    if (!activeId || digesting) return;
+    setDigesting(true);
+    setDigestNote("");
+    try {
+      const res = await digestConversation(activeId);
+      const extra = res.redaction_findings > 0 ? t("，已脱敏 " + res.redaction_findings + " 处敏感信息", " · " + res.redaction_findings + " secrets redacted") : "";
+      setDigestNote(t("已沉淀《" + res.title + "》：", "Saved as “" + res.title + "”: ") + res.message_count + t(" 条消息 / ", " messages / ") + res.highlights + t(" 条决策结果", " decisions") + extra);
+    } catch (e) {
+      setError(errText(e));
+    } finally {
+      setDigesting(false);
+    }
+  }
+
   return <div className="xm-chat" data-view="chat">
     <aside className="xm-side">
       <div className="xm-side-head">
@@ -543,6 +561,14 @@ export default function AgentChat({ demo, locale }: StudioProps) {
             <strong>{active.title || kindLabel(active.kind, t)}</strong>
             <span className="xm-kind-pill">{kindLabel(active.kind, t)}</span>
           </div>
+          <div className="xm-main-actions">
+            <button
+              className="xm-digest-btn"
+              disabled={digesting || messages.length === 0 || demo}
+              title={t("把这场会话沉淀为可检索、可追溯、可脱敏发布的知识文档", "Turn this conversation into a searchable, traceable, redactable knowledge document")}
+              onClick={() => void runDigest()}
+            >{digesting ? t("沉淀中…", "Digesting…") : t("沉淀为知识", "Save as knowledge")}</button>
+          </div>
           <div className="xm-members">
             {activeAgents.map(h => {
               const a = agentByHandle.get(h.toLowerCase());
@@ -561,6 +587,11 @@ export default function AgentChat({ demo, locale }: StudioProps) {
             </span>}
           </div>
         </header>
+        {digestNote && <div className="xm-digest-note" role="status">
+          <Icon name="check" size={14} />
+          <span>{digestNote}</span>
+          <a href={"/studio?view=library&doc=" + encodeURIComponent(activeId)}>{t("去知识库发布", "Open in knowledge")}</a>
+        </div>}
 
         <div className="xm-msgs" ref={listRef} onScroll={e => {
           const el = e.currentTarget;

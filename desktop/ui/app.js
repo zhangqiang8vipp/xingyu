@@ -16,6 +16,8 @@
     sideMetaText: $("sideMetaText"),
     verText: $("verText"),
     btnCockpit: $("btnCockpit"),
+    btnAgentDesk: $("btnAgentDesk"),
+    btnLibrary: $("btnLibrary"),
     btnConfigDir: $("btnConfigDir"),
     btnRefresh: $("btnRefresh"),
     // account card
@@ -1945,6 +1947,8 @@
   });
 
   el.btnCockpit.addEventListener("click", () => call(() => invoke("open_cockpit")));
+  el.btnAgentDesk.addEventListener("click", () => call(() => invoke("open_studio_view", { view: "chat" })));
+  el.btnLibrary.addEventListener("click", () => call(() => invoke("open_studio_view", { view: "library" })));
   el.btnConfigDir.addEventListener("click", () => call(() => invoke("open_config_dir")));
 
   el.chkAutostart.addEventListener("change", () =>
@@ -2068,6 +2072,14 @@
       {
         kind: "action", label: "打开指挥台", sub: "在浏览器中打开星屿作战室", keywords: "cockpit war room 指挥台 作战室",
         run: () => { closeCmdk(); void call(() => invoke("open_cockpit")); },
+  },
+  {
+    kind: "action", label: "打开 Agent 台", sub: "在浏览器中打开星屿 Agent 台（单聊/群聊/@Agent）", keywords: "agent desk chat 会话 聊天 派单 智能体",
+    run: () => { closeCmdk(); void call(() => invoke("open_studio_view", { view: "chat" })); },
+  },
+  {
+    kind: "action", label: "打开知识库", sub: "在浏览器中打开星屿知识空间与发布", keywords: "knowledge library docs 知识库 文档 发布",
+    run: () => { closeCmdk(); void call(() => invoke("open_studio_view", { view: "library" })); },
       },
     ];
     return actions;

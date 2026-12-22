@@ -7,15 +7,19 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/xingyu/engine/internal/auth"
+	"github.com/xingyu/engine/internal/components"
 	"github.com/xingyu/engine/internal/config"
 	"github.com/xingyu/engine/internal/db"
+	"github.com/xingyu/engine/internal/doc"
 	"github.com/xingyu/engine/internal/domain"
+	"github.com/xingyu/engine/internal/space"
 )
 
 func liveJSON(t *testing.T, srv *httptest.Server, method, path, token string, body any) (int, map[string]any) {
@@ -100,14 +104,37 @@ func TestConversationLoopLive(t *testing.T) {
 	pc := &domain.PrincipalContext{TenantID: tenantID, ActorID: userID, ActorType: "user"}
 	_ = pc
 	_ = authSvc
+	wsID := domain.NewID()
+	digestSpaceID := domain.NewID()
 	if err := adminPool.WithTenantTx(ctx, tenantID, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `INSERT INTO workspaces (id, tenant_id, workspace_type, slug, name, owner_principal_id) VALUES ($1,$2,'personal','ws-test','Test WS',$3)`, wsID, tenantID, userID); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO spaces (id, tenant_id, workspace_id, slug, name, description) VALUES ($1,$2,$3,'digest-space','会话沉淀','digest target')`, digestSpaceID, tenantID, wsID); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO space_closure (tenant_id, ancestor_id, descendant_id, depth) VALUES ($1,$2,$2,0)`, tenantID, digestSpaceID); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO acl_grants (id, tenant_id, subject_type, subject_id, resource_type, resource_id, role, effect, grant_source) VALUES ($1,$2,'user',$3,'space',$4,'editor','allow','direct')`, domain.NewID(), tenantID, userID, digestSpaceID); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO acl_grants (id, tenant_id, subject_type, subject_id, resource_type, resource_id, role, effect, grant_source) VALUES ($1,$2,'user',$3,'workspace',$4,'owner','allow','direct')`, domain.NewID(), tenantID, userID, wsID); err != nil {
+			return err
+		}
 		_, err := tx.Exec(ctx, `INSERT INTO agent_relay_nodes (tenant_id, node_id, agents, rooms, status, last_seen_at) VALUES ($1, 'test-pc', ARRAY['agy','codex'], ARRAY['xingyu'], 'online', NOW())`, tenantID)
 		return err
 	}); err != nil {
 		t.Fatalf("insert relay node: %v", err)
 	}
 
-	router := NewRouter(Services{AppPool: appPool, AdminPool: adminPool, Auth: authSvc})
+	catalog, err := components.LoadCoreCatalog()
+	if err != nil {
+		t.Fatalf("load catalog: %v", err)
+	}
+	spaceSvc := space.NewService(appPool, authSvc, 8)
+	docSvc := doc.NewService(appPool, authSvc, catalog)
+	router := NewRouter(Services{AppPool: appPool, AdminPool: adminPool, Auth: authSvc, Space: spaceSvc, Doc: docSvc})
 	srv := httptest.NewServer(router)
 	defer srv.Close()
 
@@ -260,6 +287,26 @@ func TestConversationLoopLive(t *testing.T) {
 		t.Fatalf("conversation after remove = %v", conv)
 	}
 
+	// 10b. V4 knowledge flywheel: digest conversation into a searchable, redacted doc.
+	spaceID := digestSpaceID.String()
+	// include a fake secret to verify digest auto-redaction
+	code, _ = liveJSON(t, srv, "POST", "/api/v1/conversations/"+groupID+"/messages", token, map[string]any{"body": "key=sk-proj-abcdefghijklmnopqrstuvwxyz1234567890 leaked"})
+	if code != 200 && code != 201 {
+		t.Fatalf("post secret msg = %d", code)
+	}
+	code, dg := liveJSON(t, srv, "POST", "/api/v1/conversations/"+groupID+"/digest", token, map[string]any{"space_id": spaceID})
+	if code != 201 {
+		t.Fatalf("digest = %d %v", code, dg)
+	}
+	docID, _ := dg["document_id"].(string)
+	if docID == "" || dg["redacted"] != true {
+		t.Fatalf("digest missing doc or redaction: %v", dg)
+	}
+	code, docResp := liveJSON(t, srv, "GET", "/api/v1/documents/"+docID, token, nil)
+	mdText, _ := docResp["content_markdown"].(string)
+	if code != 200 || !strings.Contains(mdText, "对话时间线") || strings.Contains(mdText, "sk-proj-abcdefghijklmnopqrstuvwxyz1234567890") {
+		t.Fatalf("digest doc not persisted/redacted: code=%d doc=%v", code, docResp)
+	}
 	// 11. Cross-tenant isolation: other user gets 404.
 	code, _ = liveJSON(t, srv, "GET", "/api/v1/conversations/"+groupID, otherToken, nil)
 	if code != 404 {
@@ -285,8 +332,8 @@ func TestConversationLoopLive(t *testing.T) {
 		if err := tx.QueryRow(ctx, `SELECT COUNT(*) FROM agent_room_messages WHERE room = $1 AND conversation_id = $2`, groupRoom, groupID).Scan(&cnt); err != nil {
 			return err
 		}
-		if cnt != 3 {
-			t.Fatalf("expected 3 conversation messages, got %d", cnt)
+		if cnt != 4 {
+			t.Fatalf("expected 4 conversation messages, got %d", cnt)
 		}
 		return nil
 	}); err != nil {

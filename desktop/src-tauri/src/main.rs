@@ -525,7 +525,7 @@ fn config_projects(cfg: &serde_json::Value) -> Vec<ProjectDto> {
     out
 }
 
-fn cockpit_url_from(cfg: &serde_json::Value) -> String {
+fn studio_url_for(cfg: &serde_json::Value, view: &str) -> String {
     let raw = cfg
         .get("url")
         .and_then(|v| v.as_str())
@@ -533,7 +533,34 @@ fn cockpit_url_from(cfg: &serde_json::Value) -> String {
         .trim()
         .trim_end_matches('/');
     let base = raw.strip_suffix("/mcp").unwrap_or(raw).trim_end_matches('/');
-    format!("{base}/studio?view=rooms")
+    let safe = match view {
+        "chat" | "rooms" | "library" | "publish" => view,
+        _ => "rooms",
+    };
+    format!("{base}/studio?view={safe}")
+}
+
+fn cockpit_url_from(cfg: &serde_json::Value) -> String {
+    studio_url_for(cfg, "rooms")
+}
+
+/// Open the unified cloud workspace in the system browser for a given studio view.
+/// Lets the desktop node act as the entry point for Agent Desk (chat), War Room and knowledge.
+#[tauri::command]
+fn open_studio_view(view: String) -> Result<String, String> {
+    let cfg = read_config();
+    let url = studio_url_for(&cfg, &view);
+    #[cfg(windows)]
+    {
+        Command::new("explorer")
+            .arg(&url)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| format!("打开浏览器失败: {e}"))?;
+    }
+    Ok(url)
 }
 
 // ---------------------------------------------------------------- cli probe
@@ -1594,6 +1621,7 @@ fn main() {
             restart_relay,
             refresh_clis,
             open_cockpit,
+        open_studio_view,
             open_config_dir,
             save_binding,
             set_autostart,
