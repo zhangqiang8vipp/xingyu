@@ -969,6 +969,16 @@ export default function AgentChat({ demo, locale }: StudioProps) {
                   <div className={"xm-bubble" + (isTaskCard ? " is-task" : "")}>
                     {renderBody(m.body)}
                   </div>
+                  {(m.references?.length || m.sources?.length) ? <div className="xm-cites">
+                    {m.references?.length ? <div className="xm-cite-row">
+                      <span className="xm-cite-label">{t("引用", "Refs")}</span>
+                      {m.references.map((r, i) => <span key={"r" + i} className="xm-cite-item" title={r}>{r}</span>)}
+                    </div> : null}
+                    {m.sources?.length ? <div className="xm-cite-row">
+                      <span className="xm-cite-label">{t("来源", "Sources")}</span>
+                      {m.sources.map((s, i) => <span key={"s" + i} className="xm-cite-item" title={s}>{s}</span>)}
+                    </div> : null}
+                  </div> : null}
                   {isTaskCard && <div className={"xm-task-foot is-" + taskStatus}>
                     <span className="xm-task-status">{statusText}</span>
                     {m.kind !== "result" && <div className="xm-task-actions">

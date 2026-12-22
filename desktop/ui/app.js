@@ -2358,6 +2358,28 @@
       wrap.className = "bubble-wrap";
       wrap.appendChild(meta);
       wrap.appendChild(bubble);
+      const cites = document.createElement("div");
+      cites.className = "chat-cites";
+      const addCiteRow = (label, items) => {
+        if (!Array.isArray(items) || !items.length) return;
+        const line = document.createElement("div");
+        line.className = "chat-cite-row";
+        const tag = document.createElement("span");
+        tag.className = "chat-cite-label";
+        tag.textContent = label;
+        line.appendChild(tag);
+        items.forEach((item) => {
+          const chip = document.createElement("span");
+          chip.className = "chat-cite-item";
+          chip.textContent = item;
+          chip.title = item;
+          line.appendChild(chip);
+        });
+        cites.appendChild(line);
+      };
+      addCiteRow("引用", m.references);
+      addCiteRow("来源", m.sources);
+      if (cites.childElementCount) wrap.appendChild(cites);
       if (isTask) {
         const status = String(m.status || "open").toLowerCase();
         const foot = document.createElement("div");

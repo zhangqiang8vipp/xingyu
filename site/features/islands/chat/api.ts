@@ -47,6 +47,8 @@ export type ChatMessage = {
   body: string;
   at: string;
   reply_to_id?: string;
+  references?: string[];
+  sources?: string[];
 };
 
 export type ConversationPage = { data: Conversation[]; has_more: boolean; next_cursor: string };
