@@ -3,6 +3,7 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"log/slog"
 	"strconv"
 	"strings"
 
@@ -10,6 +11,43 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/xingyu/engine/internal/domain"
 )
+
+// featureEnabled resolves a feature flag for a principal: process snapshot < tenant override < user override.
+func (s *Server) featureEnabled(ctx context.Context, pc *domain.PrincipalContext, name string) bool {
+	on := true
+	if s.features != nil {
+		on = s.features[name]
+	}
+	if pc == nil || s.appPool == nil {
+		return on
+	}
+	err := s.appPool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `
+			SELECT enabled
+			FROM feature_flag_overrides
+			WHERE tenant_id = $1
+			  AND feature = $2
+			  AND ((subject_type = 'tenant' AND subject_id = $1) OR (subject_type = 'user' AND subject_id = $3))
+			ORDER BY CASE WHEN subject_type = 'tenant' THEN 0 ELSE 1 END
+		`, pc.TenantID, name, pc.EffectiveUserID())
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var enabled bool
+			if err := rows.Scan(&enabled); err != nil {
+				return err
+			}
+			on = enabled
+		}
+		return rows.Err()
+	})
+	if err != nil {
+		slog.Warn("mcp feature override lookup failed; using snapshot", "feature", name, "error", err)
+	}
+	return on
+}
 
 // resolveConversationRoom maps a conversation id (or explicit room) to its War Room key.
 // Conversations are backed by agent_room_messages scoped with conversation_id and always
@@ -153,6 +191,9 @@ func (s *Server) handleConversationSend(ctx context.Context, pc *domain.Principa
 // handleConversationTask lists task cards or advances one through open -> claimed -> done -> open.
 // It mirrors the REST task lifecycle so an agent brought back online can drain its queue via MCP.
 func (s *Server) handleConversationTask(ctx context.Context, pc *domain.PrincipalContext, raw json.RawMessage) (any, error) {
+	if !s.featureEnabled(ctx, pc, "conv_tasks") {
+		return nil, domain.NewError(404, domain.ErrNotFound, "feature disabled: conv_tasks", nil)
+	}
 	var in struct {
 		ConversationID string `json:"conversation_id"`
 		Room           string `json:"room"`

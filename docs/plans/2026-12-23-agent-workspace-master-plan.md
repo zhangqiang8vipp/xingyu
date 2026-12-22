@@ -711,3 +711,10 @@
 - 桌面端 `desktop/ui/app.js` 消息气泡下方新增引用/来源标签行（`chat-cites`），超长自动省略并悬浮显示全文；`style.css` 增加对应样式。
 - Web 端 `site/features/islands/chat/api.ts` 的 `ChatMessage` 补齐 `references` / `sources`，`index.tsx` 在气泡下方按「引用 / 来源」两行渲染省略标签，`chat.css` 新增 `xm-cites` 样式。
 - 验证：`node --check desktop/ui/app.js` 通过，站点 `npm run typecheck` / `npm run build` 通过并部署（Version ID `00425119-d92b-4e4b-b4ac-d1c5ab7ce3f8`），桌面 release 重建并重启。
+
+### 2026-12-23 MCP `conversation_task` 接入 Feature Flag（Phase 4 收尾）
+
+- `mcp.Server` 新增 `SetFeatures` 进程快照与 `featureEnabled` 解析（快照 < 租户覆盖 < 用户覆盖，复用 `feature_flag_overrides`），`cmd/xingyu-engine/main.go` 注入与 REST 相同的开关集合。
+- `conv_tasks` 关闭时：`tools/list` 在 rooms toolset 中隐藏 `conversation_task`，直接 `tools/call` 返回 404 `feature disabled: conv_tasks`。
+- 新增 `internal/mcp/features_test.go` 覆盖快照 nil 全开、关闭隐藏与调用拒绝、开启恢复；`go test ./...` 全绿。
+- 已重建 arm64 引擎并部署（备份 `.bak-mcpflag`），生产 MCP `tools/list?toolset=rooms` 正常返回 `conversation_task`。

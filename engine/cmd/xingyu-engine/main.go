@@ -402,18 +402,19 @@ func buildApp(ctx context.Context, cfg config.Config) (*application, func(), err
 	networkSvc := network.NewService(appPool, cfg.PublicBaseURL)
 	registrySvc := registry.NewService(appPool, docSvc)
 	commerceSvc := commerce.NewService(appPool, adminPool)
+	features := make(map[string]bool, len(cfg.FeatureFlags))
+	for _, name := range cfg.FeatureFlags {
+		features[name] = true
+	}
+
 	mcpSrv := mcp.NewServer(authSvc, spaceSvc, docSvc, ragSvc, memSvc, pubSvc, taskRuntime, catalog)
 	mcpSrv.SetDB(appPool)
+	mcpSrv.SetFeatures(features)
 	mcpSrv.SetSSE(sseHub)
 	mcpSrv.SetIngest(ingestSvc)
 	mcpSrv.SetCollab(collabSvc)
 	mcpSrv.SetPublicBaseURL(cfg.PublicBaseURL)
 	mcpSrv.SetLLM(cfg.LLMBaseURL, cfg.LLMAPIKey, cfg.LLMModel)
-
-	features := make(map[string]bool, len(cfg.FeatureFlags))
-	for _, name := range cfg.FeatureFlags {
-		features[name] = true
-	}
 
 	router := httpapi.NewRouter(httpapi.Services{
 		AppPool:            appPool,

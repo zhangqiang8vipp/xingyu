@@ -160,11 +160,17 @@ type Server struct {
 	llmAPIKey     string
 	llmModel      string
 	appPool       *db.Pool
+	features      map[string]bool
 	tools         []ToolDef
 }
 
 func (s *Server) SetDB(pool *db.Pool) {
 	s.appPool = pool
+}
+
+// SetFeatures installs the process-level feature flag snapshot. A nil map means all enabled.
+func (s *Server) SetFeatures(flags map[string]bool) {
+	s.features = flags
 }
 
 func (s *Server) SetSSE(b EventBroadcaster) {
@@ -540,6 +546,9 @@ func (s *Server) Dispatch(ctx context.Context, pc *domain.PrincipalContext, req 
 		toolsetFilter, _ := ctx.Value(mcpToolSetKey).(string)
 		allowed := make([]ToolDef, 0, len(s.tools))
 		for _, t := range s.tools {
+			if t.Name == "conversation_task" && !s.featureEnabled(ctx, pc, "conv_tasks") {
+				continue
+			}
 			if toolAllowedForPC(pc, t) && toolAllowedByToolset(t, toolsetFilter) {
 				allowed = append(allowed, t)
 			}
