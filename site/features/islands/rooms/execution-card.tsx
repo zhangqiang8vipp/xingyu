@@ -1,7 +1,7 @@
 import { lazy, Suspense, useMemo, useState, type ReactNode } from "react";
 import { Icon } from "../icons";
 import { AgentIcon, brandOf } from "./agent-icons";
-import { time, type LiveAgentStream, type Message, type Translate } from "./api";
+import { recipientNames, time, type LiveAgentStream, type Message, type Translate } from "./api";
 import { buildXingyuOpenCommand, parseRelayTelemetry } from "./protocol";
 
 const Markdown = lazy(() => import("@/features/markdown/MarkdownRenderer"));
@@ -293,11 +293,20 @@ export default function ExecutionCard({
   const sessionSlug = message.session || telemetry.session;
   const deviceNode = message.claimed_by_node || message.target_node;
   const modelName = message.model || telemetry.model;
+  const recipients = recipientNames(message);
+  const isBroadcastTurn =
+    recipients.length === 0 &&
+    (message.broadcast || message.kind === "dispatch" || message.kind === "handoff");
+  const recipientLabel = recipients.length > 0
+    ? recipients.map(r => friendlyActor(r, t)).join("、")
+    : isBroadcastTurn
+      ? t("所有人", "Everyone")
+      : "";
   const targetCliAgent =
     message.from_agent && fromLow !== "human" && fromLow !== "orchestrator"
       ? message.from_agent
-      : message.to_agent && message.to_agent.toLowerCase() !== "human"
-        ? message.to_agent
+      : recipients[0] && recipients[0].toLowerCase() !== "human"
+        ? recipients[0]
         : undefined;
   const openCmd = targetCliAgent
     ? buildXingyuOpenCommand(targetCliAgent, message.room, sessionSlug)
@@ -402,7 +411,7 @@ export default function ExecutionCard({
           <AgentIcon name={message.from_agent} size={13} />
           <strong>
             {displayName}
-            {message.to_agent ? ` → ${friendlyActor(message.to_agent, t)}` : ""}
+            {recipientLabel ? ` → ${recipientLabel}` : ""}
           </strong>
           <span className="rm-stamp-summary">
             {roundStart.title || telemetry.headline || telemetry.plainPreview.slice(0, 72)}
@@ -434,7 +443,7 @@ export default function ExecutionCard({
     const isLongPrompt = promptBody.length > 360 || promptBody.split(/\r?\n/).length > 7;
     const headerTitle = roundStart.isRoundStart
       ? `${t("圆桌议题", "Topic")}${roundStart.roundLabel ? ` · ${roundStart.roundLabel}` : ""}${roundStart.title ? `：${roundStart.title}` : ""}`
-      : `${displayName}${message.to_agent ? ` → ${friendlyActor(message.to_agent, t)}` : ""}`;
+      : `${displayName}${recipientLabel ? ` → ${recipientLabel}` : ""}`;
 
     return (
       <section className="rm-turn-user" data-msg-id={message.id}>

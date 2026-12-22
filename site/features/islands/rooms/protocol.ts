@@ -1,4 +1,4 @@
-import type { Lease, LiveAgentStream, LocalSession, Question, RelayAgentState, Snapshot } from "./api";
+import { recipientNames, type Lease, type LiveAgentStream, type LocalSession, type Question, type RelayAgentState, type Snapshot } from "./api";
 
 export type DiffFileStat = {
   path: string;
@@ -668,11 +668,15 @@ export function buildAgentFleet(
 
   for (const msg of activeMessages) {
     if (msg.from_agent && msg.from_agent !== "human") agentNames.add(msg.from_agent.toLowerCase());
-    if (msg.to_agent && msg.to_agent !== "human") agentNames.add(msg.to_agent.toLowerCase());
+    for (const name of recipientNames(msg)) {
+      if (name !== "human") agentNames.add(name.toLowerCase());
+    }
   }
   for (const q of data.pending_decisions) {
     if (q.from_agent && q.from_agent !== "human") agentNames.add(q.from_agent.toLowerCase());
-    if (q.to_agent && q.to_agent !== "human") agentNames.add(q.to_agent.toLowerCase());
+    for (const name of recipientNames(q)) {
+      if (name !== "human") agentNames.add(name.toLowerCase());
+    }
   }
   for (const lease of data.active_leases) {
     if (lease.holder_agent && lease.holder_agent !== "human") agentNames.add(lease.holder_agent.toLowerCase());
@@ -699,7 +703,7 @@ export function buildAgentFleet(
     const liveStream = liveByAgent.get(agent);
 
     const relatedMsgs = activeMessages.filter(
-      m => m.from_agent?.toLowerCase() === agent || m.to_agent?.toLowerCase() === agent,
+      m => m.from_agent?.toLowerCase() === agent || recipientNames(m).some(name => name.toLowerCase() === agent),
     );
     const authoredMsgs = activeMessages.filter(m => m.from_agent?.toLowerCase() === agent);
     const latestMsg = relatedMsgs[0];
@@ -721,7 +725,7 @@ export function buildAgentFleet(
     );
 
     const activeAssignment = relatedMsgs.find(m => {
-      if (m.to_agent?.toLowerCase() !== agent) return false;
+      if (!recipientNames(m).some(name => name.toLowerCase() === agent)) return false;
       const msgRoom = m.room.toLowerCase();
       if (mountedRooms.size > 0 && !mountedRooms.has(msgRoom)) return false;
 

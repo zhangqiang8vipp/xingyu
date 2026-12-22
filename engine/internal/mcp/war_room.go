@@ -34,6 +34,38 @@ func normalizeRoom(room string) string {
 	return r
 }
 
+// resolveRoomRecipients 归一化作战室收件人：
+// 合并 to_agent 与 to_agents，去掉前导 @ 与空白并按大小写无关去重；
+// broadcast=true 时清空收件人（空收件人数组即广播）。
+// 返回展示/兼容用的 to_agent（逗号连接；空字符串表示广播）与规范收件人数组。
+func resolveRoomRecipients(toAgent string, toAgents []string, broadcast bool) (string, []string) {
+	list := make([]string, 0, len(toAgents)+1)
+	seen := map[string]bool{}
+	add := func(raw string) {
+		name := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(raw), "@"))
+		if name == "" {
+			return
+		}
+		key := strings.ToLower(name)
+		if seen[key] {
+			return
+		}
+		seen[key] = true
+		list = append(list, name)
+	}
+	add(toAgent)
+	for _, r := range toAgents {
+		add(r)
+	}
+	if broadcast {
+		list = list[:0]
+	}
+	if len(list) == 0 {
+		return "", list
+	}
+	return strings.Join(list, ","), list
+}
+
 func (s *Server) handleRoomPost(ctx context.Context, pc *domain.PrincipalContext, raw json.RawMessage) (any, error) {
 	if !pc.HasProfile("writer") {
 		return nil, domain.NewError(http.StatusForbidden, domain.ErrScopeInsufficient, "writer profile required", nil)
@@ -80,34 +112,7 @@ func (s *Server) handleRoomPost(ctx context.Context, pc *domain.PrincipalContext
 	if fromAgent == "" {
 		fromAgent = "agent"
 	}
-	toAgent := strings.TrimSpace(strings.TrimPrefix(in.ToAgent, "@"))
-	toAgents := make([]string, 0, len(in.ToAgents)+1)
-	seenRecipients := map[string]bool{}
-	addRecipient := func(raw string) {
-		name := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(raw), "@"))
-		if name == "" {
-			return
-		}
-		key := strings.ToLower(name)
-		if seenRecipients[key] {
-			return
-		}
-		seenRecipients[key] = true
-		toAgents = append(toAgents, name)
-	}
-	addRecipient(toAgent)
-	for _, r := range in.ToAgents {
-		addRecipient(r)
-	}
-	if in.Broadcast {
-		toAgents = toAgents[:0]
-		seenRecipients = map[string]bool{}
-	}
-	if len(toAgents) > 0 {
-		toAgent = strings.Join(toAgents, ",")
-	} else {
-		toAgent = ""
-	}
+	toAgent, toAgents := resolveRoomRecipients(in.ToAgent, in.ToAgents, in.Broadcast)
 	humanTarget := strings.TrimSpace(strings.TrimPrefix(in.ToHuman, "@"))
 	kind := strings.ToLower(strings.TrimSpace(in.Kind))
 	if kind == "" {
@@ -217,7 +222,6 @@ func (s *Server) handleRoomPost(ctx context.Context, pc *domain.PrincipalContext
 				toAgent = display
 			}
 			toAgents = []string{toAgent}
-			seenRecipients = map[string]bool{strings.ToLower(toAgent): true}
 		}
 		// Pre-flight multi-PC safety checks for dispatch BEFORE inserting
 		if kind == "dispatch" && assigneeID == nil {
@@ -528,7 +532,7 @@ func (s *Server) handleRoomRead(ctx context.Context, pc *domain.PrincipalContext
 				SET status = 'claimed', claimed_by_node = $4, claimed_at = NOW(), updated_at = NOW()
 				FROM picked
 				WHERE m.id = picked.id
-				RETURNING m.id, m.from_agent, m.to_agent, m.kind, m.status, m.document_id, m.body, m.claimed_by_node, m.metadata, m.created_at
+				RETURNING m.id, m.from_agent, m.to_agent, m.to_agents, m.kind, m.status, m.document_id, m.body, m.claimed_by_node, m.metadata, m.created_at
 			`, room, claimFor, kindFilter, nodeID, in.Limit)
 			if err != nil {
 				return err
@@ -537,10 +541,11 @@ func (s *Server) handleRoomRead(ctx context.Context, pc *domain.PrincipalContext
 			for rows.Next() {
 				var id uuid.UUID
 				var fromA, toA, kind, status, body, claimedBy string
+				var toAs []string
 				var docID *uuid.UUID
 				var metaBytes []byte
 				var ts time.Time
-				if rows.Scan(&id, &fromA, &toA, &kind, &status, &docID, &body, &claimedBy, &metaBytes, &ts) == nil {
+				if rows.Scan(&id, &fromA, &toA, &toAs, &kind, &status, &docID, &body, &claimedBy, &metaBytes, &ts) == nil {
 					var metaMap map[string]any
 					_ = json.Unmarshal(metaBytes, &metaMap)
 					item := map[string]any{
@@ -552,6 +557,12 @@ func (s *Server) handleRoomRead(ctx context.Context, pc *domain.PrincipalContext
 						"claimed_by_node": claimedBy,
 						"body":            body,
 						"at":              ts.Format(time.RFC3339),
+					}
+					if len(toAs) > 0 {
+						item["to_agents"] = toAs
+					}
+					if toA == "" && len(toAs) == 0 {
+						item["broadcast"] = true
 					}
 					if sess, ok := metaMap["session"].(string); ok && sess != "" {
 						item["session"] = sess
@@ -628,7 +639,7 @@ func (s *Server) handleRoomRead(ctx context.Context, pc *domain.PrincipalContext
 		params = append(params, in.Limit+1)
 		limitPlaceholder := fmt.Sprintf("$%d", len(params))
 		rows, err := tx.Query(ctx, fmt.Sprintf(`
-			SELECT id, from_agent, to_agent, kind, status, document_id, body, claimed_by_node, target_node, metadata, created_at
+			SELECT id, from_agent, to_agent, to_agents, kind, status, document_id, body, claimed_by_node, target_node, metadata, created_at
 			FROM agent_room_messages
 			WHERE %s
 			ORDER BY %s
@@ -641,10 +652,11 @@ func (s *Server) handleRoomRead(ctx context.Context, pc *domain.PrincipalContext
 		for rows.Next() {
 			var id uuid.UUID
 			var fromA, toA, kind, status, body, claimedBy, tgtNode string
+			var toAs []string
 			var docID *uuid.UUID
 			var metaBytes []byte
 			var ts time.Time
-			if rows.Scan(&id, &fromA, &toA, &kind, &status, &docID, &body, &claimedBy, &tgtNode, &metaBytes, &ts) == nil {
+			if rows.Scan(&id, &fromA, &toA, &toAs, &kind, &status, &docID, &body, &claimedBy, &tgtNode, &metaBytes, &ts) == nil {
 				var metaMap map[string]any
 				_ = json.Unmarshal(metaBytes, &metaMap)
 				bodyOut := body
@@ -666,6 +678,12 @@ func (s *Server) handleRoomRead(ctx context.Context, pc *domain.PrincipalContext
 				}
 				if toA != "" {
 					item["to_agent"] = toA
+				}
+				if len(toAs) > 0 {
+					item["to_agents"] = toAs
+				}
+				if toA == "" && len(toAs) == 0 {
+					item["broadcast"] = true
 				}
 				if tgtNode != "" {
 					item["target_node"] = tgtNode

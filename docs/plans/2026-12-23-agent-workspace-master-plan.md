@@ -498,3 +498,21 @@
 - 性能指标在目标范围内并留存前后对照；
 - 文档、MCP 说明、产品手册同步；
 - 生产部署健康，提交已推送 `beta-fork/main`。
+
+---
+
+## 14. 实施进度（滚动更新）
+
+### 2026-12-23 作战室多收件人 / 显式广播
+
+- 迁移 `0017_room_multi_recipients.sql`：`agent_room_messages.to_agents TEXT[]`（规范收件人数组）+ GIN 索引，并按旧 `to_agent` 回填；`to_agent` 保留为逗号连接的兼容/展示字段，空数组表示广播。
+- `room_post`：新增 `to_agents`、`broadcast`；`resolveRoomRecipients` 合并 `to_agent`+`to_agents`、去 `@`、忽略大小写去重，`broadcast=true` 清空收件人；标题/正文不承载路由。
+- `room_read`：`for_agent` 只返回发给自己的（`to_agent` 精确 或 `to_agents` 包含）与广播，未读计数同口径；消息项新增 `to_agents`、`broadcast` 字段；`claim_for` 认领同样按收件人数组匹配。
+- 网页作战室：`/api/v1/war-room/activity` 返回 `to_agents`/`broadcast`；指令栏支持「＋添加收件人」多选与「广播」开关；消息流、调度看板、Agent 状态均按收件人数组匹配与展示。
+- 测试与部署：新增 `war_room_recipients_test.go`；`go test ./...`、站点 `typecheck`/`build` 通过；迁移 0017 及引擎已部署生产（回填核对：非空 `to_agents` 17 条、缺失 0 条），站点已发布。
+
+### 2026-12-23 V2/V3 数据层与 Agent 台基础
+
+- 新增游标分页房间列表 `GET /api/v1/war-room/rooms`（`cursor`/`limit`，返回 `has_more`、`next_cursor`）。
+- 迁移 `0018_agent_conversations.sql`：`agent_profiles` / `agent_conversations` / `agent_conversation_members`（含 RLS）；新增 `GET /api/v1/agents`、`GET /api/v1/conversations`、`POST /api/v1/conversations`。
+- 已部署生产：迁移 0018 已执行，引擎健康，`/api/engine/api/v1/{agents,conversations,war-room/rooms}` 经站点 Worker 代理可达（未鉴权返回 401）；站点版本 `afcd09bb-1f7d-42e4-8c3a-f4213c8b167f`。

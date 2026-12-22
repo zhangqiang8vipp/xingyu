@@ -737,6 +737,22 @@ html .rm-single-screen .rm-rec-tag {
   border-radius: 6px;
   font-weight: 560;
 }
+.rm-single-screen button.rm-lip-tag {
+  cursor: pointer;
+  font: inherit;
+  font-weight: 560;
+  padding: 2px 7px;
+  transition: border-color 120ms ease, color 120ms ease, background-color 120ms ease;
+}
+.rm-single-screen button.rm-lip-tag:hover {
+  border-color: var(--sea);
+  color: var(--sea);
+}
+.rm-single-screen .rm-lip-toggle.is-active {
+  border-color: var(--sea);
+  color: var(--sea);
+  background: color-mix(in srgb, var(--sea) 10%, var(--paper));
+}
 .rm-single-screen .rm-lip-send {
   height: 29px;
   min-height: 29px;

@@ -79,6 +79,8 @@ function ComposerInner({
   const [session, setSession] = useState(target?.session ?? "");
   const [title, setTitle] = useState(target?.session_title ?? "");
   const [confirmStale, setConfirmStale] = useState(false);
+  const [ccAgents, setCcAgents] = useState<string[]>([]);
+  const [broadcastMode, setBroadcastMode] = useState(false);
   const [mentionQuery, setMentionQuery] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -157,6 +159,15 @@ function ComposerInner({
   const activeNode = activeRoute?.nodeId ?? "";
   const activeAgent = activeRoute?.agent ?? "";
   const isNodeStale = Boolean(activeRoute?.stale);
+  const ccCandidates = useMemo(() => {
+    const taken = new Set([activeAgent.toLowerCase(), ...ccAgents.map(a => a.toLowerCase())]);
+    const seen = new Set<string>();
+    return routeOptions.filter(r => {
+      if (taken.has(r.agent) || seen.has(r.agent)) return false;
+      seen.add(r.agent);
+      return true;
+    });
+  }, [activeAgent, ccAgents, routeOptions]);
 
   const liveNativeSessions = useMemo(() => {
     const relay = data.online_relays.find(n => n.node_id === activeNode);
@@ -178,9 +189,10 @@ function ComposerInner({
     setMentionQuery(m ? m[1] : null);
   }
 
-  function applyMention(item: { value: string }) {
+  function applyMention(item: { value: string; agent: string }) {
     setKind("dispatch");
     setRouteKey(item.value);
+    setCcAgents(prev => prev.filter(a => a.toLowerCase() !== item.agent.toLowerCase()));
     setNativeSessionId("");
     setConfirmStale(false);
     setBody(prev => prev.replace(/(?:^|\s)@([a-zA-Z0-9_-]*)$/, m => (m.startsWith(" ") ? " " : "")));
@@ -189,13 +201,14 @@ function ComposerInner({
   }
 
   const isDispatch = kind === "dispatch";
+  const isBroadcast = (isDispatch || kind === "handoff") && broadcastMode;
   const disabled =
     busy ||
     offline ||
     !data.can_post ||
     !effectiveRoom ||
     !body.trim() ||
-    (isDispatch && (!activeNode || !activeAgent));
+    (isDispatch && !broadcastMode && (!activeNode || !activeAgent));
 
   async function submit() {
     if (disabled || lock.current) return;
@@ -207,22 +220,34 @@ function ComposerInner({
     setBusy(true);
     setError("");
     try {
+      const multiRecipients =
+        !broadcastMode && activeAgent && ccAgents.length > 0
+          ? [activeAgent, ...ccAgents]
+          : undefined;
       const post: Post = {
         room: effectiveRoom,
         kind,
         body: body.trim(),
         session: session.trim() || undefined,
         ...(isDispatch
-          ? {
-              target_node: activeNode,
-              to_agent: activeAgent,
-              native_session_id: nativeSessionId || undefined,
-              session_title: title.trim() || undefined,
-              auto_attach: true,
-              confirm_stale: confirmStale || isNodeStale,
-            }
-          : kind === "handoff" && activeAgent
-            ? { to_agent: activeAgent }
+          ? broadcastMode
+            ? { broadcast: true, auto_attach: true }
+            : {
+                target_node: activeNode,
+                to_agent: activeAgent,
+                ...(multiRecipients ? { to_agents: multiRecipients } : {}),
+                native_session_id: nativeSessionId || undefined,
+                session_title: title.trim() || undefined,
+                auto_attach: true,
+                confirm_stale: confirmStale || isNodeStale,
+              }
+          : kind === "handoff"
+            ? broadcastMode
+              ? { broadcast: true }
+              : {
+                  ...(activeAgent ? { to_agent: activeAgent } : {}),
+                  ...(multiRecipients ? { to_agents: multiRecipients } : {}),
+                }
             : {}),
       };
       const result = demo
@@ -283,7 +308,11 @@ function ComposerInner({
           value={body}
           onChange={e => handleBodyChange(e.target.value)}
           placeholder={
-            isDispatch
+            isDispatch && broadcastMode
+              ? zh
+                ? `广播给 #${effectiveRoom} 的所有人…`
+                : `Broadcast to everyone in #${effectiveRoom}…`
+              : isDispatch
               ? zh
                 ? `给 ${activeAgent ? `@${activeAgent}` : "智能体"} 发指令…`
                 : `Message ${activeAgent ? `@${activeAgent}` : "agent"}…`
@@ -312,7 +341,7 @@ function ComposerInner({
               }}
             />
 
-            {(isDispatch || kind === "handoff") && routeOptions.length > 0 && (
+            {(isDispatch || kind === "handoff") && !broadcastMode && routeOptions.length > 0 && (
               <SelectMenu
                 ariaLabel={t("目标设备与智能体", "Target device & agent")}
                 variant="compact"
@@ -320,11 +349,57 @@ function ComposerInner({
                 options={routeOptions.map(r => ({ value: r.value, label: r.label }))}
                 onChange={val => {
                   setRouteKey(val);
+                  const next = routeOptions.find(r => r.value === val);
+                  if (next) setCcAgents(prev => prev.filter(a => a.toLowerCase() !== next.agent));
                   setNativeSessionId("");
                   setConfirmStale(false);
                 }}
               />
             )}
+
+            {(isDispatch || kind === "handoff") && !broadcastMode && ccCandidates.length > 0 && (
+              <SelectMenu
+                ariaLabel={t("添加收件人", "Add recipient")}
+                variant="compact"
+                value=""
+                options={ccCandidates.map(r => ({ value: r.agent, label: `＋ @${r.agent} · ${r.nodeId}` }))}
+                onChange={agent => {
+                  if (!agent) return;
+                  setCcAgents(prev =>
+                    prev.some(a => a.toLowerCase() === agent.toLowerCase()) ? prev : [...prev, agent],
+                  );
+                  setConfirmStale(false);
+                }}
+              />
+            )}
+
+            {(isDispatch || kind === "handoff") && (
+              <button
+                type="button"
+                className={`rm-lip-tag rm-lip-toggle${isBroadcast ? " is-active" : ""}`}
+                aria-pressed={isBroadcast}
+                title={t("广播给房间内所有人（无需选择单个收件人）", "Broadcast to everyone in the room")}
+                onClick={() => {
+                  setBroadcastMode(v => !v);
+                  setConfirmStale(false);
+                }}
+              >
+                {t("广播", "Broadcast")}
+              </button>
+            )}
+
+            {!broadcastMode && ccAgents.map(a => (
+              <span key={a} className="rm-lip-tag">
+                @{a}
+                <button
+                  type="button"
+                  onClick={() => setCcAgents(prev => prev.filter(x => x !== a))}
+                  aria-label={t("移除收件人", "Remove recipient")}
+                >
+                  ×
+                </button>
+              </span>
+            ))}
 
             {isDispatch && liveNativeSessions.length > 0 && (
               <SelectMenu

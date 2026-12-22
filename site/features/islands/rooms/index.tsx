@@ -8,9 +8,11 @@ import {
   fetchMyTenants,
   fetchOlderActivity,
   inviteRoomMember,
+  isAddressedTo,
   leaseResource,
   markRoomRead,
   postMessage,
+  recipientNames,
   rewindRoom,
   switchTenant,
   time,
@@ -51,21 +53,20 @@ function findLiveStreamForMsg(msg: Message, streams?: LiveAgentStream[]): LiveAg
   if (msg.kind !== "handoff" && msg.kind !== "dispatch" && msg.kind !== "status") return undefined;
   if (msg.status === "done") return undefined;
   const msgRoom = msg.room.toLowerCase();
-  const msgTo = (msg.to_agent || "").toLowerCase();
   const msgFrom = (msg.from_agent || "").toLowerCase();
   const msgSess = (msg.session || "").toLowerCase();
   return streams.find(st => {
     if (st.room.toLowerCase() !== msgRoom) return false;
     if (st.reply_to_id && st.reply_to_id === msg.id) return true;
     const ag = st.agent.toLowerCase();
-    if (msgTo !== ag && msgFrom !== ag) return false;
+    if (!isAddressedTo(msg, ag) && msgFrom !== ag) return false;
     return !msgSess || msgSess === (st.session || "default").toLowerCase();
   });
 }
 
 // 同一次确认和唤醒在对话里合并为一条，保留派单入口和被排除的方案，决策档案不变。
 function conversationTurns(messages: Message[]) {
-  const pairKey = (m: Message) => JSON.stringify([m.reply_to_id,m.room,m.session,m.from_agent,m.to_agent,m.body]);
+  const pairKey = (m: Message) => JSON.stringify([m.reply_to_id,m.room,m.session,m.from_agent,m.to_agent,m.to_agents?.join(","),m.body]);
   const decisions = new Map<string, Message>();
   for (const m of messages) {
     if (m.kind === "decision" && m.reply_to_id && !m.retracted) decisions.set(pairKey(m),m);
@@ -370,7 +371,7 @@ export default function Rooms(props: StudioProps) {
         !m.retracted &&
         !m.rewind_event &&
         (m.from_agent?.toLowerCase() === activeAgentName ||
-          m.to_agent?.toLowerCase() === activeAgentName),
+          isAddressedTo(m, activeAgentName)),
     );
     return [...list].sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
   }, [activeAgentName, data]);
@@ -483,7 +484,7 @@ export default function Rooms(props: StudioProps) {
         ? liveMsgs.filter(
             m =>
               m.from_agent?.toLowerCase() === activeAgentName ||
-              m.to_agent?.toLowerCase() === activeAgentName,
+              isAddressedTo(m, activeAgentName),
           )
         : liveMsgs;
 
@@ -535,6 +536,8 @@ export default function Rooms(props: StudioProps) {
         status: post.kind === "decision" ? "closed" : post.kind === "dispatch" ? "claimed" : "open",
         from_agent: "human",
         to_agent: post.to_agent,
+        to_agents: post.to_agents,
+        broadcast: post.broadcast,
         target_node: post.target_node,
         claimed_by_node: post.target_node,
         session: post.session,
@@ -596,12 +599,17 @@ export default function Rooms(props: StudioProps) {
   }
 
   function handleConsoleSent(targetRoom: string, post: Post, warning?: string) {
+    const recipients = recipientNames(post);
     setNotice(
       warning ||
-        (post.kind === "dispatch" && post.to_agent
-          ? zh
-            ? `已指派 @${post.to_agent}（#${targetRoom}）`
-            : `Sent to @${post.to_agent} (#${targetRoom})`
+        (post.kind === "dispatch" && (recipients.length > 0 || post.broadcast)
+          ? recipients.length > 0
+            ? zh
+              ? `已指派 ${recipients.map(r => `@${r}`).join("、")}（#${targetRoom}）`
+              : `Sent to ${recipients.map(r => `@${r}`).join(", ")} (#${targetRoom})`
+            : zh
+              ? `已广播给 #${targetRoom} 所有人`
+              : `Broadcast to everyone in #${targetRoom}`
           : t("已同步到 #", "Synced to #") + targetRoom),
     );
     if (demo) applyDemoPost(targetRoom, post);
@@ -950,7 +958,7 @@ export default function Rooms(props: StudioProps) {
         !m.retracted &&
         !m.rewind_event &&
         (m.from_agent?.toLowerCase() === activeAgentName ||
-          m.to_agent?.toLowerCase() === activeAgentName),
+          isAddressedTo(m, activeAgentName)),
     );
     const sessions = new Set(
       direct.map(m => `${m.room.toLowerCase()}::${(m.session || "").toLowerCase()}`),
@@ -961,13 +969,13 @@ export default function Rooms(props: StudioProps) {
       if (m.rewind_event) continue;
       const isDirect =
         m.from_agent?.toLowerCase() === activeAgentName ||
-        m.to_agent?.toLowerCase() === activeAgentName;
+        isAddressedTo(m, activeAgentName);
       const sk = `${m.room.toLowerCase()}::${(m.session || "").toLowerCase()}`;
       const fromLow = (m.from_agent || "").toLowerCase();
       const isSessionContext =
         !m.retracted &&
         sessions.has(sk) &&
-        !m.to_agent &&
+        recipientNames(m).length === 0 &&
         (fromLow === "orchestrator" || fromLow === "human" || m.kind === "status" || m.kind === "dispatch");
       if (!isDirect && !isSessionContext) continue;
       if (isRedundantHandoff(m, data.messages, data.live_streams)) continue;
@@ -1473,7 +1481,7 @@ export default function Rooms(props: StudioProps) {
                                 kind: "dispatch",
                                 room: m.room,
                                 session: m.session || tParsed.session || "",
-                                to_agent: m.from_agent !== "human" && m.from_agent !== "orchestrator" ? m.from_agent : m.to_agent || "",
+                                to_agent: m.from_agent !== "human" && m.from_agent !== "orchestrator" ? m.from_agent : recipientNames(m)[0] || "",
                               });
                             }}
                           />

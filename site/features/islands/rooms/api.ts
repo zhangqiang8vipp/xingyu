@@ -66,6 +66,8 @@ export type Question = {
   room: string;
   from_agent: string;
   to_agent?: string;
+  to_agents?: string[];
+  broadcast?: boolean;
   body: string;
   at: string;
   session?: string;
@@ -630,6 +632,26 @@ export function useRoom(room: string) {
   return snapshot;
 }
 
+/** 收件人列表：优先规范数组 to_agents，兼容旧的逗号分隔 to_agent；空数组表示广播。 */
+export function recipientNames(m: { to_agent?: string; to_agents?: string[] }): string[] {
+  if (m.to_agents && m.to_agents.length > 0) return m.to_agents.filter(Boolean);
+  if (m.to_agent) {
+    return m.to_agent
+      .split(",")
+      .map(s => s.trim().replace(/^@/, ""))
+      .filter(Boolean);
+  }
+  return [];
+}
+
+/** 判断一条消息是否发给指定 agent（忽略大小写）。 */
+export function isAddressedTo(m: { to_agent?: string; to_agents?: string[] }, agent: string): boolean {
+  const target = agent.trim().toLowerCase();
+  if (!target) return false;
+  if ((m.to_agent || "").trim().toLowerCase() === target) return true;
+  return recipientNames(m).some(name => name.toLowerCase() === target);
+}
+
 export type Post = {
   kind: "dispatch" | "status" | "question" | "decision" | "handoff" | "review";
   room: string;
@@ -638,6 +660,8 @@ export type Post = {
   session_title?: string;
   target_node?: string;
   to_agent?: string;
+  to_agents?: string[];
+  broadcast?: boolean;
   to_human?: string;
   reply_to_id?: string;
   confirm_stale?: boolean;

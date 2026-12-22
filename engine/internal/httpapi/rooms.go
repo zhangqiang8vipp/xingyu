@@ -21,6 +21,8 @@ type roomEvent struct {
 	Status       string    `json:"status"`
 	From         string    `json:"from_agent"`
 	To           string    `json:"to_agent,omitempty"`
+	ToAgents     []string  `json:"to_agents,omitempty"`
+	Broadcast    bool      `json:"broadcast,omitempty"`
 	Body         string    `json:"body"`
 	Node         string    `json:"target_node,omitempty"`
 	ClaimedBy    string    `json:"claimed_by_node,omitempty"`
@@ -96,7 +98,7 @@ func (r *Router) roomActivity(w http.ResponseWriter, req *http.Request, pc *doma
 		}
 		params = append(params, limit+1)
 		rows, err := tx.Query(req.Context(), fmt.Sprintf(`
-			SELECT id, room, kind, status, from_agent, to_agent, body, target_node, claimed_by_node, created_at,
+			SELECT id, room, kind, status, from_agent, to_agent, to_agents, body, target_node, claimed_by_node, created_at,
 				metadata->>'session', metadata->>'session_title', metadata->>'model', metadata->>'effort', metadata->>'reply_to_id', metadata->>'git_commit',
 				metadata->>'snapshot_sha', COALESCE((metadata->>'retracted')::boolean, FALSE), metadata->>'retract_batch_id', metadata->>'retract_mode',
 				COALESCE((metadata->>'rewind_event')::boolean, FALSE)
@@ -110,10 +112,13 @@ func (r *Router) roomActivity(w http.ResponseWriter, req *http.Request, pc *doma
 		defer rows.Close()
 		for rows.Next() {
 			var msg roomEvent
-			if err := rows.Scan(&msg.ID, &msg.Room, &msg.Kind, &msg.Status, &msg.From, &msg.To, &msg.Body, &msg.Node, &msg.ClaimedBy,
+			if err := rows.Scan(&msg.ID, &msg.Room, &msg.Kind, &msg.Status, &msg.From, &msg.To, &msg.ToAgents, &msg.Body, &msg.Node, &msg.ClaimedBy,
 				&msg.At, &msg.Session, &msg.Title, &msg.Model, &msg.Effort, &msg.ReplyTo, &msg.Commit,
 				&msg.SnapshotSHA, &msg.Retracted, &msg.RetractBatch, &msg.RetractMode, &msg.RewindEvent); err != nil {
 				return err
+			}
+			if msg.To == "" && len(msg.ToAgents) == 0 {
+				msg.Broadcast = true
 			}
 			messages = append(messages, msg)
 		}

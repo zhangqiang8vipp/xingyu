@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react";
 import { AgentIcon } from "./agent-icons";
 import { Icon } from "../icons";
-import type { Snapshot, Translate } from "./api";
+import { recipientNames, type Snapshot, type Translate } from "./api";
 import { parseRelayTelemetry, type AgentProfile } from "./protocol";
 
 type Bucket = "attention" | "working" | "done" | "idle";
@@ -82,8 +82,8 @@ export default function DispatchBoard({ data, fleet, zh, t, onOpenAgent }: Props
       let lastAgent = "";
       for (const m of messages) {
         const from = (m.from_agent || "").toLowerCase();
-        const to = (m.to_agent || "").toLowerCase();
-        if (from !== lower && to !== lower) continue;
+        const addressed = recipientNames(m).some(name => name.toLowerCase() === lower);
+        if (from !== lower && !addressed) continue;
         if (from === lower) {
           const text = preview(m.body);
           if (text) lastAgent = text;
