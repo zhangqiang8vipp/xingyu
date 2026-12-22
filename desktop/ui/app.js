@@ -1911,6 +1911,550 @@
     if (nearBottom || first) el.logBox.scrollTop = el.logBox.scrollHeight;
   }
 
+  /* ============================================================ native workspace (Agent desk + library) */
+  const W = {
+    main: $("main"),
+    viewAgent: $("viewAgent"),
+    viewLibrary: $("viewLibrary"),
+    chatEmpty: $("chatEmpty"),
+    chatThread: $("chatThread"),
+    chatTitle: $("chatTitle"),
+    chatMeta: $("chatMeta"),
+    chatMessages: $("chatMessages"),
+    chatInput: $("chatInput"),
+    btnChatSend: $("btnChatSend"),
+    chatMentionPop: $("chatMentionPop"),
+    chatDigestNote: $("chatDigestNote"),
+    btnDigest: $("btnDigest"),
+    btnChatMembers: $("btnChatMembers"),
+    agentCards: $("agentCards"),
+    sideConversations: $("sideConversations"),
+    btnRefreshConvs: $("btnRefreshConvs"),
+    btnNewChat: $("btnNewChat"),
+    btnLibRefresh: $("btnLibRefresh"),
+    libSpaces: $("libSpaces"),
+    libSpaceTitle: $("libSpaceTitle"),
+    libDocCount: $("libDocCount"),
+    libDocs: $("libDocs"),
+    libDocSearch: $("libDocSearch"),
+    libDocTitle: $("libDocTitle"),
+    libDocMeta: $("libDocMeta"),
+    libDocBody: $("libDocBody"),
+    newChatModal: $("newChatModal"),
+    ncClose: $("ncClose"),
+    ncCancel: $("ncCancel"),
+    ncCreate: $("ncCreate"),
+    ncTitle: $("ncTitle"),
+    ncAgents: $("ncAgents"),
+    ncHint: $("ncHint"),
+  };
+  const ws = {
+    view: "",
+    convs: [],
+    agents: [],
+    activeConv: null,
+    messages: [],
+    sending: false,
+    digesting: false,
+    pollTimer: null,
+    lib: { loaded: false, spaces: [], spaceId: "", docs: [], docId: "", openDocId: "", query: "" },
+    picked: new Set(),
+  };
+
+  function escHtml(v) {
+    return String(v == null ? "" : v).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  }
+  function wsErr(e) {
+    const raw = e && e.message ? e.message : String(e);
+    return raw.replace(/^Error:\s*/, "");
+  }
+  async function studio(method, path, body) {
+    return invoke("studio_api", { method, path, body: body === undefined ? null : body });
+  }
+  function convTitle(c) {
+    if (!c) return "未命名会话";
+    if (c.title) return c.title;
+    const names = (c.members || []).filter((m) => m.member_type === "agent").map((m) => "@" + m.member_id);
+    return names.length ? names.join("、") : "未命名会话";
+  }
+  function convKindLabel(k) { return k === "dm" ? "单聊" : k === "group" ? "群聊" : "频道"; }
+  function fmtTime(s) {
+    if (!s) return "";
+    const d = new Date(s);
+    if (Number.isNaN(d.getTime())) return "";
+    const now = new Date();
+    const sameDay = d.toDateString() === now.toDateString();
+    return sameDay ? d.toTimeString().slice(0, 5) : (d.getMonth() + 1) + "/" + d.getDate();
+  }
+
+  function setPrimaryActive(view) {
+    document.querySelectorAll("#primaryNav a").forEach((a) => a.classList.toggle("is-active", a.dataset.view === view));
+  }
+  function setNodeNavActive(id) {
+    document.querySelectorAll("#nav a").forEach((a) => a.classList.toggle("is-active", a.dataset.target === id));
+  }
+
+  async function openWorkspace(view) {
+    ws.view = view;
+    if (ui.activeWorkspaceRoom) closeSessionWorkspace();
+    W.main.classList.add("ws-mode");
+    W.viewAgent.hidden = view !== "chat";
+    W.viewLibrary.hidden = view !== "library";
+    setPrimaryActive(view);
+    if (view === "chat") {
+      await Promise.all([loadAgents(), loadConversations(true)]);
+      if (ws.activeConv && ws.convs.some((c) => c.id === ws.activeConv.id)) {
+        await openConversation(ws.activeConv.id, true);
+      } else {
+        ws.activeConv = null;
+        stopPoll();
+        W.chatThread.hidden = true;
+        W.chatEmpty.hidden = false;
+      }
+    } else if (view === "library") {
+      await loadLibrary();
+    }
+  }
+  function exitWorkspace() {
+    if (!ws.view) return;
+    ws.view = "";
+    W.main.classList.remove("ws-mode");
+    W.viewAgent.hidden = true;
+    W.viewLibrary.hidden = true;
+    stopPoll();
+  }
+
+  /* ---- agents ---- */
+  async function loadAgents() {
+    try {
+      const res = await studio("GET", "/agents");
+      ws.agents = Array.isArray(res.data) ? res.data : [];
+      renderAgentCards();
+      renderNewChatAgents();
+    } catch (e) {
+      W.agentCards.innerHTML = '<div class="ws-error">' + escHtml(wsErr(e)) + "</div>";
+    }
+  }
+  function renderAgentCards() {
+    W.agentCards.innerHTML = "";
+    const list = ws.agents.filter((a) => a && a.handle);
+    if (!list.length) {
+      W.agentCards.innerHTML = '<div class="ws-loading">还没有接入 Agent。启动本机节点后，CLI 会作为成员出现在这里。</div>';
+      return;
+    }
+    list.forEach((a) => {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "agent-card";
+      b.innerHTML =
+        '<span class="agent-avatar">' + escHtml(String(a.handle).slice(0, 2)) + "</span>" +
+        '<span class="agent-card-info"><b>' + escHtml(a.display_name || a.handle) + "</b>" +
+        '<span><i class="agent-dot' + (a.online ? " on" : "") + '"></i>' + escHtml(a.runtime_kind || "agent") + (a.online ? " · 在线" : " · 离线") + "</span></span>";
+      b.addEventListener("click", () => { void startDm(a.handle); });
+      W.agentCards.appendChild(b);
+    });
+  }
+  async function startDm(handle) {
+    try {
+      const res = await studio("POST", "/conversations", { kind: "dm", members: [{ type: "agent", id: handle }] });
+      const id = res && (res.id || (res.conversation && res.conversation.id));
+      await loadConversations(true);
+      if (id) await openConversation(id);
+    } catch (e) { showWsToast(wsErr(e)); }
+  }
+
+  /* ---- conversation list (sidebar) ---- */
+  async function loadConversations(silent) {
+    try {
+      const res = await studio("GET", "/conversations?limit=50");
+      ws.convs = Array.isArray(res.data) ? res.data : [];
+      renderSideConvs();
+    } catch (e) {
+      if (!silent) W.sideConversations.innerHTML = '<div class="side-conv-empty">' + escHtml(wsErr(e)) + "</div>";
+      else if (!ws.convs.length) W.sideConversations.innerHTML = '<div class="side-conv-empty">' + escHtml(wsErr(e)) + "</div>";
+    }
+  }
+  function renderSideConvs() {
+    W.sideConversations.innerHTML = "";
+    if (!ws.convs.length) {
+      const d = document.createElement("div");
+      d.className = "side-conv-empty";
+      d.textContent = "还没有会话，点上方「新对话」开始";
+      W.sideConversations.appendChild(d);
+      return;
+    }
+    ws.convs.forEach((c) => {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "side-conv" + (ws.activeConv && ws.activeConv.id === c.id ? " is-active" : "");
+      const unread = Number(c.unread || 0);
+      const preview = c.last_message || "";
+      b.innerHTML =
+        '<span class="side-conv-top"><b>' + escHtml(convTitle(c)) + '</b><span class="kind">' + escHtml(convKindLabel(c.kind)) + "</span>" +
+        (unread > 0 ? '<span class="unread">' + (unread > 99 ? "99+" : unread) + "</span>" : "") + "</span>" +
+        (preview ? "<small>" + escHtml(String(preview).replace(/\s+/g, " ").slice(0, 60)) + "</small>" : "<small>" + escHtml(fmtTime(c.updated_at || c.last_at)) + "</small>");
+      b.addEventListener("click", () => { void openConversation(c.id); });
+      W.sideConversations.appendChild(b);
+    });
+  }
+
+  /* ---- thread ---- */
+  function stopPoll() {
+    if (ws.pollTimer) { clearInterval(ws.pollTimer); ws.pollTimer = null; }
+  }
+  function startPoll() {
+    stopPoll();
+    ws.pollTimer = setInterval(() => {
+      if (ws.view !== "chat" || !ws.activeConv || document.hidden) return;
+      void loadMessages(ws.activeConv.id, true);
+      void loadConversations(true);
+    }, 4000);
+  }
+  async function openConversation(id, silent) {
+    let conv = ws.convs.find((c) => c.id === id) || ws.activeConv;
+    ws.activeConv = conv || { id, title: "", kind: "group", members: [] };
+    W.chatEmpty.hidden = true;
+    W.chatThread.hidden = false;
+    W.chatDigestNote.hidden = true;
+    renderChatHeader();
+    renderSideConvs();
+    await loadMessages(id, silent);
+    startPoll();
+    const newest = ws.messages.length ? ws.messages[ws.messages.length - 1].id : "";
+    try { await studio("POST", "/conversations/" + encodeURIComponent(id) + "/read", newest ? { message_id: newest } : {}); } catch (_) {}
+    if (!silent) setTimeout(() => W.chatInput.focus(), 30);
+  }
+  function renderChatHeader() {
+    const c = ws.activeConv;
+    if (!c) return;
+    W.chatTitle.textContent = convTitle(c);
+    const members = (c.members || []).map((m) => (m.member_type === "agent" ? "@" + m.member_id : "我"));
+    W.chatMeta.textContent = convKindLabel(c.kind) + (members.length ? " · " + members.join(" ") : "") + (c.project_id ? " · 项目 " + c.project_id : "");
+  }
+  async function loadMessages(id, silent) {
+    try {
+      const res = await studio("GET", "/conversations/" + encodeURIComponent(id) + "/messages?limit=80");
+      const rows = Array.isArray(res.data) ? res.data : [];
+      const wasBottom = isNearBottom();
+      ws.messages = rows.slice().reverse();
+      renderMessages();
+      if (!silent || wasBottom) W.chatMessages.scrollTop = W.chatMessages.scrollHeight;
+    } catch (e) {
+      if (!silent) {
+        W.chatMessages.innerHTML = '<div class="ws-error">' + escHtml(wsErr(e)) + "</div>";
+      }
+    }
+  }
+  function isNearBottom() {
+    const elx = W.chatMessages;
+    return elx.scrollHeight - elx.scrollTop - elx.clientHeight < 80;
+  }
+  function renderMessages() {
+    W.chatMessages.innerHTML = "";
+    if (!ws.messages.length) {
+      const d = document.createElement("div");
+      d.className = "chat-empty-thread";
+      d.textContent = "还没有消息。在下方输入 @Agent 派任务，或不 @ 直接广播给全员。";
+      W.chatMessages.appendChild(d);
+      return;
+    }
+    ws.messages.forEach((m) => {
+      const mine = m.from_agent === "human";
+      const row = document.createElement("div");
+      row.className = "chat-msg" + (mine ? " is-mine" : "");
+      const who = mine ? "我" : (m.from_agent || "agent");
+      const to = Array.isArray(m.to_agents) && m.to_agents.length ? m.to_agents.map((a) => "@" + a).join(" ") : (m.to_agent ? "@" + m.to_agent : "广播");
+      const meta = document.createElement("div");
+      meta.className = "chat-msg-meta";
+      meta.textContent = who + " → " + to + " · " + fmtTime(m.at || m.created_at) + (m.kind && m.kind !== "chat" ? " · " + m.kind : "");
+      const bubble = document.createElement("div");
+      bubble.className = "chat-bubble";
+      bubble.textContent = m.body || "";
+      const wrap = document.createElement("div");
+      wrap.className = "bubble-wrap";
+      wrap.appendChild(meta);
+      wrap.appendChild(bubble);
+      if (!mine) {
+        const av = document.createElement("span");
+        av.className = "agent-avatar";
+        av.textContent = String(who).slice(0, 2);
+        row.appendChild(av);
+      }
+      row.appendChild(wrap);
+      W.chatMessages.appendChild(row);
+    });
+  }
+  async function sendChat() {
+    const text = W.chatInput.value.trim();
+    if (!text || !ws.activeConv || ws.sending) return;
+    ws.sending = true;
+    W.btnChatSend.disabled = true;
+    const id = ws.activeConv.id;
+    try {
+      await studio("POST", "/conversations/" + encodeURIComponent(id) + "/messages", { body: text });
+      W.chatInput.value = "";
+      W.chatMentionPop.hidden = true;
+      await loadMessages(id, false);
+      try { const newest = ws.messages.length ? ws.messages[ws.messages.length - 1].id : ""; await studio("POST", "/conversations/" + encodeURIComponent(id) + "/read", newest ? { message_id: newest } : {}); } catch (_) {}
+      await loadConversations(true);
+      W.chatMessages.scrollTop = W.chatMessages.scrollHeight;
+    } catch (e) {
+      showWsToast(wsErr(e));
+    } finally {
+      ws.sending = false;
+      W.btnChatSend.disabled = false;
+      W.chatInput.focus();
+    }
+  }
+  async function digestActive() {
+    if (!ws.activeConv || ws.digesting) return;
+    ws.digesting = true;
+    W.btnDigest.disabled = true;
+    const prev = W.btnDigest.textContent;
+    W.btnDigest.textContent = "沉淀中…";
+    try {
+      const res = await studio("POST", "/conversations/" + encodeURIComponent(ws.activeConv.id) + "/digest", {});
+      W.chatDigestNote.hidden = false;
+      W.chatDigestNote.innerHTML =
+        "已沉淀《" + escHtml(res.title || "会话纪要") + "》： " + Number(res.message_count || 0) + " 条消息 / " + Number(res.highlights || 0) + " 条决策结果" +
+        (res.redacted ? "，已脱敏 " + Number(res.redaction_findings || 0) + " 处敏感信息" : "") +
+        ' <a href="#" id="digestGoLib">去知识库查看</a>';
+      const link = $("digestGoLib");
+      if (link) link.addEventListener("click", (ev) => {
+        ev.preventDefault();
+        ws.lib.openDocId = res.document_id || "";
+        void openWorkspace("library");
+      });
+    } catch (e) {
+      showWsToast(wsErr(e));
+    } finally {
+      ws.digesting = false;
+      W.btnDigest.disabled = false;
+      W.btnDigest.textContent = prev;
+    }
+  }
+  function showWsToast(msg) {
+    if (typeof toast === "function") toast(msg);
+    else { el.errBox.hidden = false; el.errBox.textContent = msg; }
+  }
+
+  /* ---- mentions ---- */
+  function updateMentionPop() {
+    const input = W.chatInput;
+    const caret = input.selectionStart || input.value.length;
+    const m = /@([A-Za-z0-9_.-]*)$/.exec(input.value.slice(0, caret));
+    if (!m) { W.chatMentionPop.hidden = true; return; }
+    const q = m[1].toLowerCase();
+    const cands = ws.agents.map((a) => a.handle).filter((h) => h && (!q || h.toLowerCase().includes(q))).slice(0, 6);
+    if (!cands.length) { W.chatMentionPop.hidden = true; return; }
+    W.chatMentionPop.innerHTML = "";
+    cands.forEach((h) => {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "chat-mention-item";
+      b.textContent = "@" + h;
+      b.addEventListener("click", () => insertMention(h));
+      W.chatMentionPop.appendChild(b);
+    });
+    W.chatMentionPop.hidden = false;
+  }
+  function insertMention(handle) {
+    const input = W.chatInput;
+    const caret = input.selectionStart || input.value.length;
+    const before = input.value.slice(0, caret).replace(/@([A-Za-z0-9_.-]*)$/, "");
+    const insert = "@" + handle + " ";
+    input.value = before + insert + input.value.slice(caret);
+    W.chatMentionPop.hidden = true;
+    const pos = before.length + insert.length;
+    input.focus();
+    input.setSelectionRange(pos, pos);
+  }
+  W.chatInput.addEventListener("input", updateMentionPop);
+  W.chatInput.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
+      e.preventDefault();
+      void sendChat();
+    }
+    if (e.key === "Escape") W.chatMentionPop.hidden = true;
+  });
+  W.btnChatSend.addEventListener("click", () => { void sendChat(); });
+  W.btnDigest.addEventListener("click", () => { void digestActive(); });
+  W.btnChatMembers.addEventListener("click", () => {
+    const c = ws.activeConv;
+    if (!c) return;
+    const members = (c.members || []).map((m) => (m.member_type === "agent" ? "@" + m.member_id : "我") + (m.role ? "（" + m.role + "）" : ""));
+    W.chatDigestNote.hidden = false;
+    W.chatDigestNote.textContent = "会话成员：" + (members.length ? members.join("  ") : "仅你");
+  });
+  W.btnRefreshConvs.addEventListener("click", () => { void loadConversations(false); if (ws.activeConv) void openConversation(ws.activeConv.id, true); });
+
+  /* ---- new chat modal ---- */
+  function renderNewChatAgents() {
+    W.ncAgents.innerHTML = "";
+    ws.agents.forEach((a) => {
+      if (!a.handle) return;
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "nc-agent" + (ws.picked.has(a.handle) ? " is-picked" : "");
+      b.innerHTML = '<span class="agent-avatar">' + escHtml(String(a.handle).slice(0, 2)) + "</span><span>" + escHtml(a.display_name || a.handle) + "</span>";
+      b.addEventListener("click", () => {
+        if (ws.picked.has(a.handle)) ws.picked.delete(a.handle); else ws.picked.add(a.handle);
+        renderNewChatAgents();
+      });
+      W.ncAgents.appendChild(b);
+    });
+  }
+  function openNewChat() {
+    ws.picked.clear();
+    W.ncTitle.value = "";
+    renderNewChatAgents();
+    W.ncHint.textContent = "选 1 位开始单聊 · 选多位建群聊";
+    W.newChatModal.hidden = false;
+    setTimeout(() => W.ncTitle.focus(), 30);
+  }
+  function closeNewChat() { W.newChatModal.hidden = true; }
+  W.btnNewChat.addEventListener("click", openNewChat);
+  W.ncClose.addEventListener("click", closeNewChat);
+  W.ncCancel.addEventListener("click", closeNewChat);
+  W.ncCreate.addEventListener("click", async () => {
+    const picked = Array.from(ws.picked);
+    if (!picked.length) { W.ncHint.textContent = "请至少选择一位 Agent"; return; }
+    W.ncCreate.disabled = true;
+    try {
+      const kind = picked.length > 1 ? "group" : "dm";
+      const title = W.ncTitle.value.trim();
+      const body = { kind, members: picked.map((h) => ({ type: "agent", id: h })) };
+      if (title) body.title = title;
+      const res = await studio("POST", "/conversations", body);
+      const id = res && (res.id || (res.conversation && res.conversation.id));
+      closeNewChat();
+      await loadConversations(true);
+      if (id) await openConversation(id);
+    } catch (e) {
+      W.ncHint.textContent = wsErr(e);
+    } finally {
+      W.ncCreate.disabled = false;
+    }
+  });
+
+  /* ---- library ---- */
+  function mdToHtml(md) {
+    let text = String(md || "").replace(/\r\n/g, "\n");
+    const blocks = [];
+    text = text.replace(/```([\s\S]*?)```/g, (_, code) => {
+      blocks.push(code.replace(/^[A-Za-z0-9_-]+\n/, ""));
+      return "\u0000CODE" + (blocks.length - 1) + "\u0000";
+    });
+    let html = escHtml(text);
+    html = html.replace(/^### (.+)$/gm, "<h3>$1</h3>").replace(/^## (.+)$/gm, "<h2>$1</h2>").replace(/^# (.+)$/gm, "<h1>$1</h1>");
+    html = html.replace(/^&gt; (.+)$/gm, "<blockquote>$1</blockquote>");
+    html = html.replace(/^- (.+)$/gm, "<li>$1</li>");
+    html = html.replace(/\*\*([^*]+)\*\*/g, "<b>$1</b>");
+    html = html.replace(/`([^`\n]+)`/g, "<code>$1</code>");
+    html = html.replace(/\n{2,}/g, "</p><p>").replace(/\n/g, "<br>");
+    html = "<p>" + html + "</p>";
+    html = html.replace(/\u0000CODE(\d+)\u0000/g, (_, i) => "<pre><code>" + escHtml(blocks[Number(i)]) + "</code></pre>");
+    return html;
+  }
+  async function loadLibrary() {
+    if (!ws.lib.spaces.length || !ws.lib.loaded) {
+      W.libSpaces.innerHTML = '<div class="ws-loading">加载中…</div>';
+      try {
+        const res = await studio("GET", "/spaces?limit=200");
+        ws.lib.spaces = Array.isArray(res.spaces) ? res.spaces : (Array.isArray(res.data) ? res.data : []);
+        ws.lib.spaces = ws.lib.spaces.filter((s) => !(s.slug === "root" && !(s.document_count || s.total_document_count)));
+        ws.lib.spaces.sort((a, b) => Number(b.document_count || b.total_document_count || 0) - Number(a.document_count || a.total_document_count || 0));
+        ws.lib.loaded = true;
+      } catch (e) {
+        W.libSpaces.innerHTML = '<div class="ws-error">' + escHtml(wsErr(e)) + "</div>";
+        return;
+      }
+    }
+    renderLibSpaces();
+    const want = ws.lib.openDocId;
+    if (!ws.lib.spaceId && ws.lib.spaces.length) {
+      await selectLibSpace(ws.lib.spaces[0].id, want);
+    } else if (ws.lib.spaceId) {
+      await selectLibSpace(ws.lib.spaceId, want);
+    }
+  }
+  function renderLibSpaces() {
+    W.libSpaces.innerHTML = "";
+    ws.lib.spaces.forEach((s) => {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "lib-space" + (ws.lib.spaceId === s.id ? " is-active" : "");
+      const count = s.document_count || 0;
+      b.innerHTML = "<b>" + escHtml(s.name || s.slug || "未命名") + "</b><span>" + count + "</span>";
+      b.addEventListener("click", () => { void selectLibSpace(s.id); });
+      W.libSpaces.appendChild(b);
+    });
+  }
+  async function selectLibSpace(spaceId, openDocId) {
+    ws.lib.spaceId = spaceId;
+    const sp = ws.lib.spaces.find((s) => s.id === spaceId);
+    W.libSpaceTitle.textContent = sp ? (sp.name || sp.slug || "文档") : "文档";
+    renderLibSpaces();
+    W.libDocs.innerHTML = '<div class="ws-loading">加载文档…</div>';
+    try {
+      const res = await studio("GET", "/spaces/" + encodeURIComponent(spaceId) + "/documents");
+      ws.lib.docs = Array.isArray(res.documents) ? res.documents : (Array.isArray(res.data) ? res.data : []);
+      renderLibDocs();
+      const target = openDocId || ws.lib.openDocId;
+      ws.lib.openDocId = "";
+      if (target && ws.lib.docs.some((d) => d.id === target)) await openDoc(target);
+      else if (ws.lib.docs.length && !ws.lib.docId) await openDoc(ws.lib.docs[0].id);
+    } catch (e) {
+      W.libDocs.innerHTML = '<div class="ws-error">' + escHtml(wsErr(e)) + "</div>";
+    }
+  }
+  function renderLibDocs() {
+    W.libDocs.innerHTML = "";
+    const q = ws.lib.query.trim().toLowerCase();
+    const list = ws.lib.docs.filter((d) => !q || String(d.title || "").toLowerCase().includes(q) || String(d.slug || "").toLowerCase().includes(q));
+    W.libDocCount.textContent = String(list.length);
+    if (!list.length) {
+      W.libDocs.innerHTML = '<div class="side-conv-empty">' + (ws.lib.docs.length ? "没有匹配的文档" : "这个空间还没有文档") + "</div>";
+      return;
+    }
+    list.forEach((d) => {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "lib-doc" + (ws.lib.docId === d.id ? " is-active" : "");
+      b.innerHTML = "<b>" + escHtml(d.title || d.slug || "未命名") + "</b><small>" + escHtml(fmtTime(d.updated_at)) + (d.head_version ? " · v" + d.head_version : "") + "</small>";
+      b.addEventListener("click", () => { void openDoc(d.id); });
+      W.libDocs.appendChild(b);
+    });
+  }
+  async function openDoc(id) {
+    ws.lib.docId = id;
+    renderLibDocs();
+    W.libDocTitle.textContent = "加载中…";
+    W.libDocMeta.textContent = "";
+    W.libDocBody.innerHTML = "";
+    try {
+      const d = await studio("GET", "/documents/" + encodeURIComponent(id));
+      W.libDocTitle.textContent = d.title || d.slug || "未命名文档";
+      W.libDocMeta.textContent = (d.slug ? d.slug + " · " : "") + "v" + (d.head_version || 1) + (d.updated_at ? " · " + fmtTime(d.updated_at) : "");
+      W.libDocBody.innerHTML = mdToHtml(d.content_markdown || d.content || "");
+      W.libDocBody.scrollTop = 0;
+    } catch (e) {
+      W.libDocTitle.textContent = "无法读取文档";
+      W.libDocBody.innerHTML = '<div class="ws-error">' + escHtml(wsErr(e)) + "</div>";
+    }
+  }
+  W.bindLibSearch = null;
+  W.libDocSearch.addEventListener("input", (e) => { ws.lib.query = e.target.value || ""; renderLibDocs(); });
+  W.btnLibRefresh.addEventListener("click", () => { ws.lib.loaded = false; ws.lib.spaces = []; ws.lib.docId = ""; void loadLibrary(); });
+
+  /* ---- primary nav + workspace boot ---- */
+  document.querySelectorAll("#primaryNav a").forEach((a) => {
+    a.addEventListener("click", (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      void openWorkspace(a.dataset.view || "chat");
+    });
+  });
   /* ============================================================ refresh loop */
   async function refresh() {
     try {
@@ -1947,8 +2491,8 @@
   });
 
   el.btnCockpit.addEventListener("click", () => call(() => invoke("open_cockpit")));
-  el.btnAgentDesk.addEventListener("click", () => call(() => invoke("open_studio_view", { view: "chat" })));
-  el.btnLibrary.addEventListener("click", () => call(() => invoke("open_studio_view", { view: "library" })));
+  el.btnAgentDesk.addEventListener("click", () => { void openWorkspace("chat"); });
+  el.btnLibrary.addEventListener("click", () => { void openWorkspace("library"); });
   el.btnConfigDir.addEventListener("click", () => call(() => invoke("open_config_dir")));
 
   el.chkAutostart.addEventListener("change", () =>
@@ -2074,12 +2618,12 @@
         run: () => { closeCmdk(); void call(() => invoke("open_cockpit")); },
   },
   {
-    kind: "action", label: "打开 Agent 台", sub: "在浏览器中打开星屿 Agent 台（单聊/群聊/@Agent）", keywords: "agent desk chat 会话 聊天 派单 智能体",
-    run: () => { closeCmdk(); void call(() => invoke("open_studio_view", { view: "chat" })); },
+    kind: "action", label: "打开 Agent 台", sub: "桌面内打开 Agent 台（单聊/群聊/@Agent）", keywords: "agent desk chat 会话 聊天 派单 智能体",
+    run: () => { closeCmdk(); void openWorkspace("chat"); },
   },
   {
-    kind: "action", label: "打开知识库", sub: "在浏览器中打开星屿知识空间与发布", keywords: "knowledge library docs 知识库 文档 发布",
-    run: () => { closeCmdk(); void call(() => invoke("open_studio_view", { view: "library" })); },
+    kind: "action", label: "打开知识库", sub: "桌面内打开星屿知识空间", keywords: "knowledge library docs 知识库 文档 发布",
+    run: () => { closeCmdk(); void openWorkspace("library"); },
       },
     ];
     return actions;
@@ -2277,6 +2821,8 @@
     a.addEventListener("click", (ev) => {
       ev.preventDefault();
       if (ui.activeWorkspaceRoom) closeSessionWorkspace();
+      exitWorkspace();
+      setPrimaryActive("");
       const target = document.getElementById(a.dataset.target);
       if (!target) return;
       setActiveNav(a.dataset.target);
@@ -2322,6 +2868,10 @@
       setActiveNav(current);
     });
   });
+
+  /* boot: Codex/Claude-style Agent desk is the default surface */
+  setNodeNavActive("");
+  void openWorkspace("chat");
 
   (async function loop() {
     await refresh();

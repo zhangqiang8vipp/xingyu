@@ -544,6 +544,73 @@ fn cockpit_url_from(cfg: &serde_json::Value) -> String {
     studio_url_for(cfg, "rooms")
 }
 
+/// In-app Studio API proxy (uses the desktop node PAT; avoids browser CORS and external tabs).
+#[tauri::command]
+fn studio_api(method: String, path: String, body: Option<serde_json::Value>) -> Result<serde_json::Value, String> {
+    let cfg = read_config();
+    let pat = cfg.get("pat").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+    if pat.is_empty() {
+        return Err("还没有连接星屿账号，请先在「概览与连接」填写 PAT".into());
+    }
+    let Some(base) = api_base(&cfg) else {
+        return Err("服务地址为空".into());
+    };
+    let clean = path.trim();
+    if !clean.starts_with('/') || clean.contains("://") {
+        return Err("非法的接口路径".into());
+    }
+    let url = format!("{base}{clean}");
+    let agent = ureq::AgentBuilder::new()
+        .timeout_connect(std::time::Duration::from_secs(6))
+        .timeout(std::time::Duration::from_secs(30))
+        .build();
+    let m = method.to_uppercase();
+    let auth = format!("Bearer {pat}");
+    let result = match m.as_str() {
+        "GET" => agent.get(&url).set("Authorization", &auth).set("Accept", "application/json").call(),
+        "POST" => {
+            let req = agent.post(&url).set("Authorization", &auth).set("Accept", "application/json");
+            match body {
+                Some(b) => req.send_json(b),
+                None => req.send_string(""),
+            }
+        }
+        "PATCH" => {
+            let req = agent.patch(&url).set("Authorization", &auth).set("Accept", "application/json");
+            match body {
+                Some(b) => req.send_json(b),
+                None => req.send_string(""),
+            }
+        }
+        "DELETE" => {
+            let req = agent.delete(&url).set("Authorization", &auth).set("Accept", "application/json");
+            match body {
+                Some(b) => req.send_json(b),
+                None => req.send_string(""),
+            }
+        }
+        _ => return Err("不支持的方法".into()),
+    };
+    match result {
+        Ok(resp) => {
+            let text = resp.into_string().map_err(|e| format!("读取响应失败：{e}"))?;
+            if text.trim().is_empty() {
+                Ok(serde_json::json!({}))
+            } else {
+                serde_json::from_str::<serde_json::Value>(&text).map_err(|e| format!("响应不是合法 JSON：{e}"))
+            }
+        }
+        Err(ureq::Error::Status(code, resp)) => {
+            let text = resp.into_string().unwrap_or_default();
+            let msg = serde_json::from_str::<serde_json::Value>(&text).ok().and_then(|v| {
+                v.get("error").and_then(|e| e.as_str().map(|s| s.to_string()).or_else(|| e.get("message").and_then(|m| m.as_str()).map(|s| s.to_string())))
+                    .or_else(|| v.get("message").and_then(|m| m.as_str()).map(|s| s.to_string()))
+            }).filter(|s| !s.trim().is_empty());
+            Err(msg.unwrap_or_else(|| format!("服务端返回错误（HTTP {code}）")))
+        }
+        Err(ureq::Error::Transport(t)) => Err(format!("无法连接星屿服务：{t}")),
+    }
+}
 /// Open the unified cloud workspace in the system browser for a given studio view.
 /// Lets the desktop node act as the entry point for Agent Desk (chat), War Room and knowledge.
 #[tauri::command]
@@ -1622,6 +1689,7 @@ fn main() {
             refresh_clis,
             open_cockpit,
         open_studio_view,
+        studio_api,
             open_config_dir,
             save_binding,
             set_autostart,

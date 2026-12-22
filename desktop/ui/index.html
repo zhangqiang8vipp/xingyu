@@ -12,11 +12,34 @@
         <div class="brand">
           <img class="brand-logo" src="./logo.png" alt="" />
           <div class="brand-text">
-            <b class="serif">星屿 节点</b>
-            <span>本机常驻与节点设置</span>
+            <b class="serif">星屿</b>
+            <span>本地节点 · 工作台</span>
           </div>
         </div>
 
+        <button id="btnNewChat" class="new-chat-btn" type="button">
+          <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14" /></svg>
+          <span>新对话</span>
+        </button>
+
+        <nav class="nav nav-primary" id="primaryNav">
+          <a href="#viewAgent" data-view="chat" class="is-active">
+            <svg viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" /></svg>
+            <span>Agent 台</span>
+          </a>
+          <a href="#viewLibrary" data-view="library">
+            <svg viewBox="0 0 24 24"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z" /></svg>
+            <span>知识库</span>
+          </a>
+        </nav>
+
+        <div class="side-list-head">
+          <span>最近会话</span>
+          <button id="btnRefreshConvs" type="button" title="刷新会话">↻</button>
+        </div>
+        <div id="sideConversations" class="side-convs"></div>
+
+        <div class="side-list-head"><span>节点</span></div>
         <nav class="nav" id="nav">
           <a href="#secOverview" data-target="secOverview" class="is-active">
             <svg viewBox="0 0 24 24"><path d="M4 13h4l3 7 4-16 3 9h4" /></svg>
@@ -33,7 +56,7 @@
             <input id="sideProjSearch" type="search" placeholder="搜索项目…" autocomplete="off" spellcheck="false">
           </div>
           <div id="sideProjects" class="side-projects"></div>
-                    <a href="#secClis" data-target="secClis">
+          <a href="#secClis" data-target="secClis">
             <svg viewBox="0 0 24 24"><path d="M4 17l6-5-6-5" /><path d="M12 19h8" /></svg>
             <span>本机 CLI</span>
           </a>
@@ -48,16 +71,10 @@
             <span>快速打开</span>
             <kbd>Ctrl K</kbd>
           </button>
-          <button id="btnAgentDesk" class="side-cta" type="button">
-            <span>Agent 台</span>
-            <svg viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" /></svg>
-          </button>
-          <button id="btnLibrary" class="side-cta" type="button">
-            <span>知识库</span>
-            <svg viewBox="0 0 24 24"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z" /></svg>
-          </button>
+          <button id="btnAgentDesk" type="button" hidden></button>
+          <button id="btnLibrary" type="button" hidden></button>
           <button id="btnCockpit" class="side-cta" type="button">
-            <span>打开指挥台</span>
+            <span>浏览器版指挥台</span>
             <svg viewBox="0 0 24 24"><path d="M7 17L17 7M9 7h8v8" /></svg>
           </button>
           <div class="side-meta">
@@ -214,7 +231,59 @@
             <div id="logBox" class="log" role="log"></div>
           </div>
         </section>
-      </main>
+        <!-- ============ Agent 台（原生内嵌） ============ -->
+        <div id="viewAgent" class="ws-view" hidden>
+          <section id="chatEmpty" class="chat-empty">
+            <div class="chat-empty-inner">
+              <div class="eyebrow">Agent 台</div>
+              <h1 class="serif">今天想和谁一起干活？</h1>
+              <p>选择一位 Agent 开始单聊，或点「新对话」拉起群聊并 @ 多个 Agent 派任务。</p>
+              <div id="agentCards" class="agent-cards"></div>
+            </div>
+          </section>
+          <section id="chatThread" class="chat-thread" hidden>
+            <header class="chat-head">
+              <div class="chat-head-main">
+                <b id="chatTitle">—</b>
+                <span id="chatMeta"></span>
+              </div>
+              <div class="chat-head-actions">
+                <button id="btnChatMembers" class="mini" type="button">成员</button>
+                <button id="btnDigest" class="mini" type="button">沉淀为知识</button>
+              </div>
+            </header>
+            <div id="chatDigestNote" class="chat-digest-note" hidden></div>
+            <div id="chatMessages" class="chat-messages" role="log"></div>
+            <footer class="chat-compose">
+              <div id="chatMentionPop" class="chat-mention-pop" hidden></div>
+              <div class="chat-compose-box">
+                <textarea id="chatInput" rows="2" placeholder="输入 @Agent 派任务；不 @ 则广播给全员。Enter 发送，Shift+Enter 换行"></textarea>
+                <button id="btnChatSend" class="chat-send" type="button">发送</button>
+              </div>
+              <div class="chat-compose-hint">@Agent 定向 · 不 @ 广播 · Agent 只读发给自己的消息与广播</div>
+            </footer>
+          </section>
+        </div>
+
+        <!-- ============ 知识库（原生内嵌） ============ -->
+        <div id="viewLibrary" class="ws-view lib-shell" hidden>
+          <aside class="lib-spaces">
+            <div class="lib-head"><span>知识库</span><button id="btnLibRefresh" class="mini" type="button">刷新</button></div>
+            <div id="libSpaces" class="lib-space-list"></div>
+          </aside>
+          <section class="lib-docs">
+            <div class="lib-head"><span id="libSpaceTitle">文档</span><span id="libDocCount" class="list-count"></span></div>
+            <input id="libDocSearch" class="input lib-search" type="search" placeholder="筛选文档标题…" autocomplete="off" />
+            <div id="libDocs" class="lib-doc-list"></div>
+          </section>
+          <section class="lib-reader">
+            <div class="lib-reader-head">
+              <h2 id="libDocTitle" class="serif">选择一篇文档</h2>
+              <span id="libDocMeta" class="lib-doc-meta"></span>
+            </div>
+            <div id="libDocBody" class="md-body"></div>
+          </section>
+        </div>      </main>
     </div>
 
     <!-- 删除项目：三段式确认 -->
@@ -275,6 +344,27 @@
       </div>
     </div>
 
+
+    <!-- 新对话：选择 Agent -->
+    <div id="newChatModal" class="dm-backdrop" hidden>
+      <div class="dm-card nc-card" role="dialog" aria-modal="true">
+        <div class="dm-head">
+          <div><span class="dm-step">新对话</span><h3>选择要对话的 Agent</h3></div>
+          <button id="ncClose" class="dm-x" type="button" aria-label="关闭">✕</button>
+        </div>
+        <div class="nc-body">
+          <input id="ncTitle" class="input" type="text" placeholder="会话标题（可选）" autocomplete="off" />
+          <div id="ncAgents" class="nc-agents"></div>
+        </div>
+        <div class="dm-foot">
+          <span class="nc-hint" id="ncHint">选 1 位开始单聊 · 选多位建群聊</span>
+          <div class="dm-foot-right">
+            <button id="ncCancel" class="mini" type="button">取消</button>
+            <button id="ncCreate" class="mini strong" type="button">开始对话</button>
+          </div>
+        </div>
+      </div>
+    </div>
     <div id="toast" class="toast" role="status"></div>
     <script src="./app.js"></script>
   </body>
