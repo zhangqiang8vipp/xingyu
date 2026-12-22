@@ -524,3 +524,12 @@
 - 站点：新增 Studio 视图 `view=chat`（Agent 台），左侧微信式会话列表（搜索/未读角标/最后消息/加载更多/骨架），右侧线程（分组气泡、@ 高亮、消息类型徽标、路由展示、加载更早保持滚动位置、4s 增量轮询、已读推进），输入框 @Agent 弹层（只唤醒被 @ 的 Agent），新建单聊/群聊弹窗与成员增删。
 - 已部署生产：迁移 0019 已执行（`schema_migrations` 最新 `0019_conversation_messages.sql`），引擎已重启健康，`/api/v1/{agents,conversations}` 经 `mcp.zhangwansen.click` 与站点 `/api/engine/*` 返回 401；站点已发布，版本 `9c21038e-b142-4b8c-90db-9264fc8a1d1d`。
 - 待闭环：Agent 回传仍走 MCP `room_post/room_read(room=<conversation.room>)`，尚未提供 `conversation_*` MCP 封装与专属 SSE；`broadcast` 暂由空收件人推断；V2 全链路耗时观测与压测报告未补齐，V4/V5 与桌面端统一尚未开始。
+
+### 2026-12-23 V4 知识飞轮入口 + V5 接入规范 + 桌面端统一入口
+
+- V4 沉淀闭环：新增 `POST /api/v1/conversations/{id}/digest`——读取会话最近 500 条消息，生成 Markdown 知识文档（决策/结果置顶 + 完整时间线保留消息 id + 来源会话/房间链），经 `mcp.SanitizeMarkdown` 自动脱敏密钥与内网 IP，写入用户可编辑知识空间（`agent-session`、`conversation-digest` 标签，`legacy_source_*` 溯源）。文档立即进入 `knowledge_search`/`context_pack` 供跨 AI 共享，并可经既有 `publication_preview` → `publication_publish(auto_redact=true)` 一键发布。Agent 台线程头部新增「沉淀为知识」按钮与结果条（显示消息数/决策数/脱敏数，并跳转知识库）。
+- V4/V5 证据：`conversations_live_test.go` 扩展用例在本地真实 PG（迁移 0012–0019）验证：群聊消息 → 含伪造密钥的消息 → digest 201 → 文档可读且密钥已被脱敏；`go test ./...` 全绿。
+- V5 接入规范：新增 `docs/guides/agent-integration-v1.md`（MCP Streamable HTTP/stdio、PAT scope、成员声明、收件箱循环、派单/回传 kind 约定、知识飞轮/发布、插件接入检查清单）；MCP 新增 core 工具 `conversation_list`（按 `for_agent` 只列出所属会话 id/room/title；`room_read/room_post` 继续作为统一读写实现），总工具面 30、core 8；OpenAPI 补齐 agents/conversations/digest 路由。
+- 桌面端统一入口：`desktop/src-tauri/src/main.rs` 新增 `open_studio_view(view)`（白名单 chat/rooms/library/publish，复用配置中的站点基址）；桌面侧边栏新增「Agent 台」「知识库」快捷入口，Ctrl+K 命令面板新增对应动作；`cargo check` 通过、`node --check app.js` 通过。
+- 已提交推送 `61f91b5` 并部署生产：engine 重启健康，`/api/v1/conversations/.../digest` 未鉴权 401、`/openapi.json` 已含 digest 路由；站点发布版本 `9ba1d35b-9e27-4db9-a106-76e9483e2a60`，`/studio?view=chat` 200。
+- 待继续：V5 多租户/模板市场/更多 CLI 适配；桌面端新二进制需重新打包替换本机常驻进程；V2 压测与全链路耗时看板仍未完成。
