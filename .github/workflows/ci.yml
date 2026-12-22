@@ -172,28 +172,77 @@ jobs:
           python -m py_compile engine/scripts/*.py
           python -m unittest discover -s engine/scripts -p "test_*.py" -v
 
+  integration:
+    name: Worker/D1 case shard ${{ matrix.shard }} of 16
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      max-parallel: 16
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+    defaults:
+      run:
+        working-directory: site
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Detect supported Node 22 already installed on Ubuntu
+        id: runner-node
+        shell: bash
+        run: |
+          if node -e 'const [major,minor]=process.versions.node.split(".").map(Number);process.exit(major===22&&minor>=18?0:1)'; then
+            echo 'supported=true' >> "$GITHUB_OUTPUT"
+          else
+            echo 'supported=false' >> "$GITHUB_OUTPUT"
+          fi
+      - name: Restore immutable exact-lock Node dependencies
+        id: modules
+        uses: actions/cache/restore@v4
+        with:
+          path: site/node_modules
+          key: ci-nodemodules-v1-${{ runner.os }}-${{ runner.arch }}-node2218-${{ hashFiles('site/package-lock.json') }}
+      - uses: actions/setup-node@v7
+        if: steps.modules.outputs.cache-hit != 'true' || steps.runner-node.outputs.supported != 'true'
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: site/package-lock.json
+      - name: Validate supported Node 22 before executing code
+        run: node -e 'const [major,minor]=process.versions.node.split(".").map(Number);if(major!==22||minor<18){console.error("CI requires Node >=22.18 within Node 22.x");process.exit(1)}'
+      - name: Install exactly locked dependencies when cache is cold
+        if: steps.modules.outputs.cache-hit != 'true'
+        run: npm ci --prefer-offline --no-audit --no-fund
+      - name: Build full production Worker for isolated D1 tests
+        run: npm run build
+      - name: Run and verify exactly assigned integration test cases
+        run: node scripts/ci-case-shard.mjs ${{ matrix.shard }} 16
+
   # Preserve original required "CI / verify" check.
-  # Every active check must pass before merging.
+  # Every shard and all static checks must pass before merging.
   verify:
     name: verify
-    needs: [lint, types, build, engine]
+    needs: [lint, types, build, engine, integration]
     if: ${{ always() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 2
     steps:
-      - name: Fail closed if any full-suite check fails
+      - name: Fail closed if any full-suite check or case shard fails
         shell: bash
         env:
           LINT_RESULT: ${{ needs.lint.result }}
           TYPES_RESULT: ${{ needs.types.result }}
           BUILD_RESULT: ${{ needs.build.result }}
           ENGINE_RESULT: ${{ needs.engine.result }}
+          INTEGRATION_RESULT: ${{ needs.integration.result }}
         run: |
           echo "ESLint: $LINT_RESULT"
           echo "TypeScript and Worker bindings: $TYPES_RESULT"
           echo "Production build and Islands source/components: $BUILD_RESULT"
           echo "Go v2 Engine and Python CLI: $ENGINE_RESULT"
-          for status in "$LINT_RESULT" "$TYPES_RESULT" "$BUILD_RESULT" "$ENGINE_RESULT"; do
+          echo "Full case-level Worker/D1 integrations: $INTEGRATION_RESULT"
+          for status in "$LINT_RESULT" "$TYPES_RESULT" "$BUILD_RESULT" "$ENGINE_RESULT" "$INTEGRATION_RESULT"; do
             if [[ "$status" != "success" ]]; then
               echo "::error::Required CI coverage failed, skipped or was cancelled."
               exit 1
