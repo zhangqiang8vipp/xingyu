@@ -959,7 +959,7 @@ export default function AgentChat({ demo, locale }: StudioProps) {
             const statusText = taskStatus === "done" ? t("已完成", "Done") : taskStatus === "claimed" ? t("处理中", "Claimed") : t("待认领", "Open");
             const prev = messages[idx - 1];
             const showDay = !prev || new Date(prev.at).toDateString() !== new Date(m.at).toDateString();
-            return <div key={m.id}>
+            return <div key={m.id} className="xm-msg-row">
               {showDay && <div className="xm-day"><span>{new Date(m.at).toLocaleDateString(locale.lang === "en" ? "en-US" : "zh-CN", { month: "short", day: "numeric", weekday: "short" })}</span></div>}
               <div className={"xm-msg" + (mine ? " is-mine" : "")}>
                 {!mine && <Avatar name={m.from_agent} size={30} />}

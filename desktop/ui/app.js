@@ -1964,6 +1964,10 @@
     agents: [],
     activeConv: null,
     messages: [],
+    messagesConvId: "",
+    msgHasMore: false,
+    msgCursor: "",
+    msgOlderLoading: false,
     sending: false,
     digesting: false,
     pollTimer: null,
@@ -2316,14 +2320,71 @@
   async function loadMessages(id, silent) {
     try {
       const res = await studio("GET", "/conversations/" + encodeURIComponent(id) + "/messages?limit=80");
+      if (!ws.activeConv || ws.activeConv.id !== id) return;
       const rows = Array.isArray(res.data) ? res.data : [];
+      const latest = rows.slice().reverse();
       const wasBottom = isNearBottom();
-      ws.messages = rows.slice().reverse();
-      renderMessages();
-      if (!silent || wasBottom) W.chatMessages.scrollTop = W.chatMessages.scrollHeight;
+      const prevTop = W.chatMessages.scrollTop;
+      if (!silent || ws.messagesConvId !== id) {
+        ws.messages = latest;
+        ws.messagesConvId = id;
+        ws.msgHasMore = !!res.has_more;
+        ws.msgCursor = res.next_cursor || "";
+        ws.msgOlderLoading = false;
+        renderMessages();
+        W.chatMessages.scrollTop = W.chatMessages.scrollHeight;
+        return;
+      }
+      const byId = new Map(ws.messages.map((m) => [m.id, m]));
+      let changed = false;
+      latest.forEach((m) => {
+        const cur = byId.get(m.id);
+        if (!cur) {
+          ws.messages.push(m);
+          byId.set(m.id, m);
+          changed = true;
+        } else if (JSON.stringify(cur) !== JSON.stringify(m)) {
+          Object.assign(cur, m);
+          changed = true;
+        }
+      });
+      if (changed) {
+        renderMessages();
+        if (!wasBottom) W.chatMessages.scrollTop = prevTop;
+      }
+      if (wasBottom) W.chatMessages.scrollTop = W.chatMessages.scrollHeight;
     } catch (e) {
       if (!silent) {
         W.chatMessages.innerHTML = '<div class="ws-error">' + escHtml(wsErr(e)) + "</div>";
+      }
+    }
+  }
+  async function loadOlderChatMessages() {
+    const c = ws.activeConv;
+    if (!c || ws.msgOlderLoading || !ws.msgHasMore || !ws.msgCursor) return;
+    const id = c.id;
+    ws.msgOlderLoading = true;
+    const el = W.chatMessages;
+    const btn = el.querySelector(".chat-older");
+    if (btn) { btn.disabled = true; btn.textContent = "加载中…"; }
+    const prevHeight = el.scrollHeight;
+    const prevTop = el.scrollTop;
+    try {
+      const res = await studio("GET", "/conversations/" + encodeURIComponent(id) + "/messages?limit=50&before=" + encodeURIComponent(ws.msgCursor));
+      if (!ws.activeConv || ws.activeConv.id !== id) return;
+      const older = (Array.isArray(res.data) ? res.data : []).slice().reverse();
+      const seen = new Set(ws.messages.map((m) => m.id));
+      const add = older.filter((m) => !seen.has(m.id));
+      if (add.length) ws.messages = [...add, ...ws.messages];
+      ws.msgHasMore = !!res.has_more;
+      ws.msgCursor = res.next_cursor || "";
+    } catch (e) {
+      showWsToast(wsErr(e));
+    } finally {
+      ws.msgOlderLoading = false;
+      if (ws.activeConv && ws.activeConv.id === id) {
+        renderMessages();
+        requestAnimationFrame(() => { el.scrollTop = prevTop + (el.scrollHeight - prevHeight); });
       }
     }
   }
@@ -2339,6 +2400,15 @@
       d.textContent = "还没有消息。在下方输入 @Agent 派任务，或不 @ 直接广播给全员。";
       W.chatMessages.appendChild(d);
       return;
+    }
+    if (ws.msgHasMore || ws.msgOlderLoading) {
+      const olderBtn = document.createElement("button");
+      olderBtn.type = "button";
+      olderBtn.className = "chat-older";
+      olderBtn.disabled = ws.msgOlderLoading;
+      olderBtn.textContent = ws.msgOlderLoading ? "加载中…" : "↑ 加载更早的消息";
+      olderBtn.addEventListener("click", () => { void loadOlderChatMessages(); });
+      W.chatMessages.appendChild(olderBtn);
     }
     ws.messages.forEach((m) => {
       const mine = m.from_agent === "human";
@@ -2660,7 +2730,7 @@
       await studio("POST", "/conversations/" + encodeURIComponent(id) + "/messages", { body: text });
       W.chatInput.value = "";
       W.chatMentionPop.hidden = true;
-      await loadMessages(id, false);
+      await loadMessages(id, true);
       try { const newest = ws.messages.length ? ws.messages[ws.messages.length - 1].id : ""; await studio("POST", "/conversations/" + encodeURIComponent(id) + "/read", newest ? { message_id: newest } : {}); } catch (_) {}
       await loadConversations(true);
       W.chatMessages.scrollTop = W.chatMessages.scrollHeight;

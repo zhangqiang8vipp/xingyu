@@ -745,3 +745,9 @@
 - 桌面端：侧边栏折叠断点由 840px 调整为 720px（低于窗口 `minWidth: 840`），避免窗口缩到最小宽度时 66px 侧栏挤坏「最近会话」列表；新增 ≤900px 下 Agent 台标题栏换行、消息气泡 92% 宽度、输入区/搜索区/引用标签紧凑间距；会话名称支持弹性省略。
 - 文档：修正 Agent 台使用指南与部署 Runbook 中的 Web 路径为实际可访问的 `/studio?view=chat`（`?demo=1` 免登录演示），已实测生产 `/studio?view=chat` 与 `?demo=1` 均返回 200。
 - 验证：`node --check desktop/ui/app.js` 通过；`cargo build --release --offline` 通过；重启 `xingyu-node` 后将窗口缩至 840×760 截图确认侧栏会话列表、消息线程与操作按钮布局正常，随后恢复窗口尺寸。
+
+### 2026-12-23 桌面端 Agent 台「加载更早」与长消息列表渲染隔离（Phase 3 性能/分页）
+
+- 桌面端 `desktop/ui/app.js`：Agent 台会话消息补齐游标分页状态（`messagesConvId / msgHasMore / msgCursor / msgOlderLoading`）；`loadMessages` 静默刷新改为按 ID 合并最新 80 条并更新任务状态，不再覆盖已加载的旧历史或重置滚动位置；新增「↑ 加载更早的消息」按钮与 `loadOlderChatMessages()`（`before` 游标 + 滚动锚点保持）；发送消息后保留已加载历史。
+- 长列表渲染：桌面 `.chat-msg` 与 Web `.xm-msg-row` 增加 `content-visibility: auto` + `contain-intrinsic-size`，让长会话仅渲染可视区域附近消息，降低 10k 条历史滚动成本。
+- 验证：`node --check desktop/ui/app.js`、Web `npm run typecheck` 与 `npm run build` 通过；生产接口 `GET /api/v1/conversations/{id}/messages?limit=1` 返回 `has_more=true` 与 `next_cursor`，使用 `before` 翻页返回更早一条且 `has_more=false`；Web Worker 已部署（Version ID `baa1dd99-76d6-467d-be91-58f641cd725b`），桌面 release 已重建并重启，`/studio?view=chat&demo=1` 返回 200。

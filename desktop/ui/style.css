@@ -1020,6 +1020,10 @@ body { font-size: 13px; }
 .chat-cite-label { font-size:10px; color:var(--ink3); }
 .chat-cite-item { max-width:220px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; padding:0 6px; border-radius:5px; font-size:10px; line-height:17px; color:var(--ink2); background:var(--chip); border:1px solid var(--line); user-select:text; }
 .chat-empty-thread { margin:auto; color:var(--ink3); font-size:12.5px; text-align:center; line-height:1.8; }
+.chat-older { align-self:center; margin:2px 0 12px; height:28px; padding:0 12px; border:1px solid var(--line); border-radius:999px; background:var(--panel); color:var(--ink2); font:inherit; font-size:11px; cursor:pointer; }
+.chat-older:hover:not(:disabled) { background:var(--tint); color:var(--ink); }
+.chat-older:disabled { opacity:.5; cursor:default; }
+.chat-msg { content-visibility:auto; contain-intrinsic-size:auto 64px; }
 .chat-compose { flex:none; padding:10px 24px 16px; border-top:1px solid var(--line); position:relative; background:var(--panel); }
 .chat-compose-box { display:flex; align-items:flex-end; gap:8px; padding:8px 8px 8px 12px; border:1px solid var(--line-2); border-radius:12px; background:var(--bg, var(--paper)); }
 .chat-compose-box:focus-within { border-color:var(--ink3); }
