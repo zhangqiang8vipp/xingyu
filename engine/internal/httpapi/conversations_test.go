@@ -1,6 +1,12 @@
 package httpapi
 
-import "testing"
+import (
+	"reflect"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+)
 
 func TestNormalizeMemberID(t *testing.T) {
 	cases := []struct {
@@ -32,5 +38,65 @@ func TestDMKeyForIsOrderIndependent(t *testing.T) {
 	}
 	if dmKeyFor(a, b) == dmKeyFor(a, conversationMemberInput{ID: "codex", Type: "agent"}) {
 		t.Fatal("different DM peers must not share a key")
+	}
+}
+
+func TestConversationCursorRoundTrip(t *testing.T) {
+	id := uuid.New()
+	at := time.Now().UTC().Truncate(time.Nanosecond)
+	cur := encodeConversationCursor(at, id)
+	gotAt, gotID, ok := decodeConversationCursor(cur)
+	if !ok || gotID != id || !gotAt.Equal(at) {
+		t.Fatalf("cursor round trip = (%v,%v,%v), want (%v,%v,true)", gotAt, gotID, ok, at, id)
+	}
+	if _, _, ok := decodeConversationCursor("not-base64!!"); ok {
+		t.Fatal("garbage cursor must be rejected")
+	}
+}
+
+func TestNormalizeAndExtractMentions(t *testing.T) {
+	if got := normalizeMentions([]string{"@agy", "AGY", " codex ", ""}); !reflect.DeepEqual(got, []string{"agy", "codex"}) {
+		t.Fatalf("normalizeMentions = %v", got)
+	}
+	handles := []string{"agy-app", "Codex", "claude-us"}
+	got := extractMentions("请 @agy-app 和 @codex 一起看，@claude-us 复核；@unknown 忽略，邮件 a@b.com", handles)
+	if !reflect.DeepEqual(got, []string{"agy-app", "Codex", "claude-us"}) {
+		t.Fatalf("extractMentions = %v", got)
+	}
+	if got := extractMentions("没有提及任何人", handles); len(got) != 0 {
+		t.Fatalf("expected no mentions, got %v", got)
+	}
+}
+
+func TestResolveConversationRecipients(t *testing.T) {
+	members := []conversationMemberRow{
+		{Type: "human", ID: "u1"},
+		{Type: "agent", ID: "agy-app"},
+		{Type: "agent", ID: "codex"},
+	}
+	// Explicit multi-recipient wins over mentions.
+	to, list := resolveConversationRecipients("group", "", []string{"@codex", "agy-app", "CODEX"}, false, []string{"agy-app"}, members)
+	if to != "codex,agy-app" || !reflect.DeepEqual(list, []string{"codex", "agy-app"}) {
+		t.Fatalf("explicit recipients = (%q,%v)", to, list)
+	}
+	// Explicit broadcast clears everyone.
+	to, list = resolveConversationRecipients("group", "codex", []string{"agy-app"}, true, nil, members)
+	if to != "" || len(list) != 0 {
+		t.Fatalf("broadcast should clear recipients, got (%q,%v)", to, list)
+	}
+	// Mentions route when no explicit recipients.
+	to, list = resolveConversationRecipients("group", "", nil, false, []string{"agy-app"}, members)
+	if to != "agy-app" || !reflect.DeepEqual(list, []string{"agy-app"}) {
+		t.Fatalf("mention routing = (%q,%v)", to, list)
+	}
+	// DM defaults to its agent peer.
+	to, list = resolveConversationRecipients("dm", "", nil, false, nil, members)
+	if to != "agy-app,codex" || len(list) != 2 {
+		t.Fatalf("dm default routing = (%q,%v)", to, list)
+	}
+	// Group chatter with no mention is broadcast (empty recipients = everyone).
+	to, list = resolveConversationRecipients("group", "", nil, false, nil, members)
+	if to != "" || len(list) != 0 {
+		t.Fatalf("group default should be broadcast, got (%q,%v)", to, list)
 	}
 }

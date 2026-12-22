@@ -1,10 +1,14 @@
 package httpapi
 
 import (
+	"encoding/base64"
 	"encoding/json"
+	"fmt"
+	"io"
 	"net/http"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -12,7 +16,7 @@ import (
 )
 
 type agentProfileRow struct {
-	ID           uuid.UUID      `json:"id"`
+	ID           uuid.UUID      `json:"id,omitempty"`
 	Handle       string         `json:"handle"`
 	DisplayName  string         `json:"display_name"`
 	AvatarURL    string         `json:"avatar_url,omitempty"`
@@ -20,14 +24,38 @@ type agentProfileRow struct {
 	Capabilities map[string]any `json:"capabilities,omitempty"`
 	Visibility   string         `json:"visibility"`
 	Status       string         `json:"status"`
+	Online       bool           `json:"online"`
+	Nodes        []string       `json:"nodes,omitempty"`
+	Rooms        []string       `json:"rooms,omitempty"`
+	LastSeenAt   string         `json:"last_seen_at,omitempty"`
+	Source       string         `json:"source,omitempty"`
 }
 
+func (r *Router) tenantReadOK(w http.ResponseWriter, pc *domain.PrincipalContext, scope string) bool {
+	if pc.TenantID == uuid.Nil || !pc.HasScope(scope) {
+		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusForbidden, domain.ErrScopeInsufficient, scope+" scope required", nil))
+		return false
+	}
+	return true
+}
+
+// listAgents merges declared agent profiles, live relay registrations and historical
+// message senders so the Agent 台 can show every agent that exists on any PC.
 func (r *Router) listAgents(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
-	if pc.TenantID == uuid.Nil {
-		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusForbidden, domain.ErrScopeInsufficient, "tenant required", nil))
+	if !r.tenantReadOK(w, pc, "knowledge:read") {
 		return
 	}
-	out := make([]agentProfileRow, 0)
+	byHandle := map[string]*agentProfileRow{}
+	order := make([]string, 0)
+	put := func(row *agentProfileRow) *agentProfileRow {
+		key := strings.ToLower(row.Handle)
+		if existing, ok := byHandle[key]; ok {
+			return existing
+		}
+		byHandle[key] = row
+		order = append(order, key)
+		return row
+	}
 	err := r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
 		q, err := tx.Query(req.Context(), `
 			SELECT id, handle, display_name, avatar_url, runtime_kind, capabilities, visibility, status
@@ -38,23 +66,138 @@ func (r *Router) listAgents(w http.ResponseWriter, req *http.Request, pc *domain
 		if err != nil {
 			return err
 		}
-		defer q.Close()
 		for q.Next() {
 			var a agentProfileRow
 			var caps []byte
 			if err := q.Scan(&a.ID, &a.Handle, &a.DisplayName, &a.AvatarURL, &a.RuntimeKind, &caps, &a.Visibility, &a.Status); err != nil {
+				q.Close()
 				return err
 			}
 			_ = json.Unmarshal(caps, &a.Capabilities)
-			out = append(out, a)
+			a.Source = "profile"
+			put(&a)
 		}
-		return q.Err()
+		q.Close()
+		if err := q.Err(); err != nil {
+			return err
+		}
+
+		nq, err := tx.Query(req.Context(), `
+			SELECT node_id, agents, rooms, status, last_seen_at
+			FROM agent_relay_nodes
+			WHERE tenant_id = $1
+			ORDER BY last_seen_at DESC
+		`, pc.TenantID)
+		if err != nil {
+			return err
+		}
+		type nodeAg struct {
+			nodeID string
+			agents []string
+			rooms  []string
+			online bool
+			seen   time.Time
+		}
+		nodes := make([]nodeAg, 0)
+		for nq.Next() {
+			var n nodeAg
+			var status string
+			if err := nq.Scan(&n.nodeID, &n.agents, &n.rooms, &status, &n.seen); err != nil {
+				nq.Close()
+				return err
+			}
+			n.online = status == "online" && time.Since(n.seen) < 5*time.Minute
+			nodes = append(nodes, n)
+		}
+		nq.Close()
+		if err := nq.Err(); err != nil {
+			return err
+		}
+		for _, n := range nodes {
+			for _, raw := range n.agents {
+				h := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(raw), "@"))
+				if h == "" {
+					continue
+				}
+				key := strings.ToLower(h)
+				row, ok := byHandle[key]
+				if !ok {
+					row = put(&agentProfileRow{
+						Handle: h, DisplayName: h, RuntimeKind: "relay",
+						Visibility: "workspace", Status: "active", Source: "relay",
+					})
+				}
+				row.Online = row.Online || n.online
+				row.Nodes = appendUnique(row.Nodes, n.nodeID)
+				row.Rooms = appendUnique(row.Rooms, n.rooms...)
+				if n.online {
+					row.LastSeenAt = n.seen.UTC().Format(time.RFC3339)
+				}
+			}
+		}
+
+		hq, err := tx.Query(req.Context(), `
+			SELECT DISTINCT from_agent FROM agent_room_messages
+			WHERE tenant_id = $1 AND from_agent <> '' AND LOWER(from_agent) NOT IN ('human', 'orchestrator', 'system', 'xingyu-compactor', 'xingyu-engine')
+			LIMIT 200
+		`, pc.TenantID)
+		if err != nil {
+			return err
+		}
+		for hq.Next() {
+			var h string
+			if err := hq.Scan(&h); err != nil {
+				hq.Close()
+				return err
+			}
+			h = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(h), "@"))
+			if h == "" || strings.ContainsAny(h, " :") {
+				continue
+			}
+			if _, ok := byHandle[strings.ToLower(h)]; !ok {
+				put(&agentProfileRow{
+					Handle: h, DisplayName: h, RuntimeKind: "cli",
+					Visibility: "workspace", Status: "active", Source: "history",
+				})
+			}
+		}
+		hq.Close()
+		return hq.Err()
 	})
 	if err != nil {
 		domain.WriteError(w, pc.RequestID, err)
 		return
 	}
-	domain.WriteJSON(w, http.StatusOK, map[string]any{"data": out})
+	out := make([]*agentProfileRow, 0, len(order))
+	for _, k := range order {
+		row := byHandle[k]
+		sort.Strings(row.Nodes)
+		sort.Strings(row.Rooms)
+		out = append(out, row)
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		if out[i].Online != out[j].Online {
+			return out[i].Online
+		}
+		return strings.ToLower(out[i].DisplayName) < strings.ToLower(out[j].DisplayName)
+	})
+	domain.WriteJSON(w, http.StatusOK, map[string]any{"data": out, "total": len(out)})
+}
+
+func appendUnique(dst []string, items ...string) []string {
+	seen := map[string]bool{}
+	for _, v := range dst {
+		seen[strings.ToLower(v)] = true
+	}
+	for _, raw := range items {
+		v := strings.TrimSpace(raw)
+		if v == "" || seen[strings.ToLower(v)] {
+			continue
+		}
+		seen[strings.ToLower(v)] = true
+		dst = append(dst, v)
+	}
+	return dst
 }
 
 type conversationMemberInput struct {
@@ -65,6 +208,7 @@ type conversationMemberInput struct {
 type createConversationRequest struct {
 	Kind      string                    `json:"kind"`
 	Title     string                    `json:"title"`
+	Room      string                    `json:"room"`
 	ProjectID string                    `json:"project_id"`
 	Members   []conversationMemberInput `json:"members"`
 	// MemberIDs is accepted as a shorthand; IDs are classified as agent when they match an agent handle.
@@ -78,18 +222,43 @@ type conversationMemberRow struct {
 }
 
 type conversationRow struct {
-	ID        uuid.UUID               `json:"id"`
-	Kind      string                  `json:"kind"`
-	Room      string                  `json:"room,omitempty"`
-	ProjectID string                  `json:"project_id,omitempty"`
-	Title     string                  `json:"title"`
-	CreatedAt string                  `json:"created_at"`
-	UpdatedAt string                  `json:"updated_at"`
-	Members   []conversationMemberRow `json:"members"`
-	LastBody  string                  `json:"last_message,omitempty"`
-	LastFrom  string                  `json:"last_from,omitempty"`
-	LastAt    string                  `json:"last_at,omitempty"`
-	Unread    int                     `json:"unread"`
+	ID        uuid.UUID `json:"id"`
+	Kind      string    `json:"kind"`
+	Room      string    `json:"room"`
+	ProjectID string    `json:"project_id,omitempty"`
+	Title     string    `json:"title"`
+	CreatedAt string    `json:"created_at"`
+	UpdatedAt string    `json:"updated_at"`
+	// UpdatedAtRaw keeps sub-second precision for keyset cursors (updated_at is RFC3339 text in JSON).
+	UpdatedAtRaw time.Time               `json:"-"`
+	Members      []conversationMemberRow `json:"members"`
+	LastBody     string                  `json:"last_message,omitempty"`
+	LastFrom     string                  `json:"last_from,omitempty"`
+	LastAt       string                  `json:"last_at,omitempty"`
+	Unread       int                     `json:"unread"`
+}
+
+type conversationMessage struct {
+	ID             uuid.UUID `json:"id"`
+	ConversationID uuid.UUID `json:"conversation_id"`
+	Room           string    `json:"room"`
+	Kind           string    `json:"kind"`
+	Status         string    `json:"status"`
+	From           string    `json:"from_agent"`
+	To             string    `json:"to_agent,omitempty"`
+	ToAgents       []string  `json:"to_agents,omitempty"`
+	Broadcast      bool      `json:"broadcast,omitempty"`
+	Mentions       []string  `json:"mentions,omitempty"`
+	Body           string    `json:"body"`
+	TargetNode     string    `json:"target_node,omitempty"`
+	ClaimedBy      string    `json:"claimed_by_node,omitempty"`
+	At             time.Time `json:"at"`
+	ReplyTo        *string   `json:"reply_to_id,omitempty"`
+	Session        *string   `json:"session,omitempty"`
+	Title          *string   `json:"session_title,omitempty"`
+	Model          *string   `json:"model,omitempty"`
+	Effort         *string   `json:"effort,omitempty"`
+	Retracted      bool      `json:"retracted,omitempty"`
 }
 
 func normalizeMemberID(kind, id string) (string, bool) {
@@ -117,59 +286,185 @@ func dmKeyFor(a, b conversationMemberInput) string {
 	return kb + "|" + ka
 }
 
+func encodeConversationCursor(at time.Time, id uuid.UUID) string {
+	return base64.RawURLEncoding.EncodeToString([]byte(at.UTC().Format(time.RFC3339Nano) + "|" + id.String()))
+}
+
+func decodeConversationCursor(raw string) (time.Time, uuid.UUID, bool) {
+	b, err := base64.RawURLEncoding.DecodeString(strings.TrimSpace(raw))
+	if err != nil {
+		return time.Time{}, uuid.Nil, false
+	}
+	ts, idPart, ok := strings.Cut(string(b), "|")
+	if !ok {
+		return time.Time{}, uuid.Nil, false
+	}
+	at, err := time.Parse(time.RFC3339Nano, ts)
+	if err != nil {
+		return time.Time{}, uuid.Nil, false
+	}
+	id, err := uuid.Parse(idPart)
+	if err != nil {
+		return time.Time{}, uuid.Nil, false
+	}
+	return at, id, true
+}
+
+func conversationRoom(room string, id uuid.UUID) string {
+	if r := strings.TrimSpace(room); r != "" {
+		return r
+	}
+	return id.String()
+}
+
+const conversationSelectCols = `
+	c.id, c.kind, COALESCE(NULLIF(c.room, ''), c.id::text), COALESCE(c.project_id::text, ''), c.title,
+	c.created_at, c.updated_at,
+	COALESCE(lm.body, ''), COALESCE(lm.from_agent, ''), COALESCE(lm.created_at::text, ''),
+	COALESCE((
+		SELECT COUNT(*) FROM agent_room_messages msg
+		LEFT JOIN agent_room_read_state rs
+		  ON rs.tenant_id = msg.tenant_id
+		 AND rs.room = COALESCE(NULLIF(c.room, ''), c.id::text)
+		 AND rs.reader = 'user:' || $2
+		WHERE msg.conversation_id = c.id
+		  AND COALESCE((msg.metadata->>'compacted')::boolean, FALSE) = FALSE
+		  AND COALESCE((msg.metadata->>'retracted')::boolean, FALSE) = FALSE
+		  AND (rs.last_read_at IS NULL OR (msg.created_at, msg.id) > (rs.last_read_at, rs.last_read_id))
+	), 0)`
+
+func (r *Router) loadConversations(req *http.Request, tx pgx.Tx, tenantID uuid.UUID, userID, extraWhere string, args ...any) ([]conversationRow, error) {
+	allArgs := append([]any{tenantID, userID}, args...)
+	query := fmt.Sprintf(`
+		SELECT %s
+		FROM agent_conversations c
+		JOIN agent_conversation_members m
+		  ON m.conversation_id = c.id AND m.tenant_id = c.tenant_id
+		 AND m.member_type = 'human' AND m.member_id = $2 AND m.left_at IS NULL
+		LEFT JOIN LATERAL (
+			SELECT body, from_agent, created_at FROM agent_room_messages
+			WHERE tenant_id = c.tenant_id AND conversation_id = c.id
+			  AND COALESCE((metadata->>'retracted')::boolean, FALSE) = FALSE
+			ORDER BY created_at DESC, id DESC LIMIT 1
+		) lm ON TRUE
+		WHERE c.tenant_id = $1 %s
+	`, conversationSelectCols, extraWhere)
+	rows, err := tx.Query(req.Context(), query, allArgs...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	list := make([]conversationRow, 0)
+	ids := make([]uuid.UUID, 0)
+	for rows.Next() {
+		var c conversationRow
+		var createdAt, updatedAt time.Time
+		if err := rows.Scan(&c.ID, &c.Kind, &c.Room, &c.ProjectID, &c.Title, &createdAt, &updatedAt,
+			&c.LastBody, &c.LastFrom, &c.LastAt, &c.Unread); err != nil {
+			return nil, err
+		}
+		c.CreatedAt = createdAt.UTC().Format(time.RFC3339)
+		c.UpdatedAt = updatedAt.UTC().Format(time.RFC3339)
+		c.UpdatedAtRaw = updatedAt
+		c.Members = []conversationMemberRow{}
+		list = append(list, c)
+		ids = append(ids, c.ID)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if len(ids) == 0 {
+		return list, nil
+	}
+	index := map[uuid.UUID]int{}
+	for i := range list {
+		index[list[i].ID] = i
+	}
+	mq, err := tx.Query(req.Context(), `
+		SELECT conversation_id, member_type, member_id, role
+		FROM agent_conversation_members
+		WHERE tenant_id = $1 AND conversation_id = ANY($2) AND left_at IS NULL
+		ORDER BY joined_at, member_id
+	`, tenantID, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer mq.Close()
+	for mq.Next() {
+		var cid uuid.UUID
+		var m conversationMemberRow
+		if err := mq.Scan(&cid, &m.Type, &m.ID, &m.Role); err != nil {
+			return nil, err
+		}
+		if i, ok := index[cid]; ok {
+			list[i].Members = append(list[i].Members, m)
+		}
+	}
+	return list, mq.Err()
+}
+
 func (r *Router) listConversations(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
-	if pc.TenantID == uuid.Nil {
-		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusForbidden, domain.ErrScopeInsufficient, "tenant required", nil))
+	w.Header().Set("Cache-Control", "no-store")
+	if !r.tenantReadOK(w, pc, "knowledge:read") {
 		return
 	}
 	userID := pc.EffectiveUserID().String()
+	q := req.URL.Query()
+	kind := strings.ToLower(strings.TrimSpace(q.Get("kind")))
+	if kind != "" && kind != "dm" && kind != "group" && kind != "room" {
+		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "kind must be dm, group, or room", nil))
+		return
+	}
+	projectID := strings.TrimSpace(q.Get("project_id"))
+	search := strings.TrimSpace(q.Get("q"))
+	limit := 50
+	if raw := strings.TrimSpace(q.Get("limit")); raw != "" {
+		var n int
+		if _, err := fmt.Sscanf(raw, "%d", &n); err == nil && n > 0 {
+			if n > 100 {
+				n = 100
+			}
+			limit = n
+		}
+	}
+	where := "AND ($3 = '' OR c.kind = $3) AND ($4 = '' OR c.project_id::text = $4) AND ($5 = '' OR c.title ILIKE '%' || $5 || '%')"
+	args := []any{kind, projectID, search}
+	if raw := strings.TrimSpace(q.Get("cursor")); raw != "" {
+		at, id, ok := decodeConversationCursor(raw)
+		if !ok {
+			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid cursor", nil))
+			return
+		}
+		where += " AND (c.updated_at, c.id) < ($6, $7)"
+		args = append(args, at, id)
+	}
+	args = append(args, limit+1)
+	// loadConversations prepends two bound params (tenant, user), so args[k] binds to $k+3.
+	where += fmt.Sprintf(" ORDER BY c.updated_at DESC, c.id DESC LIMIT $%d", len(args)+2)
+	var list []conversationRow
+	hasMore := false
+	nextCursor := ""
 	err := r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
-		rows, err := tx.Query(req.Context(), `
-			SELECT c.id, c.kind, COALESCE(c.room, ''), COALESCE(c.project_id::text, ''), c.title,
-			       c.created_at::text, c.updated_at::text,
-			       COALESCE(lm.body, ''), COALESCE(lm.from_agent, ''), COALESCE(lm.created_at::text, ''),
-			       COALESCE((
-			         SELECT COUNT(*) FROM agent_room_messages msg
-			         LEFT JOIN agent_room_read_state rs
-			           ON rs.tenant_id = msg.tenant_id AND rs.room = c.room AND rs.reader = 'user:' || $2
-			         WHERE msg.conversation_id = c.id
-			           AND COALESCE((msg.metadata->>'compacted')::boolean, FALSE) = FALSE
-			           AND (rs.last_read_at IS NULL OR (msg.created_at, msg.id) > (rs.last_read_at, rs.last_read_id))
-			       ), 0)
-			FROM agent_conversations c
-			JOIN agent_conversation_members m
-			  ON m.conversation_id = c.id AND m.tenant_id = c.tenant_id
-			 AND m.member_type = 'human' AND m.member_id = $2 AND m.left_at IS NULL
-			LEFT JOIN LATERAL (
-				SELECT body, from_agent, created_at FROM agent_room_messages
-				WHERE tenant_id = c.tenant_id AND conversation_id = c.id
-				ORDER BY created_at DESC, id DESC LIMIT 1
-			) lm ON TRUE
-			WHERE c.tenant_id = $1
-			ORDER BY c.updated_at DESC, c.id DESC
-			LIMIT 100
-		`, pc.TenantID, userID)
+		var err error
+		list, err = r.loadConversations(req, tx, pc.TenantID, userID, where, args...)
 		if err != nil {
 			return err
 		}
-		defer rows.Close()
-		list := make([]conversationRow, 0)
-		for rows.Next() {
-			var c conversationRow
-			if err := rows.Scan(&c.ID, &c.Kind, &c.Room, &c.ProjectID, &c.Title, &c.CreatedAt, &c.UpdatedAt, &c.LastBody, &c.LastFrom, &c.LastAt, &c.Unread); err != nil {
-				return err
-			}
-			list = append(list, c)
+		if len(list) > limit {
+			hasMore = true
+			list = list[:limit]
+			last := list[limit-1]
+			nextCursor = encodeConversationCursor(last.UpdatedAtRaw, last.ID)
 		}
-		if err := rows.Err(); err != nil {
-			return err
-		}
-		w.Header().Set("Content-Type", "application/json")
-		return json.NewEncoder(w).Encode(map[string]any{"data": list})
+		return nil
 	})
 	if err != nil {
 		domain.WriteError(w, pc.RequestID, err)
+		return
 	}
+	domain.WriteJSON(w, http.StatusOK, map[string]any{
+		"data": list, "has_more": hasMore, "next_cursor": nextCursor, "order": "desc",
+	})
 }
 
 func (r *Router) createConversation(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
@@ -178,7 +473,7 @@ func (r *Router) createConversation(w http.ResponseWriter, req *http.Request, pc
 		return
 	}
 	var in createConversationRequest
-	if err := json.NewDecoder(req.Body).Decode(&in); err != nil {
+	if err := json.NewDecoder(io.LimitReader(req.Body, 64*1024)).Decode(&in); err != nil {
 		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid JSON", nil))
 		return
 	}
@@ -238,17 +533,35 @@ func (r *Router) createConversation(w http.ResponseWriter, req *http.Request, pc
 		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "dm requires exactly one other member", nil))
 		return
 	}
+	if in.Kind == "room" && strings.TrimSpace(in.Room) == "" {
+		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "room is required for kind=room", nil))
+		return
+	}
 	var dmKey *string
 	if in.Kind == "dm" {
 		k := dmKeyFor(members[0], members[1])
 		dmKey = &k
 	}
+	newID := uuid.New()
+	room := conversationRoom(in.Room, newID)
+	if in.Kind == "dm" || in.Kind == "group" {
+		room = newID.String()
+	}
 	var conversationID uuid.UUID
+	created := false
 	err := r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
 		if dmKey != nil {
 			err := tx.QueryRow(req.Context(), `
 				SELECT id FROM agent_conversations WHERE tenant_id = $1 AND dm_key = $2
 			`, pc.TenantID, *dmKey).Scan(&conversationID)
+			if err == nil {
+				return nil
+			}
+		}
+		if in.Kind == "room" {
+			err := tx.QueryRow(req.Context(), `
+				SELECT id FROM agent_conversations WHERE tenant_id = $1 AND room = $2
+			`, pc.TenantID, room).Scan(&conversationID)
 			if err == nil {
 				return nil
 			}
@@ -260,16 +573,30 @@ func (r *Router) createConversation(w http.ResponseWriter, req *http.Request, pc
 			}
 		}
 		title := strings.TrimSpace(in.Title)
-		if title == "" && in.Kind == "dm" {
-			title = "单聊"
+		if title == "" {
+			names := make([]string, 0, len(members))
+			for _, m := range members[1:] {
+				names = append(names, m.ID)
+			}
+			switch {
+			case in.Kind == "dm" && len(names) > 0:
+				title = "单聊 · " + names[0]
+			case in.Kind == "room":
+				title = room
+			case len(names) > 0:
+				title = "群聊 · " + strings.Join(names, ", ")
+			default:
+				title = "群聊"
+			}
 		}
 		if err := tx.QueryRow(req.Context(), `
-			INSERT INTO agent_conversations (tenant_id, kind, dm_key, project_id, title, created_by)
-			VALUES ($1, $2, $3, $4, $5, $6)
+			INSERT INTO agent_conversations (id, tenant_id, kind, room, dm_key, project_id, title, created_by)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
 			RETURNING id
-		`, pc.TenantID, in.Kind, dmKey, projectPtr, title, pc.EffectiveUserID()).Scan(&conversationID); err != nil {
+		`, newID, pc.TenantID, in.Kind, room, dmKey, projectPtr, title, pc.EffectiveUserID()).Scan(&conversationID); err != nil {
 			return err
 		}
+		created = true
 		for i, m := range members {
 			role := "member"
 			if i == 0 {
@@ -289,7 +616,652 @@ func (r *Router) createConversation(w http.ResponseWriter, req *http.Request, pc
 		domain.WriteError(w, pc.RequestID, err)
 		return
 	}
-	domain.WriteJSON(w, http.StatusCreated, map[string]any{"id": conversationID, "kind": in.Kind})
+	status := http.StatusOK
+	if created {
+		status = http.StatusCreated
+	}
+	var out conversationRow
+	if err := r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
+		list, err := r.loadConversations(req, tx, pc.TenantID, pc.EffectiveUserID().String(), "AND c.id = $3", conversationID)
+		if err != nil {
+			return err
+		}
+		if len(list) > 0 {
+			out = list[0]
+		}
+		return nil
+	}); err != nil {
+		domain.WriteError(w, pc.RequestID, err)
+		return
+	}
+	domain.WriteJSON(w, status, map[string]any{
+		"id": conversationID, "kind": in.Kind, "room": room, "title": out.Title, "created": created, "conversation": out,
+	})
+}
+
+type conversationScope struct {
+	ID    uuid.UUID
+	Kind  string
+	Room  string
+	Title string
+}
+
+func (r *Router) requireConversationMember(req *http.Request, tx pgx.Tx, pc *domain.PrincipalContext, rawID string) (*conversationScope, error) {
+	id, err := uuid.Parse(strings.TrimSpace(rawID))
+	if err != nil {
+		return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid conversation id", nil)
+	}
+	var c conversationScope
+	err = tx.QueryRow(req.Context(), `
+		SELECT c.id, c.kind, COALESCE(NULLIF(c.room, ''), c.id::text), c.title
+		FROM agent_conversations c
+		JOIN agent_conversation_members m
+		  ON m.conversation_id = c.id AND m.tenant_id = c.tenant_id
+		 AND m.member_type = 'human' AND m.member_id = $3 AND m.left_at IS NULL
+		WHERE c.tenant_id = $1 AND c.id = $2
+	`, pc.TenantID, id, pc.EffectiveUserID().String()).Scan(&c.ID, &c.Kind, &c.Room, &c.Title)
+	if err == pgx.ErrNoRows {
+		return nil, domain.NewError(http.StatusNotFound, domain.ErrNotFound, "conversation not found", nil)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &c, nil
+}
+
+func (r *Router) getConversation(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
+	w.Header().Set("Cache-Control", "no-store")
+	if !r.tenantReadOK(w, pc, "knowledge:read") {
+		return
+	}
+	var out conversationRow
+	err := r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
+		c, err := r.requireConversationMember(req, tx, pc, req.PathValue("id"))
+		if err != nil {
+			return err
+		}
+		list, err := r.loadConversations(req, tx, pc.TenantID, pc.EffectiveUserID().String(), "AND c.id = $3", c.ID)
+		if err != nil {
+			return err
+		}
+		if len(list) > 0 {
+			out = list[0]
+		}
+		return nil
+	})
+	if err != nil {
+		domain.WriteError(w, pc.RequestID, err)
+		return
+	}
+	domain.WriteJSON(w, http.StatusOK, map[string]any{"data": out})
+}
+
+const conversationMessageCols = `
+	id, conversation_id, room, kind, status, from_agent, to_agent, to_agents, mentions, body,
+	target_node, claimed_by_node, created_at,
+	metadata->>'reply_to_id', metadata->>'session', metadata->>'session_title', metadata->>'model', metadata->>'effort',
+	COALESCE((metadata->>'retracted')::boolean, FALSE)`
+
+func scanConversationMessage(row pgx.Row) (conversationMessage, error) {
+	var m conversationMessage
+	err := row.Scan(&m.ID, &m.ConversationID, &m.Room, &m.Kind, &m.Status, &m.From, &m.To, &m.ToAgents, &m.Mentions, &m.Body,
+		&m.TargetNode, &m.ClaimedBy, &m.At, &m.ReplyTo, &m.Session, &m.Title, &m.Model, &m.Effort, &m.Retracted)
+	if err == nil {
+		if m.To == "" && len(m.ToAgents) == 0 {
+			m.Broadcast = true
+		}
+	}
+	return m, err
+}
+
+func (r *Router) listConversationMessages(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
+	w.Header().Set("Cache-Control", "no-store")
+	if !r.tenantReadOK(w, pc, "knowledge:read") {
+		return
+	}
+	q := req.URL.Query()
+	before := strings.TrimSpace(q.Get("before"))
+	after := strings.TrimSpace(q.Get("after"))
+	limit := 50
+	if raw := strings.TrimSpace(q.Get("limit")); raw != "" {
+		var n int
+		if _, err := fmt.Sscanf(raw, "%d", &n); err == nil && n > 0 {
+			if n > 100 {
+				n = 100
+			}
+			limit = n
+		}
+	}
+	messages := make([]conversationMessage, 0)
+	hasMore := false
+	nextCursor := ""
+	unread := 0
+	err := r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
+		c, err := r.requireConversationMember(req, tx, pc, req.PathValue("id"))
+		if err != nil {
+			return err
+		}
+		where := "tenant_id = $1 AND conversation_id = $2"
+		args := []any{pc.TenantID, c.ID}
+		ascMode := false
+		if before != "" && after != "" {
+			return domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "before and after are mutually exclusive", nil)
+		}
+		if after != "" {
+			cur, err := uuid.Parse(after)
+			if err != nil {
+				return domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid after cursor", nil)
+			}
+			var at time.Time
+			var id uuid.UUID
+			if err := tx.QueryRow(req.Context(), `SELECT created_at, id FROM agent_room_messages WHERE tenant_id=$1 AND conversation_id=$2 AND id=$3`, pc.TenantID, c.ID, cur).Scan(&at, &id); err != nil {
+				return domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "after cursor message not found", nil)
+			}
+			where += " AND (created_at, id) > ($3, $4)"
+			args = append(args, at, id)
+			ascMode = true
+		} else if before != "" {
+			cur, err := uuid.Parse(before)
+			if err != nil {
+				return domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid before cursor", nil)
+			}
+			var at time.Time
+			var id uuid.UUID
+			if err := tx.QueryRow(req.Context(), `SELECT created_at, id FROM agent_room_messages WHERE tenant_id=$1 AND conversation_id=$2 AND id=$3`, pc.TenantID, c.ID, cur).Scan(&at, &id); err != nil {
+				return domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "before cursor message not found", nil)
+			}
+			where += " AND (created_at, id) < ($3, $4)"
+			args = append(args, at, id)
+		}
+		order := "DESC"
+		if ascMode {
+			order = "ASC"
+		}
+		args = append(args, limit+1)
+		rows, err := tx.Query(req.Context(), fmt.Sprintf(`
+			SELECT %s FROM agent_room_messages
+			WHERE %s AND COALESCE((metadata->>'compacted')::boolean, FALSE) = FALSE
+			ORDER BY created_at %s, id %s LIMIT $%d
+		`, conversationMessageCols, where, order, order, len(args)), args...)
+		if err != nil {
+			return err
+		}
+		for rows.Next() {
+			m, err := scanConversationMessage(rows)
+			if err != nil {
+				rows.Close()
+				return err
+			}
+			messages = append(messages, m)
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		if len(messages) > limit {
+			hasMore = true
+			messages = messages[:limit]
+		}
+		if ascMode {
+			// ASC page returned oldest-first; flip to the standard newest-first shape.
+			for i, j := 0, len(messages)-1; i < j; i, j = i+1, j-1 {
+				messages[i], messages[j] = messages[j], messages[i]
+			}
+		}
+		if len(messages) > 0 {
+			nextCursor = messages[len(messages)-1].ID.String()
+			if ascMode {
+				nextCursor = messages[0].ID.String()
+			}
+		}
+		// Unread count for this conversation under the caller's human read cursor.
+		_ = tx.QueryRow(req.Context(), `
+			SELECT COUNT(*) FROM agent_room_messages msg
+			LEFT JOIN agent_room_read_state rs
+			  ON rs.tenant_id = msg.tenant_id AND rs.room = $2 AND rs.reader = $3
+			WHERE msg.tenant_id = $1 AND msg.conversation_id = $4
+			  AND COALESCE((msg.metadata->>'compacted')::boolean, FALSE) = FALSE
+			  AND COALESCE((msg.metadata->>'retracted')::boolean, FALSE) = FALSE
+			  AND (rs.last_read_at IS NULL OR (msg.created_at, msg.id) > (rs.last_read_at, rs.last_read_id))
+		`, pc.TenantID, c.Room, roomUserReaderKey(pc), c.ID).Scan(&unread)
+		return nil
+	})
+	if err != nil {
+		domain.WriteError(w, pc.RequestID, err)
+		return
+	}
+	domain.WriteJSON(w, http.StatusOK, map[string]any{
+		"data": messages, "messages": messages, "has_more": hasMore, "next_cursor": nextCursor,
+		"order": "desc", "unread": unread,
+	})
+}
+
+type postConversationMessageRequest struct {
+	Body       string   `json:"body"`
+	Kind       string   `json:"kind"`
+	Status     string   `json:"status"`
+	ToAgent    string   `json:"to_agent"`
+	ToAgents   []string `json:"to_agents"`
+	Broadcast  bool     `json:"broadcast"`
+	Mentions   []string `json:"mentions"`
+	ReplyToID  string   `json:"reply_to_id"`
+	Session    string   `json:"session"`
+	Title      string   `json:"session_title"`
+	Model      string   `json:"model"`
+	Effort     string   `json:"effort"`
+	TargetNode string   `json:"target_node"`
+}
+
+var conversationMessageKinds = map[string]bool{
+	"chat": true, "handoff": true, "decision": true, "question": true,
+	"status": true, "review": true, "dispatch": true, "result": true, "checkpoint": true,
+}
+
+// normalizeMentions trims '@', drops empties and de-duplicates case-insensitively.
+func normalizeMentions(in []string) []string {
+	out := make([]string, 0, len(in))
+	seen := map[string]bool{}
+	for _, raw := range in {
+		v := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(raw), "@"))
+		if v == "" {
+			continue
+		}
+		key := strings.ToLower(v)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		out = append(out, v)
+	}
+	return out
+}
+
+// extractMentions finds @handle tokens in body that match known agent handles.
+func extractMentions(body string, handles []string) []string {
+	if body == "" || len(handles) == 0 {
+		return nil
+	}
+	known := map[string]string{}
+	for _, h := range handles {
+		h = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(h), "@"))
+		if h != "" {
+			known[strings.ToLower(h)] = h
+		}
+	}
+	out := make([]string, 0)
+	seen := map[string]bool{}
+	for i := 0; i < len(body); i++ {
+		if body[i] != '@' {
+			continue
+		}
+		j := i + 1
+		for j < len(body) {
+			ch := body[j]
+			if (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '-' || ch == '_' || ch == '.' {
+				j++
+				continue
+			}
+			break
+		}
+		if j == i+1 {
+			continue
+		}
+		token := strings.ToLower(body[i+1 : j])
+		if canonical, ok := known[token]; ok && !seen[token] {
+			seen[token] = true
+			out = append(out, canonical)
+		}
+		i = j - 1
+	}
+	return out
+}
+
+// resolveRoomRecipients mirrors mcp.resolveRoomRecipients: merge to_agent + to_agents,
+// trim '@', de-duplicate case-insensitively; broadcast clears the list (empty = everyone).
+func resolveRoomRecipients(toAgent string, toAgents []string, broadcast bool) (string, []string) {
+	list := make([]string, 0, len(toAgents)+1)
+	seen := map[string]bool{}
+	add := func(raw string) {
+		name := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(raw), "@"))
+		if name == "" {
+			return
+		}
+		key := strings.ToLower(name)
+		if seen[key] {
+			return
+		}
+		seen[key] = true
+		list = append(list, name)
+	}
+	add(toAgent)
+	for _, r := range toAgents {
+		add(r)
+	}
+	if broadcast {
+		list = list[:0]
+	}
+	if len(list) == 0 {
+		return "", list
+	}
+	return strings.Join(list, ","), list
+}
+
+// resolveConversationRecipients decides routing for a conversation message:
+// explicit recipients/broadcast win; otherwise @mentions address agents; a DM defaults to its agent peer.
+func resolveConversationRecipients(kind string, toAgent string, toAgents []string, broadcast bool, mentions []string, members []conversationMemberRow) (string, []string) {
+	if strings.TrimSpace(toAgent) != "" || len(toAgents) > 0 || broadcast {
+		return resolveRoomRecipients(toAgent, toAgents, broadcast)
+	}
+	if len(mentions) > 0 {
+		return resolveRoomRecipients("", mentions, false)
+	}
+	if kind == "dm" {
+		agents := make([]string, 0, 1)
+		for _, m := range members {
+			if m.Type == "agent" {
+				agents = append(agents, m.ID)
+			}
+		}
+		if len(agents) > 0 {
+			return resolveRoomRecipients("", agents, false)
+		}
+	}
+	return resolveRoomRecipients("", nil, true)
+}
+
+func (r *Router) postConversationMessage(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
+	w.Header().Set("Cache-Control", "no-store")
+	if !r.tenantReadOK(w, pc, "knowledge:read") {
+		return
+	}
+	if !pc.HasProfile("writer") {
+		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusForbidden, domain.ErrScopeInsufficient, "writer profile required", nil))
+		return
+	}
+	var in postConversationMessageRequest
+	if err := json.NewDecoder(io.LimitReader(req.Body, 256*1024)).Decode(&in); err != nil {
+		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid JSON", nil))
+		return
+	}
+	body := strings.TrimSpace(in.Body)
+	if body == "" {
+		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "body is required", nil))
+		return
+	}
+	if len(body) > 64000 {
+		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "body too long", nil))
+		return
+	}
+	kind := strings.ToLower(strings.TrimSpace(in.Kind))
+	if kind == "" {
+		kind = "chat"
+	}
+	if !conversationMessageKinds[kind] {
+		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "unsupported kind", nil))
+		return
+	}
+	status := strings.ToLower(strings.TrimSpace(in.Status))
+	if status == "" {
+		status = "open"
+	}
+	if status != "open" && status != "claimed" && status != "done" {
+		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "status must be open, claimed, or done", nil))
+		return
+	}
+	var created conversationMessage
+	err := r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
+		c, err := r.requireConversationMember(req, tx, pc, req.PathValue("id"))
+		if err != nil {
+			return err
+		}
+		rows, err := tx.Query(req.Context(), `
+			SELECT member_type, member_id, role FROM agent_conversation_members
+			WHERE tenant_id = $1 AND conversation_id = $2 AND left_at IS NULL
+		`, pc.TenantID, c.ID)
+		if err != nil {
+			return err
+		}
+		members := make([]conversationMemberRow, 0)
+		agentHandles := make([]string, 0)
+		for rows.Next() {
+			var m conversationMemberRow
+			if err := rows.Scan(&m.Type, &m.ID, &m.Role); err != nil {
+				rows.Close()
+				return err
+			}
+			members = append(members, m)
+			if m.Type == "agent" {
+				agentHandles = append(agentHandles, m.ID)
+			}
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		mentions := normalizeMentions(append(append([]string{}, in.Mentions...), extractMentions(body, agentHandles)...))
+		toAgent, toAgents := resolveConversationRecipients(c.Kind, in.ToAgent, in.ToAgents, in.Broadcast, mentions, members)
+		replyTo := strings.TrimSpace(in.ReplyToID)
+		meta := map[string]any{}
+		if replyTo != "" {
+			meta["reply_to_id"] = replyTo
+		}
+		if v := strings.TrimSpace(in.Session); v != "" {
+			meta["session"] = v
+		}
+		if v := strings.TrimSpace(in.Title); v != "" {
+			meta["session_title"] = v
+		}
+		if v := strings.TrimSpace(in.Model); v != "" {
+			meta["model"] = v
+		}
+		if v := strings.TrimSpace(in.Effort); v != "" {
+			meta["effort"] = v
+		}
+		metaJSON, _ := json.Marshal(meta)
+		if toAgents == nil {
+			toAgents = []string{}
+		}
+		if mentions == nil {
+			mentions = []string{}
+		}
+		var msgID uuid.UUID
+		if err := tx.QueryRow(req.Context(), `
+			INSERT INTO agent_room_messages
+			  (tenant_id, conversation_id, room, from_agent, to_agent, to_agents, mentions, target_node, kind, status, body, metadata, actor_id)
+			VALUES ($1, $2, $3, 'human', $4, $5, $6, $7, $8, $9, $10, $11::jsonb, $12)
+			RETURNING id
+		`, pc.TenantID, c.ID, c.Room, toAgent, toAgents, mentions, strings.TrimSpace(in.TargetNode), kind, status, body, string(metaJSON), pc.ActorID).Scan(&msgID); err != nil {
+			return err
+		}
+		if replyTo != "" {
+			if rid, perr := uuid.Parse(replyTo); perr == nil {
+				if kind == "result" {
+					_, _ = tx.Exec(req.Context(), `UPDATE agent_room_messages SET status = 'done', updated_at = NOW() WHERE id = $1 AND conversation_id = $2`, rid, c.ID)
+				} else {
+					_, _ = tx.Exec(req.Context(), `UPDATE agent_room_messages SET status = 'done', updated_at = NOW() WHERE id = $1 AND conversation_id = $2 AND kind = 'question' AND status = 'open'`, rid, c.ID)
+				}
+			}
+		}
+		if _, err := tx.Exec(req.Context(), `UPDATE agent_conversations SET updated_at = NOW() WHERE id = $1 AND tenant_id = $2`, c.ID, pc.TenantID); err != nil {
+			return err
+		}
+		created, err = scanConversationMessage(tx.QueryRow(req.Context(), `
+			SELECT `+conversationMessageCols+` FROM agent_room_messages WHERE id = $1 AND tenant_id = $2
+		`, msgID, pc.TenantID))
+		return err
+	})
+	if err != nil {
+		domain.WriteError(w, pc.RequestID, err)
+		return
+	}
+	domain.WriteJSON(w, http.StatusCreated, map[string]any{"data": created, "id": created.ID, "at": created.At})
+}
+
+func (r *Router) conversationMarkRead(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
+	w.Header().Set("Cache-Control", "no-store")
+	if !r.tenantReadOK(w, pc, "knowledge:read") {
+		return
+	}
+	var in struct {
+		MessageID string `json:"message_id"`
+	}
+	if req.Body != nil {
+		_ = json.NewDecoder(io.LimitReader(req.Body, 16*1024)).Decode(&in)
+	}
+	reader := roomUserReaderKey(pc)
+	var readAt time.Time
+	var readID uuid.UUID
+	var room string
+	err := r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
+		c, err := r.requireConversationMember(req, tx, pc, req.PathValue("id"))
+		if err != nil {
+			return err
+		}
+		room = c.Room
+		if mid := strings.TrimSpace(in.MessageID); mid != "" {
+			parsed, perr := uuid.Parse(mid)
+			if perr != nil {
+				return domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid message_id", nil)
+			}
+			if err := tx.QueryRow(req.Context(), `SELECT created_at, id FROM agent_room_messages WHERE tenant_id=$1 AND conversation_id=$2 AND id=$3`, pc.TenantID, c.ID, parsed).Scan(&readAt, &readID); err != nil {
+				return domain.NewError(http.StatusNotFound, domain.ErrNotFound, "message not found in conversation", nil)
+			}
+		} else {
+			if err := tx.QueryRow(req.Context(), `
+				SELECT created_at, id FROM agent_room_messages
+				WHERE tenant_id=$1 AND conversation_id=$2
+				  AND COALESCE((metadata->>'compacted')::boolean, FALSE) = FALSE
+				  AND COALESCE((metadata->>'retracted')::boolean, FALSE) = FALSE
+				ORDER BY created_at DESC, id DESC LIMIT 1
+			`, pc.TenantID, c.ID).Scan(&readAt, &readID); err != nil {
+				if err == pgx.ErrNoRows {
+					return nil
+				}
+				return err
+			}
+		}
+		_, err = tx.Exec(req.Context(), `
+			INSERT INTO agent_room_read_state (tenant_id, room, reader, last_read_at, last_read_id)
+			VALUES ($1, $2, $3, $4, $5)
+			ON CONFLICT (tenant_id, room, reader) DO UPDATE
+			SET last_read_at = EXCLUDED.last_read_at, last_read_id = EXCLUDED.last_read_id, updated_at = NOW()
+			WHERE EXCLUDED.last_read_at >= agent_room_read_state.last_read_at
+		`, pc.TenantID, room, reader, readAt, readID)
+		return err
+	})
+	if err != nil {
+		domain.WriteError(w, pc.RequestID, err)
+		return
+	}
+	res := map[string]any{"ok": true, "room": room, "reader": reader, "unread": 0}
+	if readID != uuid.Nil {
+		res["last_read_at"] = readAt.UTC().Format(time.RFC3339)
+		res["last_read_id"] = readID.String()
+	}
+	domain.WriteJSON(w, http.StatusOK, res)
+}
+
+type conversationMembersRequest struct {
+	Members    []conversationMemberInput `json:"members"`
+	MemberType string                    `json:"member_type"`
+	MemberID   string                    `json:"member_id"`
+	ID         string                    `json:"id"`
+}
+
+func (r *Router) addConversationMembers(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
+	w.Header().Set("Cache-Control", "no-store")
+	if !r.tenantReadOK(w, pc, "knowledge:read") {
+		return
+	}
+	var in conversationMembersRequest
+	if err := json.NewDecoder(io.LimitReader(req.Body, 32*1024)).Decode(&in); err != nil {
+		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid JSON", nil))
+		return
+	}
+	if len(in.Members) == 0 && strings.TrimSpace(in.MemberID) != "" {
+		typ := strings.ToLower(strings.TrimSpace(in.MemberType))
+		if typ != "human" {
+			typ = "agent"
+		}
+		in.Members = append(in.Members, conversationMemberInput{ID: in.MemberID, Type: typ})
+	}
+	if len(in.Members) == 0 && strings.TrimSpace(in.ID) != "" {
+		in.Members = append(in.Members, conversationMemberInput{ID: in.ID, Type: "agent"})
+	}
+	clean := make([]conversationMemberInput, 0, len(in.Members))
+	for _, m := range in.Members {
+		typ := strings.ToLower(strings.TrimSpace(m.Type))
+		if typ != "human" && typ != "agent" {
+			continue
+		}
+		id, ok := normalizeMemberID(typ+":", m.ID)
+		if !ok {
+			continue
+		}
+		clean = append(clean, conversationMemberInput{ID: id, Type: typ})
+	}
+	if len(clean) == 0 {
+		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "no valid members", nil))
+		return
+	}
+	err := r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
+		c, err := r.requireConversationMember(req, tx, pc, req.PathValue("id"))
+		if err != nil {
+			return err
+		}
+		for _, m := range clean {
+			if _, err := tx.Exec(req.Context(), `
+				INSERT INTO agent_conversation_members (tenant_id, conversation_id, member_type, member_id, role)
+				VALUES ($1, $2, $3, $4, 'member')
+				ON CONFLICT (conversation_id, member_type, member_id) DO UPDATE SET left_at = NULL
+			`, pc.TenantID, c.ID, m.Type, m.ID); err != nil {
+				return err
+			}
+		}
+		_, err = tx.Exec(req.Context(), `UPDATE agent_conversations SET updated_at = NOW() WHERE id = $1 AND tenant_id = $2`, c.ID, pc.TenantID)
+		return err
+	})
+	if err != nil {
+		domain.WriteError(w, pc.RequestID, err)
+		return
+	}
+	domain.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "added": len(clean)})
+}
+
+func (r *Router) removeConversationMember(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
+	w.Header().Set("Cache-Control", "no-store")
+	if !r.tenantReadOK(w, pc, "knowledge:read") {
+		return
+	}
+	memberID, ok := normalizeMemberID("agent:", req.PathValue("memberID"))
+	if !ok {
+		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid member id", nil))
+		return
+	}
+	typ := strings.ToLower(strings.TrimSpace(req.URL.Query().Get("type")))
+	if typ != "human" {
+		typ = "agent"
+	}
+	if typ == "human" && strings.EqualFold(memberID, pc.EffectiveUserID().String()) {
+		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "cannot remove yourself", nil))
+		return
+	}
+	err := r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
+		c, err := r.requireConversationMember(req, tx, pc, req.PathValue("id"))
+		if err != nil {
+			return err
+		}
+		_, err = tx.Exec(req.Context(), `
+			UPDATE agent_conversation_members SET left_at = NOW()
+			WHERE tenant_id = $1 AND conversation_id = $2 AND member_type = $3 AND LOWER(member_id) = LOWER($4) AND left_at IS NULL
+		`, pc.TenantID, c.ID, typ, memberID)
+		return err
+	})
+	if err != nil {
+		domain.WriteError(w, pc.RequestID, err)
+		return
+	}
+	domain.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "removed": memberID})
 }
 
 // sortStrings is intentionally tiny; kept for future deterministic member ordering in tests.

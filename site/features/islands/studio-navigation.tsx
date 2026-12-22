@@ -13,6 +13,7 @@ function prefetchView(view: string) {
   else if (view === "settings" || view === "notifications" || view === "team") void import("./community");
   else if (view === "assets" || view === "ask" || view === "connections") void import("./tools");
   else if (view === "rooms") void import("./rooms");
+  else if (view === "chat") void import("./chat");
   else if (view === "health") void import("./studio-health");
   else if (view === "templates") void import("./studio-templates");
   else if (view === "search") void import("./studio-search");
@@ -27,6 +28,7 @@ const items = [
   ["publish", "send", "博客发布", "Publishing"],
   ["reviews", "chat", "评论与审阅", "Reviews"],
   ["rooms", "compass", "多端协作", "Collaboration"],
+  ["chat", "system", "Agent 台", "Agent Desk"],
   ["team", "users", "团队协作", "Team"],
   ["ask", "stars", "AI 问答", "Ask AI"],
   ["health", "layers", "知识健康", "Health & Graph"],

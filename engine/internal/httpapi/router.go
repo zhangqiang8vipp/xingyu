@@ -412,6 +412,12 @@ func (r *Router) registerRoutes() {
 	r.mux.HandleFunc("GET /api/v1/agents", r.withAuth(r.listAgents))
 	r.mux.HandleFunc("GET /api/v1/conversations", r.withAuth(r.listConversations))
 	r.mux.HandleFunc("POST /api/v1/conversations", r.withAuth(r.createConversation))
+	r.mux.HandleFunc("GET /api/v1/conversations/{id}", r.withAuth(r.getConversation))
+	r.mux.HandleFunc("GET /api/v1/conversations/{id}/messages", r.withAuth(r.listConversationMessages))
+	r.mux.HandleFunc("POST /api/v1/conversations/{id}/messages", r.withAuth(r.postConversationMessage))
+	r.mux.HandleFunc("POST /api/v1/conversations/{id}/read", r.withAuth(r.conversationMarkRead))
+	r.mux.HandleFunc("POST /api/v1/conversations/{id}/members", r.withAuth(r.addConversationMembers))
+	r.mux.HandleFunc("DELETE /api/v1/conversations/{id}/members/{memberID}", r.withAuth(r.removeConversationMember))
 	r.mux.HandleFunc("GET /api/v1/war-room/overview", r.withAuth(func(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
 		res, err := r.svc.MCP.WarRoomOverview(req.Context(), pc, req.URL.Query().Get("room"))
 		if err != nil {

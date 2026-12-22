@@ -1,0 +1,319 @@
+package httpapi
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/xingyu/engine/internal/auth"
+	"github.com/xingyu/engine/internal/config"
+	"github.com/xingyu/engine/internal/db"
+	"github.com/xingyu/engine/internal/domain"
+)
+
+func liveJSON(t *testing.T, srv *httptest.Server, method, path, token string, body any) (int, map[string]any) {
+	t.Helper()
+	var buf bytes.Buffer
+	if body != nil {
+		if err := json.NewEncoder(&buf).Encode(body); err != nil {
+			t.Fatalf("encode body: %v", err)
+		}
+	}
+	req, err := http.NewRequest(method, srv.URL+path, &buf)
+	if err != nil {
+		t.Fatalf("new request: %v", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("%s %s: %v", method, path, err)
+	}
+	defer resp.Body.Close()
+	out := map[string]any{}
+	_ = json.NewDecoder(resp.Body).Decode(&out)
+	return resp.StatusCode, out
+}
+
+func TestConversationLoopLive(t *testing.T) {
+	if os.Getenv("XINGYU_LIVE_DB_TEST") != "1" {
+		t.Skip("set XINGYU_LIVE_DB_TEST=1 to run live conversation integration test")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	cfg := config.Load()
+	adminPool, err := db.Connect(ctx, cfg.DatabaseMigratorURL)
+	if err != nil {
+		t.Fatalf("connect migrator db: %v", err)
+	}
+	defer adminPool.Close()
+	if err := adminPool.Migrate(ctx); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	appPool, err := db.Connect(ctx, cfg.DatabaseAppURL)
+	if err != nil {
+		t.Fatalf("connect app db: %v", err)
+	}
+	defer appPool.Close()
+	authSvc := auth.NewService(appPool, adminPool)
+
+	tenantID := domain.NewID()
+	otherTenantID := domain.NewID()
+	userID := domain.NewID()
+	otherUserID := domain.NewID()
+	suffix := domain.RandomHex(5)
+	email := "conv-" + suffix + "@xingyu.local"
+	if _, err := adminPool.Exec(ctx, `INSERT INTO tenants (id, slug, name, tenant_type) VALUES ($1, $2, $3, 'personal')`, tenantID, "conv-"+suffix, "Conv Test"); err != nil {
+		t.Fatalf("insert tenant: %v", err)
+	}
+	if _, err := adminPool.Exec(ctx, `INSERT INTO tenants (id, slug, name, tenant_type) VALUES ($1, $2, $3, 'personal')`, otherTenantID, "conv-other-"+suffix, "Conv Other"); err != nil {
+		t.Fatalf("insert other tenant: %v", err)
+	}
+	if _, err := adminPool.Exec(ctx, `INSERT INTO principals (id, principal_type, handle, display_name, email) VALUES ($1, 'user', $2, $3, $4)`, userID, "conv-"+suffix, "Conv Tester", email); err != nil {
+		t.Fatalf("insert principal: %v", err)
+	}
+	if _, err := adminPool.Exec(ctx, `INSERT INTO principals (id, principal_type, handle, display_name, email) VALUES ($1, 'user', $2, $3, $4)`, otherUserID, "conv-other-"+suffix, "Other", "other-"+email); err != nil {
+		t.Fatalf("insert other principal: %v", err)
+	}
+	defer func() {
+		for _, tid := range []uuid.UUID{tenantID, otherTenantID} {
+			_ = adminPool.WithTenantTx(ctx, tid, func(tx pgx.Tx) error {
+				for _, tbl := range []string{"principal_credentials", "agent_room_read_state", "agent_room_messages", "agent_conversation_members", "agent_conversations", "agent_relay_nodes", "agent_profiles"} {
+					_, _ = tx.Exec(ctx, "DELETE FROM "+tbl+" WHERE tenant_id = $1", tid)
+				}
+				return nil
+			})
+		}
+		_, _ = adminPool.Exec(ctx, `DELETE FROM principals WHERE id = ANY($1)`, []uuid.UUID{userID, otherUserID})
+		_, _ = adminPool.Exec(ctx, `DELETE FROM tenants WHERE id = ANY($1)`, []uuid.UUID{tenantID, otherTenantID})
+	}()
+
+	pc := &domain.PrincipalContext{TenantID: tenantID, ActorID: userID, ActorType: "user"}
+	_ = pc
+	_ = authSvc
+	if err := adminPool.WithTenantTx(ctx, tenantID, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `INSERT INTO agent_relay_nodes (tenant_id, node_id, agents, rooms, status, last_seen_at) VALUES ($1, 'test-pc', ARRAY['agy','codex'], ARRAY['xingyu'], 'online', NOW())`, tenantID)
+		return err
+	}); err != nil {
+		t.Fatalf("insert relay node: %v", err)
+	}
+
+	router := NewRouter(Services{AppPool: appPool, AdminPool: adminPool, Auth: authSvc})
+	srv := httptest.NewServer(router)
+	defer srv.Close()
+
+	token := issueTestPAT(t, ctx, authSvc, tenantID, userID, "main")
+	otherToken := issueTestPAT(t, ctx, authSvc, otherTenantID, otherUserID, "other")
+
+	// 1. Agents: relay-discovered agents are listed and online.
+	code, body := liveJSON(t, srv, "GET", "/api/v1/agents", token, nil)
+	if code != 200 {
+		t.Fatalf("GET agents = %d %v", code, body)
+	}
+	foundAgy := false
+	if data, ok := body["data"].([]any); ok {
+		for _, raw := range data {
+			if m, ok := raw.(map[string]any); ok && m["handle"] == "agy" && m["online"] == true {
+				foundAgy = true
+			}
+		}
+	}
+	if !foundAgy {
+		t.Fatalf("expected online relay agent agy in %v", body)
+	}
+
+	// 2. Create group conversation.
+	code, body = liveJSON(t, srv, "POST", "/api/v1/conversations", token, map[string]any{
+		"kind": "group",
+		"members": []map[string]string{
+			{"type": "agent", "id": "agy"},
+			{"type": "agent", "id": "codex"},
+		},
+	})
+	if code != 201 || body["created"] != true {
+		t.Fatalf("create group = %d %v", code, body)
+	}
+	groupID, _ := body["id"].(string)
+	groupRoom, _ := body["room"].(string)
+	if groupID == "" || groupRoom != groupID {
+		t.Fatalf("group conversation room must equal its id, got id=%q room=%q", groupID, groupRoom)
+	}
+
+	// 3. DM creation is idempotent.
+	dmReq := map[string]any{"kind": "dm", "members": []map[string]string{{"type": "agent", "id": "agy"}}}
+	code, dm1 := liveJSON(t, srv, "POST", "/api/v1/conversations", token, dmReq)
+	if code != 201 {
+		t.Fatalf("create dm = %d %v", code, dm1)
+	}
+	code, dm2 := liveJSON(t, srv, "POST", "/api/v1/conversations", token, dmReq)
+	if code != 200 || dm2["id"] != dm1["id"] || dm2["created"] != false {
+		t.Fatalf("second dm create = %d %v (first %v)", code, dm2, dm1["id"])
+	}
+
+	// 4. @mention routes only to mentioned agent.
+	code, msg := liveJSON(t, srv, "POST", "/api/v1/conversations/"+groupID+"/messages", token, map[string]any{"body": "@agy 检查构建"})
+	if code != 201 {
+		t.Fatalf("post mention message = %d %v", code, msg)
+	}
+	md, _ := msg["data"].(map[string]any)
+	if md["kind"] != "chat" {
+		t.Fatalf("expected default kind chat, got %v", md["kind"])
+	}
+	if got := stringSlice(md["to_agents"]); len(got) != 1 || got[0] != "agy" {
+		t.Fatalf("mention routing to_agents = %v", md["to_agents"])
+	}
+	if got := stringSlice(md["mentions"]); len(got) != 1 || got[0] != "agy" {
+		t.Fatalf("mentions = %v", md["mentions"])
+	}
+	firstMsgID, _ := msg["id"].(string)
+
+	// 5. Group chatter with no mention is broadcast.
+	code, msg = liveJSON(t, srv, "POST", "/api/v1/conversations/"+groupID+"/messages", token, map[string]any{"body": "大家同步一下"})
+	if code != 201 {
+		t.Fatalf("post broadcast = %d %v", code, msg)
+	}
+	md, _ = msg["data"].(map[string]any)
+	if len(stringSlice(md["to_agents"])) != 0 || md["broadcast"] != true {
+		t.Fatalf("expected broadcast, got %v", md)
+	}
+
+	// 6. Explicit multi-recipient.
+	code, msg = liveJSON(t, srv, "POST", "/api/v1/conversations/"+groupID+"/messages", token, map[string]any{"body": "交给 codex", "to_agents": []string{"@codex"}, "kind": "dispatch"})
+	if code != 201 {
+		t.Fatalf("post directed = %d %v", code, msg)
+	}
+	md, _ = msg["data"].(map[string]any)
+	if got := stringSlice(md["to_agents"]); len(got) != 1 || got[0] != "codex" {
+		t.Fatalf("explicit to_agents = %v", md["to_agents"])
+	}
+	lastMsgID, _ := msg["id"].(string)
+
+	// 7. Timeline pagination: newest first, before cursor reaches older page.
+	code, page1 := liveJSON(t, srv, "GET", "/api/v1/conversations/"+groupID+"/messages?limit=2", token, nil)
+	if code != 200 || page1["has_more"] != true {
+		t.Fatalf("messages page1 = %d %v", code, page1)
+	}
+	items := page1["data"].([]any)
+	if len(items) != 2 || items[0].(map[string]any)["id"] != lastMsgID {
+		t.Fatalf("page1 order unexpected: %v", items)
+	}
+	cursor, _ := page1["next_cursor"].(string)
+	code, page2 := liveJSON(t, srv, "GET", "/api/v1/conversations/"+groupID+"/messages?limit=2&before="+cursor, token, nil)
+	if code != 200 {
+		t.Fatalf("messages page2 = %d %v", code, page2)
+	}
+	items2 := page2["data"].([]any)
+	if len(items2) != 1 || items2[0].(map[string]any)["id"] != firstMsgID || page2["has_more"] != false {
+		t.Fatalf("page2 unexpected: %v", page2)
+	}
+	if int(page2["unread"].(float64)) != 3 {
+		t.Fatalf("expected unread=3 before mark read, got %v", page2["unread"])
+	}
+
+	// 8. Mark read clears unread.
+	code, rd := liveJSON(t, srv, "POST", "/api/v1/conversations/"+groupID+"/read", token, map[string]any{"message_id": lastMsgID})
+	if code != 200 || rd["ok"] != true {
+		t.Fatalf("mark read = %d %v", code, rd)
+	}
+	code, page3 := liveJSON(t, srv, "GET", "/api/v1/conversations/"+groupID+"/messages?limit=5", token, nil)
+	if code != 200 || int(page3["unread"].(float64)) != 0 {
+		t.Fatalf("unread after mark read = %v", page3["unread"])
+	}
+
+	// 9. Conversation list pagination (2 conversations: group + dm).
+	code, l1 := liveJSON(t, srv, "GET", "/api/v1/conversations?limit=1", token, nil)
+	if code != 200 || l1["has_more"] != true {
+		t.Fatalf("list page1 = %d %v", code, l1)
+	}
+	next, _ := l1["next_cursor"].(string)
+	code, l2 := liveJSON(t, srv, "GET", "/api/v1/conversations?limit=1&cursor="+next, token, nil)
+	if code != 200 || len(l2["data"].([]any)) != 1 || l2["has_more"] != false {
+		t.Fatalf("list page2 = %d %v", code, l2)
+	}
+
+	// 10. Members add/remove.
+	code, add := liveJSON(t, srv, "POST", "/api/v1/conversations/"+groupID+"/members", token, map[string]any{"member_type": "agent", "member_id": "grok"})
+	if code != 200 || int(add["added"].(float64)) != 1 {
+		t.Fatalf("add member = %d %v", code, add)
+	}
+	code, conv := liveJSON(t, srv, "GET", "/api/v1/conversations/"+groupID, token, nil)
+	cd, _ := conv["data"].(map[string]any)
+	if code != 200 || len(cd["members"].([]any)) != 4 {
+		t.Fatalf("conversation after add = %d %v", code, conv)
+	}
+	code, rm := liveJSON(t, srv, "DELETE", "/api/v1/conversations/"+groupID+"/members/grok", token, nil)
+	if code != 200 || rm["ok"] != true {
+		t.Fatalf("remove member = %d %v", code, rm)
+	}
+	code, conv = liveJSON(t, srv, "GET", "/api/v1/conversations/"+groupID, token, nil)
+	cd, _ = conv["data"].(map[string]any)
+	if len(cd["members"].([]any)) != 3 {
+		t.Fatalf("conversation after remove = %v", conv)
+	}
+
+	// 11. Cross-tenant isolation: other user gets 404.
+	code, _ = liveJSON(t, srv, "GET", "/api/v1/conversations/"+groupID, otherToken, nil)
+	if code != 404 {
+		t.Fatalf("cross-tenant GET should be 404, got %d", code)
+	}
+	code, _ = liveJSON(t, srv, "POST", "/api/v1/conversations/"+groupID+"/messages", otherToken, map[string]any{"body": "intrusion"})
+	if code != 404 {
+		t.Fatalf("cross-tenant POST should be 404, got %d", code)
+	}
+
+	// 12. Persisted routing columns.
+	if err := adminPool.WithTenantTx(ctx, tenantID, func(tx pgx.Tx) error {
+		var toAgent string
+		var toAgents []string
+		var mentions []string
+		if err := tx.QueryRow(ctx, `SELECT to_agent, to_agents, mentions FROM agent_room_messages WHERE id = $1`, firstMsgID).Scan(&toAgent, &toAgents, &mentions); err != nil {
+			return err
+		}
+		if toAgent != "agy" || len(toAgents) != 1 || toAgents[0] != "agy" || len(mentions) != 1 {
+			t.Fatalf("persisted routing mismatch to_agent=%q to_agents=%v mentions=%v", toAgent, toAgents, mentions)
+		}
+		var cnt int
+		if err := tx.QueryRow(ctx, `SELECT COUNT(*) FROM agent_room_messages WHERE room = $1 AND conversation_id = $2`, groupRoom, groupID).Scan(&cnt); err != nil {
+			return err
+		}
+		if cnt != 3 {
+			t.Fatalf("expected 3 conversation messages, got %d", cnt)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func issueTestPAT(t *testing.T, ctx context.Context, authSvc *auth.Service, tenantID, userID uuid.UUID, label string) string {
+	t.Helper()
+	pc := &domain.PrincipalContext{TenantID: tenantID, ActorID: userID, ActorType: "user"}
+	_, pat, err := authSvc.CreatePAT(ctx, pc, label, []string{"knowledge:read"}, []string{"reader", "writer"}, nil, 1)
+	if err != nil {
+		t.Fatalf("create pat %s: %v", label, err)
+	}
+	return pat
+}
+
+func stringSlice(v any) []string {
+	arr, ok := v.([]any)
+	if !ok {
+		return nil
+	}
+	out := make([]string, 0, len(arr))
+	for _, it := range arr {
+		if s, ok := it.(string); ok {
+			out = append(out, s)
+		}
+	}
+	return out
+}

@@ -21,6 +21,7 @@ const Search = lazy(() => import("./studio-search"));
 const Templates = lazy(() => import("./studio-templates"));
 const Reviews = lazy(() => import("./studio-reviews"));
 const Rooms = lazy(() => import("./rooms"));
+const AgentChat = lazy(() => import("./chat"));
 const Health = lazy(() => import("./studio-health"));
 const subscribe = () => () => {};
 
@@ -30,6 +31,7 @@ function Content(props: StudioProps) {
   if (view === "settings" || view === "notifications" || view === "team") return <Community {...props} />;
   if (view === "assets" || view === "ask" || view === "connections") return <Tools {...props} />;
   if (view === "rooms") return <Rooms {...props} />;
+  if (view === "chat") return <AgentChat {...props} />;
   if (view === "health") return <Health {...props} />;
   if (view === "templates") return <Templates {...props} />;
   if (view === "search") return <Search {...props} />;
@@ -84,7 +86,7 @@ export default function Studio({ demo, language, view: initialView, account, ini
     lang: locale.lang,
     demo,
     title,
-    bottomOffset: view === "rooms" ? 88 : view === "editor" ? 52 : 24,
+    bottomOffset: view === "rooms" || view === "chat" ? 88 : view === "editor" ? 52 : 24,
   });
 
   // Client-side SPA navigation for /studio?... links (0ms view switching, preserves history & back/forward)

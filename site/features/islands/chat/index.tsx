@@ -1,0 +1,675 @@
+"use client";
+
+import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { Icon } from "../icons";
+import type { StudioProps } from "../studio-kit";
+import {
+  addMember,
+  createConversation,
+  getConversation,
+  isBroadcast,
+  listAgents,
+  listConversations,
+  listMessages,
+  markRead,
+  postMessage,
+  recipientList,
+  removeMember,
+  type AgentProfile,
+  type ChatMessage,
+  type Conversation,
+} from "./api";
+import "./chat.css";
+
+const DEMO_AGENTS: AgentProfile[] = [
+  { handle: "agy", display_name: "agy", runtime_kind: "relay", visibility: "workspace", status: "active", online: true, nodes: ["家里台式机"] },
+  { handle: "codex", display_name: "codex", runtime_kind: "relay", visibility: "workspace", status: "active", online: true, nodes: ["公司电脑"] },
+  { handle: "grok", display_name: "grok", runtime_kind: "relay", visibility: "workspace", status: "active", online: false, source: "history" },
+];
+
+function errText(e: unknown): string {
+  if (e instanceof Error) return e.message;
+  return String(e);
+}
+
+function pad(n: number): string {
+  return n < 10 ? "0" + n : String(n);
+}
+
+function clock(iso?: string): string {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  const now = new Date();
+  const sameDay = d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth() && d.getDate() === now.getDate();
+  if (sameDay) return pad(d.getHours()) + ":" + pad(d.getMinutes());
+  return pad(d.getMonth() + 1) + "-" + pad(d.getDate()) + " " + pad(d.getHours()) + ":" + pad(d.getMinutes());
+}
+
+function hueOf(name: string): number {
+  let h = 0;
+  for (let i = 0; i < name.length; i++) h = (h * 31 + name.charCodeAt(i)) % 997;
+  return h % 5;
+}
+
+function Avatar({ name, size = 32, online }: { name: string; size?: number; online?: boolean }) {
+  return (
+    <span className={"xm-av xm-h" + hueOf(name) + (size >= 36 ? " is-lg" : "")} style={{ width: size, height: size, fontSize: size * 0.42 }} aria-hidden="true">
+      {(name || "?").replace(/^@/, "").slice(0, 1).toUpperCase()}
+      {online !== undefined && <i className={"xm-presence" + (online ? " is-on" : "")} />}
+    </span>
+  );
+}
+
+function renderBody(body: string) {
+  const parts = body.split(/(@[A-Za-z0-9_.-]+)/g);
+  return parts.map((part, i) =>
+    part.startsWith("@") && part.length > 1
+      ? <span key={i} className="xm-mention">{part}</span>
+      : <span key={i}>{part}</span>,
+  );
+}
+
+function agentMembers(c: Conversation | undefined) {
+  return (c?.members ?? []).filter(m => m.member_type === "agent").map(m => m.member_id);
+}
+
+function kindLabel(kind: string, t: (zh: string, en: string) => string): string {
+  if (kind === "dm") return t("单聊", "Direct");
+  if (kind === "room") return t("频道", "Channel");
+  return t("群聊", "Group");
+}
+
+function msgKindLabel(kind: string, t: (zh: string, en: string) => string): string {
+  switch (kind) {
+    case "dispatch": return t("派单", "Dispatch");
+    case "handoff": return t("交接", "Handoff");
+    case "result": return t("结果", "Result");
+    case "question": return t("待确认", "Question");
+    case "decision": return t("决策", "Decision");
+    case "review": return t("审阅", "Review");
+    case "status": return t("状态", "Status");
+    default: return "";
+  }
+}
+
+export default function AgentChat({ demo, locale }: StudioProps) {
+  const { t } = locale;
+  const [agents, setAgents] = useState<AgentProfile[]>(demo ? DEMO_AGENTS : []);
+  const [conversations, setConversations] = useState<Conversation[]>([]);
+  const [convCursor, setConvCursor] = useState("");
+  const [convHasMore, setConvHasMore] = useState(false);
+  const [convLoading, setConvLoading] = useState(!demo);
+  const [convMoreLoading, setConvMoreLoading] = useState(false);
+  const [query, setQuery] = useState("");
+  const [activeId, setActiveId] = useState("");
+  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [msgCursor, setMsgCursor] = useState("");
+  const [msgHasMore, setMsgHasMore] = useState(false);
+  const [msgLoading, setMsgLoading] = useState(false);
+  const [msgOlderLoading, setMsgOlderLoading] = useState(false);
+  const [input, setInput] = useState("");
+  const [sending, setSending] = useState(false);
+  const [error, setError] = useState("");
+  const [mentionOpen, setMentionOpen] = useState(false);
+  const [mentionQuery, setMentionQuery] = useState("");
+  const [memberPick, setMemberPick] = useState("");
+  const [newOpen, setNewOpen] = useState(false);
+  const [newKind, setNewKind] = useState<"dm" | "group">("dm");
+  const [newTitle, setNewTitle] = useState("");
+  const [newPicked, setNewPicked] = useState<string[]>([]);
+  const [newBusy, setNewBusy] = useState(false);
+  const demoMore = useRef<Record<string, ChatMessage[]>>({});
+  const listRef = useRef<HTMLDivElement | null>(null);
+  const bottomRef = useRef<HTMLDivElement | null>(null);
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const latestIdRef = useRef("");
+  const activeIdRef = useRef("");
+  const refreshRef = useRef<() => void>(() => {});
+  const stickBottomRef = useRef(true);
+
+  latestIdRef.current = messages.length > 0 ? messages[messages.length - 1].id : "";
+  activeIdRef.current = activeId;
+
+  const active = useMemo(() => conversations.find(c => c.id === activeId), [conversations, activeId]);
+  const activeAgents = useMemo(() => agentMembers(active), [active]);
+  const agentByHandle = useMemo(() => {
+    const map = new Map<string, AgentProfile>();
+    for (const a of agents) map.set(a.handle.toLowerCase(), a);
+    return map;
+  }, [agents]);
+
+  const refreshConversations = useCallback(async () => {
+    if (demo) return;
+    try {
+      const fresh = await listConversations(undefined, 30);
+      setConversations(prev => {
+        const ids = new Set(fresh.data.map(c => c.id));
+        const tail = prev.filter(c => !ids.has(c.id));
+        return [...fresh.data, ...tail];
+      });
+      setConvHasMore(fresh.has_more);
+      setConvCursor(fresh.next_cursor);
+    } catch {
+      /* keep previous list on transient polling errors */
+    }
+  }, [demo]);
+  refreshRef.current = () => { void refreshConversations(); };
+
+  useEffect(() => {
+    if (demo) {
+      const demoConvs: Conversation[] = [
+        {
+          id: "demo-group", kind: "group", room: "demo-group", title: "构建修复小组",
+          created_at: new Date().toISOString(), updated_at: new Date().toISOString(), unread: 1,
+          members: [
+            { member_type: "human", member_id: "me", role: "owner" },
+            { member_type: "agent", member_id: "agy", role: "member" },
+            { member_type: "agent", member_id: "codex", role: "member" },
+          ],
+          last_message: "构建已经通过，我看下类型检查", last_from: "codex",
+          last_at: new Date(Date.now() - 60000).toISOString(),
+        },
+      ];
+      setConversations(demoConvs);
+      demoMore.current = {
+        "demo-group": [
+          { id: "d1", conversation_id: "demo-group", room: "demo-group", kind: "chat", status: "open", from_agent: "human", to_agents: ["agy"], mentions: ["agy"], body: "@agy 检查一下前端构建", at: new Date(Date.now() - 120000).toISOString() },
+          { id: "d2", conversation_id: "demo-group", room: "demo-group", kind: "result", status: "done", from_agent: "agy", body: "构建已经通过，我看下类型检查", at: new Date(Date.now() - 60000).toISOString() },
+        ],
+      };
+      setConvLoading(false);
+      return;
+    }
+    let alive = true;
+    (async () => {
+      try {
+        const [agentList, page] = await Promise.all([listAgents(), listConversations(undefined, 30)]);
+        if (!alive) return;
+        setAgents(agentList);
+        setConversations(page.data);
+        setConvHasMore(page.has_more);
+        setConvCursor(page.next_cursor);
+      } catch (e) {
+        if (alive) setError(errText(e));
+      } finally {
+        if (alive) setConvLoading(false);
+      }
+    })();
+    return () => { alive = false; };
+  }, [demo]);
+
+  useEffect(() => {
+    if (demo) return;
+    const timer = setInterval(() => { void refreshConversations(); }, 15000);
+    return () => clearInterval(timer);
+  }, [demo, refreshConversations]);
+
+  const loadOlderConversations = useCallback(async () => {
+    if (!convHasMore || convMoreLoading || !convCursor) return;
+    setConvMoreLoading(true);
+    try {
+      const page = await listConversations(convCursor, 30);
+      setConversations(prev => {
+        const ids = new Set(prev.map(c => c.id));
+        return [...prev, ...page.data.filter(c => !ids.has(c.id))];
+      });
+      setConvHasMore(page.has_more);
+      setConvCursor(page.next_cursor);
+    } catch (e) {
+      setError(errText(e));
+    } finally {
+      setConvMoreLoading(false);
+    }
+  }, [convCursor, convHasMore, convMoreLoading]);
+
+  const scrollToBottom = useCallback((smooth = false) => {
+    requestAnimationFrame(() => {
+      bottomRef.current?.scrollIntoView({ block: "end", behavior: smooth ? "smooth" : "auto" });
+    });
+  }, []);
+
+  const selectConversation = useCallback(async (id: string) => {
+    activeIdRef.current = id;
+    setActiveId(id);
+    setError("");
+    setMentionOpen(false);
+    stickBottomRef.current = true;
+    setMsgHasMore(false);
+    setMsgCursor("");
+    if (demo) {
+      setMessages(demoMore.current[id] ?? []);
+      setConversations(prev => prev.map(c => (c.id === id ? { ...c, unread: 0 } : c)));
+      scrollToBottom();
+      return;
+    }
+    setMsgLoading(true);
+    setMessages([]);
+    try {
+      const page = await listMessages(id, { limit: 60 });
+      if (activeIdRef.current !== id) return;
+      setMessages([...page.data].reverse());
+      setMsgHasMore(page.has_more);
+      setMsgCursor(page.next_cursor);
+      setConversations(prev => prev.map(c => (c.id === id ? { ...c, unread: 0 } : c)));
+      markRead(id).catch(() => {});
+      scrollToBottom();
+    } catch (e) {
+      setError(errText(e));
+    } finally {
+      setMsgLoading(false);
+    }
+  }, [demo, scrollToBottom]);
+
+  const loadOlderMessages = useCallback(async () => {
+    if (demo || !activeId || !msgHasMore || !msgCursor || msgOlderLoading) return;
+    setMsgOlderLoading(true);
+    const el = listRef.current;
+    const prevHeight = el?.scrollHeight ?? 0;
+    try {
+      const page = await listMessages(activeId, { before: msgCursor, limit: 50 });
+      setMessages(prev => {
+        const ids = new Set(prev.map(m => m.id));
+        return [...page.data.filter(m => !ids.has(m.id)).reverse(), ...prev];
+      });
+      setMsgHasMore(page.has_more);
+      setMsgCursor(page.next_cursor);
+      requestAnimationFrame(() => {
+        if (el) el.scrollTop = el.scrollHeight - prevHeight;
+      });
+    } catch (e) {
+      setError(errText(e));
+    } finally {
+      setMsgOlderLoading(false);
+    }
+  }, [activeId, demo, msgCursor, msgHasMore, msgOlderLoading]);
+
+  useEffect(() => {
+    if (!activeId || demo) return;
+    const timer = setInterval(async () => {
+      const id = activeIdRef.current;
+      const latest = latestIdRef.current;
+      if (!id) return;
+      try {
+        const page = latest
+          ? await listMessages(id, { after: latest, limit: 100 })
+          : await listMessages(id, { limit: 60 });
+        if (activeIdRef.current !== id || page.data.length === 0) return;
+        setMessages(prev => {
+          const seen = new Set(prev.map(m => m.id));
+          const add = page.data.filter(m => !seen.has(m.id)).reverse();
+          return add.length ? [...prev, ...add] : prev;
+        });
+        const newest = page.data[0]?.id;
+        if (newest) markRead(id, newest).catch(() => {});
+        if (stickBottomRef.current) scrollToBottom();
+        refreshRef.current();
+      } catch {
+        /* ignore transient poll errors */
+      }
+    }, 4000);
+    return () => clearInterval(timer);
+  }, [activeId, demo, scrollToBottom]);
+
+  useEffect(() => {
+    if (stickBottomRef.current) scrollToBottom();
+  }, [messages.length, scrollToBottom]);
+
+  const send = useCallback(async () => {
+    const text = input.trim();
+    if (!text || !activeId || sending) return;
+    setSending(true);
+    setError("");
+    try {
+      if (demo) {
+        const msg: ChatMessage = {
+          id: "local-" + Date.now(), conversation_id: activeId, room: activeId,
+          kind: "chat", status: "open", from_agent: "human", body: text, at: new Date().toISOString(),
+        };
+        const next = [...(demoMore.current[activeId] ?? []), msg];
+        demoMore.current[activeId] = next;
+        setMessages(next);
+      } else {
+        const msg = await postMessage(activeId, { body: text });
+        setMessages(prev => (prev.some(m => m.id === msg.id) ? prev : [...prev, msg]));
+        void refreshConversations();
+      }
+      setInput("");
+      setMentionOpen(false);
+      stickBottomRef.current = true;
+      scrollToBottom(true);
+    } catch (e) {
+      setError(errText(e));
+    } finally {
+      setSending(false);
+    }
+  }, [activeId, demo, input, refreshConversations, scrollToBottom, sending]);
+
+  const mentionCandidates = useMemo(() => {
+    const q = mentionQuery.toLowerCase();
+    return activeAgents
+      .filter(h => !q || h.toLowerCase().includes(q))
+      .slice(0, 6);
+  }, [activeAgents, mentionQuery]);
+
+  function handleInput(value: string, caret: number) {
+    setInput(value);
+    const m = /@([A-Za-z0-9_.-]*)$/.exec(value.slice(0, caret));
+    if (m) {
+      setMentionQuery(m[1]);
+      setMentionOpen(true);
+    } else {
+      setMentionOpen(false);
+    }
+  }
+
+  function insertMention(handle: string) {
+    const el = textareaRef.current;
+    const caret = el?.selectionStart ?? input.length;
+    const before = input.slice(0, caret).replace(/@([A-Za-z0-9_.-]*)$/, "");
+    const insert = "@" + handle + " ";
+    const next = before + insert + input.slice(caret);
+    setInput(next);
+    setMentionOpen(false);
+    requestAnimationFrame(() => {
+      const pos = before.length + insert.length;
+      el?.focus();
+      el?.setSelectionRange(pos, pos);
+    });
+  }
+
+  function onKeyDown(e: KeyboardEvent<HTMLTextAreaElement>) {
+    if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+      e.preventDefault();
+      if (mentionOpen && mentionCandidates.length > 0) {
+        insertMention(mentionCandidates[0]);
+        return;
+      }
+      void send();
+    }
+    if (e.key === "Escape") setMentionOpen(false);
+  }
+
+  async function reloadActiveConversation(id: string) {
+    try {
+      const fresh = await getConversation(id);
+      setConversations(prev => prev.map(c => (c.id === id ? { ...fresh, unread: c.unread } : c)));
+    } catch (e) {
+      setError(errText(e));
+    }
+  }
+
+  async function onAddMember() {
+    if (!activeId || !memberPick) return;
+    try {
+      await addMember(activeId, "agent", memberPick);
+      setMemberPick("");
+      await reloadActiveConversation(activeId);
+    } catch (e) {
+      setError(errText(e));
+    }
+  }
+
+  async function onRemoveMember(handle: string) {
+    if (!activeId) return;
+    try {
+      await removeMember(activeId, handle, "agent");
+      await reloadActiveConversation(activeId);
+    } catch (e) {
+      setError(errText(e));
+    }
+  }
+
+  async function submitNewConversation() {
+    if (newBusy) return;
+    if (newKind === "dm" && newPicked.length !== 1) return;
+    if (newKind === "group" && newPicked.length < 1) return;
+    setNewBusy(true);
+    setError("");
+    try {
+      if (demo) {
+        const id = "demo-" + Date.now();
+        const conv: Conversation = {
+          id, kind: newKind, room: id,
+          title: newTitle.trim() || (newKind === "dm" ? "单聊 · " + newPicked[0] : "群聊 · " + newPicked.join(", ")),
+          created_at: new Date().toISOString(), updated_at: new Date().toISOString(), unread: 0,
+          members: [{ member_type: "human", member_id: "me", role: "owner" }, ...newPicked.map(h => ({ member_type: "agent" as const, member_id: h, role: "member" }))],
+        };
+        demoMore.current[id] = [];
+        setConversations(prev => [conv, ...prev]);
+        setNewOpen(false);
+        setNewPicked([]);
+        setNewTitle("");
+        void selectConversation(id);
+        return;
+      }
+      const res = await createConversation({
+        kind: newKind,
+        title: newTitle.trim() || undefined,
+        members: newPicked.map(h => ({ type: "agent" as const, id: h })),
+      });
+      const conv = res.conversation;
+      setConversations(prev => {
+        const exists = prev.some(c => c.id === conv.id);
+        return exists ? prev.map(c => (c.id === conv.id ? conv : c)) : [conv, ...prev];
+      });
+      setNewOpen(false);
+      setNewPicked([]);
+      setNewTitle("");
+      void selectConversation(conv.id);
+    } catch (e) {
+      setError(errText(e));
+    } finally {
+      setNewBusy(false);
+    }
+  }
+
+  const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return conversations;
+    return conversations.filter(c =>
+      (c.title || "").toLowerCase().includes(q) ||
+      (c.last_message || "").toLowerCase().includes(q) ||
+      agentMembers(c).some(h => h.toLowerCase().includes(q)),
+    );
+  }, [conversations, query]);
+
+  const addableAgents = useMemo(
+    () => agents.filter(a => !activeAgents.some(h => h.toLowerCase() === a.handle.toLowerCase())),
+    [agents, activeAgents],
+  );
+
+  function togglePicked(handle: string) {
+    setNewPicked(prev => {
+      if (newKind === "dm") return prev[0] === handle ? [] : [handle];
+      return prev.includes(handle) ? prev.filter(h => h !== handle) : [...prev, handle];
+    });
+  }
+
+  function convPreview(c: Conversation): string {
+    if (!c.last_message) return t("还没有消息", "No messages yet");
+    const who = c.last_from === "human" ? t("我", "Me") : c.last_from || "agent";
+    return who + "：" + c.last_message;
+  }
+
+  return <div className="xm-chat" data-view="chat">
+    <aside className="xm-side">
+      <div className="xm-side-head">
+        <div>
+          <h2>{t("Agent 台", "Agent Desk")}</h2>
+          <p>{t("人 + 智能体共用的会话", "Humans & agents together")}</p>
+        </div>
+        <button className="xm-new-btn" onClick={() => { setNewOpen(true); setNewPicked([]); setNewTitle(""); setNewKind("dm"); }} title={t("新建会话", "New conversation")}>
+          <Icon name="plus" size={17} />
+        </button>
+      </div>
+      <div className="xm-search">
+        <Icon name="search" size={15} />
+        <input value={query} onChange={e => setQuery(e.target.value)} placeholder={t("搜索会话或 Agent", "Search conversations or agents")} />
+      </div>
+      <div className="xm-conv-list" role="list">
+        {convLoading && conversations.length === 0 && [0, 1, 2, 3].map(i => <div key={i} className="xm-skel-row"><i className="xm-skel-av" /><div><i className="xm-skel-line" style={{ width: "55%" }} /><i className="xm-skel-line" style={{ width: "80%" }} /></div></div>)}
+        {!convLoading && filtered.length === 0 && <div className="xm-empty-list">{t("还没有会话，点右上角 + 开始", "No conversations yet. Tap + to start.")}</div>}
+        {filtered.map(c => {
+          const title = c.title || kindLabel(c.kind, t);
+          const ag = agentMembers(c)[0] || title;
+          return <button key={c.id} role="listitem" className={"xm-conv" + (c.id === activeId ? " is-active" : "")} onClick={() => void selectConversation(c.id)}>
+            <Avatar name={ag} size={36} online={c.kind === "dm" ? agentByHandle.get(ag.toLowerCase())?.online : undefined} />
+            <span className="xm-conv-body">
+              <span className="xm-conv-top">
+                <strong className="xm-line-1">{title}</strong>
+                <time>{clock(c.last_at || c.updated_at)}</time>
+              </span>
+              <span className="xm-conv-bottom">
+                <span className="xm-line-1 xm-preview">{convPreview(c)}</span>
+                {c.unread > 0 && <i className="xm-unread">{c.unread > 99 ? "99+" : c.unread}</i>}
+              </span>
+            </span>
+          </button>;
+        })}
+        {convHasMore && <button className="xm-more" onClick={() => void loadOlderConversations()} disabled={convMoreLoading}>{convMoreLoading ? t("加载中…", "Loading…") : t("加载更多会话", "Load more")}</button>}
+      </div>
+    </aside>
+
+    <section className="xm-main">
+      {!active ? <div className="xm-hero">
+        <span className="xm-hero-ic"><Icon name="chat" size={26} /></span>
+        <h3>{t("选择或新建一个会话", "Pick a conversation or start a new one")}</h3>
+        <p>{t("在群聊里 @Agent 派任务，Agent 只读发给自己的消息和广播，不浪费 token。", "Mention an agent in a group chat. Agents only read messages addressed to them plus broadcasts, so tokens stay low.")}</p>
+        <button className="xm-cta" onClick={() => setNewOpen(true)}><Icon name="plus" size={16} />{t("新建会话", "New conversation")}</button>
+      </div> : <>
+        <header className="xm-main-head">
+          <div className="xm-main-title">
+            <strong>{active.title || kindLabel(active.kind, t)}</strong>
+            <span className="xm-kind-pill">{kindLabel(active.kind, t)}</span>
+          </div>
+          <div className="xm-members">
+            {activeAgents.map(h => {
+              const a = agentByHandle.get(h.toLowerCase());
+              return <span key={h} className="xm-chip">
+                <i className={"xm-chip-dot" + (a?.online ? " is-on" : "")} title={a?.online ? t("在线", "Online") : t("离线", "Offline")} />
+                @{h}
+                {active.kind === "group" && activeAgents.length > 1 && <button onClick={() => void onRemoveMember(h)} title={t("移出会话", "Remove from conversation")} aria-label={t("移出会话", "Remove")}><Icon name="close" size={11} /></button>}
+              </span>;
+            })}
+            {active.kind !== "dm" && addableAgents.length > 0 && <span className="xm-add-member">
+              <select value={memberPick} onChange={e => setMemberPick(e.target.value)} aria-label={t("添加 Agent", "Add agent")}>
+                <option value="">{t("＋ 添加 Agent", "+ Add agent")}</option>
+                {addableAgents.map(a => <option key={a.handle} value={a.handle}>{a.handle}{a.online ? " · " + t("在线", "online") : ""}</option>)}
+              </select>
+              {memberPick && <button onClick={() => void onAddMember()}>{t("加入", "Add")}</button>}
+            </span>}
+          </div>
+        </header>
+
+        <div className="xm-msgs" ref={listRef} onScroll={e => {
+          const el = e.currentTarget;
+          stickBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+        }}>
+          {msgHasMore && <button className="xm-older" onClick={() => void loadOlderMessages()} disabled={msgOlderLoading}>{msgOlderLoading ? t("加载中…", "Loading…") : t("加载更早的消息", "Load earlier messages")}</button>}
+          {msgLoading && <div className="xm-msg-skel">{[0, 1, 2].map(i => <div key={i} className={"xm-skel-bubble" + (i % 2 ? " is-right" : "")}><i className="xm-skel-line" style={{ width: "70%" }} /><i className="xm-skel-line" style={{ width: "45%" }} /></div>)}</div>}
+          {!msgLoading && messages.length === 0 && <div className="xm-empty-thread">
+            <Icon name="chat" size={22} />
+            <p>{active.kind === "dm" ? t("给这个 Agent 发第一条消息", "Send the first message to this agent") : t("在下面输入 @Agent 派任务，或不 @ 直接广播", "Type @agent to dispatch, or send without @ to broadcast")}</p>
+          </div>}
+          {!msgLoading && messages.map((m, idx) => {
+            const mine = m.from_agent === "human";
+            const rec = recipientList(m);
+            const kindText = msgKindLabel(m.kind, t);
+            const prev = messages[idx - 1];
+            const showDay = !prev || new Date(prev.at).toDateString() !== new Date(m.at).toDateString();
+            return <div key={m.id}>
+              {showDay && <div className="xm-day"><span>{new Date(m.at).toLocaleDateString(locale.lang === "en" ? "en-US" : "zh-CN", { month: "short", day: "numeric", weekday: "short" })}</span></div>}
+              <div className={"xm-msg" + (mine ? " is-mine" : "")}>
+                {!mine && <Avatar name={m.from_agent} size={30} />}
+                <div className="xm-bubble-wrap">
+                  <div className="xm-msg-meta">
+                    {!mine && <strong>@{m.from_agent}</strong>}
+                    {kindText && <span className={"xm-kchip is-" + m.kind}>{kindText}</span>}
+                    {!mine && (isBroadcast(m) ? <span className="xm-route">{t("广播", "Broadcast")}</span> : rec.length > 0 && <span className="xm-route">→ {rec.join("、")}</span>)}
+                    <time>{clock(m.at)}</time>
+                  </div>
+                  <div className={"xm-bubble" + (m.kind === "dispatch" || m.kind === "result" ? " is-task" : "")}>
+                    {renderBody(m.body)}
+                  </div>
+                </div>
+              </div>
+            </div>;
+          })}
+          <div ref={bottomRef} />
+        </div>
+
+        {error && <div className="xm-err" role="alert">{error}</div>}
+        <footer className="xm-composer">
+          {mentionOpen && mentionCandidates.length > 0 && <div className="xm-mentions" role="listbox">
+            <div className="xm-mentions-head">{t("选择要 @ 的 Agent（只唤醒被 @ 的 Agent）", "Mention an agent (only mentioned agents are woken)")}</div>
+            {mentionCandidates.map(h => {
+              const a = agentByHandle.get(h.toLowerCase());
+              return <button key={h} role="option" aria-selected="false" onClick={() => insertMention(h)}>
+                <Avatar name={h} size={22} online={a?.online} />
+                <span>@{h}</span>
+                <small>{a?.online ? t("在线", "online") : t("离线 · 上线后按未读补偿", "offline · will catch up on unread")}</small>
+              </button>;
+            })}
+          </div>}
+          <textarea
+            ref={textareaRef}
+            value={input}
+            rows={2}
+            onChange={e => handleInput(e.target.value, e.target.selectionStart ?? e.target.value.length)}
+            onKeyDown={onKeyDown}
+            placeholder={active.kind === "dm"
+              ? t("输入消息，Enter 发送，Shift+Enter 换行", "Message… Enter to send, Shift+Enter for a new line")
+              : t("输入 @Agent 派任务；不 @ 则广播给全员。Enter 发送", "Type @agent to dispatch; no @ broadcasts to everyone. Enter to send")}
+          />
+          <div className="xm-composer-foot">
+            <span className="xm-hint">
+              {active.kind === "dm"
+                ? t("单聊默认发给对面的 Agent", "Direct messages go to the peer agent")
+                : t("@Agent 定向 · 不 @ 广播 · 仅被 @ 的 Agent 会读到并执行", "@agent targets · no @ broadcasts · only targeted agents read & run")}
+              <kbd>Enter</kbd>
+            </span>
+            <button className="xm-send" disabled={!input.trim() || sending} onClick={() => void send()}>
+              <Icon name="send" size={15} />{sending ? t("发送中…", "Sending…") : t("发送", "Send")}
+            </button>
+          </div>
+        </footer>
+      </>}
+    </section>
+
+    {newOpen && <div className="xm-modal-scrim" onClick={() => !newBusy && setNewOpen(false)}>
+      <div className="xm-modal" role="dialog" aria-modal="true" aria-label={t("新建会话", "New conversation")} onClick={e => e.stopPropagation()}>
+        <div className="xm-modal-head">
+          <h3>{t("新建会话", "New conversation")}</h3>
+          <button className="xm-icon-btn" onClick={() => setNewOpen(false)} aria-label={t("关闭", "Close")}><Icon name="close" size={16} /></button>
+        </div>
+        <div className="xm-seg" role="tablist">
+          <button role="tab" aria-selected={newKind === "dm"} className={newKind === "dm" ? "is-on" : ""} onClick={() => { setNewKind("dm"); setNewPicked(p => p.slice(0, 1)); }}>{t("单聊", "Direct")}</button>
+          <button role="tab" aria-selected={newKind === "group"} className={newKind === "group" ? "is-on" : ""} onClick={() => setNewKind("group")}>{t("群聊", "Group")}</button>
+        </div>
+        {newKind === "group" && <input className="xm-field" value={newTitle} onChange={e => setNewTitle(e.target.value)} placeholder={t("群名称（可选）", "Group name (optional)")} />}
+        <div className="xm-pick-label">{newKind === "dm" ? t("选择一个 Agent", "Choose one agent") : t("选择加入群聊的 Agent", "Choose agents to add")}</div>
+        <div className="xm-pick-list">
+          {agents.length === 0 && <div className="xm-empty-list">{t("还没有发现 Agent。先启动桌面端 Relay。", "No agents discovered yet. Start a desktop relay first.")}</div>}
+          {agents.map(a => {
+            const on = newPicked.some(h => h.toLowerCase() === a.handle.toLowerCase());
+            return <button key={a.handle} className={"xm-pick" + (on ? " is-on" : "")} onClick={() => togglePicked(a.handle)}>
+              <Avatar name={a.handle} size={28} online={a.online} />
+              <span className="xm-pick-name"><strong>@{a.handle}</strong><small>{a.nodes && a.nodes.length > 0 ? a.nodes.join(" · ") : a.runtime_kind}</small></span>
+              <i className="xm-pick-check">{on && <Icon name="check" size={13} />}</i>
+            </button>;
+          })}
+        </div>
+        <div className="xm-modal-foot">
+          <span className="xm-hint">{newKind === "dm" ? t("单聊复用同一个会话，不会重复创建", "Direct chats are reused, never duplicated") : t("只有被 @ 的 Agent 会被唤醒并执行", "Only mentioned agents get woken and run")}</span>
+          <div>
+            <button className="xm-ghost" onClick={() => setNewOpen(false)} disabled={newBusy}>{t("取消", "Cancel")}</button>
+            <button className="xm-cta" onClick={() => void submitNewConversation()} disabled={newBusy || (newKind === "dm" ? newPicked.length !== 1 : newPicked.length < 1)}>
+              {newBusy ? t("创建中…", "Creating…") : t("创建并进入", "Create & open")}
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>}
+  </div>;
+}
