@@ -1963,6 +1963,10 @@
     convs: [],
     convLoaded: false,
     convLoading: false,
+    convCursor: "",
+    convHasMore: false,
+    convMoreLoading: false,
+    convSeq: 0,
     agents: [],
     activeConv: null,
     messages: [],
@@ -2157,17 +2161,46 @@
       ws.convLoading = true;
       renderSideConvs();
     }
+    const seq = ++ws.convSeq;
     try {
-      const res = await studio("GET", "/conversations?limit=50");
-      ws.convs = Array.isArray(res.data) ? res.data : [];
+      const res = await studio("GET", "/conversations?limit=30");
+      if (ws.convSeq !== seq) return;
+      const fresh = Array.isArray(res.data) ? res.data : [];
+      const ids = new Set(fresh.map((c) => c.id));
+      const tail = ws.convs.filter((c) => !ids.has(c.id));
+      ws.convs = [...fresh, ...tail];
+      ws.convCursor = res.next_cursor || "";
+      ws.convHasMore = !!res.has_more && !!ws.convCursor;
       ws.convLoading = false;
       ws.convLoaded = true;
       renderSideConvs();
     } catch (e) {
+      if (ws.convSeq !== seq) return;
       ws.convLoading = false;
       ws.convLoaded = true;
       if (!silent) W.sideConversations.innerHTML = '<div class="side-conv-empty">' + escHtml(wsErr(e)) + "</div>";
       else if (!ws.convs.length) W.sideConversations.innerHTML = '<div class="side-conv-empty">' + escHtml(wsErr(e)) + "</div>";
+    }
+  }
+  async function loadOlderConversations() {
+    if (ws.convMoreLoading || !ws.convHasMore || !ws.convCursor) return;
+    const seq = ws.convSeq;
+    const cursor = ws.convCursor;
+    ws.convMoreLoading = true;
+    renderSideConvs();
+    try {
+      const res = await studio("GET", "/conversations?limit=30&cursor=" + encodeURIComponent(cursor));
+      if (ws.convSeq !== seq) return;
+      const page = Array.isArray(res.data) ? res.data : [];
+      const seen = new Set(ws.convs.map((c) => c.id));
+      ws.convs = [...ws.convs, ...page.filter((c) => !seen.has(c.id))];
+      ws.convCursor = res.next_cursor || "";
+      ws.convHasMore = !!res.has_more && !!ws.convCursor;
+    } catch (e) {
+      showWsToast(wsErr(e));
+    } finally {
+      ws.convMoreLoading = false;
+      if (ws.convSeq === seq) renderSideConvs();
     }
   }
   function renderSideConvs() {
@@ -2223,6 +2256,15 @@
       });
       W.sideConversations.appendChild(b);
     });
+    if (ws.convHasMore) {
+      const more = document.createElement("button");
+      more.type = "button";
+      more.className = "side-conv-more";
+      more.disabled = ws.convMoreLoading;
+      more.textContent = ws.convMoreLoading ? "加载中…" : "加载更多会话";
+      more.addEventListener("click", () => { void loadOlderConversations(); });
+      W.sideConversations.appendChild(more);
+    }
   }
   async function deleteSideConv(c) {
     if (!featureOn("conv_delete")) return;

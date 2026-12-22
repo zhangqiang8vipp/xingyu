@@ -757,3 +757,9 @@
 - 桌面端 `desktop/ui/app.js`：会话列表首次加载显示 5 行骨架占位（带 `aria-busy`）；切换到尚未缓存的消息会话时先渲染 4 行左右交替的消息气泡骨架，并加入 `msgSeq` 请求序号防竞态，避免快速切换会话时旧响应覆盖或骨架悬空；加载失败时按是否静默刷新决定是否展示错误。
 - `desktop/ui/style.css`：新增 `.side-conv-skel`、`.chat-skel`、`.chat-msg-skel` 等骨架样式，复用 `blink` 呼吸动画，并在 `prefers-reduced-motion` 下关闭动画。
 - 验证：`node --check desktop/ui/app.js`、`cargo build --release --offline` 通过；桌面端已重启，窗口正常加载会话列表，无布局回归。
+
+### 2026-12-23 桌面端侧栏会话列表游标分页与刷新合并（Phase 3 性能/分页）
+
+- 桌面端 `desktop/ui/app.js`：会话列表改为 `limit=30` 游标分页，新增 `convCursor / convHasMore / convMoreLoading / convSeq`；首屏或静默刷新拉取第一页后按 ID 合并，保留已加载的旧分页会话，不清空历史；新增「加载更多会话」按钮与 `loadOlderConversations()`，按 `cursor` 追加去重，并用请求序号防止刷新与翻页竞态。
+- `desktop/ui/style.css`：新增 `.side-conv-more` 按钮样式与禁用态。
+- 验证：`node --check desktop/ui/app.js`、`cargo build --release --offline` 通过；生产 `GET /api/v1/conversations?limit=1` 返回标准 `data / has_more / next_cursor` 结构；桌面端已重启并正常加载侧栏会话列表。
