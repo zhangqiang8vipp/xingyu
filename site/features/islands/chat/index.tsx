@@ -141,6 +141,7 @@ export default function AgentChat({ demo, locale }: StudioProps) {
   const [convMoreLoading, setConvMoreLoading] = useState(false);
   const [query, setQuery] = useState("");
   const [activeId, setActiveId] = useState("");
+  const [mobileThread, setMobileThread] = useState(false);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [msgCursor, setMsgCursor] = useState("");
   const [msgHasMore, setMsgHasMore] = useState(false);
@@ -752,7 +753,7 @@ export default function AgentChat({ demo, locale }: StudioProps) {
     }
   }
 
-  return <div className="xm-chat" data-view="chat">
+  return <div className={"xm-chat" + (mobileThread ? " is-mobile-thread" : "")} data-view="chat">
     <aside className="xm-side">
       <div className="xm-side-head">
         <div>
@@ -773,7 +774,7 @@ export default function AgentChat({ demo, locale }: StudioProps) {
         {filtered.map(c => {
           const title = c.title || kindLabel(c.kind, t);
           const ag = agentMembers(c)[0] || title;
-          return <div key={c.id} role="listitem" tabIndex={0} className={"xm-conv" + (c.id === activeId ? " is-active" : "")} onClick={() => { if (renamingId !== c.id) void selectConversation(c.id); }}>
+          return <div key={c.id} role="listitem" tabIndex={0} className={"xm-conv" + (c.id === activeId ? " is-active" : "")} onClick={() => { if (renamingId !== c.id) { setMobileThread(true); void selectConversation(c.id); } }}>
             <Avatar name={ag} size={36} online={c.kind === "dm" ? agentByHandle.get(ag.toLowerCase())?.online : undefined} />
             <span className="xm-conv-body">
               {renamingId === c.id && features.conv_rename ? <span className="xm-conv-top" onClick={e => e.stopPropagation()}>
@@ -808,6 +809,9 @@ export default function AgentChat({ demo, locale }: StudioProps) {
       </div> : <>
         <header className="xm-main-head">
           <div className="xm-main-title">
+            <button type="button" className="xm-mobile-back" onClick={() => setMobileThread(false)} aria-label={t("返回会话列表", "Back to conversations")}>
+              <Icon name="arrow" size={16} />
+            </button>
             <strong>{active.title || kindLabel(active.kind, t)}</strong>
             <span className="xm-kind-pill">{kindLabel(active.kind, t)}</span>
           </div>

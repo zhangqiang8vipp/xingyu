@@ -718,3 +718,9 @@
 - `conv_tasks` 关闭时：`tools/list` 在 rooms toolset 中隐藏 `conversation_task`，直接 `tools/call` 返回 404 `feature disabled: conv_tasks`。
 - 新增 `internal/mcp/features_test.go` 覆盖快照 nil 全开、关闭隐藏与调用拒绝、开启恢复；`go test ./...` 全绿。
 - 已重建 arm64 引擎并部署（备份 `.bak-mcpflag`），生产 MCP `tools/list?toolset=rooms` 正常返回 `conversation_task`。
+
+### 2026-12-23 Web 作战室移动端基础可用（Phase 3 响应式）
+
+- `site/features/islands/chat/index.tsx` 新增 `mobileThread` 视图状态：窄屏选中会话进入消息线程，标题栏提供返回会话列表按钮；桌面布局不受影响。
+- `chat.css` 新增 ≤640px 断点：列表/线程单列切换、全高 `100dvh` 布局、输入框 16px 防 iOS 缩放、操作按钮换行与紧凑内边距、引用标签限宽。
+- 验证：`npm run typecheck` / `npm run build` 通过并部署（Version ID `520989fb-e510-4680-acdb-0ed7d0f16a19`）。
