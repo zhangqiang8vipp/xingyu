@@ -216,20 +216,28 @@ func TestFuseHybridHitsPenalizesBM25OnlyNoise(t *testing.T) {
 }
 
 func TestSynonymExpansion(t *testing.T) {
-	// CJK trigger -> synonyms appended for BM25.
-	toks := " " + BM25QueryTokens("报警推送怎么配置") + " "
+	// Primary BM25 tokens stay precise: synonyms must NOT be appended here, otherwise the OR
+	// query picks up extra low-signal terms that reshuffle the top results.
+	primary := " " + BM25QueryTokens("报警推送怎么配置") + " "
+	for _, bad := range []string{"告警", "通知", "config", "怎么"} {
+		if strings.Contains(primary, " "+bad+" ") {
+			t.Fatalf("primary BM25 tokens must not contain %q: %s", bad, primary)
+		}
+	}
+	// Expanded tokens are the recall fallback and carry the synonym terms.
+	toks := " " + BM25ExpandedQueryTokens("报警推送怎么配置") + " "
 	for _, want := range []string{"告警", "通知", "config"} {
 		if !strings.Contains(toks, " "+want+" ") {
-			t.Fatalf("expected synonym %q in BM25 tokens: %s", want, toks)
+			t.Fatalf("expected synonym %q in expanded BM25 tokens: %s", want, toks)
 		}
 	}
 	for _, bad := range []string{"怎么"} {
 		if strings.Contains(toks, " "+bad+" ") {
-			t.Fatalf("filler %q leaked into BM25 tokens: %s", bad, toks)
+			t.Fatalf("filler %q leaked into expanded BM25 tokens: %s", bad, toks)
 		}
 	}
 	// Latin trigger must match a whole query token: "report"/"deployment" must NOT fire "deploy".
-	noTrigger := " " + BM25QueryTokens("report deployment") + " "
+	noTrigger := " " + BM25ExpandedQueryTokens("report deployment") + " "
 	for _, bad := range []string{"部署", "上线", "deploy"} {
 		if strings.Contains(noTrigger, " "+bad+" ") {
 			t.Fatalf("latin trigger %q falsely fired: %s", bad, noTrigger)

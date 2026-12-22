@@ -288,16 +288,27 @@ func (s *Service) Search(ctx context.Context, pc *domain.PrincipalContext, req S
 		}
 	}
 
-	// BM25 query tokens: filler phrases stripped, domain synonyms expanded.
+	// BM25 query tokens: filler phrases stripped. Start with the precise primary tokens; only
+	// widen to synonym expansions when the primary search finds too few candidates, so synonym
+	// terms never dilute the ranking of normal queries.
 	qTokens := BM25QueryTokens(q)
 
 	bm25Start := time.Now()
 	bm25Hits, bm25Err := s.fetchBM25Candidates(ctx, pc.TenantID, searchSpaces, qTokens, tierFilter, searchCandidateLimit)
-	bm25MS := time.Since(bm25Start).Milliseconds()
 	if bm25Err != nil {
 		// embedCh is buffered (cap 1) so the goroutine finishes without leaking even unread.
 		return nil, fmt.Errorf("rag search: %w", bm25Err)
 	}
+	if len(bm25Hits) < 3 {
+		if expanded := BM25ExpandedQueryTokens(q); expanded != qTokens {
+			exHits, exErr := s.fetchBM25Candidates(ctx, pc.TenantID, searchSpaces, expanded, tierFilter, searchCandidateLimit)
+			if exErr == nil && len(exHits) > len(bm25Hits) {
+				bm25Hits = exHits
+				qTokens = expanded
+			}
+		}
+	}
+	bm25MS := time.Since(bm25Start).Milliseconds()
 
 	var vecHits []SearchHit
 	var embedMS, vecMS int64

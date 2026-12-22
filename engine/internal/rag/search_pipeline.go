@@ -29,12 +29,13 @@ const (
 	spaceMetaCacheTTL = 60 * time.Second
 	spaceMetaCacheMax = 4096
 
-	// Query embedding is an external API call (~0.5-1.5s) while BM25 is a local index scan (~30ms).
-	// When BM25 already produced enough candidates we only wait this long for the embedding before
-	// answering BM25-only; the embedding keeps running in the background and warms the cache.
-	// When BM25 found nothing (semantic-only query) we wait longer because the vector branch is
-	// needed for recall.
-	embedBudgetFast        = 150 * time.Millisecond
+	// Query embedding is an external API call (typically ~180ms warm, up to ~1s cold) while BM25
+	// is a local index scan (~10-20ms). When BM25 already produced enough candidates we wait this
+	// long for the embedding before answering BM25-only; the embedding keeps running in the
+	// background and warms the cache. 220ms catches the common ~180ms response while keeping the
+	// worst case bounded. When BM25 found nothing (semantic-only query) we wait longer because the
+	// vector branch is needed for recall.
+	embedBudgetFast        = 220 * time.Millisecond
 	embedBudgetRecallNeed  = 2500 * time.Millisecond
 	embedBackgroundTimeout = 20 * time.Second
 )
@@ -274,8 +275,17 @@ func expansionTerms(query string) []string {
 	return out
 }
 
-// BM25QueryTokens returns the stopword-cleaned BM25 tokens plus synonym expansions.
+// BM25QueryTokens returns the stopword-cleaned BM25 tokens for the PRIMARY search. Synonym
+// expansions are deliberately NOT included here: the BM25 index query ORs every token, so
+// appending synonyms changes term statistics and dilutes the ranking of precise queries.
 func BM25QueryTokens(q string) string {
+	return QueryTokensForSearch(q)
+}
+
+// BM25ExpandedQueryTokens returns the primary tokens plus synonym expansions. It is used only as
+// a recall fallback when the primary BM25 search returns too few candidates (e.g. the doc uses
+// "告警通知" while the query says "报警推送").
+func BM25ExpandedQueryTokens(q string) string {
 	base := QueryTokensForSearch(q)
 	exp := expansionTerms(q)
 	if len(exp) == 0 {
