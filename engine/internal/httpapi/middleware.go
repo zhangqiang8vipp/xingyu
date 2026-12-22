@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"runtime"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -17,6 +18,13 @@ import (
 	"github.com/xingyu/engine/internal/db"
 	"github.com/xingyu/engine/internal/domain"
 )
+
+type routeMetrics struct {
+	method, route                   string
+	count, sumMs                    int64
+	le10, le50, le250, le1000, gt1s int64
+	c2xx, c4xx, c5xx                int64
+}
 
 // Metrics provides lock-free Prometheus exposition metrics without external bloat.
 type Metrics struct {
@@ -36,10 +44,71 @@ type Metrics struct {
 	ActiveWSSessions    atomic.Int64
 	PanicsRecovered     atomic.Int64
 	startedAt           time.Time
+
+	routeMu sync.Mutex
+	routes  map[string]*routeMetrics
 }
 
 func NewMetrics() *Metrics {
-	return &Metrics{startedAt: time.Now()}
+	return &Metrics{startedAt: time.Now(), routes: map[string]*routeMetrics{}}
+}
+
+// ObserveRoute records latency and status for a matched ServeMux route template.
+// Route templates are bounded (pattern from net/http ServeMux), keeping label cardinality low.
+func (m *Metrics) ObserveRoute(method, pattern string, status int, d time.Duration) {
+	if method == "" {
+		method = "OTHER"
+	}
+	if pattern == "" {
+		pattern = "unmatched"
+	} else if sp := strings.IndexByte(pattern, ' '); sp >= 0 {
+		// Go 1.22 ServeMux exposes patterns as "METHOD /path/{id}"; keep only the path template.
+		pattern = strings.TrimSpace(pattern[sp+1:])
+	}
+	ms := d.Milliseconds()
+	key := method + "\x00" + pattern
+	m.routeMu.Lock()
+	defer m.routeMu.Unlock()
+	if m.routes == nil {
+		m.routes = map[string]*routeMetrics{}
+	}
+	rm := m.routes[key]
+	if rm == nil {
+		if len(m.routes) >= 300 {
+			return
+		}
+		rm = &routeMetrics{method: method, route: pattern}
+		m.routes[key] = rm
+	}
+	rm.count++
+	rm.sumMs += ms
+	switch {
+	case ms <= 10:
+		rm.le10++
+	case ms <= 50:
+		rm.le50++
+	case ms <= 250:
+		rm.le250++
+	case ms <= 1000:
+		rm.le1000++
+	default:
+		rm.gt1s++
+	}
+	switch {
+	case status >= 200 && status < 400:
+		rm.c2xx++
+	case status >= 400 && status < 500:
+		rm.c4xx++
+	default:
+		rm.c5xx++
+	}
+}
+
+func promLabelValue(v string) string {
+	if !strings.ContainsAny(v, "\\\"\n") {
+		return v
+	}
+	return strings.NewReplacer("\\", "\\\\", "\"", "\\\"", "\n", "\\n").Replace(v)
 }
 
 func (m *Metrics) ObserveHTTP(status int, d time.Duration) {
@@ -92,6 +161,44 @@ func (m *Metrics) RenderPrometheus(appPool *db.Pool) string {
 	fmt.Fprintf(&b, "xingyu_http_request_duration_ms_bucket{le=\"+Inf\"} %d\n", inf)
 	fmt.Fprintf(&b, "xingyu_http_request_duration_ms_sum %d\n", m.HTTPDurationMsSum.Load())
 	fmt.Fprintf(&b, "xingyu_http_request_duration_ms_count %d\n", inf)
+
+	m.routeMu.Lock()
+	routeList := make([]routeMetrics, 0, len(m.routes))
+	for _, rm := range m.routes {
+		routeList = append(routeList, *rm)
+	}
+	m.routeMu.Unlock()
+	sort.Slice(routeList, func(i, j int) bool {
+		if routeList[i].method != routeList[j].method {
+			return routeList[i].method < routeList[j].method
+		}
+		return routeList[i].route < routeList[j].route
+	})
+	if len(routeList) > 0 {
+		b.WriteString("# HELP xingyu_http_route_requests_total HTTP requests by matched route template and status class\n# TYPE xingyu_http_route_requests_total counter\n")
+		for _, rm := range routeList {
+			labels := fmt.Sprintf("method=\"%s\",route=\"%s\"", promLabelValue(rm.method), promLabelValue(rm.route))
+			fmt.Fprintf(&b, "xingyu_http_route_requests_total{%s,class=\"2xx\"} %d\n", labels, rm.c2xx)
+			fmt.Fprintf(&b, "xingyu_http_route_requests_total{%s,class=\"4xx\"} %d\n", labels, rm.c4xx)
+			fmt.Fprintf(&b, "xingyu_http_route_requests_total{%s,class=\"5xx\"} %d\n", labels, rm.c5xx)
+		}
+		b.WriteString("# HELP xingyu_http_route_duration_ms HTTP request latency by matched route template in ms\n# TYPE xingyu_http_route_duration_ms histogram\n")
+		for _, rm := range routeList {
+			labels := fmt.Sprintf("method=\"%s\",route=\"%s\"", promLabelValue(rm.method), promLabelValue(rm.route))
+			le10 := rm.le10
+			le50 := le10 + rm.le50
+			le250 := le50 + rm.le250
+			le1000 := le250 + rm.le1000
+			inf := le1000 + rm.gt1s
+			fmt.Fprintf(&b, "xingyu_http_route_duration_ms_bucket{%s,le=\"10\"} %d\n", labels, le10)
+			fmt.Fprintf(&b, "xingyu_http_route_duration_ms_bucket{%s,le=\"50\"} %d\n", labels, le50)
+			fmt.Fprintf(&b, "xingyu_http_route_duration_ms_bucket{%s,le=\"250\"} %d\n", labels, le250)
+			fmt.Fprintf(&b, "xingyu_http_route_duration_ms_bucket{%s,le=\"1000\"} %d\n", labels, le1000)
+			fmt.Fprintf(&b, "xingyu_http_route_duration_ms_bucket{%s,le=\"+Inf\"} %d\n", labels, inf)
+			fmt.Fprintf(&b, "xingyu_http_route_duration_ms_sum{%s} %d\n", labels, rm.sumMs)
+			fmt.Fprintf(&b, "xingyu_http_route_duration_ms_count{%s} %d\n", labels, rm.count)
+		}
+	}
 
 	fmt.Fprintf(&b, "# HELP xingyu_mcp_requests_total Total MCP JSON-RPC requests\n# TYPE xingyu_mcp_requests_total counter\nxingyu_mcp_requests_total %d\n", m.MCPRequestsTotal.Load())
 	fmt.Fprintf(&b, "# HELP xingyu_rag_searches_total Total RAG hybrid/BM25 searches\n# TYPE xingyu_rag_searches_total counter\nxingyu_rag_searches_total %d\n", m.RAGSearchesTotal.Load())

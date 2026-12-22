@@ -775,3 +775,10 @@
 - 桌面端 `desktop/ui/app.js`：`ws` 新增按会话的 LRU 消息缓存 `msgCache`（最多保留 8 个会话，含消息列表、`msgCursor`、`msgHasMore`）。切换回已访问会话时立即恢复历史与分页状态并渲染，不再显示骨架屏，再静默拉取最新 80 条按 ID 合并；发送、加载更早、静默刷新后同步写回缓存；会话删除（本地删除与 SSE `conversation.deleted`）同步清理对应缓存。
 - Web 端 `site/features/islands/chat/index.tsx`：`msgCacheRef` 缓存每个会话的消息与分页游标，状态变化时自动同步；`selectConversation` 命中缓存时先恢复消息与「加载更早」状态，再拉取最新 60 条增量合并（保留已加载旧历史与游标），无缓存才显示加载态；删除会话与 SSE 删除事件同步清理缓存。
 - 验证：`node --check desktop/ui/app.js`、`cargo build --release --offline` 通过并重启桌面客户端；Web `npm run typecheck`、`npm run build`、`wrangler deploy` 通过，Version ID `e6d11911-f39e-454e-a27c-ad22e313b7b1`，生产 `/studio?view=chat` 返回 200。
+
+### 2026-12-23 按路由模板的 HTTP 耗时与状态观测（V2 全链路耗时观测 / Phase 4 可观测）
+
+- 引擎 `internal/httpapi/middleware.go`：新增 `Metrics.ObserveRoute(method, pattern, status, duration)`，使用 Go 1.22 ServeMux 匹配到的路由模板（去掉 `METHOD` 前缀、未匹配统一归为 `unmatched`，最多 300 条）记录低基数耗时直方图与状态类别计数，避免把真实路径中的会话 id 带入标签。
+- `/metrics` 新增 `xingyu_http_route_requests_total{method,route,class}` 与 `xingyu_http_route_duration_ms_{bucket,sum,count}{method,route}`，沿用 10/50/250/1000/+Inf 毫秒分桶；`Router.ServeHTTP` 在既有全局指标之外同步记录路由级指标。
+- 测试：新增 `middleware_metrics_test.go` 覆盖分桶累计、状态分类、`unmatched` 归并，以及经 `http.ServeMux` 匹配后真实路径被归一化为 `/api/v1/conversations/{id}/messages`；`go test ./...` 全绿。
+- 部署与验证：arm64 引擎重建部署（备份 `.bak-route`），容器 healthy；生产通过容器内 `127.0.0.1:8080/metrics` 校验（外部经代理仍返回 404 防止枚举），带 PAT 请求生产会话列表后 `GET /api/v1/conversations` 的 2xx 计数递增到 2。

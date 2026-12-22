@@ -161,6 +161,7 @@ func (r *Router) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	r.mux.ServeHTTP(out, req)
 	dur := time.Since(start)
 	r.metrics.ObserveHTTP(sw.status, dur)
+	r.metrics.ObserveRoute(req.Method, req.Pattern, sw.status, dur)
 	slog.Info("http", "method", req.Method, "path", req.URL.Path, "status", sw.status, "ms", dur.Milliseconds(), "req_id", reqID)
 }
 
