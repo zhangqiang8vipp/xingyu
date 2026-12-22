@@ -8,6 +8,7 @@ with its full message list, supports incremental sync, full-text search
 
 from __future__ import annotations
 
+import base64
 import os
 import json
 import re
@@ -404,7 +405,34 @@ def _agent_counts(con: sqlite3.Connection, project_dir: str) -> list[dict]:
     return [{"agent": str(r["agent"]), "count": int(r["c"])} for r in rows]
 
 
-def _query_with_fts(con: sqlite3.Connection, project_dir: str, q: str, agent: str, limit: int, offset: int) -> tuple[int, list[sqlite3.Row]]:
+def _encode_cursor(updated_at: str, rowid: int) -> str:
+    raw = json.dumps([str(updated_at or ""), int(rowid)], separators=(",", ":")).encode("utf-8")
+    return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
+
+
+def _decode_cursor(cursor: str | None) -> tuple[str, int] | None:
+    raw = str(cursor or "").strip()
+    if not raw:
+        return None
+    try:
+        pad = "=" * (-len(raw) % 4)
+        obj = json.loads(base64.urlsafe_b64decode(raw + pad).decode("utf-8"))
+        if isinstance(obj, list) and len(obj) == 2:
+            return str(obj[0] or ""), int(obj[1])
+    except Exception:
+        pass
+    return None
+
+
+def _page_clause(alias: str, cursor_pair: tuple[str, int] | None) -> tuple[list[str], list]:
+    """Keyset predicate for stable DESC (updated_at, id) pagination (no deep OFFSET)."""
+    if not cursor_pair:
+        return [], []
+    col = f"{alias}." if alias else ""
+    return [f"({col}updated_at < ? OR ({col}updated_at = ? AND {col}id < ?))"], [cursor_pair[0], cursor_pair[0], cursor_pair[1]]
+
+
+def _query_with_fts(con: sqlite3.Connection, project_dir: str, q: str, agent: str, limit: int, offset: int, cursor_pair: tuple[str, int] | None = None) -> tuple[int, list[sqlite3.Row]]:
     match = '"' + q.replace('"', '""') + '"'
     from_sql = "FROM sessions_fts JOIN sessions s ON s.rowid = sessions_fts.rowid"
     where = ["sessions_fts MATCH ?", "s.project_dir = ?"]
@@ -414,21 +442,36 @@ def _query_with_fts(con: sqlite3.Connection, project_dir: str, q: str, agent: st
         params.append(agent)
     where_sql = " AND ".join(where)
     total = int(con.execute(f"SELECT COUNT(*) {from_sql} WHERE {where_sql}", params).fetchone()[0])
-    rows = con.execute(
-        f"""
-        SELECT s.id, s.agent, s.sid, s.title, s.updated_at, s.snippet, s.message_count,
-               snippet(sessions_fts, -1, '{SEARCH_MARK_START}', '{SEARCH_MARK_END}', '…', 18) AS hit
-        {from_sql}
-        WHERE {where_sql}
-        ORDER BY s.updated_at DESC, s.id DESC
-        LIMIT ? OFFSET ?
-        """,
-        [*params, limit, offset],
-    ).fetchall()
+    page_where, page_params = _page_clause("s", cursor_pair)
+    row_where = " AND ".join([where_sql, *page_where])
+    if cursor_pair:
+        rows = con.execute(
+            f"""
+            SELECT s.id, s.agent, s.sid, s.title, s.updated_at, s.snippet, s.message_count,
+                   snippet(sessions_fts, -1, '{SEARCH_MARK_START}', '{SEARCH_MARK_END}', '…', 18) AS hit
+            {from_sql}
+            WHERE {row_where}
+            ORDER BY s.updated_at DESC, s.id DESC
+            LIMIT ?
+            """,
+            [*params, *page_params, limit + 1],
+        ).fetchall()
+    else:
+        rows = con.execute(
+            f"""
+            SELECT s.id, s.agent, s.sid, s.title, s.updated_at, s.snippet, s.message_count,
+                   snippet(sessions_fts, -1, '{SEARCH_MARK_START}', '{SEARCH_MARK_END}', '…', 18) AS hit
+            {from_sql}
+            WHERE {where_sql}
+            ORDER BY s.updated_at DESC, s.id DESC
+            LIMIT ? OFFSET ?
+            """,
+            [*params, limit + 1, offset],
+        ).fetchall()
     return total, rows
 
 
-def _query_with_like(con: sqlite3.Connection, project_dir: str, q: str, agent: str, limit: int, offset: int) -> tuple[int, list[sqlite3.Row]]:
+def _query_with_like(con: sqlite3.Connection, project_dir: str, q: str, agent: str, limit: int, offset: int, cursor_pair: tuple[str, int] | None = None) -> tuple[int, list[sqlite3.Row]]:
     lq = q.lower()
     where = [
         "project_dir = ?",
@@ -440,10 +483,18 @@ def _query_with_like(con: sqlite3.Connection, project_dir: str, q: str, agent: s
         params.append(agent)
     where_sql = " AND ".join(where)
     total = int(con.execute(f"SELECT COUNT(*) FROM sessions WHERE {where_sql}", params).fetchone()[0])
-    rows = con.execute(
-        f"SELECT {LIST_COLUMNS} FROM sessions WHERE {where_sql} ORDER BY updated_at DESC, id DESC LIMIT ? OFFSET ?",
-        [*params, limit, offset],
-    ).fetchall()
+    page_where, page_params = _page_clause("", cursor_pair)
+    row_where = " AND ".join([where_sql, *page_where])
+    if cursor_pair:
+        rows = con.execute(
+            f"SELECT {LIST_COLUMNS} FROM sessions WHERE {row_where} ORDER BY updated_at DESC, id DESC LIMIT ?",
+            [*params, *page_params, limit + 1],
+        ).fetchall()
+    else:
+        rows = con.execute(
+            f"SELECT {LIST_COLUMNS} FROM sessions WHERE {where_sql} ORDER BY updated_at DESC, id DESC LIMIT ? OFFSET ?",
+            [*params, limit + 1, offset],
+        ).fetchall()
     return total, rows
 
 
@@ -454,8 +505,14 @@ def query_sessions(
     page: int = 1,
     page_size: int = DEFAULT_PAGE_SIZE,
     refresh: bool = False,
+    cursor: str | None = None,
 ) -> dict:
-    """Query indexed sessions with optional FTS search, agent filter and pagination."""
+    """Query indexed sessions with optional FTS search, agent filter and pagination.
+
+    When `cursor` (the previous page's `next_cursor`) is supplied, paging uses a
+    keyset predicate over (updated_at, id) instead of deep OFFSET scans. Callers
+    that only send `page` keep the legacy OFFSET behavior for compatibility.
+    """
     key = project_key(project_dir)
     if refresh:
         sync_project(project_dir)
@@ -471,20 +528,21 @@ def query_sessions(
     agent = str(agent or "").strip().lower()
     if agent == "all":
         agent = ""
-    offset = (page - 1) * page_size
+    cursor_pair = _decode_cursor(cursor)
+    offset = 0 if cursor_pair else (page - 1) * page_size
     con = _connect()
     try:
         total = 0
-        rows: list[sqlite3.Row] = []
+        raw_rows: list[sqlite3.Row] = []
         used_fts = False
         if q and len(q) >= 3:
             try:
-                total, rows = _query_with_fts(con, key, q, agent, page_size, offset)
+                total, raw_rows = _query_with_fts(con, key, q, agent, page_size, offset, cursor_pair)
                 used_fts = True
             except sqlite3.Error:
-                total, rows = _query_with_like(con, key, q, agent, page_size, offset)
+                total, raw_rows = _query_with_like(con, key, q, agent, page_size, offset, cursor_pair)
         elif q:
-            total, rows = _query_with_like(con, key, q, agent, page_size, offset)
+            total, raw_rows = _query_with_like(con, key, q, agent, page_size, offset, cursor_pair)
         else:
             where = ["project_dir = ?"]
             params: list = [key]
@@ -493,15 +551,24 @@ def query_sessions(
                 params.append(agent)
             where_sql = " AND ".join(where)
             total = int(con.execute(f"SELECT COUNT(*) FROM sessions WHERE {where_sql}", params).fetchone()[0])
-            rows = con.execute(
-                f"SELECT {LIST_COLUMNS} FROM sessions WHERE {where_sql} ORDER BY updated_at DESC, id DESC LIMIT ? OFFSET ?",
-                [*params, page_size, offset],
-            ).fetchall()
+            page_where, page_params = _page_clause("", cursor_pair)
+            row_where = " AND ".join([where_sql, *page_where])
+            if cursor_pair:
+                raw_rows = con.execute(
+                    f"SELECT {LIST_COLUMNS} FROM sessions WHERE {row_where} ORDER BY updated_at DESC, id DESC LIMIT ?",
+                    [*params, *page_params, page_size + 1],
+                ).fetchall()
+            else:
+                raw_rows = con.execute(
+                    f"SELECT {LIST_COLUMNS} FROM sessions WHERE {where_sql} ORDER BY updated_at DESC, id DESC LIMIT ? OFFSET ?",
+                    [*params, page_size + 1, offset],
+                ).fetchall()
         pages = max(1, (total + page_size - 1) // page_size)
         if page > pages and total > 0:
-            page = pages
-            offset = (page - 1) * page_size
-            return query_sessions(project_dir, query, agent, page, page_size, refresh=False)
+            return query_sessions(project_dir, query, agent, pages, page_size, refresh=False)
+        has_more = len(raw_rows) > page_size
+        rows = raw_rows[:page_size]
+        next_cursor = _encode_cursor(str(rows[-1]["updated_at"] or ""), int(rows[-1]["id"])) if has_more and rows else ""
         sessions_out = []
         for r in rows:
             snippet_text = str(r["snippet"] or "")
@@ -522,8 +589,9 @@ def query_sessions(
             "page": page,
             "page_size": page_size,
             "pages": pages,
-            "has_more": page < pages,
-            "has_prev": page > 1,
+            "has_more": has_more,
+            "has_prev": page > 1 and total > 0,
+            "next_cursor": next_cursor,
             "agents": _agent_counts(con, key),
             "sessions": sessions_out,
             "query_mode": "fts5-trigram" if used_fts else ("like" if q else "recent"),

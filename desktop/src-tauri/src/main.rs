@@ -188,6 +188,7 @@ struct SessionPageDto {
     pages: u32,
     has_more: bool,
     has_prev: bool,
+    next_cursor: String,
     agents: Vec<SessionAgentDto>,
     sessions: Vec<SessionBriefDto>,
     query_mode: String,
@@ -1044,6 +1045,7 @@ async fn list_project_sessions(
     page: Option<u32>,
     page_size: Option<u32>,
     refresh: Option<bool>,
+    cursor: Option<String>,
 ) -> Result<SessionPageDto, String> {
     let (py, args) = resolve_script("session-query")?;
     let mut cmd = Command::new(&py);
@@ -1065,6 +1067,7 @@ async fn list_project_sessions(
             "page": page.unwrap_or(1),
             "page_size": page_size.unwrap_or(25),
             "refresh": refresh.unwrap_or(false),
+            "cursor": cursor.unwrap_or_default(),
         });
         let _ = stdin.write_all(payload.to_string().as_bytes());
     }

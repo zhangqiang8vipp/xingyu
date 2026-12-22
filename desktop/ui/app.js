@@ -648,6 +648,7 @@
         filter: "all",
         page: 1,
         pageSize: SESSION_PAGE_SIZE,
+        cursorStack: [""],
         total: 0,
         pages: 1,
         hasMore: false,
@@ -1065,6 +1066,8 @@
     if (!b || !b.room || !b.room.local_path || !b.root) return;
     const seq = ++b.requestSeq;
     b.page = Math.max(1, Number(page) || 1);
+    if (b.page === 1) b.cursorStack = [""];
+    const cursor = b.page > 1 ? String((b.cursorStack && b.cursorStack[b.page - 1]) || "") : "";
     b.loading = true;
     b.error = "";
     renderSessionList(b);
@@ -1077,6 +1080,7 @@
         page: b.page,
         pageSize: b.pageSize,
         refresh,
+        cursor,
       });
       if (seq !== b.requestSeq) return;
       b.loading = false;
@@ -1085,6 +1089,9 @@
       b.total = Number(res.total || 0);
       b.pages = Math.max(1, Number(res.pages || 1));
       b.page = Math.max(1, Number(res.page || b.page));
+      if (!Array.isArray(b.cursorStack)) b.cursorStack = [""];
+      if (b.page === 1) b.cursorStack = [""];
+      if (res.has_more && res.next_cursor) b.cursorStack[b.page] = String(res.next_cursor);
       b.hasMore = !!res.has_more;
       b.hasPrev = !!res.has_prev;
       b.agents = Array.isArray(res.agents) ? res.agents : [];

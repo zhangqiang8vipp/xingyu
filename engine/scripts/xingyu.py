@@ -374,6 +374,7 @@ def cmd_session_query(args: argparse.Namespace) -> int:
         page=page,
         page_size=page_size,
         refresh=bool(req.get("refresh")),
+        cursor=str(req.get("cursor") or ""),
     )
     print(json.dumps(out, ensure_ascii=False))
     return 0
