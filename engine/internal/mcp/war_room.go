@@ -398,7 +398,7 @@ func (s *Server) handleRoomRead(ctx context.Context, pc *domain.PrincipalContext
 	}
 	var in struct {
 		Room            string `json:"room"`
-		Session         string `json:"session"`          // optional: filter messages to a specific session thread within the room
+		Session         string `json:"session"` // optional: filter messages to a specific session thread within the room
 		ForAgent        string `json:"for_agent"`
 		Kind            string `json:"kind"`
 		OnlyOpen        bool   `json:"only_open"`
@@ -409,6 +409,11 @@ func (s *Server) handleRoomRead(ctx context.Context, pc *domain.PrincipalContext
 		MaxBodyChars    int    `json:"max_body_chars"`   // optional: per-message rune cap when full=false (default 480)
 		IncludeArchived bool   `json:"include_archived"` // optional: include compacted/archived messages
 		Limit           int    `json:"limit"`
+		Reader          string `json:"reader"`    // optional named read cursor, e.g. "codex-main"
+		Unread          bool   `json:"unread"`    // only messages newer than this reader's saved cursor (oldest first)
+		After           string `json:"after"`     // cursor message id: fetch messages newer than it (ascending)
+		Before          string `json:"before"`    // cursor message id: fetch messages older than it (descending)
+		MarkRead        bool   `json:"mark_read"` // advance this reader's saved cursor to the newest returned message
 	}
 	_ = json.Unmarshal(raw, &in)
 	room := normalizeRoom(in.Room)
@@ -429,6 +434,23 @@ func (s *Server) handleRoomRead(ctx context.Context, pc *domain.PrincipalContext
 	if nodeID == "" && claimFor != "" {
 		nodeID = "unnamed-node"
 	}
+	readerKey := strings.TrimSpace(in.Reader)
+	if readerKey == "" && forAgent != "" {
+		readerKey = "agent:" + strings.ToLower(forAgent)
+	}
+	if readerKey == "" {
+		readerKey = "principal:" + pc.EffectiveUserID().String()
+	} else if !strings.Contains(readerKey, ":") {
+		readerKey = "reader:" + readerKey
+	}
+	if len(readerKey) > 160 {
+		readerKey = readerKey[:160]
+	}
+	useAscending := in.Unread || strings.TrimSpace(in.After) != ""
+	cursorIDText := strings.TrimSpace(in.Before)
+	if useAscending {
+		cursorIDText = strings.TrimSpace(in.After)
+	}
 
 	var compactedCount int
 	if in.Compact {
@@ -439,6 +461,13 @@ func (s *Server) handleRoomRead(ctx context.Context, pc *domain.PrincipalContext
 	leases := make([]map[string]any, 0)
 	onlineRelays := make([]map[string]any, 0)
 	pendingRewinds := make([]map[string]any, 0)
+	var storedReadID *uuid.UUID
+	hasMore := false
+	nextCursor := ""
+	newestCursor := ""
+	remainingUnread := 0
+	unreadCursorInitialized := false
+	ascQuery := false
 
 	err := s.appPool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
 		if claimFor != "" {
@@ -514,19 +543,60 @@ func (s *Server) handleRoomRead(ctx context.Context, pc *domain.PrincipalContext
 			return nil
 		}
 
-		rows, err := tx.Query(ctx, `
+		// Read cursor: explicit After/Before wins; Unread resumes from this reader's saved cursor.
+		if err := tx.QueryRow(ctx, `SELECT last_read_id FROM agent_room_read_state WHERE tenant_id=$1 AND room=$2 AND reader=$3`, pc.TenantID, room, readerKey).Scan(&storedReadID); err == nil && storedReadID != nil {
+			unreadCursorInitialized = true
+			if useAscending && strings.TrimSpace(in.After) == "" {
+				cursorIDText = storedReadID.String()
+			}
+		}
+		var cursorAt time.Time
+		var cursorID uuid.UUID
+		hasCursor := false
+		if cursorIDText != "" {
+			parsed, perr := uuid.Parse(cursorIDText)
+			if perr != nil {
+				return domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid cursor message id", nil)
+			}
+			if cerr := tx.QueryRow(ctx, `SELECT created_at, id FROM agent_room_messages WHERE tenant_id=$1 AND room=$2 AND id=$3`, pc.TenantID, room, parsed).Scan(&cursorAt, &cursorID); cerr == nil {
+				hasCursor = true
+			} else if in.After != "" || in.Before != "" {
+				return domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "cursor message not found in this room", nil)
+			}
+		}
+
+		where := []string{
+			"room = $1",
+			"($2 = '' OR LOWER(to_agent) = LOWER($2) OR to_agent = '')",
+			"($3 = '' OR kind = $3)",
+			"($4 = FALSE OR status = 'open')",
+			"($5 = TRUE OR COALESCE((metadata->>'compacted')::boolean, FALSE) = FALSE)",
+			"($5 = TRUE OR COALESCE((metadata->>'retracted')::boolean, FALSE) = FALSE)",
+			"($6 = '' OR COALESCE(metadata->>'session', '') = $6)",
+		}
+		params := []any{room, forAgent, kindFilter, in.OnlyOpen, in.IncludeArchived, sessionFilter}
+		ascQuery = useAscending && hasCursor
+		if hasCursor {
+			if ascQuery {
+				where = append(where, "(created_at, id) > ($7, $8)")
+			} else {
+				where = append(where, "(created_at, id) < ($7, $8)")
+			}
+			params = append(params, cursorAt, cursorID)
+		}
+		order := "created_at DESC, id DESC"
+		if ascQuery {
+			order = "created_at ASC, id ASC"
+		}
+		params = append(params, in.Limit+1)
+		limitPlaceholder := fmt.Sprintf("$%d", len(params))
+		rows, err := tx.Query(ctx, fmt.Sprintf(`
 			SELECT id, from_agent, to_agent, kind, status, document_id, body, claimed_by_node, target_node, metadata, created_at
 			FROM agent_room_messages
-			WHERE room = $1
-			  AND ($2 = '' OR LOWER(to_agent) = LOWER($2) OR to_agent = '')
-			  AND ($3 = '' OR kind = $3)
-			  AND ($4 = FALSE OR status = 'open')
-			  AND ($5 = TRUE OR COALESCE((metadata->>'compacted')::boolean, FALSE) = FALSE)
-			  AND ($5 = TRUE OR COALESCE((metadata->>'retracted')::boolean, FALSE) = FALSE)
-			  AND ($6 = '' OR COALESCE(metadata->>'session', '') = $6)
-			ORDER BY created_at DESC
-			LIMIT $7
-		`, room, forAgent, kindFilter, in.OnlyOpen, in.IncludeArchived, sessionFilter, in.Limit)
+			WHERE %s
+			ORDER BY %s
+			LIMIT %s
+		`, strings.Join(where, " AND "), order, limitPlaceholder), params...)
 		if err != nil {
 			return err
 		}
@@ -603,6 +673,46 @@ func (s *Server) handleRoomRead(ctx context.Context, pc *domain.PrincipalContext
 			}
 		}
 		rows.Close()
+
+		if len(messages) > in.Limit {
+			hasMore = true
+			messages = messages[:in.Limit]
+		}
+		if len(messages) > 0 {
+			firstID, _ := messages[0]["id"].(uuid.UUID)
+			lastID, _ := messages[len(messages)-1]["id"].(uuid.UUID)
+			newestID, oldestID := firstID, lastID
+			if ascQuery {
+				newestID, oldestID = lastID, firstID
+				nextCursor = newestID.String()
+			} else {
+				nextCursor = oldestID.String()
+			}
+			newestCursor = newestID.String()
+			if in.MarkRead && newestID != uuid.Nil {
+				_, _ = tx.Exec(ctx, `
+					INSERT INTO agent_room_read_state (tenant_id, room, reader, last_read_at, last_read_id)
+					SELECT $1, $2, $3, created_at, id FROM agent_room_messages WHERE id = $4
+					ON CONFLICT (tenant_id, room, reader) DO UPDATE
+					SET last_read_at = EXCLUDED.last_read_at, last_read_id = EXCLUDED.last_read_id, updated_at = NOW()
+					WHERE EXCLUDED.last_read_at >= agent_room_read_state.last_read_at
+				`, pc.TenantID, room, readerKey, newestID)
+				storedReadID = &newestID
+			}
+			if in.Unread || in.MarkRead {
+				_ = tx.QueryRow(ctx, `
+					SELECT COUNT(*) FROM agent_room_messages
+					WHERE room = $1
+					  AND ($2 = '' OR LOWER(to_agent) = LOWER($2) OR to_agent = '')
+					  AND ($3 = '' OR kind = $3)
+					  AND ($4 = FALSE OR status = 'open')
+					  AND ($5 = TRUE OR COALESCE((metadata->>'compacted')::boolean, FALSE) = FALSE)
+					  AND ($5 = TRUE OR COALESCE((metadata->>'retracted')::boolean, FALSE) = FALSE)
+					  AND ($6 = '' OR COALESCE(metadata->>'session', '') = $6)
+					  AND (created_at, id) > (SELECT created_at, id FROM agent_room_messages WHERE id = $7)
+				`, room, forAgent, kindFilter, in.OnlyOpen, in.IncludeArchived, sessionFilter, newestID).Scan(&remainingUnread)
+			}
+		}
 
 		// 待本地 Relay 执行的代码与 CLI 会话检查点回退控制单
 		if rwRows, rwErr := tx.Query(ctx, `
@@ -720,14 +830,26 @@ func (s *Server) handleRoomRead(ctx context.Context, pc *domain.PrincipalContext
 	if err != nil {
 		return nil, err
 	}
+	storedCursor := ""
+	if storedReadID != nil {
+		storedCursor = storedReadID.String()
+	}
 	return map[string]any{
-		"room":            room,
-		"total":           len(messages),
-		"compacted_count": compactedCount,
-		"messages":        messages,
-		"active_leases":   leases,
-		"online_relays":   onlineRelays,
-		"pending_rewinds": pendingRewinds,
+		"room":               room,
+		"total":              len(messages),
+		"compacted_count":    compactedCount,
+		"messages":           messages,
+		"active_leases":      leases,
+		"online_relays":      onlineRelays,
+		"pending_rewinds":    pendingRewinds,
+		"reader":             readerKey,
+		"read_cursor":        storedCursor,
+		"cursor_initialized": unreadCursorInitialized,
+		"newest_cursor":      newestCursor,
+		"next_cursor":        nextCursor,
+		"has_more":           hasMore,
+		"unread_remaining":   remainingUnread,
+		"order":              map[bool]string{true: "asc", false: "desc"}[ascQuery],
 	}, nil
 }
 
