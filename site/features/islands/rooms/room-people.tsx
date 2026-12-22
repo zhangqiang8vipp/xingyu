@@ -286,7 +286,7 @@ export default function RoomPeoplePanel({
           </div>
           <p className="rm-people-hint">
             {t(
-              "对方需要已有星屿账号；加入组织项目后，就能在这里看到并进入这个项目的作战室。",
+              "对方需要已有星屿账号；加入组织项目后，就能在这里看到并进入这个项目的指挥台。",
               "They need an existing Xingyu account. Once added to the project, this room shows up for them.",
             )}
           </p>
