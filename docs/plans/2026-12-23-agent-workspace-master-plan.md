@@ -516,3 +516,11 @@
 - 新增游标分页房间列表 `GET /api/v1/war-room/rooms`（`cursor`/`limit`，返回 `has_more`、`next_cursor`）。
 - 迁移 `0018_agent_conversations.sql`：`agent_profiles` / `agent_conversations` / `agent_conversation_members`（含 RLS）；新增 `GET /api/v1/agents`、`GET /api/v1/conversations`、`POST /api/v1/conversations`。
 - 已部署生产：迁移 0018 已执行，引擎健康，`/api/engine/api/v1/{agents,conversations,war-room/rooms}` 经站点 Worker 代理可达（未鉴权返回 401）；站点版本 `afcd09bb-1f7d-42e4-8c3a-f4213c8b167f`。
+### 2026-12-23 V3 会话消息闭环（引擎 + Agent 台 Web）
+
+- 迁移 `0019_conversation_messages.sql`：`agent_conversations.room` 回填、消息 `kind` 放开 `chat`、补会话成员/房间时间线索引。
+- 引擎 `conversations.go` 重写：会话列表 keyset 游标分页（`updated_at,id`，返回最后消息/未读数/成员）；会话详情、消息 `before/after` 分页与未读数、发送消息（`@handle` 定向、不 @ 广播、DM 默认对方，显式 `to_agent/to_agents/broadcast` 优先，@ 仅匹配会话内 Agent 成员）；已读推进（`user:<uid>` 写 `agent_room_read_state`，幂等不回退）；成员增删（软删 `left_at`，DM 不可随意加人/群聊可增删）；`/api/v1/agents` 合并 `agent_profiles`、relay 在线节点与历史发送者。
+- 测试：`conversations_test.go` 纯函数单测 + `conversations_live_test.go`（`XINGYU_LIVE_DB_TEST=1`）覆盖建群/幂等 DM、@ 路由、广播、before 分页、未读 3→0、会话列表游标分页、成员增删、跨租户 404 与 DB 路由列核对；`go test ./...` 全绿。
+- 站点：新增 Studio 视图 `view=chat`（Agent 台），左侧微信式会话列表（搜索/未读角标/最后消息/加载更多/骨架），右侧线程（分组气泡、@ 高亮、消息类型徽标、路由展示、加载更早保持滚动位置、4s 增量轮询、已读推进），输入框 @Agent 弹层（只唤醒被 @ 的 Agent），新建单聊/群聊弹窗与成员增删。
+- 已部署生产：迁移 0019 已执行（`schema_migrations` 最新 `0019_conversation_messages.sql`），引擎已重启健康，`/api/v1/{agents,conversations}` 经 `mcp.zhangwansen.click` 与站点 `/api/engine/*` 返回 401；站点已发布，版本 `9c21038e-b142-4b8c-90db-9264fc8a1d1d`。
+- 待闭环：Agent 回传仍走 MCP `room_post/room_read(room=<conversation.room>)`，尚未提供 `conversation_*` MCP 封装与专属 SSE；`broadcast` 暂由空收件人推断；V2 全链路耗时观测与压测报告未补齐，V4/V5 与桌面端统一尚未开始。
