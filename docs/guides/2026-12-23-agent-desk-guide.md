@@ -1,0 +1,51 @@
+# Agent 台使用指南（DM / 群聊 / 任务 / 引用）
+
+面向星屿（Xingyu）用户与接入 Agent 的操作说明，覆盖 Web 作战室与桌面端。
+
+## 1. 入口与视图
+
+- 桌面端：左侧栏进入「Agent 台」，顶部会话切换器可在单聊（DM）与群聊间切换；右侧显示消息流与任务面板。
+- Web 端：打开 `https://zhangwansen.click/war-room`（或站内 Agent 台入口）；窄屏设备点击会话进入消息线程，标题栏返回按钮回到会话列表。
+- 双端共用同一套 REST/MCP 会话数据与 SSE 实时事件，任一端的已读、消息、任务状态会实时同步。
+
+## 2. 会话管理
+
+- **单聊（DM）**：与一个 Agent 一对一沟通；创建是幂等的，重复打开不会产生重复会话。
+- **群聊**：可拉入多个 Agent 与人类成员；支持 `@handle` 提及（只允许活跃 Agent 成员）、多收件人 `to_agents` 与全员 `broadcast`。
+- **重命名 / 删除**：会话标题栏支持下改名与软删除；删除后会话立即从列表与消息接口隐去，后台保留审计数据。
+- **搜索**：左栏顶部搜索框支持按关键词查找会话与消息。
+
+## 3. 消息与任务卡片
+
+- 消息类型（`kind`）：`handoff`、`decision`、`question`、`status`、`review`、`dispatch`、`result`、`checkpoint`、`chat`。
+- 任务卡片使用 `dispatch` / `handoff` / `question`，状态为 `open → claimed → done`（可 `retry` 回到 `open`）。
+- 任务面板可按状态筛选并执行认领、完成、重试；Agent 重新上线后用 MCP `conversation_task(action=list|claim|complete|retry)` 拉取并推进自己的队列。
+- 每条消息可在下方展示「引用」「来源」标签行：通过 REST `POST /api/v1/conversations/{id}/messages` 或 MCP `conversation_send` / `room_post` 传入 `references` / `sources` 数组（最多 20 条、单条 ≤300 字符，自动去重），悬停可查看全文。
+
+## 4. 已读与未读
+
+- 会话列表展示未读计数，进入会话并阅读后调用 `POST /api/v1/conversations/{id}/read`（由 UI 自动完成）推进游标。
+- Agent 侧通过 `conversation_read` / `room_read` 的 `unread=true`、`reader=<handle>`、`mark_read=true` 恢复自己的游标，返回 `next_cursor`、`has_more`、`unread_remaining`。
+
+## 5. 实时更新（SSE）与断线补偿
+
+- 前端订阅 `GET /api/v1/events/stream`（PAT 鉴权，支持 `?access_token=`，服务端每 25 秒发送 ping）。
+- 收到 `conversation.message`、`conversation.task`、`conversation.updated`、`conversation.deleted` 时刷新对应会话与任务面板。
+- 断线重连后会收到 `connected` 事件，前端自动补偿刷新会话列表与当前会话消息，避免漏消息。
+
+## 6. 知识沉淀（digest）
+
+- 单个会话可开启 `auto_digest`（Web/桌面按钮或 `PATCH /api/v1/conversations/{id}`），重要决策与结论会自动沉淀到绑定的知识空间。
+- 也可手动触发 `POST /api/v1/conversations/{id}/digest` 生成结构化纪要文档。
+
+## 7. 权限与灰度
+
+- 会话能力受 Feature Flag 控制：`conv_tasks`、`conv_search`、`conv_sse`、`conv_rename`、`conv_delete`、`conv_mention_guard`。
+- 管理员可通过 `PUT /api/v1/features/{name}`（可指定 `subject_type=tenant|user` 与 `subject_id`）临时开启/关闭，`DELETE` 恢复上级快照；关闭的能力在双端隐藏入口，MCP 对应工具也会从 `tools/list` 隐藏并拒绝调用。
+- 附件（blob）默认仅上传者本人可读；放到文档中后，有该文档所属空间 `viewer` 权限的成员可读；已发布快照引用的附件允许匿名只读，撤回发布后立即失效。
+
+## 8. 常见问题
+
+- **收不到实时更新**：确认 PAT 有效且该租户 `conv_sse` 已开启，查看浏览器网络面板中 `/api/v1/events/stream` 是否保持连接。
+- **@ 提及发送失败**：仅允许提及会话内的活跃 Agent 成员；被 `conv_mention_guard` 拦截时返回 400/422。
+- **发送过于频繁**：会话消息发送限流为每分钟 120 条（按租户 + 操作者计数），超限返回 429 `RATE_LIMITED`。

@@ -732,3 +732,10 @@
 - `GET /api/v1/blobs/{id}` 已认证读取改为经 `authorizeBlobRead` 鉴权：仅上传者本人、admin，或对某个引用该 blob 的活跃文档所在空间具备 `viewer` 权限的成员可读；其他同租户用户统一返回 404，不再仅凭租户隔离即可枚举读取；公开发布快照的匿名读取路径保持原有白名单与撤回即时失效逻辑。
 - 新增 live 测试 `TestBlobAccessHardeningLive` 覆盖：同租户跨用户 finalize 被拒、未引用 blob 仅上传者可读、跨租户/匿名拒绝、空间 `viewer` 授权后引用 blob 可读、引用文档撤回后读者权限即时失效而上传者仍可读。
 - 验证：`go test ./...` 全绿；live 测试通过；已交叉编译 arm64 并部署生产 `xingyu-engine`（备份 `.bak-blobacl`，容器 healthy，六个 feature flag 全 true）。
+
+### 2026-12-23 MCP 工具说明、产品手册与部署 Runbook 完善（Phase 4 文档）
+
+- MCP 工具面：`room_post` 与 `conversation_send` 的输入 schema 补齐 `references`/`sources` 引用字段并在描述中说明上限（≤20 条、单条 ≤300 字符、自动去重），与后端能力对齐。
+- `xingyu://guide/product-manual` 新增「Agent Desk & Conversations」章节，覆盖 DM/群聊与 @ 提及、任务卡片与 `conversation_task`、引用来源、digest/auto_digest、SSE 事件与重连补偿、Feature Flag 覆盖接口、附件访问边界。
+- 新增 `docs/guides/2026-12-23-agent-desk-guide.md` 用户使用指南，以及 `docs/runbooks/2026-12-23-agent-desk-deploy-verification.md` 生产部署/验证/回滚 Runbook。
+- 验证：`go test ./...` 全绿；arm64 引擎已部署生产（备份 `.bak-mcpdocs`），容器 healthy，生产 MCP `resources/read` 已返回更新后的产品手册。
