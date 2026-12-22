@@ -185,10 +185,10 @@ func TestKnowledgeSearchDiscoveryPriority(t *testing.T) {
 		t.Fatalf("knowledge_search must be the first exposed tool, got %+v", tools[0].Name)
 	}
 	ks := tools[0]
-	if ks.Title == "" {
-		t.Fatal("knowledge_search should expose a Chinese title for tool discovery")
+	if !strings.Contains(ks.Title, "通用") {
+		t.Fatalf("knowledge_search should be described as a general-purpose foundation, got title %q", ks.Title)
 	}
-	for _, kw := range []string{"卫健委", "告警", "通道", "章节", "台账", "行号", "先检索"} {
+	for _, kw := range []string{"通用", "全空间", "知识库", "文档", "章节", "台账", "接口", "手册", "检索片段", "行号", "先检索"} {
 		if !strings.Contains(ks.Description, kw) {
 			t.Fatalf("knowledge_search description missing discovery keyword %q: %s", kw, ks.Description)
 		}
