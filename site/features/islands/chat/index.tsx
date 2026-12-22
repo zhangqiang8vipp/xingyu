@@ -344,32 +344,53 @@ export default function AgentChat({ demo, locale }: StudioProps) {
     }
   }, [activeId, demo, msgCursor, msgHasMore, msgOlderLoading]);
 
+  const syncLatest = useCallback(async (id: string) => {
+    if (!id) return;
+    const latest = latestIdRef.current;
+    try {
+      const page = latest
+        ? await listMessages(id, { after: latest, limit: 100 })
+        : await listMessages(id, { limit: 60 });
+      if (activeIdRef.current !== id || page.data.length === 0) return;
+      setMessages(prev => {
+        const seen = new Set(prev.map(m => m.id));
+        const add = page.data.filter(m => !seen.has(m.id)).reverse();
+        return add.length ? [...prev, ...add] : prev;
+      });
+      const newest = page.data[0]?.id;
+      if (newest) markRead(id, newest).catch(() => {});
+      if (stickBottomRef.current) scrollToBottom();
+      refreshRef.current();
+    } catch {
+      /* ignore transient refresh errors */
+    }
+  }, [scrollToBottom]);
+
+  // SSE drives live updates; the interval below is only a slow fallback when the stream drops.
+  useEffect(() => {
+    if (demo) return;
+    const es = new EventSource("/api/engine/api/v1/events/stream", { withCredentials: true });
+    es.onmessage = (ev) => {
+      try {
+        const parsed = JSON.parse(String(ev.data || "")) as { event?: string; data?: { conversation_id?: string } };
+        const name = parsed?.event || "";
+        if (name !== "conversation.message" && name !== "conversation.task" && name !== "war_room.message" && name !== "war_room.people") return;
+        refreshRef.current();
+        const id = activeIdRef.current;
+        if (!id) return;
+        if (!parsed.data?.conversation_id || parsed.data.conversation_id === id) void syncLatest(id);
+      } catch {
+        /* ignore malformed events */
+      }
+    };
+    return () => es.close();
+  }, [demo, syncLatest]);
+
   useEffect(() => {
     if (!activeId || demo) return;
-    const timer = setInterval(async () => {
-      const id = activeIdRef.current;
-      const latest = latestIdRef.current;
-      if (!id) return;
-      try {
-        const page = latest
-          ? await listMessages(id, { after: latest, limit: 100 })
-          : await listMessages(id, { limit: 60 });
-        if (activeIdRef.current !== id || page.data.length === 0) return;
-        setMessages(prev => {
-          const seen = new Set(prev.map(m => m.id));
-          const add = page.data.filter(m => !seen.has(m.id)).reverse();
-          return add.length ? [...prev, ...add] : prev;
-        });
-        const newest = page.data[0]?.id;
-        if (newest) markRead(id, newest).catch(() => {});
-        if (stickBottomRef.current) scrollToBottom();
-        refreshRef.current();
-      } catch {
-        /* ignore transient poll errors */
-      }
-    }, 4000);
+    const timer = setInterval(() => { void syncLatest(activeIdRef.current); }, 30000);
     return () => clearInterval(timer);
-  }, [activeId, demo, scrollToBottom]);
+  }, [activeId, demo, syncLatest]);
 
   useEffect(() => {
     if (stickBottomRef.current) scrollToBottom();

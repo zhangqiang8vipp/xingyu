@@ -10,11 +10,12 @@ use std::collections::{HashMap, VecDeque};
 use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Manager, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
 
@@ -611,6 +612,73 @@ fn studio_api(method: String, path: String, body: Option<serde_json::Value>) -> 
         Err(ureq::Error::Transport(t)) => Err(format!("无法连接星屿服务：{t}")),
     }
 }
+/// Starts a background SSE subscription to the engine event stream and forwards parsed events
+/// to the webview as `studio-sse`. Re-invoking supersedes any previous subscription.
+static SSE_GEN: AtomicU64 = AtomicU64::new(0);
+
+#[tauri::command]
+fn studio_sse_start(app: AppHandle) -> Result<(), String> {
+    let cfg = read_config();
+    let pat = cfg.get("pat").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+    if pat.is_empty() {
+        return Err("还没有连接星屿账号".into());
+    }
+    let Some(base) = api_base(&cfg) else {
+        return Err("服务地址为空".into());
+    };
+    let url = format!("{base}/events/stream?access_token={pat}");
+    let generation = SSE_GEN.fetch_add(1, Ordering::SeqCst) + 1;
+    std::thread::spawn(move || loop {
+        if SSE_GEN.load(Ordering::SeqCst) != generation {
+            return;
+        }
+        let agent = ureq::AgentBuilder::new()
+            .timeout_connect(Duration::from_secs(6))
+            .timeout_read(Duration::from_secs(120))
+            .build();
+        let resp = match agent.get(&url).set("Accept", "text/event-stream").call() {
+            Ok(r) => r,
+            Err(_) => {
+                std::thread::sleep(Duration::from_secs(3));
+                continue;
+            }
+        };
+        let mut reader = BufReader::new(resp.into_reader());
+        let mut event_name = String::new();
+        let mut data_lines: Vec<String> = Vec::new();
+        loop {
+            if SSE_GEN.load(Ordering::SeqCst) != generation {
+                return;
+            }
+            let mut line = String::new();
+            match reader.read_line(&mut line) {
+                Ok(0) => break,
+                Ok(_) => {}
+                Err(_) => break,
+            }
+            let trimmed = line.trim_end_matches(['\r', '\n']);
+            if trimmed.is_empty() {
+                if !data_lines.is_empty() {
+                    let raw = data_lines.join("\n");
+                    let payload = serde_json::from_str::<serde_json::Value>(&raw)
+                        .unwrap_or_else(|_| serde_json::Value::String(raw));
+                    let _ = app.emit("studio-sse", serde_json::json!({ "event": event_name, "data": payload }));
+                }
+                event_name.clear();
+                data_lines.clear();
+                continue;
+            }
+            if let Some(rest) = trimmed.strip_prefix("event:") {
+                event_name = rest.trim().to_string();
+            } else if let Some(rest) = trimmed.strip_prefix("data:") {
+                data_lines.push(rest.trim_start().to_string());
+            }
+        }
+        std::thread::sleep(Duration::from_secs(2));
+    });
+    Ok(())
+}
+
 /// Open the unified cloud workspace in the system browser for a given studio view.
 /// Lets the desktop node act as the entry point for Agent Desk (chat), War Room and knowledge.
 #[tauri::command]
@@ -1690,6 +1758,7 @@ fn main() {
             open_cockpit,
         open_studio_view,
         studio_api,
+        studio_sse_start,
             open_config_dir,
             save_binding,
             set_autostart,

@@ -1964,6 +1964,7 @@
     sending: false,
     digesting: false,
     pollTimer: null,
+    sseReady: false,
     lib: { loaded: false, spaces: [], spaceId: "", docs: [], docId: "", openDocId: "", query: "" },
     search: { open: false, global: false, q: "", timer: null, seq: 0 },
     picked: new Set(),
@@ -2002,6 +2003,29 @@
     document.querySelectorAll("#nav a").forEach((a) => a.classList.toggle("is-active", a.dataset.target === id));
   }
 
+  async function setupStudioSse() {
+    const ev = window.__TAURI__ && window.__TAURI__.event;
+    if (!ws.sseReady && ev && ev.listen) {
+      try {
+        await ev.listen("studio-sse", (msg) => {
+          const p = (msg && msg.payload) || {};
+          const inner = p.data && typeof p.data === "object" ? p.data : {};
+          const name = inner.event || (p.event !== "message" ? p.event : "") || "";
+          const d = inner.event ? (inner.data || {}) : (p.data || {});
+          if (name !== "conversation.message" && name !== "conversation.task" && name !== "war_room.message" && name !== "war_room.people") return;
+          if (ws.view !== "chat") return;
+          void loadConversations(true);
+          if (ws.activeConv && d.conversation_id === ws.activeConv.id) {
+            void loadMessages(ws.activeConv.id, true);
+          }
+        });
+        ws.sseReady = true;
+      } catch (_) {}
+    }
+    // Each workspace entry re-subscribes with the latest PAT / server URL.
+    try { await invoke("studio_sse_start"); } catch (_) {}
+  }
+
   async function openWorkspace(view) {
     ws.view = view;
     if (ui.activeWorkspaceRoom) closeSessionWorkspace();
@@ -2010,6 +2034,7 @@
     W.viewLibrary.hidden = view !== "library";
     setPrimaryActive(view);
     if (view === "chat") {
+      void setupStudioSse();
       await Promise.all([loadAgents(), loadConversations(true)]);
       if (ws.activeConv && ws.convs.some((c) => c.id === ws.activeConv.id)) {
         await openConversation(ws.activeConv.id, true);
@@ -2120,11 +2145,12 @@
   }
   function startPoll() {
     stopPoll();
+    // SSE (studio-sse) drives live refresh; keep a slow fallback poll in case the stream drops.
     ws.pollTimer = setInterval(() => {
       if (ws.view !== "chat" || !ws.activeConv || document.hidden) return;
       void loadMessages(ws.activeConv.id, true);
       void loadConversations(true);
-    }, 4000);
+    }, 30000);
   }
   async function openConversation(id, silent) {
     let conv = ws.convs.find((c) => c.id === id) || ws.activeConv;

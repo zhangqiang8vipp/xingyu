@@ -575,3 +575,9 @@
 - 测试：`TestConversationLoopLive` 补充认领、重复认领 409、完成、重试、重复重试 409、普通聊天消息 400 与跨租户 404 断言；`go test ./...` 全绿。
 - 桌面端与 Web 作战室任务气泡新增状态徽标（待认领 / 处理中 / 已完成）与「认领 / 完成 / 重试」操作，操作后即时刷新消息。
 - 已部署：arm64 引擎重建上传（备份 `xingyu-engine.bak-tasks`），`xingyu-engine` healthy；生产 PAT 实测 `dispatch → claimed → done → open` 全链路成功。站点 `wrangler deploy` 发布（Version ID `2fa54d64-6f9e-405f-8068-9c9abc9afa09`），桌面 release 已重建并重启。
+
+### 2026-12-23 桌面端与 Web 接入 SSE 实时事件（Phase 2 / Phase 3）
+
+- 桌面端：Rust 新增 `studio_sse_start` 命令，后台线程订阅 `/api/v1/events/stream?access_token=...`，解析 SSE 事件并通过 Tauri 事件 `studio-sse` 转发；重连采用代数（generation）防重复订阅；前端监听 `conversation.message` / `conversation.task` / `war_room.*`，命中当前会话时增量刷新消息并刷新会话列表；4 秒轮询降级为 30 秒兜底。
+- Web 作战室：聊天岛新增 EventSource 订阅 `/api/engine/api/v1/events/stream`，收到会话事件后立即增量拉取并刷新会话列表；4 秒轮询改为 30 秒兜底（会话列表保持 15 秒兜底）。
+- 校验：桌面 `node --check`、`cargo build --release --offline` 通过并重启，空闲 8 秒仍保持 1 条长连接（SSE）；站点 `npm run typecheck`、`npm run build` 通过，已 `wrangler deploy` 发布（Version ID `c178adcc-f704-4e2a-9ce5-1e1da2f6d7d1`）。
