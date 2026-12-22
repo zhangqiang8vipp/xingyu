@@ -5,6 +5,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 )
@@ -129,5 +130,119 @@ func TestHeadingTermsAndTruncateBM25(t *testing.T) {
 	}
 	if got := truncateBM25Hits(hits, 0); len(got) != 3 {
 		t.Fatalf("topK=0 should keep all, got %d", len(got))
+	}
+}
+
+func TestQueryFillersStripped(t *testing.T) {
+	toks := QueryTokensForSearch("录像回放 调不出来 怎么办")
+	for _, bad := range []string{"怎么", "么办", "怎么办"} {
+		if strings.Contains(" "+toks+" ", " "+bad+" ") {
+			t.Fatalf("filler token %q leaked into BM25 query: %s", bad, toks)
+		}
+	}
+	for _, good := range []string{"录像", "回放", "调不"} {
+		if !strings.Contains(toks, good) {
+			t.Fatalf("core token %q missing from BM25 query: %s", good, toks)
+		}
+	}
+	// Heading terms must not carry fillers either.
+	for _, term := range headingTerms("录像回放 调不出来 怎么办") {
+		if term == "怎么" || term == "么办" || term == "怎么办" || term == "出来" {
+			t.Fatalf("filler term %q leaked into heading terms", term)
+		}
+	}
+	// A query made only of fillers falls back to raw tokens instead of returning empty.
+	if got := QueryTokensForSearch("怎么办"); got == "" {
+		t.Fatalf("all-filler query must fall back to raw tokens")
+	}
+}
+
+func TestRankBM25HitsPrecisionGuardAndHeadingBoost(t *testing.T) {
+	spID := uuid.New()
+	noise := uuid.New()
+	good := uuid.New()
+	heading := uuid.New()
+
+	// noise: BM25 rank 1 but only contains leftover filler (no core query term).
+	// good: BM25 rank 2, contains "边缘"/"告警" in body only.
+	// heading: BM25 rank 3, has the terms in ast_path (heading).
+	hits := []SearchHit{
+		{ChunkID: noise, SpaceID: spID, Title: "打包发布指南", ASTPath: "场景四：镜像包", Snippet: "怎么打包、怎么部署更新镜像", Source: "bm25"},
+		{ChunkID: good, SpaceID: spID, Title: "运维手册", ASTPath: "六 > 排障", Snippet: "在边缘调用模拟告警接口即可验证全链路", Source: "bm25"},
+		{ChunkID: heading, SpaceID: spID, Title: "运维手册", ASTPath: "六 > 5. 边缘模拟告警接口（验证全链路）", Snippet: "curl http://edge/16084/alarm", Source: "bm25"},
+	}
+	got := rankBM25Hits(hits, "录像回放 怎么触发边缘模拟告警", 3)
+	if len(got) != 3 {
+		t.Fatalf("expected 3 hits, got %d", len(got))
+	}
+	if got[0].ChunkID != heading {
+		t.Fatalf("heading hit should rank first after boost, got %s", got[0].ChunkID)
+	}
+	if got[2].ChunkID != noise {
+		t.Fatalf("noise hit (zero core-term overlap) should be demoted to last, got %s (order: %v)", got[2].ChunkID, []uuid.UUID{got[0].ChunkID, got[1].ChunkID, got[2].ChunkID})
+	}
+	for _, h := range got {
+		if h.Source != "bm25" {
+			t.Fatalf("rankBM25Hits must keep source=bm25, got %q", h.Source)
+		}
+	}
+}
+
+func TestFuseHybridHitsPenalizesBM25OnlyNoise(t *testing.T) {
+	spID := uuid.New()
+	noise, vecOnly := uuid.New(), uuid.New()
+	bm25 := []SearchHit{
+		{ChunkID: noise, SpaceID: spID, Title: "打包指南", ASTPath: "怎么打包", Snippet: "怎么加固与部署"},
+		{ChunkID: vecOnly, SpaceID: spID, Title: "告警手册", ASTPath: "排障", Snippet: "边缘模拟告警接口"},
+	}
+	// Vector list contains a semantically relevant chunk that has no lexical overlap with the query.
+	vec := []SearchHit{
+		{ChunkID: uuid.New(), SpaceID: spID, Title: "录像回放指南", ASTPath: "回放", Snippet: "rtsp 拉流失败"},
+	}
+	got := fuseHybridHits(bm25, vec, "录像回放怎么做", 3)
+	if got[0].ChunkID == noise {
+		t.Fatalf("BM25-only noise hit with zero core overlap must not outrank relevant hits: %+v", got[0])
+	}
+	// Vector-only hit is not penalized by the lexical guard.
+	foundVec := false
+	for _, h := range got {
+		if h.ChunkID == vec[0].ChunkID {
+			foundVec = true
+		}
+	}
+	if !foundVec {
+		t.Fatalf("vector-only hit should remain in results")
+	}
+}
+
+func TestAutoScopeSpacesNameAndSlug(t *testing.T) {
+	now := time.Now()
+	spWS := uuid.New()
+	spXY := uuid.New()
+	spXYLog := uuid.New()
+	spOther := uuid.New()
+	s := &Service{}
+	newSearchCaches(s)
+	s.spaceMetaCache[spWS] = spaceMetaCacheEntry{name: "卫健委", slug: "卫健委-65", at: now}
+	s.spaceMetaCache[spXY] = spaceMetaCacheEntry{name: "xingyu", slug: "xingyu", at: now}
+	s.spaceMetaCache[spXYLog] = spaceMetaCacheEntry{name: "作战实验室 · 自动记录", slug: "xingyu-war-room-log", at: now}
+	s.spaceMetaCache[spOther] = spaceMetaCacheEntry{name: "Clash Verge", slug: "clash-verge-62", at: now}
+	readable := []uuid.UUID{spWS, spXY, spXYLog, spOther}
+
+	got := s.autoScopeSpaces(context.Background(), uuid.New(), readable, "卫健委 告警 发送")
+	if len(got) != 1 || got[0] != spWS {
+		t.Fatalf("expected 卫健委 space only, got %v", got)
+	}
+	got = s.autoScopeSpaces(context.Background(), uuid.New(), readable, "xingyu 引擎 部署 端口")
+	if len(got) != 2 {
+		t.Fatalf("expected both xingyu spaces, got %v", got)
+	}
+	got = s.autoScopeSpaces(context.Background(), uuid.New(), readable, "clash verge 日志")
+	if len(got) != 1 || got[0] != spOther {
+		t.Fatalf("expected Clash Verge space, got %v", got)
+	}
+	got = s.autoScopeSpaces(context.Background(), uuid.New(), readable, "录像回放 调不出来")
+	if len(got) != 0 {
+		t.Fatalf("no space mentioned -> no auto scope, got %v", got)
 	}
 }

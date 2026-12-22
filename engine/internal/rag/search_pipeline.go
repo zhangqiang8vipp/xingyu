@@ -5,6 +5,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -14,10 +15,28 @@ const (
 	searchCandidateLimit = 40   // candidate pool per retriever before RRF fusion (same as legacy SQL)
 	searchFusionK        = 60.0 // standard RRF constant
 	searchHeadingBoost   = 0.20 // max relative boost for hits whose title/ast_path matches query terms
-	embedCacheTTL        = 3 * time.Minute
-	embedCacheMaxEntries = 512
+
+	// lexicalNoOverlapPenalty demotes a BM25-only candidate whose title/ast_path/snippet does not
+	// contain ANY core (stopword-filtered) query term, i.e. it only matched leftover single
+	// characters or filler words.
+	lexicalNoOverlapPenalty = 0.55
+
+	embedCacheTTL        = 30 * time.Minute
+	embedCacheMaxEntries = 2048
 	candCountCacheTTL    = 30 * time.Second
 	candCountCacheMax    = 256
+
+	spaceMetaCacheTTL = 60 * time.Second
+	spaceMetaCacheMax = 4096
+
+	// Query embedding is an external API call (~0.5-1.5s) while BM25 is a local index scan (~30ms).
+	// When BM25 already produced enough candidates we only wait this long for the embedding before
+	// answering BM25-only; the embedding keeps running in the background and warms the cache.
+	// When BM25 found nothing (semantic-only query) we wait longer because the vector branch is
+	// needed for recall.
+	embedBudgetFast        = 250 * time.Millisecond
+	embedBudgetRecallNeed  = 2500 * time.Millisecond
+	embedBackgroundTimeout = 20 * time.Second
 )
 
 type embedCacheEntry struct {
@@ -30,13 +49,21 @@ type candCountCacheEntry struct {
 	at    time.Time
 }
 
+type spaceMetaCacheEntry struct {
+	name string
+	slug string
+	at   time.Time
+}
+
 func newSearchCaches(s *Service) {
 	s.embedCache = make(map[string]embedCacheEntry)
 	s.candCountCache = make(map[string]candCountCacheEntry)
+	s.spaceMetaCache = make(map[uuid.UUID]spaceMetaCacheEntry)
 }
 
-// embedQueryCached embeds a single query with a short-TTL in-memory cache so repeated or
-// near-simultaneous searches do not hit the embedding API again.
+// embedQueryCached embeds a single query with an in-memory cache so repeated queries do not hit
+// the embedding API again. When the cache is full, expired entries are dropped first and then
+// the oldest quarter is evicted (LRU-ish by timestamp).
 func (s *Service) embedQueryCached(ctx context.Context, q string) ([]float32, bool) {
 	if s.embedder == nil || !s.embedder.Enabled() {
 		return nil, false
@@ -45,6 +72,9 @@ func (s *Service) embedQueryCached(ctx context.Context, q string) ([]float32, bo
 	now := time.Now()
 
 	s.embedCacheMu.Lock()
+	if s.embedCache == nil {
+		s.embedCache = make(map[string]embedCacheEntry)
+	}
 	if e, ok := s.embedCache[key]; ok && now.Sub(e.at) < embedCacheTTL && len(e.vec) > 0 {
 		s.embedCacheMu.Unlock()
 		return e.vec, true
@@ -65,7 +95,18 @@ func (s *Service) embedQueryCached(ctx context.Context, q string) ([]float32, bo
 			}
 		}
 		if len(s.embedCache) >= embedCacheMaxEntries {
-			s.embedCache = make(map[string]embedCacheEntry)
+			type kv struct {
+				k  string
+				at time.Time
+			}
+			all := make([]kv, 0, len(s.embedCache))
+			for k, e := range s.embedCache {
+				all = append(all, kv{k, e.at})
+			}
+			sort.Slice(all, func(i, j int) bool { return all[i].at.Before(all[j].at) })
+			for i := 0; i < len(all)/4; i++ {
+				delete(s.embedCache, all[i].k)
+			}
 		}
 	}
 	s.embedCache[key] = embedCacheEntry{vec: vec, at: now}
@@ -108,6 +149,115 @@ func candidateCountKey(tenantID uuid.UUID, spaces []uuid.UUID) string {
 	}
 	sort.Strings(ids)
 	return tenantID.String() + "|" + strings.Join(ids, ",")
+}
+
+// --- query cleaning -------------------------------------------------------------------------
+
+// queryStopPhrases are interrogative / filler phrases stripped before tokenization so generic
+// words like "怎么" or "如何" neither dilute BM25 scoring nor trigger title heading boosts
+// (e.g. a doc heading "怎么打包" should not match a query "录像回放怎么办").
+// Longest phrases come first.
+var queryStopPhrases = []string{
+	"可不可以", "怎么办", "怎么样", "为什么", "是什么", "能不能", "有没有", "是不是",
+	"怎么", "怎样", "如何", "什么", "为何", "哪些", "哪个", "哪里", "请问", "帮我", "帮忙",
+	"一下", "一个", "这个", "那个", "可以", "能否", "是否", "应该", "需要", "关于", "对于",
+	"时候", "东西", "问题", "方法", "具体", "直接",
+}
+
+// stripQueryFillers removes filler phrases from a query. Returns the original query when
+// stripping would leave nothing (e.g. the query is literally "怎么办").
+func stripQueryFillers(q string) string {
+	out := q
+	for _, p := range queryStopPhrases {
+		out = strings.ReplaceAll(out, p, " ")
+	}
+	out = strings.TrimSpace(out)
+	if out == "" {
+		return q
+	}
+	return out
+}
+
+// QueryTokensForSearch returns stopword-cleaned BM25 query tokens. Falls back to raw tokens when
+// stripping leaves nothing tokenizable.
+func QueryTokensForSearch(q string) string {
+	cleaned := strings.TrimSpace(TokenizeForSearch(stripQueryFillers(q)))
+	if cleaned == "" {
+		return TokenizeForSearch(q)
+	}
+	return cleaned
+}
+
+// trailingGenericTerms are bigrams/trigrams left over from colloquial phrasing that carry no
+// retrieval signal even after phrase stripping (e.g. "出来" from "调不出来").
+var trailingGenericTerms = map[string]bool{
+	"出来": true, "不起": true, "起来": true, "下来": true, "上去": true, "不了": true, "得到": true,
+	"知道": true, "觉得": true, "告诉": true, "看看": true, "试试": true, "的话": true, "这边": true,
+	"那边": true, "这里": true, "那里": true, "现在": true, "已经": true, "还是": true, "或者": true,
+	"但是": true, "因为": true, "所以": true, "如果": true, "然后": true, "就是": true, "只是": true,
+	"不是": true, "没有": true, "以及": true, "进行": true, "通过": true, "使用": true, "这个": true,
+	"那个": true, "我们": true, "你们": true, "他们": true, "自己": true, "时候": true, "东西": true,
+}
+
+// --- heading / lexical scoring ---------------------------------------------------------------
+
+// headingTerms extracts unique multi-rune core query tokens (bigrams/trigrams/latin words) used
+// for the title/ast_path boost and lexical precision guard. Single CJK unigrams and filler
+// bigrams are skipped to avoid noisy matches.
+func headingTerms(query string) []string {
+	seen := make(map[string]bool)
+	var terms []string
+	for _, t := range strings.Fields(QueryTokensForSearch(query)) {
+		if len([]rune(t)) < 2 || seen[t] || trailingGenericTerms[t] {
+			continue
+		}
+		seen[t] = true
+		terms = append(terms, t)
+	}
+	return terms
+}
+
+// lexicalMatchCounts counts how many core query terms appear in the hit's heading (title+ast_path)
+// and in its full text (title+ast_path+snippet).
+func lexicalMatchCounts(h SearchHit, terms []string) (headMatched, contentMatched int) {
+	if len(terms) == 0 {
+		return 0, 0
+	}
+	head := strings.ToLower(h.Title + " " + h.ASTPath)
+	body := strings.ToLower(head + " " + h.Snippet)
+	for _, t := range terms {
+		if strings.Contains(head, t) {
+			headMatched++
+		}
+		if strings.Contains(body, t) {
+			contentMatched++
+		}
+	}
+	return headMatched, contentMatched
+}
+
+// candidateScore combines RRF ranks with a heading boost and a lexical precision guard.
+//   - heading boost: up to +20% when query terms appear in title/ast_path (e.g. heading "边缘模拟告警接口")
+//   - lexical guard: a BM25-only candidate (not present in vector results) that contains none of
+//     the core query terms in its text is demoted — it only matched leftover unigrams/fillers.
+func candidateScore(rBM25, rVec, headMatched, contentMatched, nTerms int) float64 {
+	score := 0.0
+	if rBM25 > 0 {
+		score += 1.0 / (searchFusionK + float64(rBM25))
+	}
+	if rVec > 0 {
+		score += 1.0 / (searchFusionK + float64(rVec))
+	}
+	if nTerms > 0 {
+		if headMatched > 0 {
+			coverage := float64(headMatched) / float64(nTerms)
+			score *= 1.0 + searchHeadingBoost*coverage
+		}
+		if rBM25 > 0 && rVec == 0 && contentMatched == 0 && nTerms >= 2 {
+			score *= lexicalNoOverlapPenalty
+		}
+	}
+	return score
 }
 
 const tierFilterSQL = `
@@ -248,28 +398,9 @@ func fuseHybridHits(bm25Hits, vecHits []SearchHit, query string, topK int) []Sea
 	cands := make([]*fusedCandidate, 0, len(order))
 	for _, id := range order {
 		f := byID[id]
-		score := 0.0
-		if f.rBM25 > 0 {
-			score += 1.0 / (searchFusionK + float64(f.rBM25))
-		}
-		if f.rVec > 0 {
-			score += 1.0 / (searchFusionK + float64(f.rVec))
-		}
-		if len(terms) > 0 {
-			hay := strings.ToLower(f.hit.Title + " " + f.hit.ASTPath)
-			matched := 0
-			for _, t := range terms {
-				if strings.Contains(hay, t) {
-					matched++
-				}
-			}
-			if matched > 0 {
-				coverage := float64(matched) / float64(len(terms))
-				score *= 1.0 + searchHeadingBoost*coverage
-			}
-		}
-		f.score = score
-		f.hit.Score = score
+		headMatched, contentMatched := lexicalMatchCounts(f.hit, terms)
+		f.score = candidateScore(f.rBM25, f.rVec, headMatched, contentMatched, len(terms))
+		f.hit.Score = f.score
 		cands = append(cands, f)
 	}
 
@@ -307,22 +438,43 @@ func fuseHybridHits(bm25Hits, vecHits []SearchHit, query string, topK int) []Sea
 	return out
 }
 
-// headingTerms extracts unique multi-rune query tokens (bigrams/trigrams/latin words) used for
-// the title/ast_path boost. Single CJK unigrams are skipped to avoid noisy matches.
-func headingTerms(query string) []string {
-	seen := make(map[string]bool)
-	var terms []string
-	for _, t := range strings.Fields(TokenizeForSearch(query)) {
-		if len([]rune(t)) < 2 || seen[t] {
-			continue
-		}
-		seen[t] = true
-		terms = append(terms, t)
+// rankBM25Hits orders BM25-only candidates (vector branch unavailable or timed out) with the
+// same heading boost and lexical precision guard used by hybrid fusion. Source stays "bm25".
+func rankBM25Hits(hits []SearchHit, query string, topK int) []SearchHit {
+	if len(hits) == 0 {
+		return nil
 	}
-	return terms
+	if len(hits) == 1 {
+		out := make([]SearchHit, 1)
+		copy(out, hits)
+		return out
+	}
+	terms := headingTerms(query)
+	cands := make([]fusedCandidate, len(hits))
+	for i := range hits {
+		h := hits[i]
+		headMatched, contentMatched := lexicalMatchCounts(h, terms)
+		sc := candidateScore(i+1, 0, headMatched, contentMatched, len(terms))
+		h.Score = sc
+		cands[i] = fusedCandidate{hit: h, score: sc, rBM25: i + 1}
+	}
+	sort.SliceStable(cands, func(i, j int) bool {
+		if cands[i].score != cands[j].score {
+			return cands[i].score > cands[j].score
+		}
+		return cands[i].rBM25 < cands[j].rBM25
+	})
+	if topK <= 0 || topK > len(cands) {
+		topK = len(cands)
+	}
+	out := make([]SearchHit, 0, topK)
+	for i := 0; i < topK; i++ {
+		out = append(out, cands[i].hit)
+	}
+	return out
 }
 
-// truncateBM25Hits keeps the top-K BM25-only hits (used when embeddings are unavailable).
+// truncateBM25Hits keeps the top-K BM25-only hits in their original order.
 func truncateBM25Hits(hits []SearchHit, topK int) []SearchHit {
 	if topK <= 0 || topK >= len(hits) {
 		out := make([]SearchHit, len(hits))
@@ -331,6 +483,121 @@ func truncateBM25Hits(hits []SearchHit, topK int) []SearchHit {
 	}
 	out := make([]SearchHit, topK)
 	copy(out, hits[:topK])
+	return out
+}
+
+// --- auto space routing ---------------------------------------------------------------------
+
+var spaceSlugGenericParts = map[string]bool{
+	"space": true, "public": true, "private": true, "default": true, "docs": true,
+	"blog": true, "root": true, "main": true, "demo": true, "test": true,
+}
+
+// normalizeSpaceKey lowercases and drops spaces / punctuation so "Clash Verge" matches "clashverge".
+func normalizeSpaceKey(s string) string {
+	var b strings.Builder
+	for _, r := range strings.ToLower(s) {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
+// spaceSlugKeys returns distinctive latin tokens of a slug (len >= 4, not generic).
+// E.g. "xingyu-war-room-log" -> ["xingyu", "room"]; "卫健委-65" -> nil.
+func spaceSlugKeys(slug string) []string {
+	var keys []string
+	for _, part := range strings.FieldsFunc(strings.ToLower(slug), func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r)
+	}) {
+		if len([]rune(part)) >= 4 && !spaceSlugGenericParts[part] {
+			keys = append(keys, part)
+		}
+	}
+	return keys
+}
+
+// spaceMetas returns cached space name/slug metadata for the given space IDs, loading misses
+// from the spaces table in one query.
+func (s *Service) spaceMetas(ctx context.Context, tenantID uuid.UUID, ids []uuid.UUID) map[uuid.UUID]spaceMetaCacheEntry {
+	now := time.Now()
+	out := make(map[uuid.UUID]spaceMetaCacheEntry, len(ids))
+	var missing []uuid.UUID
+	s.spaceMetaMu.Lock()
+	for _, id := range ids {
+		if e, ok := s.spaceMetaCache[id]; ok && now.Sub(e.at) < spaceMetaCacheTTL && e.name != "" {
+			out[id] = e
+		} else {
+			missing = append(missing, id)
+		}
+	}
+	s.spaceMetaMu.Unlock()
+	if len(missing) == 0 || s.appPool == nil {
+		return out
+	}
+	_ = s.appPool.WithTenantTx(ctx, tenantID, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `
+			SELECT id, name, slug FROM spaces
+			WHERE id = ANY($1::uuid[]) AND deleted_at IS NULL
+		`, missing)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var id uuid.UUID
+			var name, slug string
+			if rows.Scan(&id, &name, &slug) != nil {
+				continue
+			}
+			e := spaceMetaCacheEntry{name: name, slug: slug, at: now}
+			out[id] = e
+			s.spaceMetaMu.Lock()
+			if s.spaceMetaCache == nil || len(s.spaceMetaCache) >= spaceMetaCacheMax {
+				s.spaceMetaCache = make(map[uuid.UUID]spaceMetaCacheEntry)
+			}
+			s.spaceMetaCache[id] = e
+			s.spaceMetaMu.Unlock()
+		}
+		return rows.Err()
+	})
+	return out
+}
+
+// autoScopeSpaces returns the readable spaces whose name or distinctive slug token is explicitly
+// mentioned in the query (e.g. query "卫健委 告警 发送" -> the 卫健委 space; "xingyu 部署" ->
+// xingyu spaces). An empty result means "no explicit space mention — search everything".
+// Only spaces already in the caller's readable set are ever returned (ACL boundary unchanged).
+func (s *Service) autoScopeSpaces(ctx context.Context, tenantID uuid.UUID, readable []uuid.UUID, query string) []uuid.UUID {
+	if len(readable) <= 1 {
+		return nil
+	}
+	nq := normalizeSpaceKey(query)
+	if len([]rune(nq)) < 2 {
+		return nil
+	}
+	metas := s.spaceMetas(ctx, tenantID, readable)
+	var out []uuid.UUID
+	for _, id := range readable {
+		m, ok := metas[id]
+		if !ok {
+			continue
+		}
+		nameKey := normalizeSpaceKey(m.name)
+		hit := len([]rune(nameKey)) >= 2 && strings.Contains(nq, nameKey)
+		if !hit {
+			for _, key := range spaceSlugKeys(m.slug) {
+				if strings.Contains(nq, key) {
+					hit = true
+					break
+				}
+			}
+		}
+		if hit {
+			out = append(out, id)
+		}
+	}
 	return out
 }
 

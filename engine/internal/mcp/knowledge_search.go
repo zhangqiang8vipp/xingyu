@@ -138,14 +138,29 @@ func (s *Server) handleKnowledgeSearch(ctx context.Context, pc *domain.Principal
 		hint = "auto = top1 is compact (cite directly when snippet_complete=true); the rest are brief directory rows — call document_get(mode='hit', chunk_id=..., before=0, after=0) only for rows you actually need."
 	}
 
-	return map[string]any{
+	out := map[string]any{
 		"hits":          items,
 		"total":         len(items),
 		"detail":        detail,
 		"strategy_used": res.StrategyUsed,
 		"total_ms":      res.TotalMS,
-		"hint":          hint,
-	}, nil
+		"timings": map[string]any{
+			"embed_ms":  res.EmbedMS,
+			"bm25_ms":   res.BM25MS,
+			"vec_ms":    res.VecMS,
+			"rerank_ms": res.RerankMS,
+		},
+		"hint": hint,
+	}
+	if len(res.AutoScopedSpaces) > 0 {
+		ids := make([]string, 0, len(res.AutoScopedSpaces))
+		for _, id := range res.AutoScopedSpaces {
+			ids = append(ids, id.String())
+		}
+		out["auto_scoped_space_ids"] = ids
+		out["hint"] = hint + " Query named a space, so results were auto-scoped to it; pass space_id/space_ids to override."
+	}
+	return out, nil
 }
 
 // resolveSearchSpaceIDs turns space_id / space_ids references (uuid, slug or name) into UUIDs.

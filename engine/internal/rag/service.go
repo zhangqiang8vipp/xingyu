@@ -57,6 +57,15 @@ type SearchResponse struct {
 	Hits         []SearchHit       `json:"hits"`
 	StrategyUsed RetrievalStrategy `json:"strategy_used"`
 	TotalMS      int64             `json:"total_ms"`
+	// Per-stage timings for observability (milliseconds). EmbedMS is the time the critical path
+	// actually waited for the query embedding (0 on cache hit, capped at the wait budget).
+	BM25MS   int64 `json:"bm25_ms,omitempty"`
+	EmbedMS  int64 `json:"embed_ms,omitempty"`
+	VecMS    int64 `json:"vec_ms,omitempty"`
+	RerankMS int64 `json:"rerank_ms,omitempty"`
+	// AutoScopedSpaces is non-empty when the query explicitly named one or more readable spaces
+	// and the search was automatically narrowed to them.
+	AutoScopedSpaces []uuid.UUID `json:"auto_scoped_spaces,omitempty"`
 }
 
 type Service struct {
@@ -74,6 +83,8 @@ type Service struct {
 	embedCache     map[string]embedCacheEntry
 	candCountMu    sync.Mutex
 	candCountCache map[string]candCountCacheEntry
+	spaceMetaMu    sync.Mutex
+	spaceMetaCache map[uuid.UUID]spaceMetaCacheEntry
 }
 
 func (s *Service) SetReranker(r Reranker) {
@@ -238,55 +249,94 @@ func (s *Service) Search(ctx context.Context, pc *domain.PrincipalContext, req S
 		return &SearchResponse{Hits: []SearchHit{}, StrategyUsed: StrategyBM25Only, TotalMS: time.Since(start).Milliseconds()}, nil
 	}
 
-	qTokens := TokenizeForSearch(q)
+	// Auto space routing: when the caller did not pin spaces and the query explicitly names a
+	// readable space (by name or distinctive slug token), search only that space. This prevents
+	// cross-space false positives (e.g. "xingyu 部署 端口" hitting a 卫健委 manual). If the scoped
+	// search returns nothing we transparently fall back to searching every readable space.
+	searchSpaces := readableSpaces
+	var autoScoped []uuid.UUID
+	if len(req.SpaceIDs) == 0 {
+		if scoped := s.autoScopeSpaces(ctx, pc.TenantID, readableSpaces, q); len(scoped) > 0 {
+			searchSpaces = scoped
+			autoScoped = scoped
+		}
+	}
+
+	// Stop the embedding before phrase cleaning would leave an empty token list: pass the raw query
+	// to the embedder (semantic), filtered tokens to BM25.
+	qTokens := QueryTokensForSearch(q)
 	tierFilter := normalizeTierFilter(req.Tier)
 	strategy := StrategyBM25Only
 
 	// Run query embedding concurrently with the BM25 scan: embedding is an external API call
 	// while BM25 is a local ParadeDB index scan, so overlapping them removes BM25 from the
-	// critical path. The embedding result is cached briefly (see embedQueryCached).
+	// critical path. The embedding goroutine uses a detached context so that if we stop waiting
+	// (see embedBudgetFast) it still finishes and warms the cache for the next query.
 	type embedOutcome struct {
 		vec []float32
 		ok  bool
+		ms  int64
 	}
 	var queryVec []float32
 	vectorEligible := tierFilter != "raw" && s.embedder != nil && s.embedder.Enabled()
 	var embedCh chan embedOutcome
+	embedStart := time.Now()
 	if vectorEligible {
 		embedCh = make(chan embedOutcome, 1)
 		go func() {
-			vec, _ := s.embedQueryCached(ctx, q)
-			embedCh <- embedOutcome{vec: vec, ok: len(vec) > 0}
+			eCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), embedBackgroundTimeout)
+			defer cancel()
+			t0 := time.Now()
+			vec, _ := s.embedQueryCached(eCtx, q)
+			embedCh <- embedOutcome{vec: vec, ok: len(vec) > 0, ms: time.Since(t0).Milliseconds()}
 		}()
 	}
 
-	bm25Hits, bm25Err := s.fetchBM25Candidates(ctx, pc.TenantID, readableSpaces, qTokens, tierFilter, searchCandidateLimit)
+	bm25Start := time.Now()
+	bm25Hits, bm25Err := s.fetchBM25Candidates(ctx, pc.TenantID, searchSpaces, qTokens, tierFilter, searchCandidateLimit)
+	bm25MS := time.Since(bm25Start).Milliseconds()
 	if bm25Err != nil {
-		if embedCh != nil {
-			<-embedCh // drain the goroutine so it does not leak
-		}
+		// embedCh is buffered (cap 1) so the goroutine finishes without leaking even unread.
 		return nil, fmt.Errorf("rag search: %w", bm25Err)
 	}
 
 	var vecHits []SearchHit
+	var embedMS, vecMS int64
 	if embedCh != nil {
-		eo := <-embedCh
-		if eo.ok {
-			queryVec = eo.vec
-			candCount := s.authorizedCandidateCount(ctx, pc.TenantID, readableSpaces)
-			iterative := candCount > 5000
-			if iterative {
-				strategy = StrategyHNSWIterative
-			} else {
-				strategy = StrategyExactFiltered
+		// Adaptive wait budget: when BM25 already has enough candidates (keyword-answerable query)
+		// we only wait briefly for the embedding; when BM25 is empty/weak (semantic-only query)
+		// the vector branch carries recall, so wait longer.
+		budget := embedBudgetFast
+		if len(bm25Hits) < 3 {
+			budget = embedBudgetRecallNeed
+		}
+		timer := time.NewTimer(budget)
+		select {
+		case eo := <-embedCh:
+			timer.Stop()
+			embedMS = eo.ms
+			if eo.ok {
+				queryVec = eo.vec
+				candCount := s.authorizedCandidateCount(ctx, pc.TenantID, searchSpaces)
+				iterative := candCount > 5000
+				if iterative {
+					strategy = StrategyHNSWIterative
+				} else {
+					strategy = StrategyExactFiltered
+				}
+				vecStart := time.Now()
+				vh, verr := s.fetchVectorCandidates(ctx, pc.TenantID, searchSpaces, FormatVector(eo.vec), s.embedder.SpaceID(), tierFilter, iterative, searchCandidateLimit)
+				vecMS = time.Since(vecStart).Milliseconds()
+				if verr == nil {
+					vecHits = vh
+				} else {
+					// Vector branch failure degrades gracefully to BM25-only results.
+					strategy = StrategyBM25Only
+				}
 			}
-			vh, verr := s.fetchVectorCandidates(ctx, pc.TenantID, readableSpaces, FormatVector(eo.vec), s.embedder.SpaceID(), tierFilter, iterative, searchCandidateLimit)
-			if verr == nil {
-				vecHits = vh
-			} else {
-				// Vector branch failure degrades gracefully to BM25-only results.
-				strategy = StrategyBM25Only
-			}
+		case <-timer.C:
+			// Answer with BM25 now; embedding keeps running in background and populates the cache.
+			embedMS = time.Since(embedStart).Milliseconds()
 		}
 	}
 
@@ -294,7 +344,17 @@ func (s *Service) Search(ctx context.Context, pc *domain.PrincipalContext, req S
 	if len(vecHits) > 0 {
 		hits = fuseHybridHits(bm25Hits, vecHits, q, topK)
 	} else {
-		hits = truncateBM25Hits(bm25Hits, topK)
+		hits = rankBM25Hits(bm25Hits, q, topK)
+	}
+
+	// Auto-scope safety net: if narrowing to the named space produced nothing, search all
+	// readable spaces so a space-name mention in a query never hides valid results elsewhere.
+	if len(hits) == 0 && len(autoScoped) > 0 {
+		if fb, fbErr := s.fetchBM25Candidates(ctx, pc.TenantID, readableSpaces, qTokens, tierFilter, searchCandidateLimit); fbErr == nil && len(fb) > 0 {
+			hits = rankBM25Hits(fb, q, topK)
+			searchSpaces = readableSpaces
+			autoScoped = nil
+		}
 	}
 
 	// Hot-doc exact fallback for documents updated in the last 30s that haven't finished async indexing
@@ -311,7 +371,7 @@ func (s *Service) Search(ctx context.Context, pc *domain.PrincipalContext, req S
 				  AND d.updated_at >= NOW() - INTERVAL '30 seconds'
 				  AND (d.title ILIKE $2 ESCAPE '\' OR d.content_markdown ILIKE $2 ESCAPE '\')
 				LIMIT $3
-			`, readableSpaces, "%"+escaped+"%", topK-len(hits))
+			`, searchSpaces, "%"+escaped+"%", topK-len(hits))
 			if err != nil {
 				return err
 			}
@@ -361,7 +421,7 @@ func (s *Service) Search(ctx context.Context, pc *domain.PrincipalContext, req S
 	}
 
 	if e2eeSess != nil {
-		if e2eeHits := s.searchE2EEUnlocked(ctx, pc, q, queryVec, readableSpaces, topK, e2eeSess); len(e2eeHits) > 0 {
+		if e2eeHits := s.searchE2EEUnlocked(ctx, pc, q, queryVec, searchSpaces, topK, e2eeSess); len(e2eeHits) > 0 {
 			hits = append(hits, e2eeHits...)
 			sort.SliceStable(hits, func(i, j int) bool { return hits[i].Score > hits[j].Score })
 			if len(hits) > topK {
@@ -370,16 +430,24 @@ func (s *Service) Search(ctx context.Context, pc *domain.PrincipalContext, req S
 		}
 	}
 
+	var rerankMS int64
 	if s.reranker != nil && s.reranker.Enabled() && len(hits) > 1 {
+		rStart := time.Now()
 		if reranked, err := s.reranker.Rerank(ctx, q, hits, topK); err == nil && len(reranked) > 0 {
 			hits = reranked
 		}
+		rerankMS = time.Since(rStart).Milliseconds()
 	}
 
 	return &SearchResponse{
-		Hits:         hits,
-		StrategyUsed: strategy,
-		TotalMS:      time.Since(start).Milliseconds(),
+		Hits:             hits,
+		StrategyUsed:     strategy,
+		TotalMS:          time.Since(start).Milliseconds(),
+		BM25MS:           bm25MS,
+		EmbedMS:          embedMS,
+		VecMS:            vecMS,
+		RerankMS:         rerankMS,
+		AutoScopedSpaces: autoScoped,
 	}, nil
 }
 
