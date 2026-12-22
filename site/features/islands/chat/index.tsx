@@ -408,6 +408,12 @@ export default function AgentChat({ demo, locale }: StudioProps) {
   useEffect(() => {
     if (demo) return;
     const es = new EventSource("/api/engine/api/v1/events/stream", { withCredentials: true });
+    es.addEventListener("connected", () => {
+      // Reconnected (or first connect): catch up on anything missed while offline.
+      refreshRef.current();
+      const id = activeIdRef.current;
+      if (id) void syncLatest(id);
+    });
     es.onmessage = (ev) => {
       try {
         const parsed = JSON.parse(String(ev.data || "")) as { event?: string; data?: { conversation_id?: string } };

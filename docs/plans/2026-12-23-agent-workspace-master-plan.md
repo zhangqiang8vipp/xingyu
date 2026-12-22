@@ -604,3 +604,9 @@
 - 桌面端：会话行新增 × 删除按钮（带确认框），删除当前会话后清空工作区；SSE 收到 `conversation.deleted` 时若为当前会话则回到空状态并刷新列表。
 - Web 作战室：`deleteConversation` API，会话行悬停显示 × 删除按钮并确认；SSE 事件同步清理当前会话。
 - 部署：arm64 引擎与 migrator 更新（备份 `.bak-delete`），生产迁移日志 `migrations completed successfully`，`xingyu-engine` healthy；桌面 release 重建重启；站点发布 Version ID `9dbdd1ae-853e-4774-a753-d4da6e513d4a`。
+
+### 2026-12-23 断线重连后的未读补偿（Phase 2）
+
+- 桌面端：SSE 回调识别 `connected` 事件（服务端每次建连/重连都会下发），触发会话列表与本会话消息的即时补偿刷新，避免断线期间漏消息。
+- Web 作战室：`EventSource` 增加 `connected` 事件监听，重连后刷新会话列表并调用 `syncLatest` 增量补齐当前会话消息与未读游标。
+- 校验：生产 SSE 实测返回 `event: connected` 载荷；桌面 `node --check`、`cargo build --release --offline` 通过并重启；站点 `npm run typecheck`、`npm run build` 通过并发布（Version ID `7ad8c278-1485-412b-b50c-7e26427e66af`）。

@@ -2012,6 +2012,14 @@
           const inner = p.data && typeof p.data === "object" ? p.data : {};
           const name = inner.event || (p.event !== "message" ? p.event : "") || "";
           const d = inner.event ? (inner.data || {}) : (p.data || {});
+          if (name === "connected") {
+            // Reconnected (or first connect): catch up on anything missed while offline.
+            if (ws.view === "chat") {
+              void loadConversations(true);
+              if (ws.activeConv) void loadMessages(ws.activeConv.id, true);
+            }
+            return;
+          }
           if (name !== "conversation.message" && name !== "conversation.task" && name !== "conversation.updated" && name !== "conversation.deleted" && name !== "war_room.message" && name !== "war_room.people") return;
           if (ws.view !== "chat") return;
           if (name === "conversation.deleted") {
