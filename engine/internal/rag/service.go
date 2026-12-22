@@ -81,6 +81,8 @@ type Service struct {
 
 	embedCacheMu   sync.Mutex
 	embedCache     map[string]embedCacheEntry
+	embedInflight  map[string]*embedInflightCall
+	embedSem       chan struct{}
 	candCountMu    sync.Mutex
 	candCountCache map[string]candCountCacheEntry
 	spaceMetaMu    sync.Mutex
@@ -293,15 +295,22 @@ func (s *Service) Search(ctx context.Context, pc *domain.PrincipalContext, req S
 	// terms never dilute the ranking of normal queries.
 	qTokens := BM25QueryTokens(q)
 
+	// Tier filters are applied outside search_chunks_bm25, so ask for a wider BM25 window when a
+	// tier is pinned; otherwise a narrow 40-row window can be exhausted by other tiers.
+	bm25Limit := searchCandidateLimit
+	if tierFilter != "" {
+		bm25Limit = 100
+	}
+
 	bm25Start := time.Now()
-	bm25Hits, bm25Err := s.fetchBM25Candidates(ctx, pc.TenantID, searchSpaces, qTokens, tierFilter, searchCandidateLimit)
+	bm25Hits, bm25Err := s.fetchBM25Candidates(ctx, pc.TenantID, searchSpaces, qTokens, tierFilter, bm25Limit)
 	if bm25Err != nil {
 		// embedCh is buffered (cap 1) so the goroutine finishes without leaking even unread.
 		return nil, fmt.Errorf("rag search: %w", bm25Err)
 	}
 	if len(bm25Hits) < 3 {
 		if expanded := BM25ExpandedQueryTokens(q); expanded != qTokens {
-			exHits, exErr := s.fetchBM25Candidates(ctx, pc.TenantID, searchSpaces, expanded, tierFilter, searchCandidateLimit)
+			exHits, exErr := s.fetchBM25Candidates(ctx, pc.TenantID, searchSpaces, expanded, tierFilter, bm25Limit)
 			if exErr == nil && len(exHits) > len(bm25Hits) {
 				bm25Hits = exHits
 				qTokens = expanded
@@ -335,7 +344,7 @@ func (s *Service) Search(ctx context.Context, pc *domain.PrincipalContext, req S
 					strategy = StrategyExactFiltered
 				}
 				vecStart := time.Now()
-				vh, verr := s.fetchVectorCandidates(ctx, pc.TenantID, searchSpaces, FormatVector(eo.vec), s.embedder.SpaceID(), tierFilter, iterative, searchCandidateLimit)
+				vh, verr := s.fetchVectorCandidates(ctx, pc.TenantID, searchSpaces, FormatVector(eo.vec), s.embedder.SpaceID(), tierFilter, len(eo.vec), iterative, searchCandidateLimit)
 				vecMS = time.Since(vecStart).Milliseconds()
 				if verr == nil {
 					vecHits = vh
@@ -357,11 +366,27 @@ func (s *Service) Search(ctx context.Context, pc *domain.PrincipalContext, req S
 		hits = rankBM25Hits(bm25Hits, q, topK)
 	}
 
-	// Auto-scope safety net: if narrowing to the named space produced nothing, search all
-	// readable spaces so a space-name mention in a query never hides valid results elsewhere.
-	if len(hits) == 0 && len(autoScoped) > 0 {
-		if fb, fbErr := s.fetchBM25Candidates(ctx, pc.TenantID, readableSpaces, qTokens, tierFilter, searchCandidateLimit); fbErr == nil && len(fb) > 0 {
-			hits = rankBM25Hits(fb, q, topK)
+	// Auto-scope safety net: when narrowing to the named space produced no results (or only a
+	// weak single/penalized hit), search all readable spaces so a space-name mention in a query
+	// never hides valid results elsewhere. Reuse the query embedding when it is already available.
+	if len(autoScoped) > 0 && shouldFallbackAutoScope(hits) {
+		var broadHits []SearchHit
+		if fb, fbErr := s.fetchBM25Candidates(ctx, pc.TenantID, readableSpaces, qTokens, tierFilter, bm25Limit); fbErr == nil {
+			var fbVec []SearchHit
+			if queryVec != nil && vectorEligible {
+				candCount := s.authorizedCandidateCount(ctx, pc.TenantID, readableSpaces)
+				if vh, verr := s.fetchVectorCandidates(ctx, pc.TenantID, readableSpaces, FormatVector(queryVec), s.embedder.SpaceID(), tierFilter, len(queryVec), candCount > 5000, searchCandidateLimit); verr == nil {
+					fbVec = vh
+				}
+			}
+			if len(fbVec) > 0 {
+				broadHits = fuseHybridHits(fb, fbVec, q, topK)
+			} else {
+				broadHits = rankBM25Hits(fb, q, topK)
+			}
+		}
+		if len(broadHits) > 0 {
+			hits = mergeBroadWithScoped(broadHits, hits, topK)
 			searchSpaces = readableSpaces
 			autoScoped = nil
 		}

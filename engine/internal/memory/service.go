@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -219,18 +220,73 @@ type RecallInput struct {
 	Limit           int        `json:"limit,omitempty"`
 }
 
+func recallPatterns(query string) []string {
+	q := strings.TrimSpace(strings.ToLower(query))
+	if q == "" {
+		return nil
+	}
+	escape := func(s string) string {
+		s = strings.ReplaceAll(s, `\`, `\\`)
+		s = strings.ReplaceAll(s, `%`, `\%`)
+		s = strings.ReplaceAll(s, `_`, `\_`)
+		return "%" + s + "%"
+	}
+	seen := make(map[string]bool)
+	var out []string
+	add := func(term string) {
+		if term == "" || len(out) >= 12 || seen[term] {
+			return
+		}
+		seen[term] = true
+		out = append(out, escape(term))
+	}
+	fields := strings.FieldsFunc(q, func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r)
+	})
+	for _, tok := range fields {
+		runes := []rune(tok)
+		if len(runes) < 2 {
+			continue
+		}
+		add(tok)
+		// Long CJK runs (no spaces) are split into overlapping bigrams so a sentence like
+		// "部署端口配置" still matches memories that only contain 部署/端口.
+		if len(runes) >= 3 && isCJKString(tok) {
+			for i := 0; i+1 < len(runes); i++ {
+				add(string(runes[i : i+2]))
+			}
+		}
+	}
+	return out
+}
+
+func isCJKString(s string) bool {
+	for _, r := range s {
+		if unicode.Is(unicode.Han, r) {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *Service) Recall(ctx context.Context, pc *domain.PrincipalContext, in RecallInput) ([]Memory, error) {
 	if in.Limit <= 0 || in.Limit > 30 {
 		in.Limit = 20
 	}
 	ownerID := pc.EffectiveUserID()
+	patterns := recallPatterns(in.Query)
+	if patterns == nil {
+		patterns = []string{}
+	}
 	var out []Memory
 	err := s.pool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `
 			SELECT id, tenant_id, owner_principal_id, agent_principal_id, memory_type,
 			       epistemic_status, lifecycle_status, scope_type, scope_id, canonical_key,
 			       content, content_hash, confidence, source_type, COALESCE(source_ref, ''),
-			       supersedes_memory_id, confirmed_by_principal_id, confirmed_at, created_at, updated_at
+			       supersedes_memory_id, confirmed_by_principal_id, confirmed_at, created_at, updated_at,
+			       (SELECT count(*) FROM unnest($6::text[]) p
+			        WHERE canonical_key ILIKE p ESCAPE '\' OR content::text ILIKE p ESCAPE '\') AS match_count
 			FROM agent_memories
 			WHERE owner_principal_id = $1
 			  AND lifecycle_status IN ('active', 'contested')
@@ -238,10 +294,13 @@ func (s *Service) Recall(ctx context.Context, pc *domain.PrincipalContext, in Re
 			  AND ($2 = '' OR scope_type = $2)
 			  AND ($3::uuid IS NULL OR scope_id = $3)
 			  AND ($4 != 'confirmed_only' OR epistemic_status = 'confirmed')
-			  AND ($5 = '' OR canonical_key ILIKE $6 OR content::text ILIKE $6)
-			ORDER BY (epistemic_status = 'confirmed') DESC, updated_at DESC
+			  AND ($5 = '' OR EXISTS (
+			      SELECT 1 FROM unnest($6::text[]) p
+			      WHERE canonical_key ILIKE p ESCAPE '\' OR content::text ILIKE p ESCAPE '\'
+			  ))
+			ORDER BY match_count DESC, (epistemic_status = 'confirmed') DESC, updated_at DESC
 			LIMIT $7
-		`, ownerID, in.ScopeType, in.ScopeID, in.EpistemicFilter, in.Query, "%"+in.Query+"%", in.Limit)
+		`, ownerID, in.ScopeType, in.ScopeID, in.EpistemicFilter, strings.TrimSpace(in.Query), patterns, in.Limit)
 		if err != nil {
 			return err
 		}
@@ -249,10 +308,11 @@ func (s *Service) Recall(ctx context.Context, pc *domain.PrincipalContext, in Re
 		for rows.Next() {
 			var m Memory
 			var rawContent []byte
+			var matchCount int
 			if err := rows.Scan(&m.ID, &m.TenantID, &m.OwnerPrincipalID, &m.AgentPrincipalID, &m.MemoryType,
 				&m.EpistemicStatus, &m.LifecycleStatus, &m.ScopeType, &m.ScopeID, &m.CanonicalKey,
 				&rawContent, &m.ContentHash, &m.Confidence, &m.SourceType, &m.SourceRef,
-				&m.SupersedesMemoryID, &m.ConfirmedByPrincipalID, &m.ConfirmedAt, &m.CreatedAt, &m.UpdatedAt); err != nil {
+				&m.SupersedesMemoryID, &m.ConfirmedByPrincipalID, &m.ConfirmedAt, &m.CreatedAt, &m.UpdatedAt, &matchCount); err != nil {
 				return err
 			}
 			_ = json.Unmarshal(rawContent, &m.Content)

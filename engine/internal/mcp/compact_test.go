@@ -75,8 +75,17 @@ func TestPureV2ToolsAndCompactProjections(t *testing.T) {
 	coreCtx := context.WithValue(context.Background(), mcpToolSetKey, "core")
 	coreResp := srv.Dispatch(coreCtx, pc, RPCRequest{JSONRPC: "2.0", ID: []byte("4"), Method: "tools/list"})
 	coreTools := coreResp.Result.(map[string]any)["tools"].([]ToolDef)
-	if len(coreTools) != 13 {
-		t.Fatalf("expected 13 core profile tools, got %d", len(coreTools))
+	if len(coreTools) != 14 {
+		t.Fatalf("expected 14 core profile tools, got %d", len(coreTools))
+	}
+	hasKnowledgeSearch := false
+	for _, td := range coreTools {
+		if td.Name == "knowledge_search" {
+			hasKnowledgeSearch = true
+		}
+	}
+	if !hasKnowledgeSearch {
+		t.Fatal("core profile must include knowledge_search")
 	}
 
 	wrCtx := context.WithValue(context.Background(), mcpToolSetKey, "war-room")
@@ -95,6 +104,23 @@ func TestPureV2ToolsAndCompactProjections(t *testing.T) {
 	})
 	if !strings.Contains(md, "# Context: auth") || !strings.Contains(md, "**rule.a**") || !strings.Contains(md, "### Auth (`d1` L1-10)") {
 		t.Fatalf("unexpected markdown pack: %q", md)
+	}
+}
+
+func TestContextPackTokenEstimationAndTruncation(t *testing.T) {
+	if got := estimateTokens("你好世界"); got != 4 {
+		t.Fatalf("expected 4 CJK tokens, got %d", got)
+	}
+	if got := estimateTokens("abcdefgh"); got != 2 {
+		t.Fatalf("expected 2 ASCII tokens, got %d", got)
+	}
+	cut, truncated := truncateToTokenBudget("你好世界", 2)
+	if !truncated || cut != "你好…" {
+		t.Fatalf("unexpected truncation: %q %v", cut, truncated)
+	}
+	full, truncated := truncateToTokenBudget("你好", 2)
+	if truncated || full != "你好" {
+		t.Fatalf("within-budget string must not truncate: %q %v", full, truncated)
 	}
 }
 

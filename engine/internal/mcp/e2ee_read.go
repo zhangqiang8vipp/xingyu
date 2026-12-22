@@ -18,6 +18,12 @@ import (
 // It returns the (possibly copied) document plus the resolved private key hex.
 func (s *Server) openDocForRead(ctx context.Context, pc *domain.PrincipalContext, d *doc.Document, explicitKey string, revealVaults *bool) (*doc.Document, string) {
 	privHex, _ := s.ResolveMCPPrivateKey(ctx, pc, explicitKey)
+	return s.openDocForReadWithKey(d, privHex, revealVaults), privHex
+}
+
+// openDocForReadWithKey applies the E2EE/vault read contract using an already-resolved private
+// key, so batch readers resolve the key once instead of once per document.
+func (s *Server) openDocForReadWithKey(d *doc.Document, privHex string, revealVaults *bool) *doc.Document {
 	if d.E2EEEnabled {
 		if privHex != "" {
 			if opened, decErr := guomi.OpenDocEnvelope(d.ContentMarkdown, privHex); decErr == nil {
@@ -50,5 +56,5 @@ func (s *Server) openDocForRead(ctx context.Context, pc *domain.PrincipalContext
 			d = &copyDoc
 		}
 	}
-	return d, privHex
+	return d
 }

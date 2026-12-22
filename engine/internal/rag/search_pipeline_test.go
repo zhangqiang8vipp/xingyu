@@ -3,6 +3,7 @@ package rag
 import (
 	"context"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -301,5 +302,96 @@ func TestAutoScopeSpacesNameAndSlug(t *testing.T) {
 	got = s.autoScopeSpaces(context.Background(), uuid.New(), readable, "录像回放 调不出来")
 	if len(got) != 0 {
 		t.Fatalf("no space mentioned -> no auto scope, got %v", got)
+	}
+}
+
+type slowFakeEmbedder struct {
+	calls int32
+	delay time.Duration
+	vec   []float32
+}
+
+func (f *slowFakeEmbedder) Enabled() bool   { return true }
+func (f *slowFakeEmbedder) ModelID() string { return "slow-fake" }
+func (f *slowFakeEmbedder) SpaceID() string { return "slow-space" }
+func (f *slowFakeEmbedder) Dimension() int  { return len(f.vec) }
+func (f *slowFakeEmbedder) Embed(ctx context.Context, inputs []string) ([][]float32, error) {
+	atomic.AddInt32(&f.calls, 1)
+	time.Sleep(f.delay)
+	out := make([][]float32, len(inputs))
+	for i := range inputs {
+		out[i] = append([]float32(nil), f.vec...)
+	}
+	return out, nil
+}
+
+func TestEmbedQuerySingleflight(t *testing.T) {
+	fe := &slowFakeEmbedder{delay: 20 * time.Millisecond, vec: []float32{0.1, 0.2, 0.3}}
+	s := &Service{embedder: fe}
+	newSearchCaches(s)
+	const n = 8
+	var wg sync.WaitGroup
+	errs := make(chan string, n)
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			v, _ := s.embedQueryCached(context.Background(), "同一查询")
+			if len(v) != 3 {
+				errs <- "bad vector"
+			}
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for msg := range errs {
+		t.Fatal(msg)
+	}
+	if got := atomic.LoadInt32(&fe.calls); got != 1 {
+		t.Fatalf("singleflight should collapse concurrent misses into 1 API call, got %d", got)
+	}
+}
+
+func TestStripQueryFillersProtectsCompounds(t *testing.T) {
+	if got := stripQueryFillers("不需要配置"); !strings.Contains(got, "需要") || !strings.Contains(got, "配置") {
+		t.Fatalf("negative compound must keep 需要: %q", got)
+	}
+	if got := stripQueryFillers("使用方法"); !strings.Contains(got, "方法") {
+		t.Fatalf("compound 使用方法 must keep 方法: %q", got)
+	}
+	if got := stripQueryFillers("怎么办"); got != "怎么办" {
+		t.Fatalf("all-filler query must fall back to original, got %q", got)
+	}
+}
+
+func TestAutoScopeFallbackHelpers(t *testing.T) {
+	if !shouldFallbackAutoScope(nil) {
+		t.Fatal("empty hits must fallback")
+	}
+	if !shouldFallbackAutoScope([]SearchHit{{Score: 0.02}}) {
+		t.Fatal("single hit must fallback")
+	}
+	if shouldFallbackAutoScope([]SearchHit{{Score: 0.02}, {Score: 0.015}}) {
+		t.Fatal("two healthy hits must not fallback")
+	}
+	if !shouldFallbackAutoScope([]SearchHit{{Score: 0.005}, {Score: 0.004}}) {
+		t.Fatal("penalized top score must fallback")
+	}
+	docID := uuid.New()
+	a, b, c := uuid.New(), uuid.New(), uuid.New()
+	broad := []SearchHit{{ChunkID: a, DocumentID: docID}, {ChunkID: b, DocumentID: docID}}
+	scoped := []SearchHit{{ChunkID: b, DocumentID: docID}, {ChunkID: c, DocumentID: docID}}
+	got := mergeBroadWithScoped(broad, scoped, 10)
+	if len(got) != 3 || got[0].ChunkID != a || got[1].ChunkID != b || got[2].ChunkID != c {
+		t.Fatalf("unexpected merged hit order/dedup: %+v", got)
+	}
+}
+
+func TestTruncateRerankDoc(t *testing.T) {
+	if got := truncateRerankDoc("一二三四五", 3); got != "一二三" {
+		t.Fatalf("expected rune truncation, got %q", got)
+	}
+	if got := truncateRerankDoc("短文本", 10); got != "短文本" {
+		t.Fatalf("short doc should not change, got %q", got)
 	}
 }

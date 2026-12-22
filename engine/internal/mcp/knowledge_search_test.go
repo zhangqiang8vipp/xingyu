@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -161,15 +162,58 @@ func TestKnowledgeSearchAndDocumentGetSchemasExposeTokenSavingParams(t *testing.
 		byName[td.Name] = td
 	}
 	ksProps, _ := byName["knowledge_search"].InputSchema["properties"].(map[string]any)
-	for _, k := range []string{"space_id", "space_ids", "compact", "detail", "preview_chars", "min_score_ratio", "top_k", "tier"} {
+	for _, k := range []string{"space_id", "space_ids", "compact", "detail", "preview_chars", "max_snippet_chars", "min_score_ratio", "top_k", "tier"} {
 		if _, ok := ksProps[k]; !ok {
 			t.Fatalf("knowledge_search schema missing %q", k)
 		}
 	}
 	dgProps, _ := byName["document_get"].InputSchema["properties"].(map[string]any)
-	for _, k := range []string{"chunk_id", "chunk_ids", "before", "after", "max_chars", "mode"} {
+	for _, k := range []string{"chunk_id", "chunk_ids", "before", "after", "max_chars", "include_related", "mode"} {
 		if _, ok := dgProps[k]; !ok {
 			t.Fatalf("document_get schema missing %q", k)
 		}
+	}
+}
+
+func TestMergeAdjacentHitsGapAndOrderingKeepCompletenessHonest(t *testing.T) {
+	docA := uuid.New()
+	hits := []rag.SearchHit{
+		{DocumentID: docA, ChunkID: uuid.New(), StartLine: 10, EndLine: 20, Snippet: "a10-20", Score: 0.9, SnippetComplete: true},
+		{DocumentID: docA, ChunkID: uuid.New(), StartLine: 1, EndLine: 5, Snippet: "a1-5", Score: 0.85, SnippetComplete: true},
+		{DocumentID: docA, ChunkID: uuid.New(), StartLine: 22, EndLine: 30, Snippet: "a22-30", Score: 0.7, SnippetComplete: true},
+	}
+	out := mergeAdjacentHits(hits)
+	if len(out) != 2 {
+		t.Fatalf("expected preceding hit to stay separate and gap hit merged, got %d: %+v", len(out), out)
+	}
+	if out[0].StartLine != 10 || out[0].EndLine != 30 || out[0].Snippet != "a10-20\na22-30" || out[0].SnippetComplete {
+		t.Fatalf("merged gap must start at 10 and be marked incomplete: %+v", out[0])
+	}
+	if out[1].StartLine != 1 || out[1].EndLine != 5 || !out[1].SnippetComplete {
+		t.Fatalf("preceding hit should remain untouched: %+v", out[1])
+	}
+}
+
+func TestProjectSearchHitCappedTruncatesAndMarksIncomplete(t *testing.T) {
+	h := rag.SearchHit{
+		ChunkID:         uuid.New(),
+		DocumentID:      uuid.New(),
+		Title:           "长文档",
+		StartLine:       1,
+		EndLine:         50,
+		Snippet:         strings.Repeat("超长内容", 10),
+		SnippetComplete: true,
+	}
+	item := projectSearchHitCapped(h, true, 10)
+	if item["snippet_complete"] != false || item["snippet_truncated"] != true {
+		t.Fatalf("truncated snippet must be marked incomplete: %+v", item)
+	}
+	if got := []rune(item["snippet"].(string)); len(got) != 11 || got[len(got)-1] != '…' {
+		t.Fatalf("expected 10 runes + ellipsis, got %d: %q", len(got), item["snippet"])
+	}
+	if short := projectSearchHitCapped(h, true, 200); short["snippet_complete"] != true {
+		t.Fatalf("snippet within cap should stay complete: %+v", short)
+	} else if _, has := short["snippet_truncated"]; has {
+		t.Fatalf("untruncated snippet must omit snippet_truncated: %+v", short)
 	}
 }

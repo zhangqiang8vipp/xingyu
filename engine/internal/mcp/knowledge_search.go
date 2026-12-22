@@ -13,24 +13,28 @@ import (
 )
 
 const (
-	defaultSearchTopK     = 5
-	maxSearchTopK         = 20
-	maxChunkMergeGapLines = 2 // merge same-doc hits whose line ranges are within this gap
-	defaultPreviewChars   = 80
-	maxPreviewChars       = 200
+	defaultSearchTopK      = 5
+	maxSearchTopK          = 20
+	maxChunkMergeGapLines  = 2 // merge same-doc hits whose line ranges are within this gap
+	defaultPreviewChars    = 80
+	maxPreviewChars        = 200
+	defaultMaxSnippetChars = 1200
+	minSnippetChars        = 200
+	maxSnippetChars        = 4000
 )
 
 type knowledgeSearchInput struct {
-	Query         string   `json:"query"`
-	SpaceID       string   `json:"space_id"`
-	SpaceIDs      []string `json:"space_ids"`
-	Tier          string   `json:"tier"`
-	TopK          int      `json:"top_k"`
-	Compact       *bool    `json:"compact"`
-	Detail        string   `json:"detail"` // brief | compact | full (progressive disclosure levels)
-	PreviewChars  int      `json:"preview_chars"`
-	MinScoreRatio float64  `json:"min_score_ratio"`
-	PrivateKey    string   `json:"private_key"`
+	Query           string   `json:"query"`
+	SpaceID         string   `json:"space_id"`
+	SpaceIDs        []string `json:"space_ids"`
+	Tier            string   `json:"tier"`
+	TopK            int      `json:"top_k"`
+	Compact         *bool    `json:"compact"`
+	Detail          string   `json:"detail"` // brief | compact | full (progressive disclosure levels)
+	PreviewChars    int      `json:"preview_chars"`
+	MaxSnippetChars int      `json:"max_snippet_chars"`
+	MinScoreRatio   float64  `json:"min_score_ratio"`
+	PrivateKey      string   `json:"private_key"`
 }
 
 // resolveSearchDetail normalizes the progressive-disclosure level:
@@ -112,6 +116,16 @@ func (s *Server) handleKnowledgeSearch(ctx context.Context, pc *domain.Principal
 	if previewChars > maxPreviewChars {
 		previewChars = maxPreviewChars
 	}
+	snippetChars := in.MaxSnippetChars
+	if snippetChars <= 0 {
+		snippetChars = defaultMaxSnippetChars
+	}
+	if snippetChars < minSnippetChars {
+		snippetChars = minSnippetChars
+	}
+	if snippetChars > maxSnippetChars {
+		snippetChars = maxSnippetChars
+	}
 	items := make([]map[string]any, 0, len(hits))
 	for i, h := range hits {
 		switch detail {
@@ -119,23 +133,23 @@ func (s *Server) handleKnowledgeSearch(ctx context.Context, pc *domain.Principal
 			items = append(items, projectSearchHitBrief(h, previewChars))
 		case "auto":
 			if i == 0 {
-				items = append(items, projectSearchHit(h, true))
+				items = append(items, projectSearchHitCapped(h, true, snippetChars))
 			} else {
 				items = append(items, projectSearchHitBrief(h, previewChars))
 			}
 		case "full":
-			items = append(items, projectSearchHit(h, false))
+			items = append(items, projectSearchHitCapped(h, false, snippetChars))
 		default:
-			items = append(items, projectSearchHit(h, true))
+			items = append(items, projectSearchHitCapped(h, true, snippetChars))
 		}
 	}
 
-	hint := "snippet_complete=true means snippet is the complete chunk text — cite it directly without document_get. Only call document_get(mode='hit', chunk_id=..., before=6, after=6) when surrounding lines are needed."
+	hint := "snippet_complete=true: cite snippet directly. Need context: document_get(mode='hit', chunk_id, before=6, after=6). snippet_truncated=true: raise max_snippet_chars (<=4000) or read hit with max_chars=4000."
 	if detail == "brief" {
-		hint = "brief is the directory layer only (title + lines + short preview). Pick chunks by chunk_id, then call document_get(mode='hit', chunk_id=..., before=0, after=0) for the full chunk text or before/after>0 for surrounding lines."
+		hint = "Directory rows only: pick chunk_id, then document_get(mode='hit', chunk_id, before=0, after=0) for full chunk."
 	}
 	if detail == "auto" {
-		hint = "auto = top1 is compact (cite directly when snippet_complete=true); the rest are brief directory rows — call document_get(mode='hit', chunk_id=..., before=0, after=0) only for rows you actually need."
+		hint = "Top hit is compact (cite if snippet_complete); rest are directory rows. Use document_get(mode='hit', chunk_id, before=0, after=0) only for rows you need."
 	}
 
 	out := map[string]any{
@@ -158,7 +172,7 @@ func (s *Server) handleKnowledgeSearch(ctx context.Context, pc *domain.Principal
 			ids = append(ids, id.String())
 		}
 		out["auto_scoped_space_ids"] = ids
-		out["hint"] = hint + " Query named a space, so results were auto-scoped to it; pass space_id/space_ids to override."
+		out["hint"] = hint + " Auto-scoped to named space; pass space_id/space_ids to override."
 	}
 	return out, nil
 }
@@ -200,9 +214,13 @@ func (s *Server) resolveSearchSpaceIDs(ctx context.Context, pc *domain.Principal
 	return out, nil
 }
 
-// mergeAdjacentHits collapses hits from the same document whose line ranges overlap or are
-// separated by at most maxChunkMergeGapLines lines. Fully-contained hits are dropped.
-// Ranking order is preserved (the first, highest-scored occurrence wins the slot).
+// mergeAdjacentHits collapses same-document hits that are contiguous or within a small line gap.
+// Fully-contained hits are dropped. A hit whose StartLine precedes the current hit is never merged
+// backwards (that would append earlier text after later text and corrupt line anchors).
+//
+// Snippet completeness is explicit: contiguous complete chunks stay snippet_complete=true; if a
+// gap is skipped or either side was already truncated, the merged snippet is marked incomplete so
+// callers never cite a partial chunk as if it were whole.
 func mergeAdjacentHits(hits []rag.SearchHit) []rag.SearchHit {
 	if len(hits) <= 1 {
 		return hits
@@ -223,20 +241,30 @@ func mergeAdjacentHits(hits []rag.SearchHit) []rag.SearchHit {
 			if h.DocumentID != cur.DocumentID {
 				continue
 			}
+			if h.StartLine < cur.StartLine {
+				// Out-of-order preceding range: keep it as its own hit instead of appending it.
+				continue
+			}
 			if h.EndLine <= cur.EndLine {
 				// Entirely inside the already-kept range: duplicate coverage, drop it.
 				used[j] = true
 				continue
 			}
+			if h.StartLine <= cur.EndLine {
+				// Overlaps but extends past cur.EndLine: merging would duplicate overlap text.
+				continue
+			}
 			if h.StartLine > cur.EndLine+maxChunkMergeGapLines {
 				continue
 			}
+			gap := h.StartLine - cur.EndLine - 1
 			cur.Snippet = strings.TrimRight(cur.Snippet, "\n") + "\n" + strings.TrimLeft(h.Snippet, "\n")
 			cur.EndLine = h.EndLine
-			if h.StartLine < cur.StartLine {
-				cur.StartLine = h.StartLine
+			if gap == 0 {
+				cur.SnippetComplete = cur.SnippetComplete && h.SnippetComplete
+			} else {
+				cur.SnippetComplete = false
 			}
-			cur.SnippetComplete = cur.SnippetComplete && h.SnippetComplete
 			if h.Score > cur.Score {
 				cur.Score = h.Score
 			}
@@ -272,18 +300,35 @@ func filterHitsByScoreRatio(hits []rag.SearchHit, ratio float64) []rag.SearchHit
 	return out
 }
 
-// projectSearchHit shapes a hit for MCP output. Compact mode keeps only citation / drill-down fields.
+// projectSearchHit shapes a hit for MCP output using the default snippet cap.
 func projectSearchHit(h rag.SearchHit, compact bool) map[string]any {
+	return projectSearchHitCapped(h, compact, defaultMaxSnippetChars)
+}
+
+// projectSearchHitCapped shapes a hit and bounds the snippet to maxSnippetChars runes. When the
+// snippet is cut, snippet_complete is forced to false and snippet_truncated=true is emitted so
+// callers do not cite a partial chunk as complete.
+func projectSearchHitCapped(h rag.SearchHit, compact bool, maxSnippetChars int) map[string]any {
+	snippet := h.Snippet
+	complete := h.SnippetComplete
+	truncated := false
+	if maxSnippetChars > 0 {
+		snippet, truncated = limitRunes(snippet, maxSnippetChars, maxSnippetChars)
+		if truncated {
+			complete = false
+		}
+	}
 	item := map[string]any{
 		"chunk_id":         h.ChunkID.String(),
 		"document_id":      h.DocumentID.String(),
 		"title":            h.Title,
 		"ast_path":         h.ASTPath,
-		"start_line":       h.StartLine,
-		"end_line":         h.EndLine,
 		"lines":            fmt.Sprintf("%d-%d", h.StartLine, h.EndLine),
-		"snippet":          h.Snippet,
-		"snippet_complete": h.SnippetComplete,
+		"snippet":          snippet,
+		"snippet_complete": complete,
+	}
+	if truncated {
+		item["snippet_truncated"] = true
 	}
 	if compact {
 		return item

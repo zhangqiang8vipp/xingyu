@@ -3,6 +3,7 @@ package rag
 import (
 	"fmt"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/xingyu/engine/internal/components"
 	"github.com/xingyu/engine/internal/security"
@@ -22,7 +23,13 @@ type Chunk struct {
 	ContentSHA256  string
 }
 
-const targetChunkRunes = 650
+const (
+	targetChunkRunes = 650
+	// maxChunkRunes bounds a single retrieval chunk even when a document has no blank-line
+	// paragraph breaks (long tables/lists/code fences). Oversized chunks blow up the context
+	// window of every knowledge_search hit and make snippets expensive to cite.
+	maxChunkRunes = 1200
+)
 
 // ChunkDocument slices Markdown + XCDP blocks without splitting code fences, tables, or XCDP blocks.
 // L1/L2/L3 blocks are extracted into clean natural language (never executing JS).
@@ -39,6 +46,7 @@ func ChunkDocument(catalog *components.Catalog, docTitle, spacePath, markdown st
 	var chunks []Chunk
 	var headingStack []string
 	var curBuf strings.Builder
+	curRunes := 0
 	curStart := 1
 	inCode := false
 
@@ -81,11 +89,13 @@ func ChunkDocument(catalog *components.Catalog, docTitle, spacePath, markdown st
 			if curBuf.Len() > 0 {
 				emit(lineNum-1, "", curBuf.String())
 				curBuf.Reset()
+				curRunes = 0
 			}
 			curStart = blk.StartLine
 			emit(blk.EndLine, blk.BlockID, blk.SemanticText)
 			i = blk.EndLine - 1 // jump past closing fence
 			curStart = blk.EndLine + 1
+			curRunes = 0
 			continue
 		}
 
@@ -103,6 +113,7 @@ func ChunkDocument(catalog *components.Catalog, docTitle, spacePath, markdown st
 				if curBuf.Len() > 0 {
 					emit(lineNum-1, "", curBuf.String())
 					curBuf.Reset()
+					curRunes = 0
 				}
 				hTitle := strings.TrimSpace(trimmed[lvl+1:])
 				if len(headingStack) >= lvl {
@@ -115,14 +126,18 @@ func ChunkDocument(catalog *components.Catalog, docTitle, spacePath, markdown st
 
 		if curBuf.Len() == 0 {
 			curStart = lineNum
+			curRunes = 0
 		}
 		curBuf.WriteString(line)
 		curBuf.WriteByte('\n')
+		curRunes += utf8.RuneCountInString(line) + 1
 
-		// Flush on paragraph break when exceeding target size (never mid-code-fence)
-		if !inCode && trimmed == "" && len([]rune(curBuf.String())) >= targetChunkRunes {
+		// Flush on paragraph break once target size is reached, or earlier at the hard cap
+		// (includes long tables/lists/code fences with no blank lines).
+		if curRunes >= maxChunkRunes || (!inCode && trimmed == "" && curRunes >= targetChunkRunes) {
 			emit(lineNum, "", curBuf.String())
 			curBuf.Reset()
+			curRunes = 0
 			curStart = lineNum + 1
 		}
 	}

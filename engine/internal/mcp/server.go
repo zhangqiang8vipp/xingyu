@@ -39,6 +39,7 @@ type rawTextResponse string
 
 var mcpCoreToolSet = map[string]bool{
 	"context_pack":     true,
+	"knowledge_search": true,
 	"document_get":     true,
 	"document_patch":   true,
 	"document_create":  true,
@@ -191,14 +192,14 @@ func registerCoreTools() []ToolDef {
 	return []ToolDef{
 		// Reader (18)
 		{Name: "identity_whoami", Profile: "reader", Description: "Current actor, tenant, profiles, auth epoch", InputSchema: obj(map[string]any{})},
-		{Name: "space_list", Profile: "reader", Description: "List readable knowledge spaces. Treat space.description as trigger metadata (what lives here / when to search here): pick the matching space_id first, then scope knowledge_search or context_pack with it instead of searching all spaces.", InputSchema: obj(map[string]any{"workspace_id": str, "limit": num})},
-		{Name: "document_list", Profile: "reader", Description: "List document summaries (title, summary, slug) in a space (or all readable spaces). Use it as the directory layer: pick candidates here, then document_get(mode='outline') before reading a section.", InputSchema: obj(map[string]any{"space_id": str, "limit": num})},
-		{Name: "knowledge_search", Profile: "reader", Description: "Pinpoint hybrid BM25+Vector search. Scope with space_id (uuid/slug/name) or space_ids. detail: 'compact' (default, citation-ready: snippet is the complete chunk text when snippet_complete=true — cite directly, do NOT re-read), 'brief' (directory layer only: title+lines+short preview; follow up with document_get(mode='hit', chunk_id) for the body), 'auto' (top1 compact + rest brief), 'full' (adds score/source/space_id). Only use document_get(mode='hit', chunk_id, before, after) when surrounding lines are needed. min_score_ratio (0-1) trims low-relevance tail hits. tier: canonical/monthly/weekly/daily/raw. Optionally pass private_key or set XINGYU_E2EE_PRIVATE_KEY / X-Xingyu-E2EE-Key to include decrypted E2EE hits.", InputSchema: obj(map[string]any{"query": str, "space_id": str, "space_ids": map[string]any{"type": "array", "items": map[string]any{"type": "string"}}, "tier": str, "top_k": num, "detail": str, "preview_chars": num, "compact": map[string]any{"type": "boolean"}, "min_score_ratio": map[string]any{"type": "number"}, "private_key": str}, "query")},
-		{Name: "context_pack", Profile: "reader", Description: "1-call budgeted context pack: hybrid search + memories + relations + ADR decisions (format='markdown' saves ~35% tokens). Supports optional private_key / XINGYU_E2EE_PRIVATE_KEY for E2EE docs.", InputSchema: obj(map[string]any{"query": str, "space_id": str, "tier": str, "token_budget": num, "format": str, "include_memories": map[string]any{"type": "boolean"}, "include_relations": map[string]any{"type": "boolean"}, "private_key": str}, "query")},
+		{Name: "space_list", Profile: "reader", Description: "List readable spaces. space.description is trigger metadata: pick the matching space_id and scope knowledge_search/context_pack.", InputSchema: obj(map[string]any{"workspace_id": str, "limit": num})},
+		{Name: "document_list", Profile: "reader", Description: "List document summaries (title, summary, slug) in a space or all readable spaces; then document_get(mode='outline').", InputSchema: obj(map[string]any{"space_id": str, "limit": num})},
+		{Name: "knowledge_search", Profile: "reader", Description: "Hybrid BM25+Vector search. Scope with space_id (uuid/slug/name) or space_ids. detail: compact (default; snippet_complete=true means cite snippet directly), brief (title+lines+preview), auto (top1 compact + rest brief), full (+score/source/space_id/timings). max_snippet_chars default 1200 max 4000; snippet_truncated=true means call document_get(mode='hit', chunk_id, before=0, after=0) or raise cap. min_score_ratio trims low-relevance tail. tier: canonical/monthly/weekly/daily/raw. Optional private_key or XINGYU_E2EE_PRIVATE_KEY for E2EE docs.", InputSchema: obj(map[string]any{"query": str, "space_id": str, "space_ids": map[string]any{"type": "array", "items": map[string]any{"type": "string"}}, "tier": str, "top_k": num, "detail": str, "preview_chars": num, "max_snippet_chars": num, "compact": map[string]any{"type": "boolean"}, "min_score_ratio": map[string]any{"type": "number"}, "private_key": str}, "query")},
+		{Name: "context_pack", Profile: "reader", Description: "1-call budgeted context pack: search + memories + relations + ADR decisions (format='markdown' saves ~35% tokens). Optional private_key for E2EE.", InputSchema: obj(map[string]any{"query": str, "space_id": str, "tier": str, "token_budget": num, "format": str, "include_memories": map[string]any{"type": "boolean"}, "include_relations": map[string]any{"type": "boolean"}, "private_key": str}, "query")},
 		{Name: "knowledge_health", Profile: "reader", Description: "1-call workspace audit: open proposals, conflicts, stale/drifted docs, search misses", InputSchema: obj(map[string]any{"limit": num})},
 		{Name: "knowledge_check_contradictions", Profile: "reader", Description: "Check if a statement/decision contradicts existing docs or memories", InputSchema: obj(map[string]any{"statement": str, "space_id": str, "top_k": num}, "statement")},
 		{Name: "room_read", Profile: "reader", Description: "Read War Room messages, active leases & online relays (compact=true folds history; full=true disables body cap; claim_for+node_id claims tasks)", InputSchema: obj(map[string]any{"room": str, "session": str, "for_agent": str, "kind": str, "only_open": map[string]any{"type": "boolean"}, "claim_for": str, "node_id": str, "compact": map[string]any{"type": "boolean"}, "full": map[string]any{"type": "boolean"}, "max_body_chars": num, "include_archived": map[string]any{"type": "boolean"}, "limit": num})},
-		{Name: "document_get", Profile: "reader", Description: "Read doc: outline (default, saves tokens), section (start_line..end_line, optional max_chars), hit (chunk_id OR chunk_ids[] from knowledge_search + before/after: small token-capped window around hit(s); batch reads up to 10 chunks in one call), or full. document_id only needed for outline/section/full. Supports optional private_key / XINGYU_E2EE_PRIVATE_KEY to decrypt E2EE docs & embedded vault blocks.", InputSchema: obj(map[string]any{"document_id": str, "chunk_id": str, "chunk_ids": map[string]any{"type": "array", "items": map[string]any{"type": "string"}}, "mode": str, "start_line": num, "end_line": num, "before": num, "after": num, "max_chars": num, "private_key": str, "reveal_vaults": map[string]any{"type": "boolean"}})},
+		{Name: "document_get", Profile: "reader", Description: "Read doc: outline (default), section (start_line..end_line, max_chars), hit (chunk_id or chunk_ids[] + before/after, batch<=10), or full. include_related=true adds related search. Optional private_key for E2EE.", InputSchema: obj(map[string]any{"document_id": str, "chunk_id": str, "chunk_ids": map[string]any{"type": "array", "items": map[string]any{"type": "string"}}, "mode": str, "start_line": num, "end_line": num, "before": num, "after": num, "max_chars": num, "include_related": map[string]any{"type": "boolean"}, "private_key": str, "reveal_vaults": map[string]any{"type": "boolean"}})},
 		{Name: "document_history", Profile: "reader", Description: "List document version history", InputSchema: obj(map[string]any{"document_id": str, "limit": num}, "document_id")},
 		{Name: "relation_list", Profile: "reader", Description: "List citation relations for a document", InputSchema: obj(map[string]any{"document_id": str}, "document_id")},
 		{Name: "memory_recall", Profile: "reader", Description: "Recall scoped agent memories", InputSchema: obj(map[string]any{"query": str, "scope_type": str, "epistemic_filter": str, "limit": num})},
@@ -212,7 +213,7 @@ func registerCoreTools() []ToolDef {
 		{Name: "space_create", Profile: "writer", Description: "Create a space (or child space via parent_space_id)", InputSchema: obj(map[string]any{"name": str, "slug": str, "parent_space_id": str, "description": str}, "name")},
 		{Name: "space_update", Profile: "writer", Description: "Update space metadata or write_policy (direct/ai_propose_only/all_propose)", InputSchema: obj(map[string]any{"space_id": str, "name": str, "description": str, "parent_space_id": str, "write_policy": str}, "space_id")},
 		{Name: "space_invite", Profile: "writer", Description: "Create space invite URL (role: viewer/editor/admin)", InputSchema: obj(map[string]any{"space_id": str, "role": str, "max_uses": num, "ttl_hours": num}, "space_id")},
-		{Name: "document_create", Profile: "writer", Description: "Create Markdown doc (ownership_type: personal/shared/org). Set encrypt=true to store zero-knowledge SM2+SM4 E2EE (with optional public_key / private_key / mask_title or XINGYU_E2EE_PRIVATE_KEY env).", InputSchema: obj(map[string]any{"space_id": str, "title": str, "slug": str, "content_markdown": str, "summary": str, "tags": map[string]any{"type": "array", "items": str}, "ownership_type": str, "encrypt": map[string]any{"type": "boolean"}, "mask_title": str, "public_key": str, "private_key": str, "idempotency_key": str}, "space_id", "title", "content_markdown")},
+		{Name: "document_create", Profile: "writer", Description: "Create Markdown doc (ownership_type: personal/shared/org; encrypt=true for SM2+SM4 E2EE).", InputSchema: obj(map[string]any{"space_id": str, "title": str, "slug": str, "content_markdown": str, "summary": str, "tags": map[string]any{"type": "array", "items": str}, "ownership_type": str, "encrypt": map[string]any{"type": "boolean"}, "mask_title": str, "public_key": str, "private_key": str, "idempotency_key": str}, "space_id", "title", "content_markdown")},
 		{Name: "document_patch", Profile: "writer", Description: "Primary incremental edit (ops: replace_text/replace_lines/replace_section/append/insert_after_heading). Prefer over document_update.", InputSchema: obj(map[string]any{
 			"document_id":    str,
 			"base_version":   num,
@@ -236,13 +237,13 @@ func registerCoreTools() []ToolDef {
 				},
 			},
 		}, "document_id", "ops")},
-		{Name: "document_update", Profile: "writer", Description: "Full-doc overwrite (expensive; prefer document_patch for standard docs). Set encrypt=true to store as E2EE (or encrypt=false to downgrade to plaintext), preserving E2EE automatically if existing doc is E2EE.", InputSchema: obj(map[string]any{"document_id": str, "base_version": num, "title": str, "content_markdown": str, "ops": map[string]any{"type": "array", "items": map[string]any{"type": "object"}}, "encrypt": map[string]any{"type": "boolean"}, "mask_title": str, "public_key": str, "private_key": str, "change_summary": str, "idempotency_key": str}, "document_id")},
+		{Name: "document_update", Profile: "writer", Description: "Full-doc overwrite; prefer document_patch. encrypt=true/false toggles E2EE (existing E2EE preserved by default).", InputSchema: obj(map[string]any{"document_id": str, "base_version": num, "title": str, "content_markdown": str, "ops": map[string]any{"type": "array", "items": map[string]any{"type": "object"}}, "encrypt": map[string]any{"type": "boolean"}, "mask_title": str, "public_key": str, "private_key": str, "change_summary": str, "idempotency_key": str}, "document_id")},
 		{Name: "document_propose", Profile: "writer", Description: "Submit PR-style document modification proposal", InputSchema: obj(map[string]any{"document_id": str, "base_version": num, "proposed_title": str, "proposed_markdown": str, "rationale": str, "idempotency_key": str}, "document_id", "proposed_markdown")},
 		{Name: "proposal_review", Profile: "writer", Description: "Approve or reject an open proposal", InputSchema: obj(map[string]any{"proposal_id": str, "decision": str, "note": str}, "proposal_id", "decision")},
 		{Name: "conflict_resolve", Profile: "writer", Description: "Resolve a 3-way merge conflict with converged Markdown", InputSchema: obj(map[string]any{"conflict_id": str, "resolved_markdown": str}, "conflict_id", "resolved_markdown")},
 		{Name: "document_ingest_url", Profile: "writer", Description: "Fetch web URL safely as Markdown into a space", InputSchema: obj(map[string]any{"space_id": str, "url": str}, "space_id", "url")},
-		{Name: "room_post", Profile: "writer", Description: "Post War Room message (handoff/decision/question/status/review/dispatch/result). Supports session, session_title, native_session_id, auto_attach, model (or model@effort), effort, snapshot_sha, turn_watermark, supersedes_id, rewind_ack_id, target_node, confirm_stale, git_commit, rejected_alternatives.", InputSchema: obj(map[string]any{"room": str, "session": str, "session_title": str, "native_session_id": str, "auto_attach": map[string]any{"type": "boolean"}, "model": str, "effort": str, "snapshot_sha": str, "turn_watermark": num, "supersedes_id": str, "rewind_ack_id": str, "git_commit": str, "rejected_alternatives": map[string]any{"type": "array", "items": str}, "from_agent": str, "to_agent": str, "target_node": str, "confirm_stale": map[string]any{"type": "boolean"}, "kind": str, "document_id": str, "reply_to_id": str, "body": str}, "body")},
-		{Name: "room_rewind", Profile: "writer", Description: "Checkpoint rewind / retract in War Room (action: rewind_to|retract_one|restore; mode: full|messages_and_docs|messages). Retracts messages & bad decisions cleanly, rolls back knowledge docs, and signals Relay to restore git worktree & fork/rewind CLI session.", InputSchema: obj(map[string]any{"room": str, "session": str, "action": str, "to_message_id": str, "retract_id": str, "batch_id": str, "mode": str, "reason": str})},
+		{Name: "room_post", Profile: "writer", Description: "Post War Room message (handoff/decision/question/status/review/dispatch/result); optional session, model@effort, git_commit, rejected_alternatives.", InputSchema: obj(map[string]any{"room": str, "session": str, "session_title": str, "native_session_id": str, "auto_attach": map[string]any{"type": "boolean"}, "model": str, "effort": str, "snapshot_sha": str, "turn_watermark": num, "supersedes_id": str, "rewind_ack_id": str, "git_commit": str, "rejected_alternatives": map[string]any{"type": "array", "items": str}, "from_agent": str, "to_agent": str, "target_node": str, "confirm_stale": map[string]any{"type": "boolean"}, "kind": str, "document_id": str, "reply_to_id": str, "body": str}, "body")},
+		{Name: "room_rewind", Profile: "writer", Description: "Checkpoint rewind/retract (action: rewind_to|retract_one|restore; mode: full|messages_and_docs|messages).", InputSchema: obj(map[string]any{"room": str, "session": str, "action": str, "to_message_id": str, "retract_id": str, "batch_id": str, "mode": str, "reason": str})},
 		{Name: "room_lease", Profile: "writer", Description: "Acquire/renew/release advisory file or resource lease in a room", InputSchema: obj(map[string]any{"room": str, "resource_key": str, "agent_name": str, "action": str, "ttl_minutes": num, "note": str}, "resource_key", "agent_name")},
 		{Name: "document_archive", Profile: "writer", Description: "Transition doc lifecycle (archive/trash/withdraw/restore)", InputSchema: obj(map[string]any{"document_id": str, "action": str, "idempotency_key": str}, "document_id", "action")},
 		{Name: "relation_create", Profile: "writer", Description: "Create citation relation (reference/embed/snapshot/republish/derived)", InputSchema: obj(map[string]any{"source_document_id": str, "target_uri": str, "target_document_id": str, "relation_type": str, "idempotency_key": str}, "source_document_id", "target_uri", "relation_type")},
@@ -384,7 +385,7 @@ func (s *Server) Dispatch(ctx context.Context, pc *domain.PrincipalContext, req 
 			Result: map[string]any{
 				"protocolVersion": pv,
 				"serverInfo":      map[string]any{"name": "xingyu-engine", "version": "2.0.0"},
-				"instructions":    "XINGYU Knowledge OS & War Room. Rules: (1) Token-first reading (progressive disclosure): discover spaces via space_list descriptions (trigger metadata) and scope with space_id; for broad candidate lists call knowledge_search(detail='brief') (directory layer: title+lines+preview) then document_get(mode='hit', chunk_id) for the body; for direct answers use context_pack(query, space_id) or knowledge_search(query, space_id, top_k<=5) and trust hits with snippet_complete=true as the complete chunk text (cite directly, never re-read); document_get(outline->section/full) for docs, document_patch for edits. (2) War Room real-time streaming: BEFORE starting any multi-agent discussion or task (even pre-repo), immediately post kickoff via room_post (or run `xingyu.py discuss --room <room> -p <agent>:<model>@<effort>`) and post each agent's result via room_post the moment that agent finishes—NEVER run multi-CLI tasks silently into local scratch files waiting for all agents. When dispatching to online_relays, call room_read first and ask user if >=2 PCs online. (3) Full playbook on demand: resource xingyu://guide/product-manual.",
+				"instructions":    "XINGYU Knowledge OS & War Room. (1) Token-first reading: discover spaces via space_list, scope with space_id. Broad candidates: knowledge_search(detail='brief') -> document_get(mode='hit', chunk_id). Direct answers: context_pack or knowledge_search(top_k<=5); snippet_complete=true is the full chunk, cite directly. Edits: document_patch. (2) War Room: before multi-agent work post kickoff via room_post (or `xingyu.py discuss`), and post each agent result as it finishes; never batch silently. For online_relays call room_read first and confirm with user if >=2 PCs online. (3) Playbook: resource xingyu://guide/product-manual.",
 				"capabilities": map[string]any{
 					"tools":     map[string]any{"listChanged": true},
 					"resources": map[string]any{"listChanged": false},
@@ -533,17 +534,18 @@ func (s *Server) callTool(ctx context.Context, pc *domain.PrincipalContext, name
 
 	case "document.get":
 		var in struct {
-			DocumentID   string   `json:"document_id"`
-			ChunkID      string   `json:"chunk_id"`
-			ChunkIDs     []string `json:"chunk_ids"`
-			Mode         string   `json:"mode"`
-			StartLine    int      `json:"start_line"`
-			EndLine      int      `json:"end_line"`
-			Before       *int     `json:"before"`
-			After        *int     `json:"after"`
-			MaxChars     int      `json:"max_chars"`
-			PrivateKey   string   `json:"private_key"`
-			RevealVaults *bool    `json:"reveal_vaults"`
+			DocumentID     string   `json:"document_id"`
+			ChunkID        string   `json:"chunk_id"`
+			ChunkIDs       []string `json:"chunk_ids"`
+			Mode           string   `json:"mode"`
+			StartLine      int      `json:"start_line"`
+			EndLine        int      `json:"end_line"`
+			Before         *int     `json:"before"`
+			After          *int     `json:"after"`
+			MaxChars       int      `json:"max_chars"`
+			IncludeRelated *bool    `json:"include_related"`
+			PrivateKey     string   `json:"private_key"`
+			RevealVaults   *bool    `json:"reveal_vaults"`
 		}
 		if err := json.Unmarshal(raw, &in); err != nil {
 			return nil, err
@@ -570,7 +572,8 @@ func (s *Server) callTool(ctx context.Context, pc *domain.PrincipalContext, name
 		switch mode {
 		case "outline":
 			out := compactDocOutline(d)
-			backlinks, related := s.findBacklinksAndRelated(ctx, pc, d)
+			includeRelated := in.IncludeRelated != nil && *in.IncludeRelated
+			backlinks, related := s.findBacklinksAndRelated(ctx, pc, d, includeRelated)
 			if len(backlinks) > 0 {
 				out["backlinks"] = backlinks
 			}

@@ -207,8 +207,36 @@ func (s *Server) readDynamicResource(ctx context.Context, pc *domain.PrincipalCo
 	return RPCResponse{}, false
 }
 
-// findBacklinksAndRelated returns incoming citation backlinks + top 3 semantic neighbors via pgvector/BM25.
-func (s *Server) findBacklinksAndRelated(ctx context.Context, pc *domain.PrincipalContext, d *doc.Document) ([]map[string]any, []map[string]any) {
+// findBacklinksAndRelated returns incoming citation backlinks plus (optionally) top 3 related
+// docs via a title search. The title search embeds the query and runs the hybrid pipeline, so
+// outline reads keep it opt-in to avoid paying a hidden retrieval round-trip on every call.
+func (s *Server) findBacklinksAndRelated(ctx context.Context, pc *domain.PrincipalContext, d *doc.Document, includeRelated bool) ([]map[string]any, []map[string]any) {
+	// The optional title search is independent of the backlinks query; overlap both when enabled.
+	var relatedCh chan []map[string]any
+	if includeRelated && s.ragSvc != nil && strings.TrimSpace(d.Title) != "" {
+		relatedCh = make(chan []map[string]any, 1)
+		go func() {
+			related := make([]map[string]any, 0, 3)
+			if res, err := s.ragSvc.Search(ctx, pc, rag.SearchRequest{Query: d.Title, TopK: 18}); err == nil {
+				seen := map[uuid.UUID]bool{d.ID: true}
+				for _, h := range res.Hits {
+					if seen[h.DocumentID] {
+						continue
+					}
+					seen[h.DocumentID] = true
+					related = append(related, map[string]any{
+						"document_id": h.DocumentID,
+						"title":       h.Title,
+						"score":       h.Score,
+					})
+					if len(related) >= 3 {
+						break
+					}
+				}
+			}
+			relatedCh <- related
+		}()
+	}
 	backlinks := make([]map[string]any, 0)
 	if s.appPool != nil {
 		_ = s.appPool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
@@ -239,24 +267,8 @@ func (s *Server) findBacklinksAndRelated(ctx context.Context, pc *domain.Princip
 	}
 
 	related := make([]map[string]any, 0, 3)
-	if s.ragSvc != nil && strings.TrimSpace(d.Title) != "" {
-		if res, err := s.ragSvc.Search(ctx, pc, rag.SearchRequest{Query: d.Title, TopK: 18}); err == nil {
-			seen := map[uuid.UUID]bool{d.ID: true}
-			for _, h := range res.Hits {
-				if seen[h.DocumentID] {
-					continue
-				}
-				seen[h.DocumentID] = true
-				related = append(related, map[string]any{
-					"document_id": h.DocumentID,
-					"title":       h.Title,
-					"score":       h.Score,
-				})
-				if len(related) >= 3 {
-					break
-				}
-			}
-		}
+	if relatedCh != nil {
+		related = <-relatedCh
 	}
 	return backlinks, related
 }

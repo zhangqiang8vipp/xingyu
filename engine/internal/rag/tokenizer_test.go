@@ -40,3 +40,25 @@ func TestChineseMixedCodeTokenizerAndChunker(t *testing.T) {
 		t.Fatalf("unexpected escapeLike: %q", esc)
 	}
 }
+
+func TestChunkerBoundsOversizedUnbrokenSections(t *testing.T) {
+	cat, err := components.LoadCoreCatalog()
+	if err != nil {
+		t.Fatalf("load catalog: %v", err)
+	}
+	// No blank lines anywhere after the heading: the old chunker would emit one giant chunk.
+	var b strings.Builder
+	b.WriteString("# 大表\n\n")
+	for i := 0; i < 200; i++ {
+		b.WriteString("这是一行没有空行的超长表格内容，用来验证分块上限不会被无限撑大。\n")
+	}
+	chunks := ChunkDocument(cat, "大表", "技术/核心", b.String())
+	if len(chunks) < 3 {
+		t.Fatalf("expected oversized section to be split into multiple chunks, got %d", len(chunks))
+	}
+	for i, ch := range chunks {
+		if n := len([]rune(strings.TrimSpace(ch.RawContent))); n > maxChunkRunes+100 {
+			t.Fatalf("chunk %d still oversized: %d runes", i, n)
+		}
+	}
+}

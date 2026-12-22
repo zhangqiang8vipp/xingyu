@@ -6,16 +6,20 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
+	"unicode"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/xingyu/engine/internal/doc"
 	"github.com/xingyu/engine/internal/domain"
 	"github.com/xingyu/engine/internal/memory"
 	"github.com/xingyu/engine/internal/rag"
 )
 
 // packBudgetChars converts a token budget into an approximate rune budget (mixed CN/EN ~2.5-3 runes/token).
+// Kept for API compatibility; buildContextPack now accounts CJK tokens explicitly via estimateTokens.
 func packBudgetChars(tokenBudget int) (int, int) {
 	if tokenBudget <= 0 {
 		tokenBudget = 1200
@@ -29,38 +33,123 @@ func packBudgetChars(tokenBudget int) (int, int) {
 	return tokenBudget, tokenBudget * 3
 }
 
+func isCJKRune(r rune) bool {
+	return unicode.Is(unicode.Han, r) || unicode.Is(unicode.Hiragana, r) ||
+		unicode.Is(unicode.Katakana, r) || unicode.Is(unicode.Hangul, r)
+}
+
+// estimateTokens gives a conservative CJK-aware token count: each CJK rune counts as one token
+// (Chinese is commonly ~1 token per character for OpenAI tokenizers) while Latin/digits count
+// as roughly 4 characters per token. This avoids the previous chars/3 heuristic undercounting
+// Chinese payloads by 2-3x.
+func estimateTokens(s string) int {
+	if s == "" {
+		return 0
+	}
+	cjk, other := 0, 0
+	for _, r := range s {
+		if isCJKRune(r) {
+			cjk++
+		} else {
+			other++
+		}
+	}
+	return cjk + (other+3)/4
+}
+
+// truncateToTokenBudget cuts s at a rune boundary so its estimateTokens stays <= maxTokens.
+func truncateToTokenBudget(s string, maxTokens int) (string, bool) {
+	if maxTokens <= 0 {
+		if s == "" {
+			return s, false
+		}
+		return "…", true
+	}
+	units := maxTokens * 4
+	used := 0
+	var b strings.Builder
+	for _, r := range s {
+		cost := 1
+		if isCJKRune(r) {
+			cost = 4
+		}
+		if used+cost > units {
+			return strings.TrimSpace(b.String()) + "…", true
+		}
+		b.WriteRune(r)
+		used += cost
+	}
+	return s, false
+}
+
 func (s *Server) buildContextPack(ctx context.Context, pc *domain.PrincipalContext, query string, spaceIDs []uuid.UUID, tier string, tokenBudget int, includeMemories, includeRelations bool) (map[string]any, error) {
 	q := strings.TrimSpace(query)
 	if q == "" {
 		return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "query is required", nil)
 	}
-	budgetTok, budgetChars := packBudgetChars(tokenBudget)
-	usedChars := 0
+	budgetTok, _ := packBudgetChars(tokenBudget)
+	usedTok := 0
 	truncated := false
 
-	// 1. Recall relevant long-term memories (up to 25% of budget)
-	packedMemories := make([]map[string]any, 0)
+	// 1. Recall relevant long-term memories (up to 25% of budget). The memory query, recent ADR
+	// query and hybrid RAG search are independent, so all three run concurrently.
+	var memCh chan []memory.Memory
 	if includeMemories && s.memSvc != nil {
-		memLimitChars := budgetChars / 4
-		if mems, err := s.memSvc.Recall(ctx, pc, memory.RecallInput{Query: q, Limit: 6}); err == nil {
-			for _, m := range mems {
-				b, _ := json.Marshal(m.Content)
-				summary := truncateRunes(string(b), 220)
-				cost := len([]rune(m.CanonicalKey)) + len([]rune(summary)) + 40
-				if usedChars+cost > memLimitChars {
-					truncated = true
-					break
-				}
-				usedChars += cost
-				packedMemories = append(packedMemories, map[string]any{
-					"key":       m.CanonicalKey,
-					"scope":     m.ScopeType,
-					"epistemic": m.EpistemicStatus,
-					"content":   summary,
-				})
+		memCh = make(chan []memory.Memory, 1)
+		go func() {
+			mems, _ := s.memSvc.Recall(ctx, pc, memory.RecallInput{Query: q, Limit: 6})
+			memCh <- mems
+		}()
+	}
+	var decCh chan []recentDecisionRow
+	if s.appPool != nil {
+		decCh = make(chan []recentDecisionRow, 1)
+		go func() {
+			decCh <- s.fetchRecentDecisions(ctx, pc.TenantID)
+		}()
+	}
+
+	packedMemories := make([]map[string]any, 0)
+	if memCh != nil {
+		memLimitTok := budgetTok / 4
+		memUsedTok := 0
+		for _, m := range <-memCh {
+			b, _ := json.Marshal(m.Content)
+			summary := truncateRunes(string(b), 220)
+			cost := estimateTokens(m.CanonicalKey) + estimateTokens(summary) + 12
+			if memUsedTok+cost > memLimitTok || usedTok+cost > budgetTok {
+				truncated = true
+				break
 			}
+			memUsedTok += cost
+			usedTok += cost
+			packedMemories = append(packedMemories, map[string]any{
+				"key":       m.CanonicalKey,
+				"scope":     m.ScopeType,
+				"epistemic": m.EpistemicStatus,
+				"content":   summary,
+			})
 		}
 	}
+
+	// Reserve budget for citation relations and recent decisions before packing chunks so those
+	// sections can no longer silently push the pack over token_budget.
+	relationReserve := 0
+	if includeRelations {
+		relationReserve = 200
+		if budgetTok/10 < relationReserve {
+			relationReserve = budgetTok / 10
+		}
+	}
+	decisionReserve := 300
+	if budgetTok/4 < decisionReserve {
+		decisionReserve = budgetTok / 4
+	}
+	chunkAllowance := budgetTok - usedTok - relationReserve - decisionReserve
+	if chunkAllowance < 80 {
+		chunkAllowance = 80
+	}
+	chunkLimitTok := usedTok + chunkAllowance
 
 	// 2. Hybrid BM25 + pgvector RRF search
 	packedChunks := make([]map[string]any, 0)
@@ -82,10 +171,6 @@ func (s *Server) buildContextPack(ctx context.Context, pc *domain.PrincipalConte
 			return nil, err
 		}
 		strategy = string(res.StrategyUsed)
-		chunkBudget := budgetChars - 400 // reserve small room for relations
-		if chunkBudget < 600 {
-			chunkBudget = budgetChars
-		}
 		for _, h := range res.Hits {
 			key := fmt.Sprintf("%s:%d:%d", h.DocumentID, h.StartLine, h.EndLine)
 			if seenChunk[key] {
@@ -96,17 +181,24 @@ func (s *Server) buildContextPack(ctx context.Context, pc *domain.PrincipalConte
 				seenDoc[h.DocumentID] = true
 				topDocIDs = append(topDocIDs, h.DocumentID)
 			}
-			remaining := chunkBudget - usedChars
-			if remaining < 120 {
+			if usedTok >= chunkLimitTok {
+				truncated = true
+				break
+			}
+			remaining := chunkLimitTok - usedTok
+			overhead := estimateTokens(h.Title) + estimateTokens(h.ASTPath) + 10
+			maxSnipTok := remaining - overhead
+			if maxSnipTok < 24 {
 				truncated = true
 				break
 			}
 			snip := strings.TrimSpace(h.Snippet)
-			if len([]rune(snip)) > remaining-80 {
-				snip = truncateRunes(snip, remaining-80)
+			snip, snipTrunc := truncateToTokenBudget(snip, maxSnipTok)
+			if snipTrunc {
 				truncated = true
 			}
-			usedChars += len([]rune(snip)) + len([]rune(h.Title)) + 60
+			cost := estimateTokens(snip) + overhead
+			usedTok += cost
 			packedChunks = append(packedChunks, map[string]any{
 				"document_id": h.DocumentID,
 				"title":       h.Title,
@@ -119,18 +211,32 @@ func (s *Server) buildContextPack(ctx context.Context, pc *domain.PrincipalConte
 		}
 	}
 
-	// 3. Citation Graph relations for top matched documents
+	// 3. Citation Graph relations for top matched documents (fetched concurrently)
 	packedRels := make([]map[string]any, 0)
-	if includeRelations && s.docSvc != nil {
-		for _, did := range topDocIDs {
-			rels, err := s.docSvc.ListRelations(ctx, pc, did)
-			if err != nil {
-				continue
-			}
+	if includeRelations && s.docSvc != nil && len(topDocIDs) > 0 {
+		relsByDoc := make([][]doc.RelationItem, len(topDocIDs))
+		var wg sync.WaitGroup
+		for i, did := range topDocIDs {
+			wg.Add(1)
+			go func(i int, did uuid.UUID) {
+				defer wg.Done()
+				relsByDoc[i], _ = s.docSvc.ListRelations(ctx, pc, did)
+			}(i, did)
+		}
+		wg.Wait()
+		relLimitTok := budgetTok - decisionReserve
+	relationLoop:
+		for _, rels := range relsByDoc {
 			for _, rel := range rels {
 				if len(packedRels) >= 8 {
 					break
 				}
+				cost := estimateTokens(rel.TargetURI) + estimateTokens(rel.RelationType) + 14
+				if usedTok+cost > relLimitTok {
+					truncated = true
+					break relationLoop
+				}
+				usedTok += cost
 				packedRels = append(packedRels, map[string]any{
 					"source_document_id": rel.SourceDocumentID,
 					"target_uri":         rel.TargetURI,
@@ -142,49 +248,42 @@ func (s *Server) buildContextPack(ctx context.Context, pc *domain.PrincipalConte
 
 	// 4. Recent ADR Decisions (Decision Lineage from War Room)
 	recentDecisions := make([]map[string]any, 0)
-	if s.appPool != nil {
-		_ = s.appPool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
-			rows, qerr := tx.Query(ctx, `
-				SELECT room, from_agent, body, metadata, created_at
-				FROM agent_room_messages
-				WHERE kind = 'decision'
-				  AND COALESCE((metadata->>'compacted')::boolean, FALSE) = FALSE
-				  AND COALESCE((metadata->>'retracted')::boolean, FALSE) = FALSE
-				ORDER BY created_at DESC
-				LIMIT 5
-			`)
-			if qerr != nil {
-				return qerr
+	var decRows []recentDecisionRow
+	if decCh != nil {
+		decRows = <-decCh
+	}
+	for _, dr := range decRows {
+		item := map[string]any{
+			"room":       dr.room,
+			"from_agent": dr.fromAgent,
+			"body":       truncateRunes(strings.TrimSpace(dr.body), 180),
+			"at":         dr.at.Format(time.RFC3339),
+		}
+		cost := estimateTokens(dr.room) + estimateTokens(dr.fromAgent) + estimateTokens(item["body"].(string)) + estimateTokens(item["at"].(string)) + 10
+		if gc, ok := dr.meta["git_commit"].(string); ok && gc != "" {
+			item["git_commit"] = gc
+			cost += estimateTokens(gc) + 2
+		}
+		if rej, ok := dr.meta["rejected_alternatives"]; ok && rej != nil {
+			rb, _ := json.Marshal(rej)
+			rejCost := estimateTokens(string(rb)) + 2
+			if usedTok+cost+rejCost <= budgetTok {
+				item["rejected_alternatives"] = rej
+				cost += rejCost
+			} else {
+				truncated = true
 			}
-			defer rows.Close()
-			for rows.Next() {
-				var room, fromA, body string
-				var metaBytes []byte
-				var ts time.Time
-				if rows.Scan(&room, &fromA, &body, &metaBytes, &ts) == nil {
-					var metaMap map[string]any
-					_ = json.Unmarshal(metaBytes, &metaMap)
-					item := map[string]any{
-						"room":       room,
-						"from_agent": fromA,
-						"body":       truncateRunes(strings.TrimSpace(body), 180),
-						"at":         ts.Format(time.RFC3339),
-					}
-					if gc, ok := metaMap["git_commit"].(string); ok && gc != "" {
-						item["git_commit"] = gc
-					}
-					if rej, ok := metaMap["rejected_alternatives"]; ok && rej != nil {
-						item["rejected_alternatives"] = rej
-					}
-					recentDecisions = append(recentDecisions, item)
-				}
-			}
-			return nil
-		})
+		}
+		if usedTok+cost > budgetTok {
+			truncated = true
+			break
+		}
+		usedTok += cost
+		recentDecisions = append(recentDecisions, item)
 	}
 
-	estTok := usedChars / 3
-	if estTok < 1 && (len(packedChunks) > 0 || len(packedMemories) > 0) {
+	estTok := usedTok
+	if estTok < 1 && (len(packedChunks) > 0 || len(packedMemories) > 0 || len(recentDecisions) > 0 || len(packedRels) > 0) {
 		estTok = 1
 	}
 
@@ -231,6 +330,46 @@ func formatContextPackMarkdown(pack map[string]any) string {
 		}
 	}
 	return strings.TrimSpace(b.String())
+}
+
+type recentDecisionRow struct {
+	room      string
+	fromAgent string
+	body      string
+	meta      map[string]any
+	at        time.Time
+}
+
+func (s *Server) fetchRecentDecisions(ctx context.Context, tenantID uuid.UUID) []recentDecisionRow {
+	out := make([]recentDecisionRow, 0, 5)
+	if s.appPool == nil {
+		return out
+	}
+	_ = s.appPool.WithTenantTx(ctx, tenantID, func(tx pgx.Tx) error {
+		rows, qerr := tx.Query(ctx, `
+			SELECT room, from_agent, body, metadata, created_at
+			FROM agent_room_messages
+			WHERE kind = 'decision'
+			  AND COALESCE((metadata->>'compacted')::boolean, FALSE) = FALSE
+			  AND COALESCE((metadata->>'retracted')::boolean, FALSE) = FALSE
+			ORDER BY created_at DESC
+			LIMIT 5
+		`)
+		if qerr != nil {
+			return qerr
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var r recentDecisionRow
+			var metaBytes []byte
+			if rows.Scan(&r.room, &r.fromAgent, &r.body, &metaBytes, &r.at) == nil {
+				_ = json.Unmarshal(metaBytes, &r.meta)
+				out = append(out, r)
+			}
+		}
+		return rows.Err()
+	})
+	return out
 }
 
 func (s *Server) detectDriftedDocs(ctx context.Context, pc *domain.PrincipalContext, limit int) []map[string]any {

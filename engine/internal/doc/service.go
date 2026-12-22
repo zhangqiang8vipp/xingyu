@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -294,7 +295,7 @@ func ExtractOutline(markdown string) []OutlineHeading {
 	for i := range headings {
 		s := max(headings[i].StartLine-1, 0)
 		e := min(headings[i].EndLine, len(lines))
-		headings[i].Chars = len(strings.Join(lines[s:e], "\n"))
+		headings[i].Chars = utf8.RuneCountInString(strings.Join(lines[s:e], "\n"))
 	}
 	return headings
 }

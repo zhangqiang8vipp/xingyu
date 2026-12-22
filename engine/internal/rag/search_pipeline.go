@@ -2,6 +2,7 @@ package rag
 
 import (
 	"context"
+	"fmt"
 	"sort"
 	"strings"
 	"time"
@@ -23,6 +24,7 @@ const (
 
 	embedCacheTTL        = 30 * time.Minute
 	embedCacheMaxEntries = 2048
+	embedMaxConcurrent   = 8
 	candCountCacheTTL    = 30 * time.Second
 	candCountCacheMax    = 256
 
@@ -45,6 +47,11 @@ type embedCacheEntry struct {
 	at  time.Time
 }
 
+type embedInflightCall struct {
+	done chan struct{}
+	vec  []float32
+}
+
 type candCountCacheEntry struct {
 	count int
 	at    time.Time
@@ -58,6 +65,8 @@ type spaceMetaCacheEntry struct {
 
 func newSearchCaches(s *Service) {
 	s.embedCache = make(map[string]embedCacheEntry)
+	s.embedInflight = make(map[string]*embedInflightCall)
+	s.embedSem = make(chan struct{}, embedMaxConcurrent)
 	s.candCountCache = make(map[string]candCountCacheEntry)
 	s.spaceMetaCache = make(map[uuid.UUID]spaceMetaCacheEntry)
 }
@@ -68,9 +77,10 @@ func normalizeEmbedCacheKey(q string) string {
 	return strings.ToLower(strings.Join(strings.Fields(q), " "))
 }
 
-// embedQueryCached embeds a single query with an in-memory cache so repeated queries do not hit
-// the embedding API again. When the cache is full, expired entries are dropped first and then
-// the oldest quarter is evicted (LRU-ish by timestamp).
+// embedQueryCached embeds a single query with an in-memory cache, singleflight deduplication and
+// a bounded concurrency semaphore so repeated/burst queries do not hit the embedding API again.
+// When the cache is full, expired entries are dropped first and then the oldest quarter is
+// evicted (LRU-ish by timestamp).
 func (s *Service) embedQueryCached(ctx context.Context, q string) ([]float32, bool) {
 	if s.embedder == nil || !s.embedder.Enabled() {
 		return nil, false
@@ -86,15 +96,54 @@ func (s *Service) embedQueryCached(ctx context.Context, q string) ([]float32, bo
 		s.embedCacheMu.Unlock()
 		return e.vec, true
 	}
+	if s.embedInflight == nil {
+		s.embedInflight = make(map[string]*embedInflightCall)
+	}
+	if call, ok := s.embedInflight[key]; ok {
+		s.embedCacheMu.Unlock()
+		select {
+		case <-call.done:
+			return call.vec, len(call.vec) > 0
+		case <-ctx.Done():
+			return nil, false
+		}
+	}
+	call := &embedInflightCall{done: make(chan struct{})}
+	s.embedInflight[key] = call
 	s.embedCacheMu.Unlock()
+
+	// Cleanup runs exactly once whether the API call succeeds, fails, or context expires.
+	finish := func(vec []float32) {
+		call.vec = vec
+		s.embedCacheMu.Lock()
+		delete(s.embedInflight, key)
+		close(call.done)
+		s.embedCacheMu.Unlock()
+	}
+
+	if s.embedSem == nil {
+		s.embedSem = make(chan struct{}, embedMaxConcurrent)
+	}
+	select {
+	case s.embedSem <- struct{}{}:
+		defer func() { <-s.embedSem }()
+	case <-ctx.Done():
+		finish(nil)
+		return nil, false
+	}
 
 	vecs, err := s.embedder.Embed(ctx, []string{q})
 	if err != nil || len(vecs) != 1 || len(vecs[0]) == 0 {
+		finish(nil)
 		return nil, false
 	}
 	vec := vecs[0]
 
+	now = time.Now()
 	s.embedCacheMu.Lock()
+	if s.embedCache == nil {
+		s.embedCache = make(map[string]embedCacheEntry)
+	}
 	if len(s.embedCache) >= embedCacheMaxEntries {
 		for k, e := range s.embedCache {
 			if now.Sub(e.at) >= embedCacheTTL {
@@ -117,6 +166,9 @@ func (s *Service) embedQueryCached(ctx context.Context, q string) ([]float32, bo
 		}
 	}
 	s.embedCache[key] = embedCacheEntry{vec: vec, at: now}
+	call.vec = vec
+	delete(s.embedInflight, key)
+	close(call.done)
 	s.embedCacheMu.Unlock()
 	return vec, false
 }
@@ -171,18 +223,63 @@ var queryStopPhrases = []string{
 	"时候", "东西", "问题", "方法", "具体", "直接",
 }
 
-// stripQueryFillers removes filler phrases from a query. Returns the original query when
-// stripping would leave nothing (e.g. the query is literally "怎么办").
+// stripQueryFillers removes standalone filler phrases from a query. A phrase embedded in a
+// meaningful compound is preserved (e.g. "使用方法" keeps 方法, "不需要" keeps 需要) so the
+// global replacement cannot flip a query's meaning. Returns the original query when stripping
+// would leave nothing (e.g. the query is literally "怎么办").
 func stripQueryFillers(q string) string {
 	out := q
 	for _, p := range queryStopPhrases {
-		out = strings.ReplaceAll(out, p, " ")
+		out = replaceStopPhrase(out, p)
 	}
 	out = strings.TrimSpace(out)
 	if out == "" {
 		return q
 	}
 	return out
+}
+
+func replaceStopPhrase(s, phrase string) string {
+	pr := []rune(phrase)
+	sr := []rune(s)
+	if len(pr) == 0 || len(sr) < len(pr) {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(sr); {
+		if i+len(pr) <= len(sr) && string(sr[i:i+len(pr)]) == phrase && !protectStopPhrase(sr, i, phrase) {
+			b.WriteRune(' ')
+			i += len(pr)
+			continue
+		}
+		b.WriteRune(sr[i])
+		i++
+	}
+	return b.String()
+}
+
+func protectStopPhrase(r []rune, idx int, phrase string) bool {
+	var prev, next rune
+	if idx > 0 {
+		prev = r[idx-1]
+	}
+	if idx+len([]rune(phrase)) < len(r) {
+		next = r[idx+len([]rune(phrase))]
+	}
+	switch phrase {
+	case "需要":
+		return prev == '不' || prev == '无' || next == '性'
+	case "可以":
+		return prev == '不' || prev == '还' || next == '性'
+	case "方法":
+		return prev == '用' || prev == '解' || prev == '做' || prev == '想' || prev == '办'
+	case "一个":
+		return prev == '第' || prev == '另' || prev == '每'
+	case "什么":
+		return prev == '没'
+	}
+	return false
 }
 
 // QueryTokensForSearch returns stopword-cleaned BM25 query tokens. Falls back to raw tokens when
@@ -435,11 +532,19 @@ func (s *Service) fetchBM25Candidates(ctx context.Context, tenantID uuid.UUID, r
 }
 
 // fetchVectorCandidates runs the ACL-scoped vector ANN query for up to limit candidates.
-func (s *Service) fetchVectorCandidates(ctx context.Context, tenantID uuid.UUID, readableSpaces []uuid.UUID, queryVecLit, embedSpace, tierFilter string, iterative bool, limit int) ([]SearchHit, error) {
+// queryDim enables the typed expression path that can use the HNSW index (currently 1536);
+// other dimensions keep the untyped vector ordering.
+func (s *Service) fetchVectorCandidates(ctx context.Context, tenantID uuid.UUID, readableSpaces []uuid.UUID, queryVecLit, embedSpace, tierFilter string, queryDim int, iterative bool, limit int) ([]SearchHit, error) {
 	var hits []SearchHit
 	err := s.appPool.WithTenantTx(ctx, tenantID, func(tx pgx.Tx) error {
 		if iterative {
 			_, _ = tx.Exec(ctx, `SET LOCAL hnsw.iterative_scan = relaxed_order`)
+		}
+		selectExpr := `(e.embedding <=> $2::vector)`
+		extraFilter := ``
+		if queryDim == 1536 {
+			selectExpr = `(e.embedding::vector(1536) <=> $2::vector(1536))`
+			extraFilter = ` AND vector_dims(e.embedding) = 1536`
 		}
 		rows, err := tx.Query(ctx, `
 			WITH authorized_chunks AS MATERIALIZED (
@@ -456,10 +561,11 @@ func (s *Service) fetchVectorCandidates(ctx context.Context, tenantID uuid.UUID,
 				  `+strings.ReplaceAll(tierFilterSQL, "$TIER", "$4")+`
 			)
 			SELECT ac.id, ac.document_id, ac.space_id, ac.block_id, ac.title, ac.ast_path,
-			       ac.start_line, ac.end_line, ac.raw_content, (e.embedding <=> $2::vector) AS dist
+			       ac.start_line, ac.end_line, ac.raw_content, `+selectExpr+` AS dist
 			FROM authorized_chunks ac
 			JOIN chunk_embeddings e ON e.chunk_id = ac.id AND e.embedding_space = $3
-			ORDER BY dist
+			WHERE TRUE`+extraFilter+`
+			ORDER BY `+selectExpr+`
 			LIMIT $5
 		`, readableSpaces, queryVecLit, embedSpace, tierFilter, limit)
 		if err != nil {
@@ -610,6 +716,49 @@ func truncateBM25Hits(hits []SearchHit, topK int) []SearchHit {
 	}
 	out := make([]SearchHit, topK)
 	copy(out, hits[:topK])
+	return out
+}
+
+// shouldFallbackAutoScope decides whether a space-scoped result set is too weak to trust on its
+// own. Besides empty results, a single hit or a top RRF score below the lexical-penalty floor
+// triggers a broad fallback so a named space never hides a strong answer in another space.
+func shouldFallbackAutoScope(hits []SearchHit) bool {
+	if len(hits) < 2 {
+		return true
+	}
+	return hits[0].Score > 0 && hits[0].Score < 0.012
+}
+
+// mergeBroadWithScoped puts the broad fallback hits first and appends scoped hits that the broad
+// pass did not already return, deduplicated by chunk (or document+line range when chunk is empty).
+func mergeBroadWithScoped(broad, scoped []SearchHit, topK int) []SearchHit {
+	seen := make(map[string]bool, len(broad)+len(scoped))
+	key := func(h SearchHit) string {
+		if h.ChunkID != uuid.Nil {
+			return h.ChunkID.String()
+		}
+		return fmt.Sprintf("%s:%d:%d", h.DocumentID, h.StartLine, h.EndLine)
+	}
+	out := make([]SearchHit, 0, len(broad)+len(scoped))
+	for _, h := range broad {
+		k := key(h)
+		if seen[k] {
+			continue
+		}
+		seen[k] = true
+		out = append(out, h)
+	}
+	for _, h := range scoped {
+		k := key(h)
+		if seen[k] {
+			continue
+		}
+		seen[k] = true
+		out = append(out, h)
+	}
+	if topK > 0 && len(out) > topK {
+		out = out[:topK]
+	}
 	return out
 }
 

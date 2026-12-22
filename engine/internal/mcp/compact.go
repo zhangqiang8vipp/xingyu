@@ -21,19 +21,7 @@ func (s *Server) resolveDocByAnyID(ctx context.Context, pc *domain.PrincipalCont
 	if id, err := uuid.Parse(ref); err == nil {
 		return s.docSvc.Get(ctx, pc, id)
 	}
-	spaces, err := s.spaceSvc.ListReadableSpaces(ctx, pc, nil, 50)
-	if err != nil {
-		return nil, err
-	}
-	for _, sp := range spaces {
-		docs, _ := s.docSvc.ListBySpace(ctx, pc, sp.ID, 100)
-		for _, d := range docs {
-			if d.Slug == ref || d.ID.String() == ref {
-				return s.docSvc.Get(ctx, pc, d.ID)
-			}
-		}
-	}
-	return nil, domain.NewError(http.StatusNotFound, domain.ErrNotFound, "document not found: "+ref, nil)
+	return s.docSvc.GetBySlug(ctx, pc, ref)
 }
 
 func (s *Server) resolveSpaceByAnyID(ctx context.Context, pc *domain.PrincipalContext, rawID string) (*space.Space, error) {
@@ -41,13 +29,53 @@ func (s *Server) resolveSpaceByAnyID(ctx context.Context, pc *domain.PrincipalCo
 	if ref == "" {
 		return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "space_id is required", nil)
 	}
+	parsedID, parseErr := uuid.Parse(ref)
+	hasID := parseErr == nil
+	if s.appPool != nil && s.authSvc != nil {
+		ids, err := s.authSvc.ReadableSpaceIDs(ctx, pc, nil)
+		if err != nil {
+			return nil, err
+		}
+		if len(ids) == 0 {
+			return nil, domain.NewError(http.StatusNotFound, domain.ErrNotFound, "space not found: "+ref, nil)
+		}
+		var sp space.Space
+		var idArg any
+		if hasID {
+			idArg = parsedID
+		}
+		err = s.appPool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
+			return tx.QueryRow(ctx, `
+				SELECT id, tenant_id, workspace_id, parent_space_id, slug, name, description,
+				       depth, sort_key, inherit_parent_acl, write_policy, authorization_epoch, created_at
+				FROM spaces
+				WHERE id = ANY($1::uuid[]) AND deleted_at IS NULL
+				  AND (($2::uuid IS NOT NULL AND id = $2::uuid)
+				       OR ($2::uuid IS NULL AND (lower(slug) = lower($3) OR lower(name) = lower($3))))
+				ORDER BY CASE
+					WHEN $2::uuid IS NOT NULL AND id = $2::uuid THEN 0
+					WHEN lower(slug) = lower($3) THEN 1
+					ELSE 2
+				END, depth, sort_key
+				LIMIT 1
+			`, ids, idArg, ref).Scan(&sp.ID, &sp.TenantID, &sp.WorkspaceID, &sp.ParentSpaceID, &sp.Slug, &sp.Name, &sp.Description,
+				&sp.Depth, &sp.SortKey, &sp.InheritParentACL, &sp.WritePolicy, &sp.AuthorizationEpoch, &sp.CreatedAt)
+		})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, domain.NewError(http.StatusNotFound, domain.ErrNotFound, "space not found: "+ref, nil)
+		}
+		if err != nil {
+			return nil, err
+		}
+		return &sp, nil
+	}
 	spaces, err := s.spaceSvc.ListReadableSpaces(ctx, pc, nil, 100)
 	if err != nil {
 		return nil, err
 	}
-	if id, err := uuid.Parse(ref); err == nil {
+	if hasID {
 		for i := range spaces {
-			if spaces[i].ID == id {
+			if spaces[i].ID == parsedID {
 				return &spaces[i], nil
 			}
 		}
@@ -200,26 +228,131 @@ func (s *Server) readDocumentHit(ctx context.Context, pc *domain.PrincipalContex
 }
 
 // readDocumentHits implements the batch form document_get(mode="hit", chunk_ids=[...]):
-// one call reads small windows around up to maxHitBatchChunks search hits.
-// Per-item failures (missing chunk, ACL denied) are reported inline instead of failing the batch.
+// one call reads small windows around up to maxHitBatchChunks search hits. Chunks and documents
+// are loaded in two batched SQL round-trips (instead of one query per chunk/doc) and the read
+// key is resolved once. Per-item failures (missing chunk, ACL denied) are reported inline
+// instead of failing the batch.
 func (s *Server) readDocumentHits(ctx context.Context, pc *domain.PrincipalContext, chunkRefs []string, beforePtr, afterPtr *int, maxChars int, explicitKey string, revealVaults *bool) (any, error) {
 	if len(chunkRefs) > maxHitBatchChunks {
 		chunkRefs = chunkRefs[:maxHitBatchChunks]
 	}
-	items := make([]map[string]any, 0, len(chunkRefs))
+	type refEntry struct {
+		ref      string
+		id       uuid.UUID
+		parseErr error
+	}
+	entries := make([]refEntry, 0, len(chunkRefs))
+	uniqueIDs := make([]uuid.UUID, 0, len(chunkRefs))
+	seenID := make(map[uuid.UUID]bool, len(chunkRefs))
 	for _, ref := range chunkRefs {
 		ref = strings.TrimSpace(ref)
 		if ref == "" {
 			continue
 		}
-		item, err := s.readDocumentHitCore(ctx, pc, ref, beforePtr, afterPtr, maxChars, explicitKey, revealVaults)
+		id, err := uuid.Parse(ref)
 		if err != nil {
-			items = append(items, map[string]any{"chunk_id": ref, "error": err.Error()})
+			entries = append(entries, refEntry{ref: ref, parseErr: domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "chunk_id must be a valid uuid (take it from knowledge_search hits)", nil)})
 			continue
 		}
-		items = append(items, item)
+		entries = append(entries, refEntry{ref: ref, id: id})
+		if !seenID[id] {
+			seenID[id] = true
+			uniqueIDs = append(uniqueIDs, id)
+		}
+	}
+	if len(entries) == 0 {
+		return map[string]any{"mode": "hit", "total": 0, "items": []map[string]any{}}, nil
+	}
+	if s.appPool == nil {
+		items := make([]map[string]any, 0, len(entries))
+		for _, e := range entries {
+			if e.parseErr != nil {
+				items = append(items, map[string]any{"chunk_id": e.ref, "error": e.parseErr.Error()})
+				continue
+			}
+			items = append(items, map[string]any{"chunk_id": e.ref, "error": "database unavailable"})
+		}
+		return map[string]any{"mode": "hit", "total": len(items), "items": items}, nil
+	}
+
+	chunks := make(map[uuid.UUID]hitChunkLoc, len(uniqueIDs))
+	err := s.appPool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
+		rows, qerr := tx.Query(ctx, `
+			SELECT id, document_id, start_line, end_line, ast_path, block_id
+			FROM document_chunks
+			WHERE id = ANY($1::uuid[]) AND tenant_id = $2 AND is_public_snapshot = FALSE
+		`, uniqueIDs, pc.TenantID)
+		if qerr != nil {
+			return qerr
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var c hitChunkLoc
+			if rows.Scan(&c.ChunkID, &c.DocumentID, &c.StartLine, &c.EndLine, &c.ASTPath, &c.BlockID) == nil {
+				chunks[c.ChunkID] = c
+			}
+		}
+		return rows.Err()
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	docIDs := make([]uuid.UUID, 0, len(chunks))
+	seenDoc := make(map[uuid.UUID]bool, len(chunks))
+	for _, c := range chunks {
+		if !seenDoc[c.DocumentID] {
+			seenDoc[c.DocumentID] = true
+			docIDs = append(docIDs, c.DocumentID)
+		}
+	}
+	docs := map[uuid.UUID]*doc.Document{}
+	docErrs := map[uuid.UUID]error{}
+	if len(docIDs) > 0 {
+		if s.docSvc == nil {
+			unavailable := domain.NewError(http.StatusServiceUnavailable, domain.ErrBadRequest, "document service unavailable", nil)
+			for _, id := range docIDs {
+				docErrs[id] = unavailable
+			}
+		} else {
+			docs, docErrs = s.docSvc.GetMany(ctx, pc, docIDs)
+		}
+	}
+	privHex, _ := s.ResolveMCPPrivateKey(ctx, pc, explicitKey)
+
+	items := make([]map[string]any, 0, len(entries))
+	for _, e := range entries {
+		if e.parseErr != nil {
+			items = append(items, map[string]any{"chunk_id": e.ref, "error": e.parseErr.Error()})
+			continue
+		}
+		c, ok := chunks[e.id]
+		if !ok {
+			items = append(items, map[string]any{"chunk_id": e.ref, "error": domain.NewError(http.StatusNotFound, domain.ErrNotFound, "chunk not found: "+e.ref, nil).Error()})
+			continue
+		}
+		d := docs[c.DocumentID]
+		if d == nil {
+			derr := docErrs[c.DocumentID]
+			if derr == nil {
+				derr = domain.NewError(http.StatusNotFound, domain.ErrNotFound, "document not found", nil)
+			}
+			items = append(items, map[string]any{"chunk_id": e.ref, "error": derr.Error()})
+			continue
+		}
+		d = s.openDocForReadWithKey(d, privHex, revealVaults)
+		items = append(items, buildHitItem(d, c, beforePtr, afterPtr, maxChars))
 	}
 	return map[string]any{"mode": "hit", "total": len(items), "items": items}, nil
+}
+
+type hitChunkLoc struct {
+	ChunkID    uuid.UUID
+	DocumentID uuid.UUID
+	StartLine  int
+	EndLine    int
+	ASTPath    string
+	BlockID    string
 }
 
 // readDocumentHitCore: given a chunk_id from knowledge_search, return a small, token-capped
@@ -232,16 +365,15 @@ func (s *Server) readDocumentHitCore(ctx context.Context, pc *domain.PrincipalCo
 	if s.appPool == nil {
 		return nil, domain.NewError(http.StatusServiceUnavailable, domain.ErrBadRequest, "database unavailable", nil)
 	}
-	var docID uuid.UUID
-	var cStart, cEnd int
-	var astPath, blockID string
+	var c hitChunkLoc
+	c.ChunkID = chunkID
 	err = s.appPool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
 		return tx.QueryRow(ctx, `
 			SELECT document_id, start_line, end_line, ast_path, block_id
 			FROM document_chunks
 			WHERE id = $1 AND tenant_id = $2 AND is_public_snapshot = FALSE
 			LIMIT 1
-		`, chunkID, pc.TenantID).Scan(&docID, &cStart, &cEnd, &astPath, &blockID)
+		`, chunkID, pc.TenantID).Scan(&c.DocumentID, &c.StartLine, &c.EndLine, &c.ASTPath, &c.BlockID)
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, domain.NewError(http.StatusNotFound, domain.ErrNotFound, "chunk not found: "+chunkRef, nil)
@@ -250,12 +382,15 @@ func (s *Server) readDocumentHitCore(ctx context.Context, pc *domain.PrincipalCo
 		return nil, err
 	}
 	// docSvc.Get enforces real-time fail-closed space ACL.
-	d, err := s.docSvc.Get(ctx, pc, docID)
+	d, err := s.docSvc.Get(ctx, pc, c.DocumentID)
 	if err != nil {
 		return nil, err
 	}
 	d, _ = s.openDocForRead(ctx, pc, d, explicitKey, revealVaults)
+	return buildHitItem(d, c, beforePtr, afterPtr, maxChars), nil
+}
 
+func buildHitItem(d *doc.Document, c hitChunkLoc, beforePtr, afterPtr *int, maxChars int) map[string]any {
 	before, after := defaultHitContextLines, defaultHitContextLines
 	if beforePtr != nil {
 		before = *beforePtr
@@ -277,11 +412,11 @@ func (s *Server) readDocumentHitCore(ctx context.Context, pc *domain.PrincipalCo
 	}
 
 	totalLines := len(strings.Split(d.ContentMarkdown, "\n"))
-	start := cStart - before
+	start := c.StartLine - before
 	if start < 1 {
 		start = 1
 	}
-	end := cEnd + after
+	end := c.EndLine + after
 	if end > totalLines {
 		end = totalLines
 	}
@@ -299,20 +434,20 @@ func (s *Server) readDocumentHitCore(ctx context.Context, pc *domain.PrincipalCo
 		"title":            d.Title,
 		"head_version":     d.HeadVersion,
 		"mode":             "hit",
-		"chunk_id":         chunkID,
-		"ast_path":         astPath,
+		"chunk_id":         c.ChunkID,
+		"ast_path":         c.ASTPath,
 		"start_line":       start,
 		"end_line":         end,
-		"chunk_start_line": cStart,
-		"chunk_end_line":   cEnd,
+		"chunk_start_line": c.StartLine,
+		"chunk_end_line":   c.EndLine,
 		"total_lines":      totalLines,
 		"content":          content,
 	}
-	if blockID != "" {
-		out["block_id"] = blockID
+	if c.BlockID != "" {
+		out["block_id"] = c.BlockID
 	}
 	if truncated {
 		out["truncated"] = true
 	}
-	return out, nil
+	return out
 }

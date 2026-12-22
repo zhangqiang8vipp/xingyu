@@ -51,9 +51,20 @@ func (r *OpenAICompatReranker) Rerank(ctx context.Context, query string, hits []
 	if !r.Enabled() || len(hits) <= 1 {
 		return hits, nil
 	}
-	docs := make([]string, len(hits))
-	for i, h := range hits {
-		docs[i] = h.Title + "\n" + h.Snippet
+	const (
+		rerankMaxCandidates = 20
+		rerankDocMaxRunes   = 1000
+	)
+	candidates := hits
+	if len(candidates) > rerankMaxCandidates {
+		candidates = candidates[:rerankMaxCandidates]
+	}
+	if topN <= 0 || topN > len(candidates) {
+		topN = len(candidates)
+	}
+	docs := make([]string, len(candidates))
+	for i, h := range candidates {
+		docs[i] = truncateRerankDoc(h.Title+"\n"+h.Snippet, rerankDocMaxRunes)
 	}
 	body, _ := json.Marshal(map[string]any{
 		"model":     r.model,
@@ -87,14 +98,24 @@ func (r *OpenAICompatReranker) Rerank(ctx context.Context, query string, hits []
 	}
 	out := make([]SearchHit, 0, len(parsed.Results))
 	for _, res := range parsed.Results {
-		if res.Index >= 0 && res.Index < len(hits) {
-			h := hits[res.Index]
+		if res.Index >= 0 && res.Index < len(candidates) {
+			h := candidates[res.Index]
 			h.Score = res.RelevanceScore
 			out = append(out, h)
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Score > out[j].Score })
 	return out, nil
+}
+
+// truncateRerankDoc caps each document sent to the cross-encoder. Rerankers only need the
+// opening signal window; sending multi-KB chunks inflates latency and token cost linearly.
+func truncateRerankDoc(s string, maxRunes int) string {
+	r := []rune(s)
+	if len(r) <= maxRunes {
+		return s
+	}
+	return string(r[:maxRunes])
 }
 
 // ListSessions lists chat sessions owned by the authenticated principal.
