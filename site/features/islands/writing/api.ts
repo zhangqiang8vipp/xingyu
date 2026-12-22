@@ -59,7 +59,11 @@ export function writingApi(demo: boolean, lang: Language) {
   return {
     demo, lang, t, get,
     async spaces(): Promise<Space[]> {
-      return demo ? local().spaces : (await request<{ spaces: Space[] }>("/api/v1/spaces")).spaces ?? [];
+      if (!demo) return (await request<{ spaces: Space[] }>("/api/v1/spaces")).spaces ?? [];
+      const { spaces, documents } = local();
+      const counts = new Map<string, number>();
+      for (const doc of documents) counts.set(doc.space_id, (counts.get(doc.space_id) ?? 0) + 1);
+      return spaces.map(s => ({ ...s, document_count: counts.get(s.id) ?? 0 }));
     },
     async space(name: string, description: string, workspace: string, edit?: Space, parentSpaceId?: string | null) {
       const parentVal = parentSpaceId ? parentSpaceId : null;

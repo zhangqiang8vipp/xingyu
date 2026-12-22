@@ -3,7 +3,7 @@
 XINGYU Project Knowledge Flywheel (xingyu_knowledge.py)
 
 Strict two-tier knowledge governance + scale-ready data contract (100k -> 1B evolution):
-  - Tier 1 (Project Root Space): `<room>`
+  - Tier 1 (Project Space): `作战实验室 / <room>`
       Reserved for curated human/team specs and architecture docs. AI auto-write NEVER writes here.
   - Tier 2 (Child Space under Tier 1): `作战实验室 · 自动记录` (`parent_space_id = project_space_id`)
       Holds all automated War Room records, cleanly separated by writer & time horizon:
@@ -29,6 +29,8 @@ import urllib.request
 from typing import Any
 
 UA = "XingyuKnowledge/2.8"
+LAB_NAME = "作战实验室"
+LAB_SLUG = "war-room-projects"
 LOG_SUBSPACE_NAME = "作战实验室 · 自动记录"
 LOG_SUBSPACE_SUFFIX = "-war-room-log"
 
@@ -288,8 +290,8 @@ def ensure_project_knowledge(
     call_fn=mcp_call,
 ) -> dict[str, Any]:
     """
-    Ensure two-tier space hierarchy for `room`:
-      Tier 1: project root space (`room`) — curated human docs only, never written by AI auto-log.
+    在作战实验室下创建项目及自动记录。显式绑定和历史项目沿用原 ID，不自动搬迁。
+      Tier 1: project space (`room`) — curated human docs only, never written by AI auto-log.
       Tier 2: child space (`作战实验室 · 自动记录`, parent_space_id=Tier 1) — raw/daily/weekly/monthly.
     """
     if not url or not pat:
@@ -300,26 +302,47 @@ def ensure_project_knowledge(
 
     spaces: list[dict[str, Any]] = []
     if not project_space_id.strip() or not log_space_id.strip():
-        sp_res = call_fn(url, pat, "space_list", {"limit": 100})
+        sp_res = call_fn(url, pat, "space_list", {"limit": 50})
         spaces = sp_res.get("spaces") or []
 
+    lab = next((sp for sp in spaces if sp.get("slug") == LAB_SLUG), None)
+    if lab and (lab.get("parent_space_id") or lab.get("name") != LAB_NAME):
+        return {"ok": False, "error": "作战实验室标识与已有空间冲突，请核对空间绑定"}
+    lab_id = str((lab or {}).get("id") or "")
     resolved_root_id = project_space_id.strip()
     created_root = False
     if not resolved_root_id:
+        # 优先匹配实验室内项目，仅按配套日志识别实验室外的旧项目。
+        legacy_parent = next((sp.get("parent_space_id") for sp in spaces if sp.get("slug") == log_slug), None)
         for sp in spaces:
+            if lab_id and sp.get("parent_space_id") != lab_id:
+                continue
             sp_name = str(sp.get("name") or "").strip().lower()
             sp_slug = str(sp.get("slug") or "").strip().lower()
             if sp_name == room.strip().lower() or sp_slug == root_slug:
                 resolved_root_id = str(sp.get("id") or "")
                 break
+        if not resolved_root_id and legacy_parent and any(
+            sp.get("id") == legacy_parent and sp.get("slug") == root_slug for sp in spaces
+        ):
+            resolved_root_id = str(legacy_parent)
 
     if not resolved_root_id:
         if not auto_create:
             return {"ok": False, "error": f"project space not found for room={room} (auto_create=False)"}
+        if not lab_id:
+            lab_created = call_fn(url, pat, "space_create", {
+                "name": LAB_NAME, "slug": LAB_SLUG,
+                "description": "按项目整理正式文档与作战记录。每个项目下的自动记录独立归档。",
+            })
+            lab_id = str(lab_created.get("id") or lab_created.get("space_id") or "")
+            if not lab_id:
+                return {"ok": False, "error": "创建作战实验室失败，未创建项目空间"}
         sp_created = call_fn(url, pat, "space_create", {
             "name": room.strip(),
             "slug": root_slug,
-            "description": f"项目 `{room}` 一级主知识空间（放置正式架构与核心文档；AI 自动记录隔离在二级子空间）",
+            "parent_space_id": lab_id,
+            "description": f"项目 `{room}` 主知识空间（放置正式架构与核心文档；AI 自动记录隔离在子空间）",
         })
         resolved_root_id = str(sp_created.get("id") or sp_created.get("space_id") or "")
         created_root = True
@@ -331,7 +354,7 @@ def ensure_project_knowledge(
             sp_slug = str(sp.get("slug") or "").strip().lower()
             sp_parent = str(sp.get("parent_space_id") or "").strip()
             sp_name = str(sp.get("name") or "").strip()
-            if sp_slug == log_slug or (sp_parent == resolved_root_id and sp_name == LOG_SUBSPACE_NAME):
+            if sp_parent == resolved_root_id and (sp_slug == log_slug or sp_name == LOG_SUBSPACE_NAME):
                 resolved_log_id = str(sp.get("id") or "")
                 break
 
@@ -340,7 +363,7 @@ def ensure_project_knowledge(
             "name": LOG_SUBSPACE_NAME,
             "slug": log_slug,
             "parent_space_id": resolved_root_id,
-            "description": f"项目 `{room}` 的二级自动记录空间：按人分写 raw 草稿，整理员按日/周/月归档提炼。",
+            "description": f"项目 `{room}` 的自动记录空间：按人分写 raw 草稿，整理员按日/周/月归档提炼。",
         })
         resolved_log_id = str(sub_created.get("id") or sub_created.get("space_id") or "")
         created_log = True

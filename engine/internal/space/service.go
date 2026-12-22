@@ -29,6 +29,8 @@ type Space struct {
 	WritePolicy        string     `json:"write_policy"`
 	AuthorizationEpoch int64      `json:"authorization_epoch"`
 	EffectiveRole      string     `json:"effective_role,omitempty"`
+	ChildCount         int        `json:"child_count"`
+	DocumentCount      int        `json:"document_count"`
 	CreatedAt          time.Time  `json:"created_at"`
 }
 
@@ -145,7 +147,7 @@ func (s *Service) CreateSpace(ctx context.Context, pc *domain.PrincipalContext, 
 	return sp, nil
 }
 
-// ListReadableSpaces returns all spaces readable by pc inside pc.TenantID.
+// ListReadableSpaces 返回可读空间及其直属可见子空间数、本层未删除文档数，计数不受列表条数限制。
 func (s *Service) ListReadableSpaces(ctx context.Context, pc *domain.PrincipalContext, workspaceID *uuid.UUID, limit int) ([]Space, error) {
 	if limit <= 0 || limit > 50 {
 		limit = 50
@@ -157,8 +159,11 @@ func (s *Service) ListReadableSpaces(ctx context.Context, pc *domain.PrincipalCo
 	var out []Space
 	err = s.pool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `
-			SELECT id, tenant_id, workspace_id, parent_space_id, slug, name, description, depth, sort_key, inherit_parent_acl, write_policy, authorization_epoch, created_at
-			FROM spaces
+			SELECT id, tenant_id, workspace_id, parent_space_id, slug, name, description, depth, sort_key, inherit_parent_acl, write_policy, authorization_epoch, created_at,
+			       (SELECT count(*) FROM spaces c WHERE c.workspace_id = s.workspace_id AND c.parent_space_id = s.id
+			          AND c.deleted_at IS NULL AND c.id = ANY($1::uuid[])),
+			       (SELECT count(*) FROM documents d WHERE d.tenant_id = s.tenant_id AND d.space_id = s.id AND d.deleted_at IS NULL)
+			FROM spaces s
 			WHERE id = ANY($1::uuid[])
 			  AND deleted_at IS NULL
 			  AND ($2::uuid IS NULL OR workspace_id = $2)
@@ -171,7 +176,7 @@ func (s *Service) ListReadableSpaces(ctx context.Context, pc *domain.PrincipalCo
 		defer rows.Close()
 		for rows.Next() {
 			var sp Space
-			if err := rows.Scan(&sp.ID, &sp.TenantID, &sp.WorkspaceID, &sp.ParentSpaceID, &sp.Slug, &sp.Name, &sp.Description, &sp.Depth, &sp.SortKey, &sp.InheritParentACL, &sp.WritePolicy, &sp.AuthorizationEpoch, &sp.CreatedAt); err != nil {
+			if err := rows.Scan(&sp.ID, &sp.TenantID, &sp.WorkspaceID, &sp.ParentSpaceID, &sp.Slug, &sp.Name, &sp.Description, &sp.Depth, &sp.SortKey, &sp.InheritParentACL, &sp.WritePolicy, &sp.AuthorizationEpoch, &sp.CreatedAt, &sp.ChildCount, &sp.DocumentCount); err != nil {
 				return err
 			}
 			out = append(out, sp)

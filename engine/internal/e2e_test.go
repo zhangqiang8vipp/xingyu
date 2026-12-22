@@ -221,6 +221,26 @@ func TestFullEndToEndAndAdversarialMatrix(t *testing.T) {
 		t.Fatalf("create secret doc: %v", err)
 	}
 
+	// 目录只统计可见直属子空间与本层文档，子空间文档不能计入父级。
+	for _, check := range []struct {
+		pc       *domain.PrincipalContext
+		children int
+	}{{adminPC, 1}, {guestPC, 0}} {
+		spaces, err := spaceSvc.ListReadableSpaces(ctx, check.pc, &boot.WorkspaceID, 50)
+		if err != nil || len(spaces) != 1+check.children {
+			t.Fatalf("directory size=%d, want %d: %v", len(spaces), 1+check.children, err)
+		}
+		for _, sp := range spaces {
+			want := 0
+			if sp.ID == boot.SpaceID {
+				want = check.children
+			}
+			if sp.ChildCount != want || sp.DocumentCount != 1 {
+				t.Fatalf("space %s: children=%d want %d, docs=%d want 1", sp.ID, sp.ChildCount, want, sp.DocumentCount)
+			}
+		}
+	}
+
 	if err := ragSvc.IndexDocument(ctx, boot.TenantID, pubDoc.ID); err != nil {
 		t.Fatalf("index pubDoc: %v", err)
 	}

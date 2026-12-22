@@ -26,7 +26,7 @@ type SpaceNode = {
 };
 
 /** 将平铺的 spaces 列表按 parent_space_id 组装为防环层级树；缺失父节点时安全兜底为根节点。 */
-function buildSpaceTree(spaces: Space[]): { roots: SpaceNode[]; byId: Map<string, Space>; parentMap: Map<string, string | null> } {
+function buildSpaceTree(spaces: Space[]) {
   const byId = new Map<string, Space>();
   for (const s of spaces) byId.set(s.id, s);
 
@@ -65,7 +65,7 @@ function buildSpaceTree(spaces: Space[]): { roots: SpaceNode[]; byId: Map<string
       rootIdx++;
     }
   }
-  return { roots, byId, parentMap };
+  return { roots, byId, parentMap, childrenMap };
 }
 
 function getSpaceAncestors(id: string, byId: Map<string, Space>, parentMap: Map<string, string | null>): Space[] {
@@ -147,7 +147,8 @@ function SpaceDialog({ api, current, spaces, editing, defaultParentId, done, clo
   </Modal>;
 }
 
-function Documents({ api, space, shade, ancestors, childNodes, onSelectSpace, onCreateChild, edit }: {
+function Documents({ api, space, shade, ancestors, childNodes, onSelectSpace, onCreateChild, onTrashed, edit }: {
+  onTrashed: () => void;
   api: Writer; space: Space; shade: number; ancestors: Space[]; childNodes: SpaceNode[];
   onSelectSpace: (id: string) => void; onCreateChild: () => void; edit: () => void;
 }) {
@@ -232,8 +233,8 @@ function Documents({ api, space, shade, ancestors, childNodes, onSelectSpace, on
             <WarmTooltip label={space.name} onlyWhenTruncated>
               <h2 className="wr-space-title-clamp">{space.name}</h2>
             </WarmTooltip>
-            {childNodes.length > 0 && <small className="ok-tabular">{childNodes.length} {t("个子空间", "folders")}</small>}
-            {state.data && <small className="ok-tabular">{state.data.length} {t("篇", "docs")}</small>}
+            <small className="ok-tabular">{space.child_count ?? childNodes.length} {t("个子空间", "folders")}</small>
+            <small className="ok-tabular">{space.document_count ?? state.data?.length ?? "–"} {t("篇", "docs")}</small>
             <button className="is-icon" onClick={edit} title={t("编辑空间信息", "Edit space")} aria-label={t("编辑空间", "Edit space")}>
               <Icon name="pen" size={15} />
             </button>
@@ -355,10 +356,8 @@ function Documents({ api, space, shade, ancestors, childNodes, onSelectSpace, on
                   <WarmTooltip label={child.space.name} onlyWhenTruncated>
                     <strong className="ok-line-1" style={{ display: "block" }}>{child.space.name}</strong>
                   </WarmTooltip>
-                  <small className="ok-line-1">
-                    {child.children.length > 0
-                      ? t(`${child.children.length} 个子空间`, `${child.children.length} subfolders`)
-                      : (child.space.description || t("点击进入空间", "Open folder"))}
+                  <small className="ok-line-1" title={child.space.description}>
+                    {child.space.child_count ?? child.children.length} {t("个子空间", "folders")} · {child.space.document_count ?? "–"} {t("篇", "docs")}
                   </small>
                 </span>
                 <span className="wr-folder-tile-arrow" aria-hidden="true">
@@ -570,6 +569,7 @@ function Documents({ api, space, shade, ancestors, childNodes, onSelectSpace, on
         {task.error && <p role="alert" className="wr-alert">{task.error}</p>}
         <button disabled={task.busy} className="st-btn wr-danger" onClick={() => void task.run(async () => {
           await api.trash(trash.id);
+          onTrashed();
           state.setData(state.data!.filter(doc => doc.id !== trash.id));
           setTrash(undefined);
         })}>{t("确认移到回收站", "Confirm move to trash")}</button>
@@ -796,7 +796,14 @@ export function Library({ api, spaceId }: { api: Writer; spaceId: string }) {
                 <span className="wr-space-copy">
                   <b>{space.name}</b>
                 </span>
-                {hasKids && <span className="wr-space-kid-count">{childCount}</span>}
+                <span className="wr-space-counts ok-tabular">
+                  <span title={t("直属子空间", "Direct subspaces")}>
+                    <Icon name="folder" size={12} />{space.child_count ?? tree.childrenMap.get(space.id)?.length ?? 0}
+                  </span>
+                  <span title={t("本层文章", "Documents in this space")}>
+                    <Icon name="page" size={12} />{space.document_count ?? "–"}
+                  </span>
+                </span>
               </button>
             </div>
           );
@@ -834,6 +841,8 @@ export function Library({ api, spaceId }: { api: Writer; spaceId: string }) {
       shade={currentIndex % 4}
       ancestors={ancestors}
       childNodes={childNodes}
+      onTrashed={() => state.setData(spaces.map(s => s.id === current.id && s.document_count != null
+        ? { ...s, document_count: Math.max(0, s.document_count - 1) } : s))}
       onSelectSpace={choose}
       onCreateChild={() => setDialog("create-child")}
       key={current.id}
@@ -848,7 +857,7 @@ export function Library({ api, spaceId }: { api: Writer; spaceId: string }) {
       defaultParentId={dialog === "create-child" ? current.id : ""}
       close={() => setDialog(undefined)}
       done={item => {
-        state.setData(dialog === "edit" ? spaces.map(space => space.id === item.id ? item : space) : [...spaces, item]);
+        state.retry();
         choose(item.id);
         setDialog(undefined);
       }}

@@ -742,10 +742,10 @@ def run_roundtable_discussion(
 ) -> dict[str, Any]:
     """
     无仓库前置依赖的多模型圆桌讨论编排器（`xingyu.py discuss`）：
-      1. 开局零延迟建档与上报：自动确保一级项目空间 + 二级 `作战实验室 · 自动记录` 子空间，
+      1. 开局零延迟建档与上报：自动确保作战实验室下的项目空间及其自动记录子空间，
          并在启动任何本地 CLI 前立刻向 War Room 写入开题公告与各席位 `handoff` 进行中状态。
       2. 并行执行 + 逐个流式上报：通过 `concurrent.futures.as_completed` 监听，任一模型一完成立即单独
-         `room_post` 上报结果（绝不因慢模型拖住快模型），同时按需在二级空间沉淀个人 `raw` 原始笔记。
+         `room_post` 上报结果（绝不因慢模型拖住快模型），同时按需在自动记录空间沉淀个人 `raw` 原始笔记。
     """
     import concurrent.futures
     import tempfile

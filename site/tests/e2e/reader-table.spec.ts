@@ -8,7 +8,7 @@ test("宽表独立滚动，阅读器可全屏和在新标签页重开", async ({
       "这是一段需要换行的说明。".repeat(8) + "|https://example.com";
     const doc = {
       id: "wide", title: "宽表测试", updated_at: new Date().toISOString(), head_version: 1,
-      content_markdown: ["## 账号主表", "", columns, columns.split("|").map(() => "---").join("|"), row].join("\n"),
+      content_markdown: ["## 账号主表", "", columns, columns.split("|").map(() => "---").join("|"), ...Array(16).fill(row)].join("\n"),
     };
     localStorage.setItem("xingyu-studio-writing-v1", JSON.stringify({ documents: [doc], spaces: [], posts: [], links: [], revisions: {} }));
     window.dispatchEvent(new CustomEvent("xingyu:read-doc", { detail: doc.id }));
@@ -18,6 +18,14 @@ test("宽表独立滚动，阅读器可全屏和在新标签页重开", async ({
   await expect(table).toBeVisible();
   expect(await table.evaluate(el => el.scrollWidth > el.clientWidth)).toBe(true);
   expect(await table.locator("th").evaluateAll(cells => cells.every(cell => cell.clientHeight < 60))).toBe(true);
+  const first = table.locator("td").first();
+  const heading = table.locator("th").nth(1);
+  const left = await first.evaluate(el => el.getBoundingClientRect().left);
+  const top = await heading.evaluate(el => el.getBoundingClientRect().top);
+  await table.evaluate(el => el.scrollTo(140, 160));
+  await expect.poll(() => table.evaluate(el => el.scrollTop > 0 && el.scrollLeft > 0)).toBe(true);
+  expect(await first.evaluate(el => el.getBoundingClientRect().left)).toBeCloseTo(left, 0);
+  expect(await heading.evaluate(el => el.getBoundingClientRect().top)).toBeCloseTo(top, 0);
   await reader.getByRole("button", { name: "全屏阅读" }).click();
   await expect.poll(() => reader.evaluate(el => el.getBoundingClientRect().width)).toBe(page.viewportSize()!.width);
   const popup = page.waitForEvent("popup");

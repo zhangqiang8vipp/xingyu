@@ -10,6 +10,7 @@ import { extractOutline } from "./writing/blocks-catalog";
 import type { Draft } from "./writing/demo";
 import { KeyUnlockBox } from "./writing/vault-dialog";
 import "./blog.css";
+import "./studio-reader.css";
 
 const Markdown = lazy(() => import("@/features/markdown/MarkdownRenderer"));
 
@@ -136,21 +137,15 @@ export function StudioReader({ docId, demo, locale, close, standalone }: {
     <div className="cmd-reader-box">
       <header className="cmd-reader-head">
         <div className="cmd-reader-meta">
-          <div className="st-row" style={{ gap: 8, minWidth: 0 }}>
-            <WarmTooltip label={doc?.title || ""} onlyWhenTruncated>
-              <strong className="ok-line-1" style={{ display: "block", maxWidth: "min(52vw, 560px)" }}>
-                {doc?.title || t("正在打开文稿…", "Opening…")}
-              </strong>
-            </WarmTooltip>
-            {doc && <span className="wr-ver-pill" style={{ marginLeft: 0, flexShrink: 0 }}>v{doc.head_version}</span>}
-          </div>
-          {doc && (
-            <span>
-              {charCount.toLocaleString()} {t("字", "chars")} · {estimateReadingMinutes(doc.content_markdown)}{t(" 分钟阅读", " min read")}
-            </span>
-          )}
+          <Icon name="page" size={17} />
+          <WarmTooltip label={doc?.title || ""} onlyWhenTruncated>
+            <strong className="ok-line-1">
+              {doc?.title || t("正在打开文稿…", "Opening…")}
+            </strong>
+          </WarmTooltip>
+          {doc && <span className="wr-ver-pill">v{doc.head_version}</span>}
         </div>
-        <div className="st-row cmd-reader-actions" style={{ gap: 8 }}>
+        <div className="st-row cmd-reader-actions">
           <button className="is-icon cmd-expand" type="button" title={expandLabel} aria-label={expandLabel}
             onClick={() => setExpanded(v => !v)}>
             <Icon name={expanded ? "restore" : "expand"} size={19} />
@@ -172,7 +167,7 @@ export function StudioReader({ docId, demo, locale, close, standalone }: {
           )}
           {doc && (
             <a
-              className="st-btn st-primary"
+              className="st-btn cmd-edit"
               href={studioUrl("editor", demo, { doc: doc.id, space: doc.space_id })}
               data-route-transition="none"
               onClick={close}
@@ -180,6 +175,7 @@ export function StudioReader({ docId, demo, locale, close, standalone }: {
               <Icon name="pen" size={15} />{t("编辑", "Edit")}
             </a>
           )}
+          <span className="cmd-reader-divider" aria-hidden="true" />
           <button type="button" className="is-icon" onClick={close} aria-label={t("关闭", "Close")}>
             <Icon name="close" size={20} />
           </button>
@@ -224,6 +220,7 @@ export function StudioReader({ docId, demo, locale, close, standalone }: {
           {doc && !doc.locked && (
             <>
               <header className="rd-article-head">
+                {!/^#\s/.test(doc.content_markdown.trimStart()) && <h1>{doc.title}</h1>}
                 <div className="rd-eyebrow">
                   {doc.e2ee_enabled && <><span>🔐 E2EE</span><i>·</i></>}
                   <span>{new Date(doc.updated_at).toLocaleDateString(lang === "zh" ? "zh-CN" : "en-US", { year: "numeric", month: "long", day: "numeric" })}</span>
@@ -231,13 +228,10 @@ export function StudioReader({ docId, demo, locale, close, standalone }: {
                   <span>{estimateReadingMinutes(doc.content_markdown)} {t("分钟阅读", "min read")}</span>
                   <i>·</i>
                   <span>{charCount.toLocaleString()} {t("字", "chars")}</span>
-                </div>
-                {!/^#\s/.test(doc.content_markdown.trimStart()) && <h1>{doc.title}</h1>}
-                {doc.tags?.length > 0 && (
-                  <div className="rd-tags">
+                  {doc.tags?.length > 0 && (
                     <OverflowTags tags={doc.tags} maxVisible={5} lang={lang} tagClassName="rd-tag" />
-                  </div>
-                )}
+                  )}
+                </div>
                 {doc.summary && <p className="rd-lead">{doc.summary}</p>}
               </header>
               <article ref={articleRef} className="rd-prose markdown-body">
@@ -255,7 +249,7 @@ export function StudioReader({ docId, demo, locale, close, standalone }: {
             articleRef={articleRef}
             scrollRootRef={scrollerRef}
             onJump={jumpToHeading}
-            defaultPinned={headings.length <= 18}
+            defaultPinned={headings.length > 1 && headings.length <= 18}
             lang={lang}
             ariaLabel={t("章节目录", "Contents")}
           />

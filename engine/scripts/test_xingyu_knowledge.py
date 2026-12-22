@@ -62,6 +62,39 @@ class TestTwoTierKnowledgeFlywheel(unittest.TestCase):
         self.assertEqual(res["log_space_id"], "sp-tier2")
         self.assertEqual(created_spaces[0]["parent_space_id"], "sp-tier1")
 
+    def test_lab_projects_reuse_hierarchy_and_ignore_unrelated_spaces(self) -> None:
+        spaces = []
+
+        def call(url, pat, tool, args):
+            if tool == "space_list":
+                return {"spaces": list(spaces)}
+            self.assertEqual(tool, "space_create")
+            item = dict(args, id=str(len(spaces) + 1))
+            spaces.append(item)
+            return item
+
+        def ensure(room, create=True):
+            return xy_kb.ensure_project_knowledge("http://x", "pat", room, auto_create=create, call_fn=call)
+
+        self.assertFalse(ensure("alpha", False)["ok"])
+        self.assertEqual(spaces, [])
+        self.assertTrue(ensure("alpha")["ok"])
+        self.assertEqual([s["name"] for s in spaces], ["作战实验室", "alpha", "作战实验室 · 自动记录"])
+        self.assertEqual([s.get("parent_space_id") for s in spaces], [None, "1", "2"])
+        spaces.extend([{"id": "private", "name": "beta", "slug": "personal"},
+                       {"id": "other", "parent_space_id": "private", "slug": "beta-war-room-log"}])
+        self.assertEqual(ensure("beta")["log_space_id"], "7")
+        self.assertEqual(spaces[5]["parent_space_id"], "1")
+        self.assertEqual(spaces[6]["parent_space_id"], "6")
+        self.assertEqual(ensure("alpha")["log_space_id"], "3")
+        self.assertEqual(ensure("beta")["log_space_id"], "7")
+        self.assertEqual(len(spaces), 7)
+
+    def test_missing_lab_id_never_creates_top_level_project(self) -> None:
+        call = mock.Mock(side_effect=[{"spaces": []}, {}])
+        self.assertFalse(xy_kb.ensure_project_knowledge("http://x", "pat", "alpha", call_fn=call)["ok"])
+        self.assertEqual(call.call_count, 2)
+
     def test_refuse_writing_to_tier1_directly(self) -> None:
         res = xy_kb.record_daily_entry(
             "http://x", "pat",
