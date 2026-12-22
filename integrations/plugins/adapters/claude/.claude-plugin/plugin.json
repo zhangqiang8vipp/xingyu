@@ -13,13 +13,5 @@
   "privacyPolicyUrl": "https://github.com/zhangqiang8vipp/xingyu/blob/main/integrations/plugins/PRIVACY.md",
   "keywords": ["xingyu", "knowledge", "mcp", "rag", "文档", "知识库"],
   "skills": ["./skills/"],
-  "mcpServers": "./.mcp.json",
-  "userConfig": {
-    "mcp_token": {
-      "type": "string",
-      "title": "XINGYU MCP PAT",
-      "description": "Personal access token for https://mcp.zhangwansen.click/mcp",
-      "sensitive": true
-    }
-  }
+  "mcpServers": "./.mcp.json"
 }

@@ -381,7 +381,7 @@ func buildApp(ctx context.Context, cfg config.Config) (*application, func(), err
 	}
 
 	authSvc := auth.NewService(appPool, adminPool)
-	oauthSvc := auth.NewOAuthService(appPool, adminPool, cfg.PublicBaseURL, cfg.EnableDCRCompat)
+	oauthSvc := auth.NewOAuthService(appPool, adminPool, cfg.PublicBaseURL, cfg.MCPPublicURL, cfg.EnableDCRCompat)
 	spaceSvc := space.NewService(appPool, authSvc, cfg.MaxSpaceDepth)
 	docSvc := doc.NewService(appPool, authSvc, catalog)
 	embedder := rag.NewOpenAICompatEmbedder(cfg.EmbeddingBaseURL, cfg.EmbeddingAPIKey, cfg.EmbeddingModel, cfg.EmbeddingSpace, cfg.EmbeddingDim)

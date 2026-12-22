@@ -15,6 +15,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/xingyu/engine/internal/auth"
 	"github.com/xingyu/engine/internal/domain"
 	"github.com/xingyu/engine/internal/mcp"
 	"github.com/xingyu/engine/internal/security"
@@ -24,6 +25,18 @@ func randomHexToken(n int) string {
 	b := make([]byte, n)
 	_, _ = rand.Read(b)
 	return hex.EncodeToString(b)
+}
+
+func oauthToAppError(err error) *domain.AppError {
+	var oe *auth.OAuthError
+	if errors.As(err, &oe) {
+		return domain.NewError(oe.Status, domain.ErrBadRequest, oe.Description, nil)
+	}
+	var ae *domain.AppError
+	if errors.As(err, &ae) {
+		return ae
+	}
+	return domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, err.Error(), nil)
 }
 
 func (r *Router) recordMCPActivity(ctx context.Context, pc *domain.PrincipalContext, method, toolName string, statusCode, durationMs int) {
@@ -41,52 +54,56 @@ func (r *Router) registerParityRoutes() {
 	// 1. OAuth 2.1 DCR + Authorize Consent + Revoke + Clients + MCP Activity
 	// ============================================================
 	r.mux.HandleFunc("POST /oauth/register", func(w http.ResponseWriter, req *http.Request) {
-		var in struct {
-			ClientName   string   `json:"client_name"`
-			RedirectURIs []string `json:"redirect_uris"`
-			Scope        string   `json:"scope"`
-		}
-		if err := json.NewDecoder(req.Body).Decode(&in); err != nil {
-			domain.WriteError(w, "", domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid JSON", nil))
+		if !r.oauthLimiter.Allow("register:" + req.RemoteAddr) {
+			w.Header().Set("Retry-After", "60")
+			writeOAuthError(w, &auth.OAuthError{Status: http.StatusTooManyRequests, Code: "slow_down", Description: "rate limit exceeded"})
 			return
 		}
-		if strings.TrimSpace(in.ClientName) == "" {
-			in.ClientName = "MCP Client"
+		var in struct {
+			ClientName              string   `json:"client_name"`
+			RedirectURIs            []string `json:"redirect_uris"`
+			Scope                   string   `json:"scope"`
+			TokenEndpointAuthMethod string   `json:"token_endpoint_auth_method"`
 		}
-		if in.RedirectURIs == nil {
-			in.RedirectURIs = []string{}
+		if err := json.NewDecoder(http.MaxBytesReader(w, req.Body, 64*1024)).Decode(&in); err != nil {
+			writeOAuthError(w, &auth.OAuthError{Status: http.StatusBadRequest, Code: "invalid_client_metadata", Description: "invalid JSON"})
+			return
+		}
+		if in.TokenEndpointAuthMethod != "" && in.TokenEndpointAuthMethod != "none" {
+			writeOAuthError(w, &auth.OAuthError{Status: http.StatusBadRequest, Code: "invalid_client_metadata", Description: "only public clients (token_endpoint_auth_method=none) are supported"})
+			return
 		}
 		var tenantID uuid.UUID
 		if err := r.svc.AdminPool.QueryRow(req.Context(), `SELECT id FROM tenants ORDER BY created_at ASC LIMIT 1`).Scan(&tenantID); err != nil {
-			domain.WriteError(w, "", err)
+			writeOAuthError(w, err)
 			return
 		}
-		clientID := "xy_client_" + randomHexToken(12)
-		scopes := strings.Fields(in.Scope)
-		if len(scopes) == 0 {
-			scopes = []string{"knowledge:read", "knowledge:write"}
+		clientName := strings.TrimSpace(in.ClientName)
+		if clientName == "" {
+			clientName = "MCP Client"
 		}
-		id := domain.NewID()
-		_, err := r.svc.AdminPool.Exec(req.Context(), `
-			INSERT INTO oauth_clients (id, tenant_id, client_id, client_name, redirect_uris, scopes)
-			VALUES ($1, $2, $3, $4, $5, $6)
-		`, id, tenantID, clientID, strings.TrimSpace(in.ClientName), in.RedirectURIs, scopes)
+		clientID, scopes, err := r.svc.OAuth.RegisterClient(req.Context(), tenantID, clientName, in.RedirectURIs, strings.Fields(in.Scope))
 		if err != nil {
-			domain.WriteError(w, "", err)
+			writeOAuthError(w, err)
 			return
 		}
-		domain.WriteJSON(w, http.StatusCreated, map[string]any{
-			"id":                         id,
+		writeOAuthJSON(w, http.StatusCreated, map[string]any{
 			"client_id":                  clientID,
-			"client_name":                in.ClientName,
+			"client_id_issued_at":        time.Now().Unix(),
+			"client_name":                clientName,
 			"redirect_uris":              in.RedirectURIs,
 			"grant_types":                []string{"authorization_code", "refresh_token"},
 			"response_types":             []string{"code"},
 			"token_endpoint_auth_method": "none",
+			"scope":                      strings.Join(scopes, " "),
 		})
 	})
 
 	r.mux.HandleFunc("POST /oauth/authorize/decision", r.withAuth(func(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
+		if pc.AuthMethod != "session" && pc.AuthMethod != "pat" {
+			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusForbidden, "FORBIDDEN", "OAuth authorization decisions require an interactive session or user PAT", nil))
+			return
+		}
 		var in struct {
 			ClientID            string   `json:"client_id"`
 			RedirectURI         string   `json:"redirect_uri"`
@@ -94,10 +111,16 @@ func (r *Router) registerParityRoutes() {
 			CodeChallengeMethod string   `json:"code_challenge_method"`
 			State               string   `json:"state"`
 			Scopes              []string `json:"scopes"`
+			Resource            string   `json:"resource"`
 			Decision            string   `json:"decision"`
 		}
-		if err := json.NewDecoder(req.Body).Decode(&in); err != nil {
+		if err := json.NewDecoder(http.MaxBytesReader(w, req.Body, 64*1024)).Decode(&in); err != nil {
 			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid JSON", nil))
+			return
+		}
+		client, err := r.svc.OAuth.ResolveClient(req.Context(), in.ClientID, in.RedirectURI)
+		if err != nil {
+			domain.WriteError(w, pc.RequestID, oauthToAppError(err))
 			return
 		}
 		if in.Decision != "approve" {
@@ -115,27 +138,39 @@ func (r *Router) registerParityRoutes() {
 			domain.WriteJSON(w, http.StatusOK, map[string]any{"status": "denied"})
 			return
 		}
-		if len(in.Scopes) == 0 {
-			in.Scopes = []string{"knowledge:read", "knowledge:write"}
-		}
-		if in.CodeChallenge == "" {
-			in.CodeChallenge = security.SHA256Hex(randomHexToken(16))
-		}
-		profiles := pc.ToolProfiles
-		if len(profiles) == 0 {
-			profiles = []string{"reader", "writer", "publisher", "admin"}
-		}
-		code, err := r.svc.OAuth.IssueAuthCode(req.Context(), pc, in.ClientID, "dcr_compat", in.RedirectURI, in.CodeChallenge, r.svc.PublicBaseURL+"/mcp", in.Scopes, profiles, nil)
-		if err != nil {
-			domain.WriteError(w, pc.RequestID, err)
+		if in.CodeChallengeMethod != "" && !strings.EqualFold(in.CodeChallengeMethod, "S256") {
+			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "code_challenge_method must be S256", nil))
 			return
 		}
-		// Ensure client is recorded in oauth_clients for visibility
+		resource := strings.TrimRight(strings.TrimSpace(in.Resource), "/")
+		if resource == "" {
+			resource = r.svc.OAuth.Resource()
+		}
+		if resource != r.svc.OAuth.Resource() {
+			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "resource does not match this MCP server", nil))
+			return
+		}
+		scopes, err := auth.NormalizeOAuthScopes(in.Scopes, client.AllowedScopes)
+		if err != nil {
+			domain.WriteError(w, pc.RequestID, oauthToAppError(err))
+			return
+		}
+		profiles := auth.OAuthProfilesForScopes(scopes)
+		if len(profiles) == 0 {
+			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "at least one readable scope is required", nil))
+			return
+		}
+		code, err := r.svc.OAuth.IssueAuthCode(req.Context(), pc, client.ClientID, client.RegMode, in.RedirectURI, in.CodeChallenge, resource, scopes, profiles, nil)
+		if err != nil {
+			domain.WriteError(w, pc.RequestID, oauthToAppError(err))
+			return
+		}
+		// Record CIMD clients in oauth_clients for visibility in the owner's client list.
 		_, _ = r.svc.AdminPool.Exec(req.Context(), `
 			INSERT INTO oauth_clients (id, tenant_id, client_id, client_name, redirect_uris, scopes, created_by)
 			VALUES ($1, $2, $3, $4, $5, $6, $7)
 			ON CONFLICT (client_id) DO NOTHING
-		`, domain.NewID(), pc.TenantID, in.ClientID, in.ClientID, []string{in.RedirectURI}, in.Scopes, pc.ActorID)
+		`, domain.NewID(), pc.TenantID, client.ClientID, client.ClientName, client.RedirectURIs, scopes, pc.ActorID)
 
 		redirectTo := ""
 		if u, err := url.Parse(in.RedirectURI); err == nil && in.RedirectURI != "" {
@@ -155,6 +190,11 @@ func (r *Router) registerParityRoutes() {
 	}))
 
 	r.mux.HandleFunc("POST /oauth/revoke", func(w http.ResponseWriter, req *http.Request) {
+		if !r.oauthLimiter.Allow("revoke:" + req.RemoteAddr) {
+			w.Header().Set("Retry-After", "60")
+			writeOAuthError(w, &auth.OAuthError{Status: http.StatusTooManyRequests, Code: "slow_down", Description: "rate limit exceeded"})
+			return
+		}
 		var in struct {
 			ClientID string `json:"client_id"`
 			Token    string `json:"token"`
@@ -165,16 +205,21 @@ func (r *Router) registerParityRoutes() {
 			in.ClientID = req.FormValue("client_id")
 			in.Token = req.FormValue("token")
 		} else {
-			_ = json.NewDecoder(req.Body).Decode(&in)
+			_ = json.NewDecoder(http.MaxBytesReader(w, req.Body, 64*1024)).Decode(&in)
+		}
+		if in.ClientID == "" {
+			if u, _, ok := req.BasicAuth(); ok && u != "" {
+				in.ClientID = u
+			}
 		}
 		if in.Token != "" {
 			hash := security.SHA256Hex(in.Token)
-			_, _ = r.svc.AdminPool.Exec(req.Context(), `UPDATE oauth_grants SET revoked_at = NOW() WHERE token_hash = $1`, hash)
-		} else if pc, err := r.authenticate(req); err == nil && in.ClientID != "" {
+			_, _ = r.svc.AdminPool.Exec(req.Context(), `UPDATE oauth_grants SET revoked_at = NOW() WHERE token_hash = $1 AND ($2 = '' OR client_id = $2)`, hash, in.ClientID)
+		} else if pc, err := r.authenticate(req); err == nil && in.ClientID != "" && (pc.AuthMethod == "session" || pc.AuthMethod == "pat") {
 			_, _ = r.svc.AdminPool.Exec(req.Context(), `UPDATE oauth_clients SET revoked_at = NOW() WHERE tenant_id = $1 AND client_id = $2`, pc.TenantID, in.ClientID)
 			_, _ = r.svc.AdminPool.Exec(req.Context(), `UPDATE oauth_grants SET revoked_at = NOW() WHERE tenant_id = $1 AND client_id = $2`, pc.TenantID, in.ClientID)
 		}
-		domain.WriteJSON(w, http.StatusOK, map[string]any{"status": "revoked"})
+		writeOAuthJSON(w, http.StatusOK, map[string]any{"status": "revoked"})
 	})
 
 	r.mux.HandleFunc("GET /api/v1/oauth/clients", r.withAuth(func(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {

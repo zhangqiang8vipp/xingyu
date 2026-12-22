@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -76,6 +77,7 @@ type Router struct {
 	authLimiter  *security.RateLimiter
 	resetLimiter *security.RateLimiter
 	askLimiter   *security.RateLimiter
+	oauthLimiter *security.RateLimiter
 	mux          *http.ServeMux
 }
 
@@ -103,6 +105,7 @@ func NewRouter(svc Services) *Router {
 		authLimiter:  security.NewRateLimiter(10),
 		resetLimiter: security.NewRateLimiter(10),
 		askLimiter:   security.NewRateLimiter(10),
+		oauthLimiter: security.NewRateLimiter(60),
 		mux:          http.NewServeMux(),
 	}
 	r.registerRoutes()
@@ -243,6 +246,11 @@ func (r *Router) registerRoutes() {
 		domain.WriteJSON(w, http.StatusOK, r.svc.OAuth.AuthorizationServerMetadata())
 	})
 	r.mux.HandleFunc("POST /oauth/token", func(w http.ResponseWriter, req *http.Request) {
+		if !r.oauthLimiter.Allow("token:" + req.RemoteAddr) {
+			w.Header().Set("Retry-After", "60")
+			writeOAuthError(w, &auth.OAuthError{Status: http.StatusTooManyRequests, Code: "slow_down", Description: "rate limit exceeded"})
+			return
+		}
 		var in struct {
 			GrantType    string `json:"grant_type"`
 			Code         string `json:"code"`
@@ -250,11 +258,12 @@ func (r *Router) registerRoutes() {
 			RedirectURI  string `json:"redirect_uri"`
 			ClientID     string `json:"client_id"`
 			RefreshToken string `json:"refresh_token"`
+			Resource     string `json:"resource"`
 		}
 		ct := strings.ToLower(strings.TrimSpace(req.Header.Get("Content-Type")))
 		if strings.HasPrefix(ct, "application/x-www-form-urlencoded") {
 			if err := req.ParseForm(); err != nil {
-				domain.WriteError(w, "", domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid form body", nil))
+				writeOAuthError(w, &auth.OAuthError{Status: http.StatusBadRequest, Code: "invalid_request", Description: "invalid form body"})
 				return
 			}
 			in.GrantType = req.FormValue("grant_type")
@@ -263,14 +272,18 @@ func (r *Router) registerRoutes() {
 			in.RedirectURI = req.FormValue("redirect_uri")
 			in.ClientID = req.FormValue("client_id")
 			in.RefreshToken = req.FormValue("refresh_token")
+			in.Resource = req.FormValue("resource")
 		} else {
 			if err := json.NewDecoder(req.Body).Decode(&in); err != nil {
-				domain.WriteError(w, "", domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid JSON", nil))
+				writeOAuthError(w, &auth.OAuthError{Status: http.StatusBadRequest, Code: "invalid_request", Description: "invalid JSON"})
 				return
 			}
 		}
 		if in.ClientID == "" {
 			if u, _, ok := req.BasicAuth(); ok && u != "" {
+				if decoded, err := url.QueryUnescape(u); err == nil {
+					u = decoded
+				}
 				in.ClientID = u
 			}
 		}
@@ -280,17 +293,17 @@ func (r *Router) registerRoutes() {
 		)
 		switch in.GrantType {
 		case "authorization_code":
-			tok, err = r.svc.OAuth.ExchangeAuthCode(req.Context(), in.Code, in.CodeVerifier, in.RedirectURI, in.ClientID)
+			tok, err = r.svc.OAuth.ExchangeAuthCode(req.Context(), in.Code, in.CodeVerifier, in.RedirectURI, in.ClientID, in.Resource)
 		case "refresh_token":
-			tok, err = r.svc.OAuth.RotateRefreshToken(req.Context(), in.RefreshToken, in.ClientID)
+			tok, err = r.svc.OAuth.RotateRefreshToken(req.Context(), in.RefreshToken, in.ClientID, in.Resource)
 		default:
-			err = domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "unsupported grant_type", nil)
+			err = &auth.OAuthError{Status: http.StatusBadRequest, Code: "unsupported_grant_type", Description: "unsupported grant_type"}
 		}
 		if err != nil {
-			domain.WriteError(w, "", err)
+			writeOAuthError(w, err)
 			return
 		}
-		domain.WriteJSON(w, http.StatusOK, tok)
+		writeOAuthJSON(w, http.StatusOK, tok)
 	})
 
 	// ============================================================
@@ -308,10 +321,21 @@ func (r *Router) registerRoutes() {
 
 	r.mux.HandleFunc("/mcp", func(w http.ResponseWriter, req *http.Request) {
 		r.metrics.MCPRequestsTotal.Add(1)
+		unauthorized := func(desc string, invalidToken bool) {
+			challenge := fmt.Sprintf(`Bearer resource_metadata="%s"`, r.svc.OAuth.ProtectedResourceMetadataURL())
+			if invalidToken {
+				challenge = fmt.Sprintf(`Bearer error="invalid_token", resource_metadata="%s"`, r.svc.OAuth.ProtectedResourceMetadataURL())
+			}
+			w.Header().Set("WWW-Authenticate", challenge)
+			writeOAuthError(w, &auth.OAuthError{Status: http.StatusUnauthorized, Code: "invalid_token", Description: desc})
+		}
 		pc, err := r.authenticate(req)
 		if err != nil {
-			w.Header().Set("WWW-Authenticate", fmt.Sprintf(`Bearer resource_metadata="%s/.well-known/oauth-protected-resource/mcp"`, strings.TrimRight(r.svc.PublicBaseURL, "/")))
-			domain.WriteError(w, "", err)
+			unauthorized("missing or invalid Bearer token", false)
+			return
+		}
+		if pc.AuthMethod == "oauth" && pc.Audience != r.svc.OAuth.Resource() {
+			unauthorized("access token audience does not match this MCP resource", true)
 			return
 		}
 		if !r.mcpLimiter.Allow(pc.TenantID.String() + ":" + pc.ActorID.String()) {

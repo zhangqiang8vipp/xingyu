@@ -11,10 +11,11 @@ function AuthorizeContent() {
 
   const clientId = params.get("client_id") || "";
   const redirectUri = params.get("redirect_uri") || "";
-  const scope = params.get("scope") || "mcp:read mcp:write";
+  const scope = params.get("scope") || "knowledge:read knowledge:write";
   const state = params.get("state") || "";
   const codeChallenge = params.get("code_challenge") || "";
   const codeChallengeMethod = params.get("code_challenge_method") || "S256";
+  const resource = params.get("resource") || "";
 
   const [checking, setChecking] = useState(true);
   const [userEmail, setUserEmail] = useState("");
@@ -53,6 +54,7 @@ function AuthorizeContent() {
           redirect_uri: redirectUri,
           scopes: scope.split(/\s+/).filter(Boolean),
           state,
+          resource,
           code_challenge: codeChallenge,
           code_challenge_method: codeChallengeMethod,
         }),

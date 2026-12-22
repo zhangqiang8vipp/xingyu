@@ -73,7 +73,7 @@ func TestProductionReadinessFrontendContract(t *testing.T) {
 	cat, _ := components.LoadCoreCatalog()
 	blobStore, _ := storage.NewLocalVolumeStore(t.TempDir())
 	authSvc := auth.NewService(appPool, adminPool)
-	oauthSvc := auth.NewOAuthService(appPool, adminPool, cfg.PublicBaseURL, true)
+	oauthSvc := auth.NewOAuthService(appPool, adminPool, cfg.PublicBaseURL, cfg.MCPPublicURL, true)
 	spaceSvc := space.NewService(appPool, authSvc, 12)
 	docSvc := doc.NewService(appPool, authSvc, cat)
 	ragSvc := rag.NewService(appPool, workerPool, authSvc, cat, rag.NewOpenAICompatEmbedder("", "", "bge-m3", "default:bge-m3:v1:1024:cosine", 1024))

@@ -96,7 +96,7 @@ func TestFullEndToEndAndAdversarialMatrix(t *testing.T) {
 	}
 
 	authSvc := auth.NewService(appPool, adminPool)
-	oauthSvc := auth.NewOAuthService(appPool, adminPool, cfg.PublicBaseURL, true)
+	oauthSvc := auth.NewOAuthService(appPool, adminPool, cfg.PublicBaseURL, cfg.MCPPublicURL, true)
 	spaceSvc := space.NewService(appPool, authSvc, 12)
 	docSvc := doc.NewService(appPool, authSvc, cat)
 	embedder := rag.NewOpenAICompatEmbedder("", "", "bge-m3", "default:bge-m3:v1:1024:cosine", 1024)

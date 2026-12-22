@@ -5,25 +5,29 @@
 - Agent Skills 标准：`SKILL.md`（YAML frontmatter + Markdown，按需加载）。
 - Agent Plugins 1.0 标准：根目录 `plugin.json` + `skills/` + `mcp.json`，用于可移植插件包。
 - MCP：远程工具协议；远程服务器配置放在 `mcp.json`。
+- 远程认证：OAuth 2.1（RFC 9728 protected resource metadata + RFC 8414 authorization server metadata + CIMD / DCR + PKCE S256 + RFC 8707 resource binding + refresh rotation）。
 
 ## 目录
 
 | 路径 | 定位 |
 |---|---|
 | `xingyu-knowledge/` | 唯一的标准 Agent Plugin 包：根 `plugin.json`、`mcp.json`、`skills/xingyu-knowledge/SKILL.md` |
-| `adapters/claude/` | Claude Code 适配：Claude 仍读取 `.claude-plugin/plugin.json` 与 `.mcp.json`，并用 `userConfig.mcp_token` 安全保存 PAT |
-| `adapters/codex/` | Codex 适配：标准包不能携带凭据，Codex 适配用 `bearer_token_env_var: XINGYU_MCP_TOKEN` 补上认证 |
-| `adapters/doubao/` | 豆包工作适配：上传技能 `skills/xingyu-knowledge/`，连接器/插件里配置 MCP 地址与 PAT |
+| `adapters/claude/` | Claude Code 适配：Claude 仍读取 `.claude-plugin/plugin.json` 与 `.mcp.json`，MCP 配置走 OAuth |
+| `adapters/codex/` | Codex 适配：通过仓库 marketplace 安装，MCP 配置走 OAuth |
+| `adapters/doubao/` | 豆包工作适配：上传技能 `skills/xingyu-knowledge/`，连接器里配置 MCP 地址（支持 OAuth 则直接授权，否则用 PAT） |
 | `sync-skills.mjs` | 把标准包里的 `SKILL.md` 同步到各适配目录，保证三份内容一致 |
 | `PRIVACY.md` | 插件隐私说明 |
 
-## 为什么还有适配层
+## 认证方式
 
-- Claude Code 目前不读取根 `plugin.json`，仍使用 `.claude-plugin/plugin.json` + `.mcp.json`。
-- Agent Plugins 1.0 规定 `mcp.json` 的远程 `headers` 是字面量，不能包含秘密；也不定义 OAuth/凭据引用字段，认证由各客户端管理。
-- XINGYU MCP 使用 PAT（请求头 `Authorization: Bearer <token>`），因此：
-  - 支持标准包的客户端（Cursor、VS Code、GitHub Copilot、Antigravity、Kiro、Grok Bot、Devin、Perplexity Computer、Hermes、OpenClaw、NanoClaw、OpenHands、Command Code 等）直接安装 `xingyu-knowledge/`，再在客户端 MCP 设置里补 PAT。
-  - Claude、Codex、豆包使用各自的薄适配，保证安装后认证开箱可用。
+XINGYU MCP 已实现远程 MCP OAuth 2.1：
+
+- 未登录请求 `/mcp` 返回 `401` + `WWW-Authenticate: Bearer resource_metadata="https://mcp.zhangwansen.click/.well-known/oauth-protected-resource/mcp"`。
+- 客户端按 RFC 9728 读取受保护资源元数据，再按 RFC 8414 读取授权服务器元数据，随后用 CIMD 或 DCR 注册客户端，并走 Authorization Code + PKCE S256 完成浏览器授权。
+- 访问令牌绑定 `https://mcp.zhangwansen.click/mcp` 受众；刷新令牌轮换，重放会吊销整个 token family。
+- OAuth 只授予 `knowledge:read`、`knowledge:write`、`publication:publish`、`offline_access`，不会授予 admin；PAT 仍保留作为手动兜底。
+
+标准 `mcp.json` 不含凭据，符合 Agent Plugins 1.0 的约束；客户端通过上面的 OAuth 发现流程自行完成认证。
 
 ## 标准包安装
 
@@ -36,39 +40,37 @@ mkdir -p ~/.cursor/plugins/local
 cp -R integrations/plugins/xingyu-knowledge ~/.cursor/plugins/local/xingyu-knowledge
 ```
 
-重启或 Reload Window，在 Customize 中确认技能与 MCP；在 MCP 设置里给 `xingyu` 补上 `Authorization: Bearer <PAT>`（标准 `mcp.json` 不含凭据）。
+重启或 Reload Window，在 Customize 中确认技能与 MCP；首次连接 `xingyu` 时按客户端提示在浏览器完成 OAuth 授权。
 
 ### 其他标准客户端
 
-将 `integrations/plugins/xingyu-knowledge/` 作为 Agent Plugin 导入，并在客户端 MCP 认证设置中配置 XINGYU PAT。
+将 `integrations/plugins/xingyu-knowledge/` 作为 Agent Plugin 导入，首次连接 MCP 时按客户端 OAuth 流程授权即可；如果客户端不支持 OAuth，可手动配置 PAT 请求头 `Authorization: Bearer <PAT>`。
 
 ## 适配安装
 
 ### Claude Code
 
 ```bash
-export XINGYU_MCP_TOKEN="<your-pat>"
 claude --plugin-dir integrations/plugins/adapters/claude
 ```
 
-`plugin.json` 里的 `userConfig.mcp_token` 会以敏感输入方式询问 PAT，并写入 `Authorization: Bearer ${user_config.mcp_token}`。`knowledge_search`、`document_get` 带 `_meta.anthropic/alwaysLoad: true`。
+首次使用 `/mcp` 连接 `xingyu` 时完成 OAuth 授权；如需 PAT 兜底，可在客户端 MCP 配置中手动加 `Authorization: Bearer <PAT>`。`knowledge_search`、`document_get` 带 `_meta.anthropic/alwaysLoad: true`。
 
 ### Codex
 
 仓库根目录 `.agents/plugins/marketplace.json` 已指向 `adapters/codex`：
 
 ```bash
-export XINGYU_MCP_TOKEN="<your-pat>"
 codex plugin marketplace add https://github.com/zhangqiang8vipp/xingyu
 codex plugin add xingyu-knowledge@xingyu
 ```
 
-适配里的 `.mcp.json` 使用 `bearer_token_env_var: "XINGYU_MCP_TOKEN"`，`codex mcp list` 可识别为 `streamable_http`。
+适配里的 `.mcp.json` 只配置 URL，认证走 OAuth；`codex mcp list` 可识别为 `streamable_http`。如需 PAT 兜底，可在 `~/.codex/config.toml` 手动加 `bearer_token_env_var = "XINGYU_MCP_TOKEN"`。
 
 ### 豆包工作
 
 1. 在「技能」中上传 `adapters/doubao/skills/xingyu-knowledge/`（入口 `SKILL.md`）。
-2. 在技能/插件的连接器中添加 XINGYU MCP：URL `https://mcp.zhangwansen.click/mcp`，Header `Authorization: Bearer <PAT>`；`adapters/doubao/mcp.json` 是配置参考。
+2. 在技能/插件的连接器中添加 XINGYU MCP：URL `https://mcp.zhangwansen.click/mcp`；连接器支持 OAuth 时按提示授权，否则填 Header `Authorization: Bearer <PAT>`。`adapters/doubao/mcp.json` 是 PAT 配置参考。
 3. 发布为插件时把技能和连接器绑定在一起。
 
 ## 维护

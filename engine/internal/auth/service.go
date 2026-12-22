@@ -273,15 +273,16 @@ func (s *Service) verifyOAuthAccessToken(ctx context.Context, tokenHash string) 
 	var tenantID, principalID uuid.UUID
 	var agentID, delegationID *uuid.UUID
 	var scopes, profiles []string
+	var audience string
 	var expiresAt time.Time
 
 	err := s.adminPool.QueryRow(ctx, `
-		SELECT tenant_id, principal_id, agent_principal_id, delegation_id, scopes, tool_profiles, expires_at
+		SELECT tenant_id, principal_id, agent_principal_id, delegation_id, scopes, tool_profiles, audience, expires_at
 		FROM oauth_grants
 		WHERE grant_type = 'access_token'
 		  AND token_hash = $1
 		  AND revoked_at IS NULL
-	`, tokenHash).Scan(&tenantID, &principalID, &agentID, &delegationID, &scopes, &profiles, &expiresAt)
+	`, tokenHash).Scan(&tenantID, &principalID, &agentID, &delegationID, &scopes, &profiles, &audience, &expiresAt)
 	if err != nil {
 		return nil, domain.NewError(http.StatusUnauthorized, domain.ErrUnauthorized, "invalid or revoked access token", nil)
 	}
@@ -296,6 +297,7 @@ func (s *Service) verifyOAuthAccessToken(ctx context.Context, tokenHash string) 
 		Scopes:       make(map[string]bool, len(scopes)),
 		ToolProfiles: profiles,
 		AuthMethod:   "oauth",
+		Audience:     audience,
 	}
 	for _, sc := range scopes {
 		pc.Scopes[sc] = true

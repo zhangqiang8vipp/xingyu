@@ -115,6 +115,7 @@ type PrincipalContext struct {
 	AllowedSpaceIDs []uuid.UUID // nil = unrestricted within ACL
 	RequireApproval map[string]bool
 	AuthMethod      string // session | pat | oauth | bootstrap
+	Audience        string // OAuth access token audience (protected resource URL)
 	RequestID       string
 	TraceID         string
 	IPAddress       string

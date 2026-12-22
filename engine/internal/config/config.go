@@ -8,33 +8,34 @@ import (
 
 // Config holds all 12-factor configuration for xingyu-engine.
 type Config struct {
-	HTTPAddr             string
-	PublicBaseURL        string
-	CORSAllowedOrigins   []string
-	DatabaseMigratorURL  string
-	DatabaseAppURL       string
-	DatabaseWorkerURL    string
-	BlobStorageDir       string
-	MaxSpaceDepth        int
-	MaxUploadBytes       int64
-	EnableDCRCompat      bool
+	HTTPAddr            string
+	PublicBaseURL       string
+	MCPPublicURL        string
+	CORSAllowedOrigins  []string
+	DatabaseMigratorURL string
+	DatabaseAppURL      string
+	DatabaseWorkerURL   string
+	BlobStorageDir      string
+	MaxSpaceDepth       int
+	MaxUploadBytes      int64
+	EnableDCRCompat     bool
 
 	// Embedding / Rerank / LLM (optional; BM25 works with zero AI config)
-	EmbeddingBaseURL     string
-	EmbeddingAPIKey      string
-	EmbeddingModel       string
-	EmbeddingDim         int
-	EmbeddingSpace       string
+	EmbeddingBaseURL string
+	EmbeddingAPIKey  string
+	EmbeddingModel   string
+	EmbeddingDim     int
+	EmbeddingSpace   string
 
-	RerankBaseURL        string
-	RerankAPIKey         string
-	RerankModel          string
+	RerankBaseURL string
+	RerankAPIKey  string
+	RerankModel   string
 
-	LLMBaseURL           string
-	LLMAPIKey            string
-	LLMModel             string
+	LLMBaseURL string
+	LLMAPIKey  string
+	LLMModel   string
 
-	DoclingURL           string
+	DoclingURL string
 
 	// Rate limits (requests per minute)
 	RateLimitPublicRPM   int
@@ -50,33 +51,37 @@ func Load() Config {
 	embDim := envInt("EMBEDDING_DIM", 1024)
 	embSpace := envOr("EMBEDDING_SPACE", "default:"+embModel+":v1:"+strconv.Itoa(embDim)+":cosine")
 
+	publicBase := strings.TrimRight(envOr("PUBLIC_BASE_URL", "http://127.0.0.1:8080"), "/")
+	mcpPublicURL := strings.TrimRight(envOr("MCP_PUBLIC_URL", publicBase+"/mcp"), "/")
+
 	return Config{
-		HTTPAddr:             envOr("HTTP_ADDR", ":8080"),
-		PublicBaseURL:        strings.TrimRight(envOr("PUBLIC_BASE_URL", "http://127.0.0.1:8080"), "/"),
-		CORSAllowedOrigins:   splitCSV(envOr("CORS_ALLOWED_ORIGINS", "http://localhost:3000,http://127.0.0.1:3000,http://localhost:5173")),
-		DatabaseMigratorURL:  migratorURL,
-		DatabaseAppURL:       appURL,
-		DatabaseWorkerURL:    workerURL,
-		BlobStorageDir:       envOr("BLOB_STORAGE_DIR", "./data/blobs"),
-		MaxSpaceDepth:        envInt("MAX_SPACE_DEPTH", 12),
-		MaxUploadBytes:       int64(envInt("MAX_UPLOAD_MB", 25)) * 1024 * 1024,
-		EnableDCRCompat:      envBool("ENABLE_DCR_COMPAT", true),
+		HTTPAddr:            envOr("HTTP_ADDR", ":8080"),
+		PublicBaseURL:       publicBase,
+		MCPPublicURL:        mcpPublicURL,
+		CORSAllowedOrigins:  splitCSV(envOr("CORS_ALLOWED_ORIGINS", "http://localhost:3000,http://127.0.0.1:3000,http://localhost:5173")),
+		DatabaseMigratorURL: migratorURL,
+		DatabaseAppURL:      appURL,
+		DatabaseWorkerURL:   workerURL,
+		BlobStorageDir:      envOr("BLOB_STORAGE_DIR", "./data/blobs"),
+		MaxSpaceDepth:       envInt("MAX_SPACE_DEPTH", 12),
+		MaxUploadBytes:      int64(envInt("MAX_UPLOAD_MB", 25)) * 1024 * 1024,
+		EnableDCRCompat:     envBool("ENABLE_DCR_COMPAT", true),
 
-		EmbeddingBaseURL:     strings.TrimRight(os.Getenv("EMBEDDING_BASE_URL"), "/"),
-		EmbeddingAPIKey:      os.Getenv("EMBEDDING_API_KEY"),
-		EmbeddingModel:       embModel,
-		EmbeddingDim:         embDim,
-		EmbeddingSpace:       embSpace,
+		EmbeddingBaseURL: strings.TrimRight(os.Getenv("EMBEDDING_BASE_URL"), "/"),
+		EmbeddingAPIKey:  os.Getenv("EMBEDDING_API_KEY"),
+		EmbeddingModel:   embModel,
+		EmbeddingDim:     embDim,
+		EmbeddingSpace:   embSpace,
 
-		RerankBaseURL:        strings.TrimRight(os.Getenv("RERANK_BASE_URL"), "/"),
-		RerankAPIKey:         os.Getenv("RERANK_API_KEY"),
-		RerankModel:          envOr("RERANK_MODEL", "BAAI/bge-reranker-v2-m3"),
+		RerankBaseURL: strings.TrimRight(os.Getenv("RERANK_BASE_URL"), "/"),
+		RerankAPIKey:  os.Getenv("RERANK_API_KEY"),
+		RerankModel:   envOr("RERANK_MODEL", "BAAI/bge-reranker-v2-m3"),
 
-		LLMBaseURL:           strings.TrimRight(os.Getenv("LLM_BASE_URL"), "/"),
-		LLMAPIKey:            os.Getenv("LLM_API_KEY"),
-		LLMModel:             os.Getenv("LLM_MODEL"),
+		LLMBaseURL: strings.TrimRight(os.Getenv("LLM_BASE_URL"), "/"),
+		LLMAPIKey:  os.Getenv("LLM_API_KEY"),
+		LLMModel:   os.Getenv("LLM_MODEL"),
 
-		DoclingURL:           strings.TrimRight(os.Getenv("DOCLING_URL"), "/"),
+		DoclingURL: strings.TrimRight(os.Getenv("DOCLING_URL"), "/"),
 
 		RateLimitPublicRPM:   envInt("RATE_LIMIT_PUBLIC_RPM", 300),
 		RateLimitMCPReadRPM:  envInt("RATE_LIMIT_MCP_READ_RPM", 240),
