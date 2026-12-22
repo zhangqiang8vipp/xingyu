@@ -231,6 +231,22 @@ func (o *OAuthService) Issuer() string { return o.issuer }
 // Resource returns the canonical protected resource identifier (MCP endpoint URL).
 func (o *OAuthService) Resource() string { return o.resource }
 
+// CanonicalizeResource accepts the configured MCP resource and the legacy same-origin
+// <issuer>/mcp endpoint, returning the canonical audience stored on grants/tokens.
+// Both hostnames are served by the same MCP engine; this keeps existing connectors
+// configured with the old URL working after moving MCP to a dedicated subdomain.
+func (o *OAuthService) CanonicalizeResource(resource string) (string, bool) {
+	clean := strings.TrimRight(strings.TrimSpace(resource), "/")
+	if clean == "" || clean == o.resource {
+		return o.resource, true
+	}
+	legacy := strings.TrimRight(o.issuer, "/") + "/mcp"
+	if legacy != o.resource && clean == legacy {
+		return o.resource, true
+	}
+	return "", false
+}
+
 // ProtectedResourceMetadataURL returns the RFC 9728 well-known URL for the MCP resource.
 func (o *OAuthService) ProtectedResourceMetadataURL() string {
 	u, err := url.Parse(o.resource)
@@ -512,8 +528,10 @@ func (o *OAuthService) ExchangeAuthCode(ctx context.Context, code, codeVerifier,
 	if storedClient != clientID || storedRedirect != redirectURI {
 		return nil, newOAuthError(http.StatusBadRequest, "invalid_grant", "client_id or redirect_uri mismatch")
 	}
-	if resource = strings.TrimRight(strings.TrimSpace(resource), "/"); resource != "" && resource != audience {
-		return nil, newOAuthError(http.StatusBadRequest, "invalid_target", "resource does not match the authorization code audience")
+	if resource = strings.TrimRight(strings.TrimSpace(resource), "/"); resource != "" {
+		if _, ok := o.CanonicalizeResource(resource); !ok {
+			return nil, newOAuthError(http.StatusBadRequest, "invalid_target", "resource does not match the authorization code audience")
+		}
 	}
 	if audience != o.resource {
 		return nil, newOAuthError(http.StatusBadRequest, "invalid_target", "authorization code audience is not this MCP server")
@@ -596,8 +614,10 @@ func (o *OAuthService) RotateRefreshToken(ctx context.Context, refreshToken, cli
 	if expiresAt.Before(time.Now().UTC()) {
 		return nil, newOAuthError(http.StatusBadRequest, "invalid_grant", "refresh token expired")
 	}
-	if resource = strings.TrimRight(strings.TrimSpace(resource), "/"); resource != "" && resource != audience {
-		return nil, newOAuthError(http.StatusBadRequest, "invalid_target", "resource does not match the refresh token audience")
+	if resource = strings.TrimRight(strings.TrimSpace(resource), "/"); resource != "" {
+		if _, ok := o.CanonicalizeResource(resource); !ok {
+			return nil, newOAuthError(http.StatusBadRequest, "invalid_target", "resource does not match the refresh token audience")
+		}
 	}
 
 	accessPlain := "xy_at_" + domain.RandomHex(24)

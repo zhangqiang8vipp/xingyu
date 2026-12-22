@@ -142,11 +142,8 @@ func (r *Router) registerParityRoutes() {
 			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "code_challenge_method must be S256", nil))
 			return
 		}
-		resource := strings.TrimRight(strings.TrimSpace(in.Resource), "/")
-		if resource == "" {
-			resource = r.svc.OAuth.Resource()
-		}
-		if resource != r.svc.OAuth.Resource() {
+		resource, ok := r.svc.OAuth.CanonicalizeResource(in.Resource)
+		if !ok {
 			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "resource does not match this MCP server", nil))
 			return
 		}

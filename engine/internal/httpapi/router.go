@@ -300,6 +300,15 @@ func (r *Router) registerRoutes() {
 			err = &auth.OAuthError{Status: http.StatusBadRequest, Code: "unsupported_grant_type", Description: "unsupported grant_type"}
 		}
 		if err != nil {
+			code, desc := "server_error", err.Error()
+			status := http.StatusInternalServerError
+			if oe, ok := err.(*auth.OAuthError); ok {
+				code, desc, status = oe.Code, oe.Description, oe.Status
+			}
+			slog.Warn("oauth token error", "status", status, "code", code, "description", desc,
+				"grant_type", in.GrantType, "client_id", in.ClientID, "redirect_uri", in.RedirectURI,
+				"resource", in.Resource, "code_len", len(in.Code), "verifier_len", len(in.CodeVerifier),
+				"refresh_len", len(in.RefreshToken), "content_type", ct)
 			writeOAuthError(w, err)
 			return
 		}

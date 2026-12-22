@@ -15,6 +15,19 @@ func TestSessionPrincipalAuthMethod(t *testing.T) {
 	}
 }
 
+func TestCanonicalizeResourceAcceptsLegacySameOriginMCP(t *testing.T) {
+	o := &OAuthService{issuer: "https://zhangwansen.click", resource: "https://mcp.zhangwansen.click/mcp"}
+	for _, in := range []string{"", "https://mcp.zhangwansen.click/mcp/", "https://zhangwansen.click/mcp"} {
+		got, ok := o.CanonicalizeResource(in)
+		if !ok || got != "https://mcp.zhangwansen.click/mcp" {
+			t.Fatalf("CanonicalizeResource(%q) = %q, %v", in, got, ok)
+		}
+	}
+	if _, ok := o.CanonicalizeResource("https://evil.example/mcp"); ok {
+		t.Fatal("foreign resource must be rejected")
+	}
+}
+
 func TestOAuthMetadataUsesMCPResource(t *testing.T) {
 	svc := NewOAuthService(nil, nil, "https://zhangwansen.click/", "https://mcp.zhangwansen.click/mcp/", true)
 	prm := svc.ProtectedResourceMetadata()
