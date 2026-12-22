@@ -42,12 +42,23 @@ function buildSpaceTree(spaces: Space[]) {
   }
 
   const visited = new Set<string>();
+  const nodes = new Map<string, SpaceNode>();
   function visit(space: Space, depth: number, shade: number): SpaceNode {
     visited.add(space.id);
     const kids = (childrenMap.get(space.id) ?? [])
       .filter(k => !visited.has(k.id))
       .map(k => visit(k, depth + 1, shade));
-    return { space, depth, shade, children: kids };
+    // 示例和旧接口只有本层数字。先汇总完整树，再做筛选，避免重复累加后端总数。
+    const counted = {
+      ...space,
+      descendant_count: space.descendant_count ?? kids.reduce((n, k) => n + 1 + (k.space.descendant_count ?? 0), 0),
+      total_document_count: space.total_document_count ?? kids.reduce<number | undefined>((n, k) =>
+        n == null || k.space.total_document_count == null ? undefined : n + k.space.total_document_count, space.document_count),
+    };
+    byId.set(space.id, counted);
+    const node = { space: counted, depth, shade, children: kids };
+    nodes.set(space.id, node);
+    return node;
   }
 
   const roots: SpaceNode[] = [];
@@ -65,7 +76,7 @@ function buildSpaceTree(spaces: Space[]) {
       rootIdx++;
     }
   }
-  return { roots, byId, parentMap, childrenMap };
+  return { roots, byId, parentMap, nodes };
 }
 
 function getSpaceAncestors(id: string, byId: Map<string, Space>, parentMap: Map<string, string | null>): Space[] {
@@ -233,8 +244,8 @@ function Documents({ api, space, shade, ancestors, childNodes, onSelectSpace, on
             <WarmTooltip label={space.name} onlyWhenTruncated>
               <h2 className="wr-space-title-clamp">{space.name}</h2>
             </WarmTooltip>
-            <small className="ok-tabular">{space.child_count ?? childNodes.length} {t("个子空间", "folders")}</small>
-            <small className="ok-tabular">{space.document_count ?? state.data?.length ?? "–"} {t("篇", "docs")}</small>
+            <small className="ok-tabular">{space.descendant_count} {t("个下级空间", "subspaces")}</small>
+            <small className="ok-tabular">{t("共", "Total")} {space.total_document_count ?? "–"} {t("篇", "docs")}</small>
             <button className="is-icon" onClick={edit} title={t("编辑空间信息", "Edit space")} aria-label={t("编辑空间", "Edit space")}>
               <Icon name="pen" size={15} />
             </button>
@@ -357,7 +368,7 @@ function Documents({ api, space, shade, ancestors, childNodes, onSelectSpace, on
                     <strong className="ok-line-1" style={{ display: "block" }}>{child.space.name}</strong>
                   </WarmTooltip>
                   <small className="ok-line-1" title={child.space.description}>
-                    {child.space.child_count ?? child.children.length} {t("个子空间", "folders")} · {child.space.document_count ?? "–"} {t("篇", "docs")}
+                    {child.space.descendant_count} {t("个下级空间", "subspaces")} · {child.space.total_document_count ?? "–"} {t("篇", "docs")}
                   </small>
                 </span>
                 <span className="wr-folder-tile-arrow" aria-hidden="true">
@@ -636,7 +647,8 @@ export function Library({ api, spaceId }: { api: Writer; spaceId: string }) {
   const tree = useMemo(() => buildSpaceTree(spaces), [spaces]);
 
   const currentIndex = Math.max(0, spaces.findIndex(s => s.id === selected));
-  const current = spaces[currentIndex] ?? spaces[0];
+  const currentNode = tree.nodes.get(spaces[currentIndex]?.id);
+  const current = currentNode?.space;
   const ancestors = useMemo(
     () => (current ? getSpaceAncestors(current.id, tree.byId, tree.parentMap) : []),
     [current, tree],
@@ -665,18 +677,7 @@ export function Library({ api, spaceId }: { api: Writer; spaceId: string }) {
     return true;
   }, [hasAnyParents, spaces, tree.byId, effectiveExpanded]);
 
-  const childNodes = useMemo(() => {
-    if (!current) return [];
-    function findNode(list: SpaceNode[]): SpaceNode | undefined {
-      for (const n of list) {
-        if (n.space.id === current.id) return n;
-        const hit = findNode(n.children);
-        if (hit) return hit;
-      }
-      return undefined;
-    }
-    return findNode(tree.roots)?.children ?? [];
-  }, [current, tree.roots]);
+  const childNodes = currentNode?.children ?? [];
 
   if (!state.data) return <Pending state={state} t={t} />;
   if (!current) return <div className="st-panel wr-empty">{t("还没有可用空间，请联系管理员为你分配空间。", "Ask your administrator for access to a space.")}</div>;
@@ -797,11 +798,11 @@ export function Library({ api, spaceId }: { api: Writer; spaceId: string }) {
                   <b>{space.name}</b>
                 </span>
                 <span className="wr-space-counts ok-tabular">
-                  <span title={t("直属子空间", "Direct subspaces")}>
-                    <Icon name="folder" size={12} />{space.child_count ?? tree.childrenMap.get(space.id)?.length ?? 0}
+                  <span title={t("全部下级空间（不含当前空间）", "All descendant spaces")}>
+                    <Icon name="folder" size={12} />{space.descendant_count}
                   </span>
-                  <span title={t("本层文章", "Documents in this space")}>
-                    <Icon name="page" size={12} />{space.document_count ?? "–"}
+                  <span title={t("当前空间及全部下级的文章", "Documents including all subspaces")}>
+                    <Icon name="page" size={12} />{space.total_document_count ?? "–"}
                   </span>
                 </span>
               </button>
@@ -841,8 +842,14 @@ export function Library({ api, spaceId }: { api: Writer; spaceId: string }) {
       shade={currentIndex % 4}
       ancestors={ancestors}
       childNodes={childNodes}
-      onTrashed={() => state.setData(spaces.map(s => s.id === current.id && s.document_count != null
-        ? { ...s, document_count: Math.max(0, s.document_count - 1) } : s))}
+      onTrashed={() => {
+        const affected = new Set([...ancestors, current].map(s => s.id));
+        state.setData(spaces.map(s => !affected.has(s.id) ? s : {
+          ...s,
+          document_count: s.id === current.id && s.document_count != null ? Math.max(0, s.document_count - 1) : s.document_count,
+          total_document_count: s.total_document_count == null ? undefined : Math.max(0, s.total_document_count - 1),
+        }));
+      }}
       onSelectSpace={choose}
       onCreateChild={() => setDialog("create-child")}
       key={current.id}

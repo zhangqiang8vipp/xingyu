@@ -221,7 +221,7 @@ func TestFullEndToEndAndAdversarialMatrix(t *testing.T) {
 		t.Fatalf("create secret doc: %v", err)
 	}
 
-	// 目录只统计可见直属子空间与本层文档，子空间文档不能计入父级。
+	// 保留本层计数，累计值不能透露无权限的分支。
 	for _, check := range []struct {
 		pc       *domain.PrincipalContext
 		children int
@@ -235,9 +235,32 @@ func TestFullEndToEndAndAdversarialMatrix(t *testing.T) {
 			if sp.ID == boot.SpaceID {
 				want = check.children
 			}
-			if sp.ChildCount != want || sp.DocumentCount != 1 {
+			if sp.ChildCount != want || sp.DocumentCount != 1 || sp.DescendantCount != want || sp.TotalDocumentCount != 1+want {
 				t.Fatalf("space %s: children=%d want %d, docs=%d want 1", sp.ID, sp.ChildCount, want, sp.DocumentCount)
 			}
+		}
+	}
+
+	nested, err := spaceSvc.CreateSpace(ctx, adminPC, space.CreateSpaceInput{
+		ParentSpaceID: &secretSpace.ID, Slug: "nested", Name: "三级空间",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := docSvc.Create(ctx, adminPC, doc.CreateInput{
+		SpaceID: nested.ID, Slug: "nested-note", Title: "三级笔记", ContentMarkdown: "三级测试", OwnershipType: "personal",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// 即便只取第一页的一个根节点，三级文档也要计入，访客仍看不到隔离的两层。
+	for _, check := range []struct {
+		pc    *domain.PrincipalContext
+		total int
+	}{{adminPC, 3}, {guestPC, 1}} {
+		rows, err := spaceSvc.ListReadableSpaces(ctx, check.pc, &boot.WorkspaceID, 1)
+		if err != nil || len(rows) != 1 || rows[0].ID != boot.SpaceID ||
+			rows[0].DescendantCount != check.total-1 || rows[0].TotalDocumentCount != check.total {
+			t.Fatalf("subtree count mismatch: %+v, err=%v", rows, err)
 		}
 	}
 

@@ -31,6 +31,8 @@ type Space struct {
 	EffectiveRole      string     `json:"effective_role,omitempty"`
 	ChildCount         int        `json:"child_count"`
 	DocumentCount      int        `json:"document_count"`
+	DescendantCount    int        `json:"descendant_count"`
+	TotalDocumentCount int        `json:"total_document_count"`
 	CreatedAt          time.Time  `json:"created_at"`
 }
 
@@ -147,7 +149,7 @@ func (s *Service) CreateSpace(ctx context.Context, pc *domain.PrincipalContext, 
 	return sp, nil
 }
 
-// ListReadableSpaces 返回可读空间及其直属可见子空间数、本层未删除文档数，计数不受列表条数限制。
+// ListReadableSpaces 同时返回直属计数和整棵可见子树的累计值，累计空间数排除自身。
 func (s *Service) ListReadableSpaces(ctx context.Context, pc *domain.PrincipalContext, workspaceID *uuid.UUID, limit int) ([]Space, error) {
 	if limit <= 0 || limit > 50 {
 		limit = 50
@@ -159,24 +161,43 @@ func (s *Service) ListReadableSpaces(ctx context.Context, pc *domain.PrincipalCo
 	var out []Space
 	err = s.pool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `
-			SELECT id, tenant_id, workspace_id, parent_space_id, slug, name, description, depth, sort_key, inherit_parent_acl, write_policy, authorization_epoch, created_at,
-			       (SELECT count(*) FROM spaces c WHERE c.workspace_id = s.workspace_id AND c.parent_space_id = s.id
-			          AND c.deleted_at IS NULL AND c.id = ANY($1::uuid[])),
-			       (SELECT count(*) FROM documents d WHERE d.tenant_id = s.tenant_id AND d.space_id = s.id AND d.deleted_at IS NULL)
-			FROM spaces s
-			WHERE id = ANY($1::uuid[])
-			  AND deleted_at IS NULL
-			  AND ($2::uuid IS NULL OR workspace_id = $2)
-			ORDER BY depth ASC, sort_key ASC, created_at ASC
-			LIMIT $3
-		`, ids, workspaceID, limit)
+			WITH RECURSIVE visible AS (
+				SELECT s.*, COALESCE(d.docs, 0) AS docs
+				FROM spaces s
+				LEFT JOIN (
+					SELECT space_id, count(*) AS docs FROM documents
+					WHERE tenant_id = $4 AND space_id = ANY($1::uuid[]) AND deleted_at IS NULL
+					GROUP BY space_id
+				) d ON d.space_id = s.id
+				WHERE s.id = ANY($1::uuid[]) AND s.deleted_at IS NULL
+				  AND ($2::uuid IS NULL OR s.workspace_id = $2)
+			), page AS (
+				SELECT * FROM visible ORDER BY depth, sort_key, created_at LIMIT $3
+			), tree(root, id, workspace_id) AS (
+				SELECT id, id, workspace_id FROM page
+				-- UNION 按根和节点去重，防止异常父子环导致无限递归。
+				UNION
+				SELECT t.root, c.id, c.workspace_id FROM tree t
+				JOIN visible c ON c.parent_space_id = t.id AND c.workspace_id = t.workspace_id
+			), totals AS (
+				SELECT t.root, count(*) FILTER (WHERE v.parent_space_id = t.root AND v.id <> t.root) AS children,
+				       count(*) - 1 AS descendants, sum(v.docs)::bigint AS total_docs
+				FROM tree t JOIN visible v ON v.id = t.id GROUP BY t.root
+			)
+			SELECT s.id, s.tenant_id, s.workspace_id, s.parent_space_id, s.slug, s.name, s.description,
+			       s.depth, s.sort_key, s.inherit_parent_acl, s.write_policy, s.authorization_epoch, s.created_at,
+			       t.children, s.docs, t.descendants, t.total_docs
+			FROM page s JOIN totals t ON t.root = s.id ORDER BY s.depth, s.sort_key, s.created_at
+		`, ids, workspaceID, limit, pc.TenantID)
 		if err != nil {
 			return err
 		}
 		defer rows.Close()
 		for rows.Next() {
 			var sp Space
-			if err := rows.Scan(&sp.ID, &sp.TenantID, &sp.WorkspaceID, &sp.ParentSpaceID, &sp.Slug, &sp.Name, &sp.Description, &sp.Depth, &sp.SortKey, &sp.InheritParentACL, &sp.WritePolicy, &sp.AuthorizationEpoch, &sp.CreatedAt, &sp.ChildCount, &sp.DocumentCount); err != nil {
+			if err := rows.Scan(&sp.ID, &sp.TenantID, &sp.WorkspaceID, &sp.ParentSpaceID, &sp.Slug, &sp.Name, &sp.Description,
+				&sp.Depth, &sp.SortKey, &sp.InheritParentACL, &sp.WritePolicy, &sp.AuthorizationEpoch, &sp.CreatedAt,
+				&sp.ChildCount, &sp.DocumentCount, &sp.DescendantCount, &sp.TotalDocumentCount); err != nil {
 				return err
 			}
 			out = append(out, sp)
