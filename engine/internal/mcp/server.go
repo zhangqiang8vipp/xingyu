@@ -124,6 +124,7 @@ type RPCError struct {
 
 type ToolDef struct {
 	Name        string         `json:"name"`
+	Title       string         `json:"title,omitempty"`
 	Profile     string         `json:"-"`
 	Toolset     string         `json:"-"`
 	Description string         `json:"description"`
@@ -215,10 +216,11 @@ func registerCoreTools() []ToolDef {
 	spaceRef := map[string]any{"oneOf": []any{str, strArr}}
 	enum := func(vals ...string) map[string]any { return map[string]any{"type": "string", "enum": vals} }
 	defs := []ToolDef{
-		// Core (7): always loaded; keep this budget <= 8.
-		{Name: "space_list", Profile: "reader", Toolset: "core", Description: "List readable spaces. Use when choosing a space_id. Returns id/name/slug/description.", InputSchema: obj(map[string]any{"workspace_id": str, "limit": num})},
-		{Name: "knowledge_search", Profile: "reader", Toolset: "core", Description: "Hybrid BM25+vector search. Use for pinpoint answers or candidates. space_id accepts uuid/slug/name or array. detail=auto (default: top1 full chunk + rest brief), brief, compact, full (+timings). snippet_complete=true is citable; truncated -> raise max_snippet_chars or document_get(mode='hit', chunk_id, before=0, after=0).", InputSchema: obj(map[string]any{"query": str, "space_id": spaceRef, "tier": str, "top_k": num, "detail": enum("auto", "brief", "compact", "full"), "max_snippet_chars": num, "min_score_ratio": map[string]any{"type": "number"}, "private_key": str}, "query")},
-		{Name: "document_get", Profile: "reader", Toolset: "core", Description: "Read one document. Use after search/directory: mode=outline (default), section, hit (chunk_id/chunk_ids), history, relations, full. Prefer section/hit to save tokens; include_related=true adds related docs.", InputSchema: obj(map[string]any{"document_id": str, "chunk_id": str, "chunk_ids": strArr, "mode": enum("outline", "section", "hit", "history", "relations", "full"), "start_line": num, "end_line": num, "before": num, "after": num, "max_chars": num, "limit": num, "include_related": boolT, "private_key": str, "reveal_vaults": boolT})},
+		// Core (7): always loaded; keep this budget <= 8. knowledge_search MUST stay first so
+		// keyword-based tool discovery that truncates its results still surfaces the primary read tool.
+		{Name: "knowledge_search", Title: "知识检索（卫健委/告警/通道/章节/台账）", Profile: "reader", Toolset: "core", Description: "Use FIRST for any question about stored knowledge: 查知识库/文档/章节/台账/手册，覆盖卫健委、告警/报警/预警、告警灯、MQTT、通道、接口、webhook、运维排障等中文内容。先检索，不要先扫目录或大纲；一次返回章节路径(ast_path)、片段(snippet)、行号(lines)及 document_id/chunk_id。space_id 支持 uuid/slug/name 或数组；detail=auto 默认 top1 完整块，snippet_complete=true 可直接引用、无需再读；仅截断时再 document_get(mode='hit')。", InputSchema: obj(map[string]any{"query": str, "space_id": spaceRef, "tier": str, "top_k": num, "detail": enum("auto", "brief", "compact", "full"), "max_snippet_chars": num, "min_score_ratio": map[string]any{"type": "number"}, "private_key": str}, "query")},
+		{Name: "space_list", Title: "空间列表", Profile: "reader", Toolset: "core", Description: "List readable spaces. Use when choosing a space_id to scope knowledge_search (e.g. 卫健委空间). Returns id/name/slug/description; descriptions are trigger metadata.", InputSchema: obj(map[string]any{"workspace_id": str, "limit": num})},
+		{Name: "document_get", Title: "读取文档（片段/章节/大纲）", Profile: "reader", Toolset: "core", Description: "Fallback reader after knowledge_search. Use only when knowledge_search misses, or to expand a hit or read a known section. mode=hit (chunk_id/chunk_ids from search), section (start_line..end_line), outline (broad browsing only), history, relations, full. Prefer hit/section; never outline several large docs before searching.", InputSchema: obj(map[string]any{"document_id": str, "chunk_id": str, "chunk_ids": strArr, "mode": enum("outline", "section", "hit", "history", "relations", "full"), "start_line": num, "end_line": num, "before": num, "after": num, "max_chars": num, "limit": num, "include_related": boolT, "private_key": str, "reveal_vaults": boolT})},
 		{Name: "document_patch", Profile: "writer", Toolset: "core", Description: "Incremental edit; use for most changes (replace_text/replace_lines/replace_section/append/insert_after_heading). Use document_update only for full rewrites.", InputSchema: obj(map[string]any{
 			"document_id":    str,
 			"base_version":   num,
@@ -247,7 +249,7 @@ func registerCoreTools() []ToolDef {
 		{Name: "room_post", Profile: "writer", Toolset: "core", Description: "Post a War Room message (handoff/decision/question/status/review/dispatch/result). Use to coordinate multi-agent work; optional session/model@effort/git_commit; returns message id.", InputSchema: obj(map[string]any{"room": str, "session": str, "session_title": str, "native_session_id": str, "auto_attach": boolT, "model": str, "effort": str, "snapshot_sha": str, "turn_watermark": num, "supersedes_id": str, "rewind_ack_id": str, "git_commit": str, "rejected_alternatives": strArr, "from_agent": str, "to_agent": str, "target_node": str, "confirm_stale": boolT, "kind": enum("handoff", "decision", "question", "status", "review", "dispatch", "result"), "document_id": str, "reply_to_id": str, "body": str}, "body")},
 
 		// Knowledge (4): opt in with ?toolset=knowledge (or profile=core,knowledge).
-		{Name: "document_list", Profile: "reader", Toolset: "knowledge", Description: "List compact document summaries (title, summary, slug) in a space or all readable spaces. Use for directory browsing when a query is too broad. Follow with document_get(mode='outline').", InputSchema: obj(map[string]any{"space_id": str, "limit": num})},
+		{Name: "document_list", Title: "文档目录（检索未命中时兜底）", Profile: "reader", Toolset: "knowledge", Description: "Fallback directory browsing. Use only when knowledge_search misses or the query is too broad; do not start here for a specific section question. Returns compact title/summary/slug; then use document_get(mode='hit'|'section') only for chosen docs.", InputSchema: obj(map[string]any{"space_id": str, "limit": num})},
 		{Name: "context_pack", Profile: "reader", Toolset: "knowledge", Description: "One-call budgeted context bundle: search hits + memories + relations + ADR decisions. Use for broad onboarding/research instead of many searches; format='markdown' saves ~35% tokens. Returns a pack within token_budget.", InputSchema: obj(map[string]any{"query": str, "space_id": str, "tier": str, "token_budget": num, "format": enum("json", "markdown"), "include_memories": boolT, "include_relations": boolT, "private_key": str}, "query")},
 		{Name: "knowledge_health", Profile: "reader", Toolset: "knowledge", Description: "Workspace health audit or drill-down. Use for audit/review: view=all (default), summary, proposals, conflicts, stale, drifted, or misses; optional document_id filters proposals/conflicts; limit caps items. Returns issue lists with ids for follow-up.", InputSchema: obj(map[string]any{"view": enum("all", "summary", "proposals", "conflicts", "stale", "drifted", "misses"), "document_id": str, "limit": num})},
 		{Name: "knowledge_check_contradictions", Profile: "reader", Toolset: "knowledge", Description: "Check whether a statement or decision contradicts existing documents or memories. Use before recording a decision. Returns possible conflicts with evidence.", InputSchema: obj(map[string]any{"statement": str, "space_id": str, "top_k": num}, "statement")},
@@ -469,6 +471,11 @@ func (s *Server) ServeStdio(ctx context.Context, pc *domain.PrincipalContext, in
 	return scanner.Err()
 }
 
+const serverInstructions = "XINGYU Knowledge OS & War Room. Default toolset is core (7 tools); request more with /mcp?toolset=core,knowledge,memory,docs,rooms,publish,admin (or ?toolset=all), or read resource xingyu://tools/catalog then xingyu://tools/schema/<name> on demand. " +
+	"READ ORDER (important): 先检索，未命中再读大纲/全文。For any specific question about stored knowledge (手册/章节/台账/接口/告警/报警/预警/通道/webhook/MQTT/卫健委 etc.), call knowledge_search FIRST — do not start with document_list or document_get(outline). Default detail='auto' returns top1 full chunk with chapter path (ast_path), line range (lines), chunk_id/document_id; snippet_complete=true is citable directly, do not re-read. " +
+	"Only if knowledge_search misses or the question is broad: document_list -> document_get(mode='section'|'hit'); use document_get(mode='outline') only as a last resort for open-ended browsing, never pull outlines of several large docs before searching. " +
+	"Other tools: space_list finds space_id/descriptions; document_patch edits; document_create(source_url=...) ingests web pages. War Room: room_read first; room_post kickoff and each agent result; never batch silently. Playbook: resource xingyu://guide/product-manual."
+
 func (s *Server) Dispatch(ctx context.Context, pc *domain.PrincipalContext, req RPCRequest) RPCResponse {
 	switch req.Method {
 	case "initialize":
@@ -486,7 +493,7 @@ func (s *Server) Dispatch(ctx context.Context, pc *domain.PrincipalContext, req 
 			Result: map[string]any{
 				"protocolVersion": pv,
 				"serverInfo":      map[string]any{"name": "xingyu-engine", "version": "2.0.0"},
-				"instructions":    "XINGYU Knowledge OS & War Room. Default toolset is core (7 tools); request more with /mcp?toolset=core,knowledge,memory,docs,rooms,publish,admin (or ?toolset=all), or read resource xingyu://tools/catalog then xingyu://tools/schema/<name> on demand. (1) Reading: discover spaces via space_list; knowledge_search(space_id, detail='auto' default) -> document_get(mode='outline'|'section'|'hit'|'history'|'relations'). snippet_complete=true is citable. (2) Edits: document_patch; document_create(source_url=...) ingests web pages. (3) War Room: room_read first; room_post kickoff and each agent result; never batch silently. (4) Playbook: resource xingyu://guide/product-manual.",
+				"instructions":    serverInstructions,
 				"capabilities": map[string]any{
 					"tools":     map[string]any{"listChanged": true},
 					"resources": map[string]any{"listChanged": false},
@@ -1408,7 +1415,7 @@ func (s *Server) callTool(ctx context.Context, pc *domain.PrincipalContext, name
 			if err != nil {
 				return nil, err
 			}
-			return map[string]any{"space_id": sp.ID, "space_name": sp.Name, "total": len(docs), "documents": compactDocs(docs), "hint": "Directory layer: pick candidate documents by title/summary, then document_get(mode='outline') to see headings before reading a bounded section or hit window."}, nil
+			return map[string]any{"space_id": sp.ID, "space_name": sp.Name, "total": len(docs), "documents": compactDocs(docs), "hint": "Fallback directory: use knowledge_search first for specific questions. If browsing, pick candidate docs by title/summary, then document_get(mode='hit'|'section') only for the chosen doc; avoid pulling outlines of many large docs."}, nil
 		}
 		spaces, err := s.spaceSvc.ListReadableSpaces(ctx, pc, nil, 50)
 		if err != nil {
@@ -1420,11 +1427,11 @@ func (s *Server) callTool(ctx context.Context, pc *domain.PrincipalContext, name
 			for _, d := range docs {
 				all = append(all, d)
 				if len(all) >= in.Limit {
-					return map[string]any{"total": len(all), "documents": compactDocs(all), "hint": "Directory layer: pick candidate documents by title/summary, then document_get(mode='outline') to see headings before reading a bounded section or hit window."}, nil
+					return map[string]any{"total": len(all), "documents": compactDocs(all), "hint": "Fallback directory: use knowledge_search first for specific questions. If browsing, pick candidate docs by title/summary, then document_get(mode='hit'|'section') only for the chosen doc; avoid pulling outlines of many large docs."}, nil
 				}
 			}
 		}
-		return map[string]any{"total": len(all), "documents": compactDocs(all), "hint": "Directory layer: pick candidate documents by title/summary, then document_get(mode='outline') to see headings before reading a bounded section or hit window."}, nil
+		return map[string]any{"total": len(all), "documents": compactDocs(all), "hint": "Fallback directory: use knowledge_search first for specific questions. If browsing, pick candidate docs by title/summary, then document_get(mode='hit'|'section') only for the chosen doc; avoid pulling outlines of many large docs."}, nil
 
 	case "space_create":
 		if !pc.HasProfile("writer") {

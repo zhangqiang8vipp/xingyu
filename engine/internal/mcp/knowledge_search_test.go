@@ -75,6 +75,9 @@ func TestProjectSearchHit(t *testing.T) {
 	if compact["lines"] != "200-210" || compact["snippet_complete"] != true || compact["chunk_id"] != h.ChunkID.String() {
 		t.Fatalf("unexpected compact hit: %+v", compact)
 	}
+	if compact["ast_path"] != "六 > 5" || compact["snippet"] != "curl ..." {
+		t.Fatalf("compact hit must expose chapter path, snippet and line range: %+v", compact)
+	}
 	full := projectSearchHit(h, false)
 	if full["score"] != 0.5 || full["source"] != "hybrid" || full["space_id"] != h.SpaceID.String() {
 		t.Fatalf("full hit missing fields: %+v", full)
@@ -169,6 +172,38 @@ func TestStripDocTitleFromASTPath(t *testing.T) {
 		if got := stripDocTitleFromASTPath(c.title, c.path); got != c.want {
 			t.Errorf("stripDocTitleFromASTPath(%q, %q) = %q, want %q", c.title, c.path, got, c.want)
 		}
+	}
+}
+
+func TestKnowledgeSearchDiscoveryPriority(t *testing.T) {
+	srv := NewServer(nil, nil, nil, nil, nil, nil, nil, nil)
+	pc := &domain.PrincipalContext{ToolProfiles: []string{"reader", "writer", "publisher", "admin"}}
+	bg := context.Background()
+	list := srv.Dispatch(bg, pc, RPCRequest{JSONRPC: "2.0", ID: []byte("1"), Method: "tools/list"})
+	tools := list.Result.(map[string]any)["tools"].([]ToolDef)
+	if len(tools) == 0 || tools[0].Name != "knowledge_search" {
+		t.Fatalf("knowledge_search must be the first exposed tool, got %+v", tools[0].Name)
+	}
+	ks := tools[0]
+	if ks.Title == "" {
+		t.Fatal("knowledge_search should expose a Chinese title for tool discovery")
+	}
+	for _, kw := range []string{"卫健委", "告警", "通道", "章节", "台账", "行号", "先检索"} {
+		if !strings.Contains(ks.Description, kw) {
+			t.Fatalf("knowledge_search description missing discovery keyword %q: %s", kw, ks.Description)
+		}
+	}
+	init := srv.Dispatch(bg, pc, RPCRequest{JSONRPC: "2.0", ID: []byte("2"), Method: "initialize", Params: []byte(`{"protocolVersion":"2025-03-26"}`)})
+	instr, _ := init.Result.(map[string]any)["instructions"].(string)
+	for _, phrase := range []string{"先检索，未命中再读大纲/全文", "knowledge_search FIRST", "do not start with document_list", "never pull outlines"} {
+		if !strings.Contains(instr, phrase) {
+			t.Fatalf("initialize instructions missing %q: %s", phrase, instr)
+		}
+	}
+	manual := srv.Dispatch(bg, pc, RPCRequest{JSONRPC: "2.0", ID: []byte("3"), Method: "resources/read", Params: []byte(`{"uri":"xingyu://guide/product-manual"}`)})
+	manualText := manual.Result.(map[string]any)["contents"].([]map[string]any)[0]["text"].(string)
+	if !strings.Contains(manualText, "Search-First") || !strings.Contains(manualText, "Do not start with `document_list`") {
+		t.Fatalf("product manual must put search before outline: %s", manualText[:200])
 	}
 }
 

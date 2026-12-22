@@ -164,7 +164,7 @@ func compactDocOutline(d *doc.Document) map[string]any {
 		"total_chars":  len([]rune(d.ContentMarkdown)),
 		"headings":     headings,
 		"preview":      truncateRunes(d.ContentMarkdown, 240),
-		"hint":         "Outline mode (token-saving default). Call with mode='section' (start_line..end_line) or mode='full' to read body, or document_patch for partial edits.",
+		"hint":         "Outline is a fallback after knowledge_search. Prefer knowledge_search or mode='hit' (chunk_id from search); use mode='section' (start_line..end_line) for known lines, or document_patch for partial edits.",
 	}
 }
 
