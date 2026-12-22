@@ -739,3 +739,9 @@
 - `xingyu://guide/product-manual` 新增「Agent Desk & Conversations」章节，覆盖 DM/群聊与 @ 提及、任务卡片与 `conversation_task`、引用来源、digest/auto_digest、SSE 事件与重连补偿、Feature Flag 覆盖接口、附件访问边界。
 - 新增 `docs/guides/2026-12-23-agent-desk-guide.md` 用户使用指南，以及 `docs/runbooks/2026-12-23-agent-desk-deploy-verification.md` 生产部署/验证/回滚 Runbook。
 - 验证：`go test ./...` 全绿；arm64 引擎已部署生产（备份 `.bak-mcpdocs`），容器 healthy，生产 MCP `resources/read` 已返回更新后的产品手册。
+
+### 2026-12-23 桌面端窄窗口适配与 Agent 台路由文档修正（Phase 3 响应式）
+
+- 桌面端：侧边栏折叠断点由 840px 调整为 720px（低于窗口 `minWidth: 840`），避免窗口缩到最小宽度时 66px 侧栏挤坏「最近会话」列表；新增 ≤900px 下 Agent 台标题栏换行、消息气泡 92% 宽度、输入区/搜索区/引用标签紧凑间距；会话名称支持弹性省略。
+- 文档：修正 Agent 台使用指南与部署 Runbook 中的 Web 路径为实际可访问的 `/studio?view=chat`（`?demo=1` 免登录演示），已实测生产 `/studio?view=chat` 与 `?demo=1` 均返回 200。
+- 验证：`node --check desktop/ui/app.js` 通过；`cargo build --release --offline` 通过；重启 `xingyu-node` 后将窗口缩至 840×760 截图确认侧栏会话列表、消息线程与操作按钮布局正常，随后恢复窗口尺寸。

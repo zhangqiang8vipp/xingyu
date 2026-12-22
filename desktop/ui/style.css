@@ -835,7 +835,7 @@ code { font-family: var(--mono); }
 }
 .toast.is-show { opacity: 0.96; transform: translate(-50%, 0); }
 
-@media (max-width: 840px) {
+@media (max-width: 720px) {
   .app { grid-template-columns: 66px minmax(0, 1fr); }
   .brand-text, .nav a span, .nav .nav-item span, .side-meta, .side-ver, .side-cta span { display: none; }
   .brand { padding: 0; justify-content: center; }
@@ -965,7 +965,7 @@ body { font-size: 13px; }
 .side-conv:hover { background:var(--tint); color:var(--ink); }
 .side-conv.is-active { background:var(--sel); border-color:var(--line); color:var(--ink); }
 .side-conv-top { display:flex; align-items:center; gap:6px; min-width:0; }
-.side-conv-top b { font-weight:550; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; max-width:150px; }
+.side-conv-top b { font-weight:550; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; max-width:150px; min-width:0; flex:1; }
 .side-conv-top .kind { font-size:10px; padding:0 5px; border-radius:4px; background:var(--chip); color:var(--ink3); flex:none; }
 .side-conv-top .unread { margin-left:auto; min-width:16px; height:16px; border-radius:99px; background:var(--ink); color:var(--paper); font-size:10px; display:grid; place-items:center; padding:0 4px; flex:none; }
 .side-conv small { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--ink3); font-size:11px; }
@@ -1102,3 +1102,18 @@ body { font-size: 13px; }
 .chat-task-tabs .mini:last-child { margin-left: auto; }
 .chat-task-card { border: 1px solid var(--line); border-radius: 12px; background: var(--paper); padding: 11px 13px; display: flex; flex-direction: column; gap: 4px; }
 .chat-task-body { font-size: 13px; line-height: 1.55; color: var(--ink); white-space: pre-wrap; word-break: break-word; }
+
+/* Narrow desktop / small window: keep Agent Desk usable at minWidth 840 */
+@media (max-width: 900px) {
+  .chat-head { padding: 10px 14px; flex-wrap: wrap; }
+  .chat-head-actions { flex-wrap: wrap; justify-content: flex-end; }
+  .chat-messages { padding: 16px 14px 14px; }
+  .chat-msg { max-width: 92%; }
+  .chat-compose { padding: 8px 14px 12px; }
+  .chat-compose-box { padding: 7px 7px 7px 10px; }
+  .chat-mention-pop { left: 14px; }
+  .chat-search-bar { padding: 8px 14px; }
+  .chat-search-pane { padding: 12px 14px 16px; }
+  .chat-digest-note { margin: 8px 14px 0; flex-wrap: wrap; }
+  .chat-cite-item { max-width: 160px; }
+}

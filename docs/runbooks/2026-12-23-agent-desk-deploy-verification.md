@@ -37,7 +37,7 @@ npm run build
 npx wrangler deploy --config wrangler.production.jsonc
 ```
 
-确认输出 `Current Version ID`，并访问 `https://zhangwansen.click/` 验证页面可用。
+确认输出 `Current Version ID`，并访问 `https://zhangwansen.click/` 与 `https://zhangwansen.click/studio?view=chat&demo=1` 验证首页与 Agent 台可用。
 
 ## 4. 桌面端发布步骤
 
@@ -58,7 +58,7 @@ Start-Process D:\ai\xingyu\desktop\src-tauri\target\release\xingyu-node.exe
 - [ ] 生产 MCP `POST /mcp?toolset=rooms` `tools/list` 返回 `conversation_task`（`conv_tasks` 开启时）。
 - [ ] SSE 连接建立并收到 `connected` 事件。
 - [ ] 生产 `GET /api/v1/blobs/<随机uuid>` 未鉴权返回 401；已发布文章内图片仍可访问。
-- [ ] Web 首页、Agent 台（桌面与 ≤640px 窄屏）加载正常。
+- [ ] Web 首页、Agent 台（`/studio?view=chat`，桌面与 ≤640px 窄屏）加载正常。
 - [ ] 桌面端 `xingyu-node` 进程存活，窗口可打开并正常拉取会话。
 
 ## 6. 回滚
