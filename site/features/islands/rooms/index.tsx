@@ -27,6 +27,7 @@ import ChoiceCard from "./choice-card";
 import CommandDeck from "./command-deck";
 import Composer, { type ConsoleTarget } from "./composer";
 import { demoRoomSnapshot } from "./demo";
+import DeleteRoomDialog from "./delete-room-dialog";
 import DispatchBoard from "./dispatch-board";
 import ExecutionCard, { LiveStreamPanel } from "./execution-card";
 import FlowGraph from "./flow-graph";
@@ -208,6 +209,7 @@ export default function Rooms(props: StudioProps) {
   const [leaseBusy, setLeaseBusy] = useState(false);
   const [rewindTarget, setRewindTarget] = useState<RewindDialogTarget>();
   const [rewindBusy, setRewindBusy] = useState(false);
+  const [deleteOpen, setDeleteOpen] = useState(false);
 
   const demoScope = `${lang}:${room}`;
   const [demoBundle, setDemoBundle] = useState<{ scope: string; snap: Snapshot }>(() => ({
@@ -255,6 +257,13 @@ export default function Rooms(props: StudioProps) {
   const snapshot = demo ? demoState : liveState.data;
   const data = useMemo(() => snapshot && ({ ...snapshot, messages: conversationTurns(snapshot.messages) }), [snapshot]);
   const rooms = demo ? demoState.rooms : liveState.rooms;
+  const deleteProject = useMemo(() => {
+    const map = data?.room_projects;
+    if (!room || !map) return undefined;
+    if (map[room]) return map[room];
+    const key = Object.keys(map).find(k => k.toLowerCase() === room.toLowerCase());
+    return key ? map[key] : undefined;
+  }, [data?.room_projects, room]);
   const failure = demo ? "" : liveState.failure;
   const liveConnected = demo ? true : liveState.live;
   const refresh = demo ? () => setDemoState(demoRoomSnapshot(lang, room)) : liveState.refresh;
@@ -963,6 +972,7 @@ export default function Rooms(props: StudioProps) {
               setRoom(r);
               setStepCursor(-1);
             }}
+            onDeleteRoom={demo ? undefined : () => setDeleteOpen(true)}
             onSwitchTenant={id => void handleSwitchTenant(id)}
             onSelectStage={s => setStage(s)}
             onToggleExpand={() => setGraphExpanded(v => !v)}
@@ -1731,6 +1741,30 @@ export default function Rooms(props: StudioProps) {
           t={t}
           onCancel={() => !rewindBusy && setRewindTarget(undefined)}
           onConfirm={mode => void confirmRewind(mode)}
+        />
+      )}
+
+      {deleteOpen && room && !demo && (
+        <DeleteRoomDialog
+          key={room}
+          room={room}
+          project={deleteProject ?? null}
+          t={t}
+          onCancel={() => setDeleteOpen(false)}
+          onDeleted={({ deleteKnowledge, deletedSpaces, deletedDocuments }) => {
+            const removed = room;
+            setDeleteOpen(false);
+            setRoom("");
+            setStepCursor(-1);
+            setNotice(
+              deleteKnowledge
+                ? t(
+                    `已删除项目 #${removed} 及 ${deletedSpaces} 个知识空间（${deletedDocuments} 篇文档）`,
+                    `Deleted project #${removed} with ${deletedSpaces} knowledge spaces (${deletedDocuments} docs)`,
+                  )
+                : t(`已删除项目 #${removed}`, `Deleted project #${removed}`),
+            );
+          }}
         />
       )}
     </div>

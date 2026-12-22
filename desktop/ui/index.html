@@ -22,11 +22,18 @@
             <svg viewBox="0 0 24 24"><path d="M4 13h4l3 7 4-16 3 9h4" /></svg>
             <span>概览与连接</span>
           </a>
-          <a href="#secProjects" data-target="secProjects">
-            <svg viewBox="0 0 24 24"><path d="M3.5 7.5a2 2 0 0 1 2-2h4l2 2.2h7a2 2 0 0 1 2 2v7.8a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z" /></svg>
-            <span>项目与目录</span>
-          </a>
-          <a href="#secClis" data-target="secClis">
+          <div class="side-proj-head">
+            <a href="#secProjects" data-target="secProjects">
+              <svg viewBox="0 0 24 24"><path d="M3.5 7.5a2 2 0 0 1 2-2h4l2 2.2h7a2 2 0 0 1 2 2v7.8a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z" /></svg>
+              <span>项目与目录</span>
+            </a>
+            <button id="sideProjToggle" class="side-proj-fold" type="button" aria-expanded="true" title="折叠项目列表" aria-label="折叠或展开项目列表">▾</button>
+          </div>
+          <div class="side-proj-tools" id="sideProjTools" hidden>
+            <input id="sideProjSearch" type="search" placeholder="搜索项目…" autocomplete="off" spellcheck="false">
+          </div>
+          <div id="sideProjects" class="side-projects"></div>
+                    <a href="#secClis" data-target="secClis">
             <svg viewBox="0 0 24 24"><path d="M4 17l6-5-6-5" /><path d="M12 19h8" /></svg>
             <span>本机 CLI</span>
           </a>
@@ -68,7 +75,7 @@
           </header>
 
           <div class="banner" id="banner">
-            <img class="banner-art" src="./hero.svg" alt="" />
+            <img class="banner-art" src="./hero.webp" alt="" />
             <div class="capsule" id="capsule" data-status="off">
               <i class="cap-dot"></i>
               <b id="capName">这台电脑</b>
@@ -160,7 +167,12 @@
             <span id="roomSummary"></span>
           </div>
           <div class="card rows" id="projectsCard">
+            <div class="list-tools" id="projTools">
+              <input id="projSearch" class="input" type="search" placeholder="搜索项目名或目录…" autocomplete="off" spellcheck="false" />
+              <span class="list-count" id="projCount"></span>
+            </div>
             <div id="projList"></div>
+            <div class="list-pager" id="projPager"></div>
           </div>
           <p class="sec-foot">
             房间来自你的星屿账号；本机存在同名目录（如 <code>D:\ai\房间名</code>）时会自动勾选，开关或目录改动即时保存，重启节点后生效。
@@ -191,6 +203,51 @@
           </div>
         </section>
       </main>
+    </div>
+
+    <!-- 删除项目：三段式确认 -->
+    <div id="delModal" class="dm-backdrop" hidden>
+      <div class="dm-card" role="dialog" aria-modal="true" aria-labelledby="dmTitle">
+        <div class="dm-head">
+          <div>
+            <span id="dmStep" class="dm-step"></span>
+            <h3 id="dmTitle"></h3>
+          </div>
+          <button id="dmClose" class="dm-x" type="button" aria-label="关闭">✕</button>
+        </div>
+
+        <div id="dmPane1" class="dm-pane">
+          <p id="dmDesc1"></p>
+        </div>
+
+        <div id="dmPane2" class="dm-pane" hidden>
+          <p id="dmDesc2"></p>
+          <label id="dmKnowWrap" class="dm-check">
+            <input id="dmKnow" type="checkbox" />
+            <span>
+              <b id="dmKnowText"></b>
+              <small id="dmKnowHint"></small>
+            </span>
+          </label>
+        </div>
+
+        <div id="dmPane3" class="dm-pane" hidden>
+          <p id="dmDesc3"></p>
+          <code id="dmTarget" class="dm-target"></code>
+          <input id="dmInput" class="dm-input" type="text" autocomplete="off" spellcheck="false" />
+          <small class="dm-hint">必须与上方项目名完全一致，删除按钮才会启用。</small>
+        </div>
+
+        <div id="dmError" class="dm-error" role="alert" hidden></div>
+
+        <div class="dm-foot">
+          <button id="dmBack" class="mini" type="button" hidden>返回</button>
+          <div class="dm-foot-right">
+            <button id="dmCancel" class="mini" type="button">取消</button>
+            <button id="dmNext" class="mini strong danger" type="button"></button>
+          </div>
+        </div>
+      </div>
     </div>
 
     <div id="toast" class="toast" role="status"></div>

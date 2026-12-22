@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -421,6 +422,24 @@ func (r *Router) registerRoutes() {
 			return
 		}
 		res, err := r.svc.MCP.HandleRoomRewind(req.Context(), pc, raw)
+		if err != nil {
+			domain.WriteError(w, pc.RequestID, err)
+			return
+		}
+		domain.WriteJSON(w, http.StatusOK, res)
+	}))
+	r.mux.HandleFunc("DELETE /api/v1/war-room/rooms/{room}", r.withAuth(func(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
+		var in struct {
+			DeleteKnowledge bool   `json:"delete_knowledge"`
+			ConfirmName     string `json:"confirm_name"`
+		}
+		if req.Body != nil {
+			if err := json.NewDecoder(io.LimitReader(req.Body, 32*1024)).Decode(&in); err != nil && !errors.Is(err, io.EOF) {
+				domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid JSON", nil))
+				return
+			}
+		}
+		res, err := r.svc.MCP.DeleteRoom(req.Context(), pc, req.PathValue("room"), in.DeleteKnowledge, in.ConfirmName)
 		if err != nil {
 			domain.WriteError(w, pc.RequestID, err)
 			return

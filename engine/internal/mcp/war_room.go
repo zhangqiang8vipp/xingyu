@@ -1024,12 +1024,14 @@ func (s *Server) WarRoomOverview(ctx context.Context, pc *domain.PrincipalContex
 	onlineHumans := make([]map[string]any, 0)
 	boundRooms := map[string]bool{}
 	allowedRooms := map[string]bool{}
+	roomProjects := map[string]map[string]any{}
 
 	err := s.appPool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
 		// Project membership: rooms bound to a workspace are only visible to its members.
 		if pc.ActorType == "user" {
 			if brows, berr := tx.Query(ctx, `
-				SELECT b.room,
+				SELECT b.room, w.id, w.name,
+				       0,
 				       (w.owner_principal_id = $1 OR EXISTS (
 				          SELECT 1 FROM acl_grants g
 				          WHERE g.resource_type = 'workspace' AND g.resource_id = b.workspace_id
@@ -1041,11 +1043,20 @@ func (s *Server) WarRoomOverview(ctx context.Context, pc *domain.PrincipalContex
 			`, pc.EffectiveUserID()); berr == nil {
 				defer brows.Close()
 				for brows.Next() {
-					var rm string
+					var rm, wsName string
+					var wsID uuid.UUID
+					var spaceCount int
 					var ok bool
-					if brows.Scan(&rm, &ok) == nil {
+					if brows.Scan(&rm, &wsID, &wsName, &spaceCount, &ok) == nil {
 						boundRooms[rm] = true
 						allowedRooms[rm] = ok
+						if ok {
+							roomProjects[rm] = map[string]any{
+								"workspace_id":   wsID.String(),
+								"workspace_name": wsName,
+								"space_count":    spaceCount,
+							}
+						}
 					}
 				}
 				brows.Close()
@@ -1195,6 +1206,36 @@ func (s *Server) WarRoomOverview(ctx context.Context, pc *domain.PrincipalContex
 			}
 			rows.Close()
 		}
+		// 项目知识空间在「作战实验室」空间树里按项目归属（与工作区绑定无关），
+		// 合并进 room_projects，前端据此提示可同时删除的知识空间数量与文档数。
+		if knowMap, kerr := s.projectKnowledgeMapTx(ctx, tx); kerr == nil {
+			seenPk := map[*projectKnowledge]bool{}
+			for _, pk := range knowMap {
+				if seenPk[pk] {
+					continue
+				}
+				seenPk[pk] = true
+				entry := map[string]any{
+					"workspace_id":   pk.WorkspaceID.String(),
+					"workspace_name": pk.WorkspaceName,
+					"space_count":    pk.SpaceCount,
+					"document_count": pk.DocumentCount,
+					"spaces":         pk.Spaces,
+				}
+				matched := false
+				for existingKey, existing := range roomProjects {
+					if pk.hasKey(existingKey) {
+						for kk, vv := range entry {
+							existing[kk] = vv
+						}
+						matched = true
+					}
+				}
+				if !matched && len(pk.RoomKeys) > 0 && pk.RoomKeys[0] != "" {
+					roomProjects[pk.RoomKeys[0]] = entry
+				}
+			}
+		}
 		return nil
 	})
 	if err != nil {
@@ -1250,6 +1291,7 @@ func (s *Server) WarRoomOverview(ctx context.Context, pc *domain.PrincipalContex
 	health, _ := s.buildKnowledgeHealth(ctx, pc, 10)
 	return map[string]any{
 		"room_filter":       roomFilter,
+		"room_projects":     roomProjects,
 		"active_rooms":      activeRooms,
 		"online_relays":     onlineRelays,
 		"online_humans":     onlineHumans,

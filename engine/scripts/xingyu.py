@@ -45,6 +45,7 @@ import xingyu_merge_gate as xy_mg  # noqa: E402
 import xingyu_orchestrator as xy_orch  # noqa: E402
 import xingyu_relay as xy_relay  # noqa: E402
 import xingyu_rewind as xy_rewind  # noqa: E402
+import xingyu_session_index as xy_sidx  # noqa: E402
 import xingyu_sessions as xy_sess  # noqa: E402
 import xingyu_stream as xy_stream  # noqa: E402
 
@@ -307,6 +308,129 @@ def cmd_sessions(args: argparse.Namespace) -> int:
         )
         print(json.dumps(res, ensure_ascii=False, indent=2))
         return 0
+    return 0
+
+
+def cmd_local_sessions(args: argparse.Namespace) -> int:
+    """Batch scan local CLI sessions for project directories (stdin: {"paths": [...]})."""
+    raw = sys.stdin.read() if not sys.stdin.isatty() else ""
+    try:
+        req = json.loads(raw) if raw.strip() else {}
+    except Exception:
+        req = {}
+    paths = req.get("paths") if isinstance(req, dict) else []
+    out: dict = {}
+    for p in (paths or []):
+        if not isinstance(p, str) or not p.strip():
+            continue
+        try:
+            pp = Path(p).resolve()
+        except Exception:
+            pp = Path(p)
+        if not pp.is_dir():
+            out[p] = {"count": 0, "agents": [], "sessions": []}
+            continue
+        try:
+            cached = xy_sidx.cached_summary(pp)
+            if cached.get("indexed_at"):
+                out[p] = cached
+            else:
+                out[p] = xy_sidx.sync_project(pp, force=True)
+        except Exception:
+            try:
+                out[p] = xy_sidx.sync_project(pp)
+            except Exception:
+                try:
+                    out[p] = xy_sess.summarize_project_sessions(pp)
+                except Exception:
+                    out[p] = {"count": 0, "agents": [], "sessions": []}
+    print(json.dumps(out, ensure_ascii=False))
+    return 0
+
+
+def cmd_session_query(args: argparse.Namespace) -> int:
+    """Query indexed local sessions (stdin: {project_dir, query, agent, page, page_size, refresh})."""
+    raw = sys.stdin.read() if not sys.stdin.isatty() else ""
+    try:
+        req = json.loads(raw) if raw.strip() else {}
+    except Exception:
+        req = {}
+    project_dir = str(req.get("project_dir") or req.get("cwd") or "").strip()
+    if not project_dir:
+        print(json.dumps({"total": 0, "page": 1, "page_size": 25, "pages": 1, "has_more": False, "agents": [], "sessions": [], "error": "缺少 project_dir"}, ensure_ascii=False))
+        return 0
+    try:
+        page = int(req.get("page") or 1)
+    except Exception:
+        page = 1
+    try:
+        page_size = int(req.get("page_size") or 25)
+    except Exception:
+        page_size = 25
+    out = xy_sidx.query_sessions(
+        project_dir,
+        query=str(req.get("query") or ""),
+        agent=str(req.get("agent") or ""),
+        page=page,
+        page_size=page_size,
+        refresh=bool(req.get("refresh")),
+    )
+    print(json.dumps(out, ensure_ascii=False))
+    return 0
+
+
+def cmd_session_detail(args: argparse.Namespace) -> int:
+    """Read one local CLI session transcript (stdin: {"agent","id","cwd","before_seq","limit"})."""
+    raw = sys.stdin.read() if not sys.stdin.isatty() else ""
+    try:
+        req = json.loads(raw) if raw.strip() else {}
+    except Exception:
+        req = {}
+    agent = str(req.get("agent") or "").strip().lower()
+    sid = str(req.get("id") or "").strip()
+    cwd = str(req.get("cwd") or "").strip()
+    try:
+        repo = Path(cwd).resolve() if cwd else Path.cwd()
+    except Exception:
+        repo = Path(cwd or ".")
+    before_seq = req.get("before_seq")
+    if before_seq is not None:
+        try:
+            before_seq = int(before_seq)
+        except Exception:
+            before_seq = None
+    try:
+        limit = int(req.get("limit") or 80)
+    except Exception:
+        limit = 80
+    out = None
+    if not req.get("no_index"):
+        try:
+            out = xy_sidx.get_indexed_detail(agent, sid, repo, limit=limit, before_seq=before_seq)
+        except Exception:
+            out = None
+    if out is None:
+        out = xy_sess.read_session_detail(agent, sid, repo)
+    print(json.dumps(out, ensure_ascii=False))
+    return 0
+
+
+def cmd_session_delete(args: argparse.Namespace) -> int:
+    """Delete one local CLI session from the native store and SQLite index (stdin JSON)."""
+    raw = sys.stdin.read() if not sys.stdin.isatty() else ""
+    try:
+        req = json.loads(raw) if raw.strip() else {}
+    except Exception:
+        req = {}
+    agent = str(req.get("agent") or "").strip().lower()
+    sid = str(req.get("id") or "").strip()
+    cwd = str(req.get("cwd") or "").strip()
+    try:
+        repo = Path(cwd).resolve() if cwd else Path.cwd()
+    except Exception:
+        repo = Path(cwd or ".")
+    out = xy_sidx.delete_session(agent, sid, repo)
+    print(json.dumps(out, ensure_ascii=False))
     return 0
 
 
@@ -955,6 +1079,18 @@ def build_parser() -> argparse.ArgumentParser:
     p_se.add_argument("--title", default="")
     p_se.add_argument("--limit", type=int, default=15)
     p_se.set_defaults(func=cmd_sessions)
+
+    p_ls = sub.add_parser("local-sessions", help="Batch scan local CLI sessions by project directory (stdin JSON)")
+    p_ls.set_defaults(func=cmd_local_sessions)
+
+    p_sd = sub.add_parser("session-detail", help="Read one local CLI session transcript (stdin JSON)")
+    p_sd.set_defaults(func=cmd_session_detail)
+
+    p_sq = sub.add_parser("session-query", help="Query SQLite+FTS5 session index with pagination (stdin JSON)")
+    p_sq.set_defaults(func=cmd_session_query)
+
+    p_sdel = sub.add_parser("session-delete", help="Delete a local CLI session from native storage and index (stdin JSON)")
+    p_sdel.set_defaults(func=cmd_session_delete)
 
     p_br = sub.add_parser("brief", help="Sync & display compact per-project brief (.xingyu-context.md)")
     p_br.add_argument("--dir", default=".")

@@ -50,14 +50,37 @@
     nav: $("nav"),
     main: $("main"),
     toast: $("toast"),
+    // delete project modal
+    delModal: $("delModal"),
+    dmStep: $("dmStep"),
+    dmTitle: $("dmTitle"),
+    dmClose: $("dmClose"),
+    dmPane1: $("dmPane1"),
+    dmPane2: $("dmPane2"),
+    dmPane3: $("dmPane3"),
+    dmDesc1: $("dmDesc1"),
+    dmDesc2: $("dmDesc2"),
+    dmDesc3: $("dmDesc3"),
+    dmKnowWrap: $("dmKnowWrap"),
+    dmKnow: $("dmKnow"),
+    dmKnowText: $("dmKnowText"),
+    dmKnowHint: $("dmKnowHint"),
+    dmTarget: $("dmTarget"),
+    dmInput: $("dmInput"),
+    dmError: $("dmError"),
+    dmBack: $("dmBack"),
+    dmCancel: $("dmCancel"),
+    dmNext: $("dmNext"),
   };
 
   const CHECK_SVG = '<svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>';
   const DASH_SVG = '<svg viewBox="0 0 24 24"><path d="M7 12h10"/></svg>';
+  const TRASH_SVG = '<svg viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3m-8 0 1 13h8l1-13M10 11v6m4-6v6"/></svg>';
 
   // 各 CLI 适配器的品牌配色与 SVG 图标（icons/agents/*.svg）
   const AGENT_BRANDS = {
-    claude: { color: "#D97757", icon: "claude" },
+    claude: { color: "#D97757", icon: "claude-zh" },
+    "claude-zh": { color: "#D97757", icon: "claude-zh" },
     "claude-us": { color: "#D97757", icon: "claude" },
     codex: { color: "#10A37F", icon: "codex", mono: true },
     agy: { color: "#5B6AF0", icon: "antigravity" },
@@ -69,11 +92,12 @@
     qwen: { color: "#7C6CF6", icon: "qwen" },
     kimi: { color: "#1783FF", icon: "kimi" },
     hermes: { color: "#10B981", icon: "hermes", mono: true },
+    openclaw: { color: "#FF4D4D", icon: "openclaw" },
   };
   function brandOf(name) {
     const k = String(name || "").toLowerCase();
     if (AGENT_BRANDS[k]) return AGENT_BRANDS[k];
-    if (k.includes("claude")) return AGENT_BRANDS.claude;
+    if (k.includes("claude")) return k.includes("us") ? AGENT_BRANDS["claude-us"] : AGENT_BRANDS["claude-zh"];
     if (k.includes("codex") || k.includes("openai") || k.includes("gpt")) return AGENT_BRANDS.codex;
     if (k.includes("gemini")) return AGENT_BRANDS.gemini;
     if (k.includes("antigravity")) return AGENT_BRANDS.agy;
@@ -82,13 +106,15 @@
     if (k.includes("qwen") || k.includes("通义")) return AGENT_BRANDS.qwen;
     if (k.includes("kimi") || k.includes("moonshot")) return AGENT_BRANDS.kimi;
     if (k.includes("hermes") || k.includes("nous")) return AGENT_BRANDS.hermes;
+    if (k.includes("openclaw") || k.includes("claw")) return AGENT_BRANDS.openclaw;
     return { color: "#7C8798", icon: "agent" };
   }
 
   let st = null; // get_state 结果
   let acct = null; // fetch_account 结果
   let acctLoading = false;
-  const ui = { editPat: false, patBusy: false, connectErr: "", showAll: false };
+  const PROJECT_PAGE_SIZE = 8;
+  const ui = { editPat: false, patBusy: false, connectErr: "", showAll: false, sessionBrowsers: null, sessionDelete: null, sideSessions: null, activeWorkspaceRoom: null, sideProjectQuery: "", sideProjectLimit: 8, projQuery: "", projPage: 1 };
   const sig = { status: "", clis: "", logs: "", acct: "", projects: "", autostart: null, pat: "" };
 
   function toast(text) {
@@ -376,6 +402,7 @@
       : "";
 
     renderProjectRows(rooms, enabledCount);
+    renderSideProjects();
   }
 
   function roomTag(text, cls) {
@@ -388,6 +415,11 @@
   function renderProjectRows(rooms, enabledCount) {
     el.projList.textContent = "";
 
+    const tools = document.getElementById("projTools");
+    const countEl = document.getElementById("projCount");
+    const pager = document.getElementById("projPager");
+    if (pager) pager.textContent = "";
+    if (tools) tools.hidden = rooms.length <= 4 && !String(ui.projQuery || "").trim();
     if (!acct || !acct.ok) {
       const empty = document.createElement("div");
       empty.className = "prow-empty";
@@ -400,6 +432,7 @@
           : (acct && acct.error) || "同步失败，稍后点右上角「刷新」重试。";
       empty.append(b, p);
       el.projList.appendChild(empty);
+      if (countEl) countEl.textContent = "";
       sig.projects = "";
       return;
     }
@@ -412,28 +445,67 @@
       p.textContent = "在指挥台里发一条消息创建房间，或把其他成员拉进项目后再回来刷新。";
       empty.append(b, p);
       el.projList.appendChild(empty);
+      if (countEl) countEl.textContent = "";
       sig.projects = "";
       return;
     }
 
-    const limit = 5;
-    const shown = ui.showAll ? rooms : rooms.slice(0, limit);
-    const hiddenCount = rooms.length - shown.length;
-
+    const q = String(ui.projQuery || "").trim().toLowerCase();
+    const filtered = q
+      ? rooms.filter((r) => `${r.room || ""} ${r.local_path || ""} ${r.workspace_name || ""}`.toLowerCase().includes(q))
+      : rooms;
+    const pages = Math.max(1, Math.ceil(filtered.length / PROJECT_PAGE_SIZE));
+    ui.projPage = Math.min(Math.max(1, Number(ui.projPage || 1)), pages);
+    const start = (ui.projPage - 1) * PROJECT_PAGE_SIZE;
+    const shown = filtered.slice(start, start + PROJECT_PAGE_SIZE);
+    if (countEl) {
+      countEl.textContent = q
+        ? `匹配 ${filtered.length} / 共 ${rooms.length} 个项目`
+        : `共 ${rooms.length} 个项目 · 第 ${ui.projPage}/${pages} 页`;
+    }
+    if (!shown.length) {
+      const empty = document.createElement("div");
+      empty.className = "prow-empty";
+      const b = document.createElement("b");
+      b.textContent = "没有匹配的项目";
+      const p = document.createElement("span");
+      p.textContent = `没有找到包含「${String(ui.projQuery || "").trim()}」的项目名或目录。`;
+      empty.append(b, p);
+      el.projList.appendChild(empty);
+    }
     shown.forEach((room) => el.projList.appendChild(buildProjectRow(room)));
 
-    if (hiddenCount > 0 || ui.showAll) {
-      const exp = document.createElement("button");
-      exp.type = "button";
-      exp.className = "prow-expand";
-      exp.textContent = ui.showAll ? "收起部分房间" : `展开其余 ${hiddenCount} 个项目`;
-      exp.addEventListener("click", () => {
-        ui.showAll = !ui.showAll;
+    if (pages > 1 && pager) {
+      const prev = document.createElement("button");
+      prev.type = "button";
+      prev.className = "pager-btn";
+      prev.textContent = "上一页";
+      prev.disabled = ui.projPage <= 1;
+      prev.addEventListener("click", () => {
+        if (ui.projPage <= 1) return;
+        ui.projPage -= 1;
         renderProjects();
+        document.getElementById("secProjects")?.scrollIntoView({ behavior: "smooth", block: "start" });
       });
-      el.projList.appendChild(exp);
+      const meta = document.createElement("span");
+      meta.className = "pager-meta";
+      meta.textContent = `第 ${ui.projPage} / ${pages} 页 · 每页 ${PROJECT_PAGE_SIZE} 个`;
+      const next = document.createElement("button");
+      next.type = "button";
+      next.className = "pager-btn";
+      next.textContent = "下一页";
+      next.disabled = ui.projPage >= pages;
+      next.addEventListener("click", () => {
+        if (ui.projPage >= pages) return;
+        ui.projPage += 1;
+        renderProjects();
+        document.getElementById("secProjects")?.scrollIntoView({ behavior: "smooth", block: "start" });
+      });
+      pager.append(prev, meta, next);
     }
-    sig.projects = JSON.stringify(rooms.map((r) => [r.room, r.enabled, r.local_path, r.source, r.has_relay]));
+    sig.projects = JSON.stringify(
+      rooms.map((r) => [r.room, r.enabled, r.local_path, r.source, r.has_relay, r.workspace_name || "", r.space_count || 0, r.document_count || 0, r.session_count || 0]),
+    );
   }
 
   function buildProjectRow(room) {
@@ -478,13 +550,14 @@
     if (room.has_relay) title.appendChild(roomTag("本机在线", "live"));
     if (room.enabled && room.source === "auto") title.appendChild(roomTag("自动匹配", "auto"));
     if (room.enabled && !room.local_path) title.appendChild(roomTag("待选目录", "warn"));
+    if (room.space_count > 0) title.appendChild(roomTag(`知识空间 ${room.space_count}`, "wk"));
 
     const sub = document.createElement("div");
     sub.className = "prow-sub" + (room.local_path ? " path" : "");
     sub.textContent = room.local_path || "本机未找到同名目录 — 打开开关后选择文件夹";
     sub.title = room.local_path || "";
 
-    main.append(title, sub);
+    main.append(title, sub, buildProjectSessions(room));
 
     const actions = document.createElement("div");
     actions.className = "prow-actions";
@@ -503,11 +576,1095 @@
     });
     actions.appendChild(pick);
 
+    const delBtn = document.createElement("button");
+    delBtn.type = "button";
+    delBtn.className = "mini is-danger";
+    delBtn.title = `删除项目 #${room.room}`;
+    delBtn.setAttribute("aria-label", `删除项目 #${room.room}`);
+    delBtn.innerHTML = TRASH_SVG + "<span>删除</span>";
+    delBtn.addEventListener("click", () => openDelete(room.room));
+    actions.appendChild(delBtn);
+
     row.append(sw, main, actions);
     return row;
   }
 
-  async function pickFolder(room) {
+  function agentLabel(name) {
+    const k = String(name || "").toLowerCase();
+    const labels = { claude: "Claude", "claude-zh": "Claude ZH", "claude-us": "Claude US", codex: "Codex", grok: "Grok", dsh: "DSH", opencode: "OpenCode", hermes: "Hermes", openclaw: "OpenClaw", agy: "Antigravity", gemini: "Gemini", qwen: "Qwen", kimi: "Kimi" };
+    return labels[k] || name;
+  }
+
+  function relTime(iso) {
+    const t = Date.parse(iso || "");
+    if (!t) return "";
+    const sec = Math.max(0, (Date.now() - t) / 1000);
+    if (sec < 60) return "刚刚";
+    if (sec < 3600) return `${Math.floor(sec / 60)} 分钟前`;
+    if (sec < 86400) return `${Math.floor(sec / 3600)} 小时前`;
+    if (sec < 86400 * 30) return `${Math.floor(sec / 86400)} 天前`;
+    return new Date(t).toLocaleDateString("zh-CN", { month: "numeric", day: "numeric" });
+  }
+
+  function buildSessIcon(name, cls) {
+    const brand = brandOf(name);
+    const ico = document.createElement("span");
+    ico.className = cls || "sess-ico";
+    ico.style.setProperty("--brand", brand.color);
+    const img = document.createElement("img");
+    img.src = "./icons/agents/" + brand.icon + ".svg";
+    img.alt = "";
+    img.draggable = false;
+    if (brand.mono) img.className = "is-mono";
+    ico.appendChild(img);
+    return ico;
+  }
+
+  const RESUMABLE_SESSION_AGENTS = new Set(["claude", "claude-zh", "codex", "grok", "opencode"]);
+
+  async function resumeSession(room, session) {
+    try {
+      await invoke("resume_session", { agent: session.agent, id: session.id, cwd: room.local_path });
+      toast(`已在新终端继续 ${agentLabel(session.agent)} 会话`);
+    } catch (e) {
+      toast(String(e));
+    }
+  }
+
+// ---------- inline collapsible session browser under each project card ----------
+  const SESSION_PAGE_SIZE = 25;
+  const SESSION_DETAIL_LIMIT = 30;
+
+  function sessionBrowser(room) {
+    if (!ui.sessionBrowsers) ui.sessionBrowsers = new Map();
+    let b = ui.sessionBrowsers.get(room.room);
+    if (!b) {
+      b = {
+        room,
+        expanded: false,
+        root: null,
+        loadedOnce: false,
+        query: "",
+        filter: "all",
+        page: 1,
+        pageSize: SESSION_PAGE_SIZE,
+        total: 0,
+        pages: 1,
+        hasMore: false,
+        hasPrev: false,
+        agents: [],
+        sessions: [],
+        loading: false,
+        error: "",
+        mode: "",
+        requestSeq: 0,
+        searchTimer: null,
+        selectedId: null,
+        detail: null,
+        detailLoading: false,
+        detailError: "",
+        detailSeq: 0,
+        loadingOlder: false,
+        pendingPreserve: null,
+        detailCache: new Map(),
+      };
+      ui.sessionBrowsers.set(room.room, b);
+    }
+    b.room = room;
+    return b;
+  }
+
+  function sideSessionState(room) {
+    if (!ui.sideSessions) ui.sideSessions = new Map();
+    let s = ui.sideSessions.get(room.room);
+    if (!s) {
+      s = { expanded: false, loading: false, error: "", sessions: [], total: 0, loadedKey: "" };
+      ui.sideSessions.set(room.room, s);
+    }
+    return s;
+  }
+
+  function sideRoomKey(room) {
+    return `${room.room}|${room.local_path || ""}|${Number(room.session_count || 0)}`;
+  }
+
+  function loadSideSessions(room) {
+    const s = sideSessionState(room);
+    const key = sideRoomKey(room);
+    if (!room.local_path || s.loading || s.loadedKey === key) return;
+    s.loading = true;
+    s.error = "";
+    renderSideProjects();
+    (async () => {
+      try {
+        const res = await invoke("list_project_sessions", {
+          projectDir: room.local_path,
+          query: "",
+          agent: "",
+          page: 1,
+          pageSize: 6,
+          refresh: false,
+        });
+        s.sessions = Array.isArray(res.sessions) ? res.sessions : [];
+        s.total = Number(res.total || 0);
+        s.loadedKey = key;
+      } catch (e) {
+        s.error = String(e);
+      } finally {
+        s.loading = false;
+        renderSideProjects();
+      }
+    })();
+  }
+
+  function toggleSideProject(room) {
+    const s = sideSessionState(room);
+    s.expanded = !s.expanded;
+    renderSideProjects();
+    if (s.expanded && room.local_path) loadSideSessions(room);
+  }
+
+  /* keep persisted collapse state */
+  if (ui.sideProjectsCollapsed == null) {
+    try { ui.sideProjectsCollapsed = localStorage.getItem("xy.sideProjectsCollapsed") === "1"; }
+    catch (_) { ui.sideProjectsCollapsed = false; }
+  }
+  function renderSideProjects() {
+    const box = document.getElementById("sideProjects");
+    if (!box) return;
+    const toggle = document.getElementById("sideProjToggle");
+    const tools = document.getElementById("sideProjTools");
+    const collapsed = !!ui.sideProjectsCollapsed;
+    if (toggle) {
+      toggle.setAttribute("aria-expanded", collapsed ? "false" : "true");
+      toggle.title = collapsed ? "展开项目列表" : "折叠项目列表";
+    }
+    box.textContent = "";
+    const allRooms = (acct && acct.ok && (acct.rooms || [])) || [];
+    if (collapsed) {
+      box.hidden = true;
+      if (tools) tools.hidden = true;
+      return;
+    }
+    if (tools) tools.hidden = allRooms.length <= 4;
+    if (!allRooms.length) {
+      box.hidden = true;
+      return;
+    }
+    const q = String(ui.sideProjectQuery || "").trim().toLowerCase();
+    const filtered = q ? allRooms.filter((r) => String(r.room || "").toLowerCase().includes(q)) : allRooms;
+    if (!filtered.length) {
+      box.hidden = false;
+      const none = document.createElement("div");
+      none.className = "sp-hint";
+      none.textContent = "没有匹配的项目";
+      box.appendChild(none);
+      return;
+    }
+    const limit = Math.max(6, Number(ui.sideProjectLimit || 8));
+    const shown = filtered.slice(0, limit);
+    box.hidden = false;
+    shown.forEach((room) => {
+      const s = sideSessionState(room);
+      const item = document.createElement("div");
+      item.className = "sp-item";
+
+      const row = document.createElement("div");
+      row.className = "sp-row";
+      const caret = document.createElement("button");
+      caret.type = "button";
+      caret.className = "sp-caret" + (s.expanded ? " is-open" : "");
+      caret.textContent = "▸";
+      caret.title = s.expanded ? "收起该项目会话" : "展开该项目会话";
+      caret.setAttribute("aria-expanded", s.expanded ? "true" : "false");
+      caret.addEventListener("click", (e) => {
+        e.stopPropagation();
+        toggleSideProject(room);
+      });
+      const name = document.createElement("button");
+      name.type = "button";
+      name.className = "sp-name" + (ui.activeWorkspaceRoom === room.room ? " is-active" : "");
+      name.title = room.local_path || "尚未绑定本地目录";
+      const dot = document.createElement("span");
+      dot.className = "sp-dot" + (room.has_relay || room.enabled ? " is-on" : "");
+      const title = document.createElement("span");
+      title.className = "sp-title";
+      title.textContent = room.room;
+      const count = document.createElement("span");
+      count.className = "sp-count";
+      count.textContent = String(Number(room.session_count || 0));
+      name.append(dot, title, count);
+      name.addEventListener("click", () => {
+        if (!room.local_path) {
+          toast(`项目 ${room.room} 还没有绑定本地目录`);
+          const target = document.getElementById("secProjects");
+          if (target) target.scrollIntoView({ behavior: "smooth", block: "start" });
+          return;
+        }
+        openSessionWorkspace(room, { expandSide: true });
+      });
+      row.append(caret, name);
+      item.appendChild(row);
+
+      if (s.expanded) {
+        const sub = document.createElement("div");
+        sub.className = "sp-sessions";
+        if (!room.local_path) {
+          const hint = document.createElement("div");
+          hint.className = "sp-hint";
+          hint.textContent = "未绑定本地目录";
+          sub.appendChild(hint);
+        } else if (s.loading) {
+          const hint = document.createElement("div");
+          hint.className = "sp-hint";
+          hint.textContent = "正在读取会话索引…";
+          sub.appendChild(hint);
+        } else if (s.error) {
+          const hint = document.createElement("div");
+          hint.className = "sp-hint is-error";
+          hint.textContent = s.error;
+          sub.appendChild(hint);
+        } else if (!s.sessions.length) {
+          const hint = document.createElement("div");
+          hint.className = "sp-hint";
+          hint.textContent = "未识别到本地会话";
+          sub.appendChild(hint);
+        } else {
+          s.sessions.forEach((sess) => {
+            const btn = document.createElement("button");
+            btn.type = "button";
+            btn.className = "sp-sess" + (ui.activeWorkspaceRoom === room.room && ui.workspaceSessionId === sess.id ? " is-selected" : "");
+            btn.title = `${agentLabel(sess.agent)} · ${sess.title || "(untitled)"}`;
+            btn.appendChild(buildSessIcon(sess.agent, "sess-ico is-xs"));
+            const stTitle = document.createElement("span");
+            stTitle.className = "sp-sess-title";
+            stTitle.textContent = sess.title || "(untitled)";
+            const stTime = document.createElement("span");
+            stTime.className = "sp-sess-time";
+            stTime.textContent = relTime(sess.updated_at);
+            btn.append(stTitle, stTime);
+            btn.addEventListener("click", () => openSessionWorkspace(room, { sessionId: sess.id }));
+            sub.appendChild(btn);
+          });
+          if (s.total > s.sessions.length) {
+            const more = document.createElement("button");
+            more.type = "button";
+            more.className = "sp-more";
+            more.textContent = `右侧查看全部 ${s.total} 个 →`;
+            more.addEventListener("click", () => openSessionWorkspace(room));
+            sub.appendChild(more);
+          }
+        }
+        item.appendChild(sub);
+      }
+      box.appendChild(item);
+    });
+    if (filtered.length > shown.length) {
+      const more = document.createElement("button");
+      more.type = "button";
+      more.className = "sp-more";
+      more.textContent = `显示更多项目（还有 ${filtered.length - shown.length} 个）`;
+      more.addEventListener("click", () => {
+        ui.sideProjectLimit = limit + 12;
+        renderSideProjects();
+      });
+      box.appendChild(more);
+    }
+  }
+
+  function ensureSessionWorkspace() {
+    let overlay = document.getElementById("sessionSheet");
+    if (overlay) return overlay;
+    overlay = document.createElement("div");
+    overlay.id = "sessionSheet";
+    overlay.className = "ssh-overlay";
+    overlay.innerHTML = `
+      <div class="ssh-dialog" role="dialog" aria-modal="true" aria-label="本地会话工作区">
+        <header class="ssh-head">
+          <button type="button" class="ssh-back" id="sshBack" title="返回" aria-label="返回">←</button>
+          <div class="ssh-head-info">
+            <span class="ssh-eyebrow">本地会话工作区 · SQLite 全文索引</span>
+            <h2 id="sshWsTitle"></h2>
+            <p id="sshWsPath"></p>
+          </div>
+          <button type="button" class="ssh-close" id="sshClose" aria-label="关闭">✕</button>
+        </header>
+        <div class="ssb-mount" id="sshMount"></div>
+      </div>`;
+    document.body.appendChild(overlay);
+    overlay.querySelector("#sshBack").addEventListener("click", closeSessionWorkspace);
+    overlay.querySelector("#sshClose").addEventListener("click", closeSessionWorkspace);
+    return overlay;
+  }
+
+  function closeSessionWorkspace() {
+    const overlay = document.getElementById("sessionSheet");
+    if (!overlay) return;
+    const prev = ui.activeWorkspaceRoom && ui.sessionBrowsers ? ui.sessionBrowsers.get(ui.activeWorkspaceRoom) : null;
+    if (prev) {
+      clearTimeout(prev.searchTimer);
+      prev.root = null;
+    }
+    overlay.classList.remove("is-open");
+    ui.activeWorkspaceRoom = null;
+    ui.workspaceSessionId = null;
+    renderSideProjects();
+  }
+
+  function openSessionWorkspace(room, opts = {}) {
+    if (!room || !room.local_path) {
+      toast("这个项目还没有绑定本地目录");
+      return;
+    }
+    const overlay = ensureSessionWorkspace();
+    if (ui.activeWorkspaceRoom && ui.activeWorkspaceRoom !== room.room && ui.sessionBrowsers) {
+      const prev = ui.sessionBrowsers.get(ui.activeWorkspaceRoom);
+      if (prev) {
+        clearTimeout(prev.searchTimer);
+        prev.root = null;
+      }
+    }
+    const side = sideSessionState(room);
+    if (opts.expandSide !== false) {
+      side.expanded = true;
+      if (!side.loading && side.loadedKey !== sideRoomKey(room)) loadSideSessions(room);
+    }
+    ui.activeWorkspaceRoom = room.room;
+    ui.workspaceSessionId = opts.sessionId || null;
+    const b = sessionBrowser(room);
+    b.query = "";
+    b.filter = "all";
+    b.page = 1;
+    b.total = 0;
+    b.pages = 1;
+    b.hasMore = false;
+    b.hasPrev = false;
+    b.agents = [];
+    b.sessions = [];
+    b.loading = true;
+    b.error = "";
+    b.requestSeq++;
+    b.detailSeq++;
+    b.selectedId = opts.sessionId || null;
+    b.detail = null;
+    b.detailError = "";
+    b.detailLoading = !!opts.sessionId;
+    b.loadingOlder = false;
+    b.pendingPreserve = null;
+    b.pendingSelectId = opts.sessionId || null;
+    b.root = null;
+    const mount = overlay.querySelector("#sshMount");
+    mount.textContent = "";
+    const panel = buildInlinePanel(b);
+    panel.classList.add("is-workspace-panel");
+    mount.appendChild(panel);
+    overlay.querySelector("#sshWsTitle").textContent = room.room;
+    overlay.querySelector("#sshWsPath").textContent = room.local_path || "";
+    overlay.classList.add("is-open");
+    setActiveNav("secProjects");
+    renderSideProjects();
+    const input = panel.querySelector('[data-role="search"]');
+    if (input) setTimeout(() => input.focus(), 50);
+  }
+
+  function buildProjectSessions(room) {
+    const wrap = document.createElement("div");
+    wrap.className = "prow-sessions";
+    if (!room.local_path) return wrap;
+    const count = Number(room.session_count || 0);
+    if (!count) {
+      const none = document.createElement("span");
+      none.className = "sess-none";
+      none.textContent = "未识别到本地会话";
+      wrap.appendChild(none);
+      return wrap;
+    }
+    const latest = (room.sessions || [])[0] || null;
+    const openBtn = document.createElement("button");
+    openBtn.type = "button";
+    openBtn.className = "sess-open";
+    openBtn.title = "在右侧会话工作区打开此项目";
+
+    const line = document.createElement("span");
+    line.className = "sess-line";
+    const sum = document.createElement("span");
+    sum.className = "sess-sum";
+    sum.textContent = `识别到 ${count} 个会话`;
+    line.appendChild(sum);
+    (room.session_agents || []).slice(0, 4).forEach((a) => {
+      const chip = document.createElement("span");
+      chip.className = "sess-chip";
+      chip.title = `${agentLabel(a.agent)} · ${a.count} 个会话`;
+      chip.appendChild(buildSessIcon(a.agent, "sess-ico"));
+      const label = document.createElement("span");
+      label.textContent = `${agentLabel(a.agent)} ${a.count}`;
+      chip.appendChild(label);
+      line.appendChild(chip);
+    });
+    if (latest) {
+      const latestEl = document.createElement("span");
+      latestEl.className = "sess-latest";
+      const t = relTime(latest.updated_at);
+      latestEl.textContent = `最近：${latest.title}${t ? " · " + t : ""}`;
+      latestEl.title = latest.title;
+      line.appendChild(latestEl);
+    }
+    openBtn.appendChild(line);
+
+    const foot = document.createElement("span");
+    foot.className = "sess-foot";
+    const more = document.createElement("span");
+    more.className = "sess-more";
+    more.textContent = `打开会话工作区 →`;
+    foot.appendChild(more);
+    openBtn.appendChild(foot);
+    openBtn.addEventListener("click", () => openSessionWorkspace(room, { expandSide: true }));
+    wrap.appendChild(openBtn);
+    return wrap;
+  }
+
+  function buildInlinePanel(b) {
+    const panel = document.createElement("div");
+    panel.className = "psb";
+    panel.dataset.room = b.room.room;
+    panel.innerHTML = `
+      <div class="psb-side">
+        <div class="psb-tools">
+          <div class="ssh-search">
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+            <input data-role="search" type="search" placeholder="全文搜索：标题、提问或对话内容…" autocomplete="off" spellcheck="false">
+          </div>
+          <div class="ssh-filters" data-role="filters"></div>
+        </div>
+        <div class="ssh-list" data-role="list"></div>
+        <div class="ssh-pager" data-role="pager"></div>
+      </div>
+      <section class="ssh-detail" data-role="detail"></section>`;
+    b.root = panel;
+    const input = panel.querySelector('[data-role="search"]');
+    input.value = b.query || "";
+    input.addEventListener("input", (e) => {
+      b.query = e.target.value || "";
+      clearTimeout(b.searchTimer);
+      b.searchTimer = setTimeout(() => {
+        if (b.root === panel) loadSessionPage(b, { page: 1 });
+      }, 240);
+    });
+    renderSessionFilters(b);
+    renderSessionList(b);
+    renderSessionPager(b);
+    if (b.selectedId && !b.detail && !b.detailLoading) {
+      // keep existing selection; detail will be re-fetched below if missing
+    }
+    renderSessionDetail(b);
+    loadSessionPage(b, { page: b.page || 1, refresh: true });
+    return panel;
+  }
+
+  async function loadSessionPage(b, { page = 1, refresh = false } = {}) {
+    if (!b || !b.room || !b.room.local_path || !b.root) return;
+    const seq = ++b.requestSeq;
+    b.page = Math.max(1, Number(page) || 1);
+    b.loading = true;
+    b.error = "";
+    renderSessionList(b);
+    renderSessionPager(b);
+    try {
+      const res = await invoke("list_project_sessions", {
+        projectDir: b.room.local_path,
+        query: b.query,
+        agent: b.filter === "all" ? "" : b.filter,
+        page: b.page,
+        pageSize: b.pageSize,
+        refresh,
+      });
+      if (seq !== b.requestSeq) return;
+      b.loading = false;
+      b.loadedOnce = true;
+      b.sessions = Array.isArray(res.sessions) ? res.sessions : [];
+      b.total = Number(res.total || 0);
+      b.pages = Math.max(1, Number(res.pages || 1));
+      b.page = Math.max(1, Number(res.page || b.page));
+      b.hasMore = !!res.has_more;
+      b.hasPrev = !!res.has_prev;
+      b.agents = Array.isArray(res.agents) ? res.agents : [];
+      b.mode = res.query_mode || "";
+      if (b.filter !== "all" && !b.agents.some((a) => String(a.agent || "").toLowerCase() === b.filter)) {
+        b.filter = "all";
+      }
+      renderSessionFilters(b);
+      renderSessionList(b);
+      renderSessionPager(b);
+      if (!b.sessions.length) {
+        b.selectedId = null;
+        b.detail = null;
+        b.detailError = "";
+        b.detailLoading = false;
+        renderSessionDetail(b);
+        return;
+      }
+      const pending = b.pendingSelectId;
+      b.pendingSelectId = null;
+      if (pending && b.sessions.some((s) => s.id === pending)) {
+        selectSessionById(b, pending);
+      } else {
+        const stillVisible = b.sessions.some((s) => s.id === b.selectedId);
+        if (!stillVisible) {
+          const pick = (!b.query.trim() && b.page === 1 && b.filter === "all")
+            ? (b.sessions.find((s) => String(s.snippet || "").trim() && !String(s.snippet || "").includes("⟦")) || b.sessions[0])
+            : b.sessions[0];
+          selectSessionById(b, pick.id);
+        } else {
+          renderSessionDetail(b);
+        }
+      }
+    } catch (e) {
+      if (seq !== b.requestSeq) return;
+      b.loading = false;
+      b.error = String(e);
+      b.sessions = [];
+      b.total = 0;
+      b.pages = 1;
+      b.hasMore = false;
+      b.hasPrev = false;
+      renderSessionFilters(b);
+      renderSessionList(b);
+      renderSessionPager(b);
+      renderSessionDetail(b);
+    }
+  }
+
+  function renderSessionFilters(b) {
+    const box = b && b.root && b.root.querySelector('[data-role="filters"]');
+    if (!b || !box) return;
+    box.textContent = "";
+    const allCount = b.agents.length
+      ? b.agents.reduce((sum, a) => sum + Number(a.count || 0), 0)
+      : b.total;
+    const entries = [["all", "全部", allCount], ...b.agents.map((a) => [String(a.agent || "").toLowerCase(), agentLabel(a.agent), Number(a.count || 0)])];
+    entries.forEach(([key, label, count]) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "ssh-chip" + (b.filter === key ? " is-active" : "");
+      if (key !== "all") btn.appendChild(buildSessIcon(key, "sess-ico is-xs"));
+      const txt = document.createElement("span");
+      txt.textContent = `${label} ${count}`;
+      btn.appendChild(txt);
+      btn.addEventListener("click", () => {
+        if (b.filter === key || b.loading) return;
+        b.filter = key;
+        renderSessionFilters(b);
+        loadSessionPage(b, { page: 1 });
+      });
+      box.appendChild(btn);
+    });
+  }
+
+  function appendHighlighted(el, text) {
+    const raw = String(text || "");
+    const re = /⟦([\s\S]*?)⟧/g;
+    let last = 0;
+    let m;
+    while ((m = re.exec(raw))) {
+      if (m.index > last) el.appendChild(document.createTextNode(raw.slice(last, m.index)));
+      const mark = document.createElement("mark");
+      mark.textContent = m[1];
+      el.appendChild(mark);
+      last = re.lastIndex;
+    }
+    if (last < raw.length) el.appendChild(document.createTextNode(raw.slice(last)));
+  }
+
+  function renderSessionList(b) {
+    const box = b && b.root && b.root.querySelector('[data-role="list"]');
+    if (!b || !box) return;
+    box.textContent = "";
+    if (b.loading) {
+      const loading = document.createElement("div");
+      loading.className = "ssh-empty";
+      loading.innerHTML = `<div class="ssh-spinner"></div><span>正在查询会话索引…</span>`;
+      box.appendChild(loading);
+      return;
+    }
+    if (b.error) {
+      const err = document.createElement("div");
+      err.className = "ssh-empty is-error";
+      const title = document.createElement("b");
+      title.textContent = "加载会话失败";
+      const msg = document.createElement("span");
+      msg.textContent = b.error;
+      const retry = document.createElement("button");
+      retry.type = "button";
+      retry.className = "ssh-btn";
+      retry.textContent = "重试";
+      retry.addEventListener("click", () => loadSessionPage(b, { page: b.page }));
+      err.append(title, msg, retry);
+      box.appendChild(err);
+      return;
+    }
+    if (!b.sessions.length) {
+      const empty = document.createElement("div");
+      empty.className = "ssh-empty";
+      const title = document.createElement("b");
+      title.textContent = b.query.trim() ? "没有找到匹配的会话" : "这里还没有会话";
+      const msg = document.createElement("span");
+      msg.textContent = b.query.trim() ? "试试更短的关键词，或切换上方来源筛选。" : "本地 Agent 产生对话后会自动进入索引。";
+      empty.append(title, msg);
+      box.appendChild(empty);
+      return;
+    }
+    const hasQuery = !!b.query.trim();
+    b.sessions.forEach((s) => {
+      const item = document.createElement("button");
+      item.type = "button";
+      item.className = "ssh-item" + (b.selectedId === s.id ? " is-selected" : "");
+      item.appendChild(buildSessIcon(s.agent, "sess-ico is-md"));
+      const body = document.createElement("div");
+      body.className = "ssh-item-body";
+      const title = document.createElement("div");
+      title.className = "ssh-item-title";
+      title.textContent = s.title || "(untitled)";
+      const sub = document.createElement("div");
+      sub.className = "ssh-item-sub";
+      const rt = relTime(s.updated_at);
+      const bits = [agentLabel(s.agent)];
+      if (s.message_count) bits.push(`${s.message_count} 条`);
+      if (rt) bits.push(rt);
+      sub.textContent = bits.join(" · ");
+      body.append(title, sub);
+      if (hasQuery && String(s.snippet || "").trim()) {
+        const hit = document.createElement("div");
+        hit.className = "ssh-item-hit";
+        appendHighlighted(hit, s.snippet);
+        body.appendChild(hit);
+      }
+      item.appendChild(body);
+      item.addEventListener("click", () => selectSessionById(b, s.id));
+      box.appendChild(item);
+    });
+  }
+
+  function renderSessionPager(b) {
+    const box = b && b.root && b.root.querySelector('[data-role="pager"]');
+    if (!b || !box) return;
+    box.textContent = "";
+    if (!b.total) return;
+    const meta = document.createElement("span");
+    meta.className = "ssh-pager-meta";
+    meta.textContent = `共 ${b.total} 个 · 第 ${b.page}/${b.pages} 页`;
+    const prev = document.createElement("button");
+    prev.type = "button";
+    prev.className = "ssh-page-btn";
+    prev.textContent = "上一页";
+    prev.disabled = b.loading || !b.hasPrev;
+    prev.addEventListener("click", () => { if (!b.loading && b.hasPrev) loadSessionPage(b, { page: b.page - 1 }); });
+    const next = document.createElement("button");
+    next.type = "button";
+    next.className = "ssh-page-btn";
+    next.textContent = "下一页";
+    next.disabled = b.loading || !b.hasMore;
+    next.addEventListener("click", () => { if (!b.loading && b.hasMore) loadSessionPage(b, { page: b.page + 1 }); });
+    box.append(meta, prev, next);
+  }
+
+  function sessionDetailKey(b, agent, id) {
+    return `${agent || ""}:${id || ""}:${(b && b.room && b.room.local_path) || ""}`;
+  }
+
+  async function selectSessionById(b, id) {
+    if (!b) return;
+    const target = b.sessions.find((s) => s.id === id) || null;
+    const cacheKey = target ? sessionDetailKey(b, target.agent, target.id) : "";
+    const cached = cacheKey ? b.detailCache.get(cacheKey) : null;
+    b.selectedId = id;
+    if (b === (ui.activeWorkspaceRoom && ui.sessionBrowsers && ui.sessionBrowsers.get(ui.activeWorkspaceRoom))) {
+      ui.workspaceSessionId = id;
+      renderSideProjects();
+    }
+    b.detailError = "";
+    b.loadingOlder = false;
+    b.pendingPreserve = null;
+    if (!target) {
+      b.detail = null;
+      b.detailLoading = false;
+      renderSessionList(b);
+      renderSessionDetail(b);
+      return;
+    }
+    if (cached) {
+      b.detail = cached;
+      b.detailLoading = false;
+      renderSessionList(b);
+      renderSessionDetail(b);
+      return;
+    }
+    b.detail = null;
+    b.detailLoading = true;
+    renderSessionList(b);
+    renderSessionDetail(b);
+    const seq = ++b.detailSeq;
+    try {
+      const detail = await invoke("get_session_detail", {
+        agent: target.agent,
+        id: target.id,
+        cwd: b.room.local_path,
+        limit: SESSION_DETAIL_LIMIT,
+      });
+      if (seq !== b.detailSeq) return;
+      if (detail && detail.error) b.detailError = detail.error;
+      else {
+        b.detail = detail;
+        b.detailCache.set(cacheKey, detail);
+      }
+    } catch (e) {
+      if (seq !== b.detailSeq) return;
+      b.detailError = String(e);
+    }
+    b.detailLoading = false;
+    renderSessionDetail(b);
+  }
+
+  async function loadOlderMessages(b) {
+    const d = b && b.detail;
+    if (!b || !d || b.loadingOlder || !d.has_more_older) return;
+    const oldScroll = b.root && b.root.querySelector(".ssh-transcript");
+    const keep = oldScroll ? { top: oldScroll.scrollTop, height: oldScroll.scrollHeight } : null;
+    b.loadingOlder = true;
+    renderSessionDetail(b);
+    const seq = b.detailSeq;
+    try {
+      const older = await invoke("get_session_detail", {
+        agent: d.agent,
+        id: d.id,
+        cwd: b.room.local_path,
+        limit: SESSION_DETAIL_LIMIT,
+        beforeSeq: d.first_seq,
+      });
+      if (seq !== b.detailSeq) return;
+      if (!older || older.error) throw new Error((older && older.error) || "读取失败");
+      d.messages = [...(Array.isArray(older.messages) ? older.messages : []), ...(d.messages || [])];
+      d.first_seq = older.first_seq ?? d.first_seq;
+      d.has_more_older = !!older.has_more_older;
+      d.truncated = !!older.has_more_older;
+      b.detailCache.set(sessionDetailKey(b, d.agent, d.id), d);
+      b.loadingOlder = false;
+      b.pendingPreserve = keep;
+      renderSessionDetail(b);
+    } catch (e) {
+      if (seq !== b.detailSeq) return;
+      b.loadingOlder = false;
+      renderSessionDetail(b);
+      toast("加载更早消息失败：" + (e && e.message ? e.message : e));
+    }
+  }
+
+  async function copyToClipboard(text, okMsg) {
+    if (!text) return;
+    try {
+      await navigator.clipboard.writeText(text);
+      toast(okMsg || "已复制");
+    } catch (e) {
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      try { document.execCommand("copy"); toast(okMsg || "已复制"); }
+      catch (err) { toast("复制失败"); }
+      ta.remove();
+    }
+  }
+
+  function ensureSessionConfirm() {
+    let box = document.getElementById("sshConfirm");
+    if (box) return box;
+    box = document.createElement("div");
+    box.id = "sshConfirm";
+    box.className = "ssh-confirm";
+    box.hidden = true;
+    box.innerHTML = `
+      <div class="ssh-confirm-card" role="alertdialog" aria-modal="true" aria-labelledby="sshConfirmTitle">
+        <span class="ssh-eyebrow">删除本地会话</span>
+        <h3 id="sshConfirmTitle">删除这条会话？</h3>
+        <p>会话会从星屿索引和本机 Agent 的原始存储中移除，删除后无法恢复。</p>
+        <div class="ssh-confirm-target"><b id="sshConfirmName"></b><code id="sshConfirmId"></code></div>
+        <p class="ssh-confirm-warn">这是不可逆操作：对应的本地会话文件 / 数据库记录也会一并删除。</p>
+        <div class="ssh-confirm-err" id="sshConfirmErr" hidden></div>
+        <div class="ssh-confirm-foot">
+          <button type="button" class="ssh-btn" id="sshConfirmCancel">取消</button>
+          <button type="button" class="ssh-btn is-danger" id="sshConfirmOk">永久删除</button>
+        </div>
+      </div>`;
+    document.body.appendChild(box);
+    box.addEventListener("mousedown", (e) => {
+      if (e.target === box && !(ui.sessionDelete && ui.sessionDelete.busy)) closeSessionDeleteConfirm();
+    });
+    box.querySelector("#sshConfirmCancel").addEventListener("click", closeSessionDeleteConfirm);
+    box.querySelector("#sshConfirmOk").addEventListener("click", submitSessionDelete);
+    return box;
+  }
+
+  function openSessionDeleteConfirm(b, session) {
+    const box = ensureSessionConfirm();
+    if (!box || !session) return;
+    ui.sessionDelete = { browser: b, target: session, busy: false };
+    box.querySelector("#sshConfirmName").textContent = session.title || "(untitled)";
+    box.querySelector("#sshConfirmId").textContent = `${agentLabel(session.agent)} · ${session.id}`;
+    const err = box.querySelector("#sshConfirmErr");
+    err.hidden = true;
+    err.textContent = "";
+    const ok = box.querySelector("#sshConfirmOk");
+    ok.disabled = false;
+    ok.textContent = "永久删除";
+    box.querySelector("#sshConfirmCancel").disabled = false;
+    box.hidden = false;
+    setTimeout(() => { if (box && !box.hidden) ok.focus(); }, 30);
+  }
+
+  function closeSessionDeleteConfirm() {
+    if (ui.sessionDelete && ui.sessionDelete.busy) return;
+    const box = document.getElementById("sshConfirm");
+    if (box) box.hidden = true;
+    ui.sessionDelete = null;
+  }
+
+  async function submitSessionDelete() {
+    const ctx = ui.sessionDelete;
+    const box = document.getElementById("sshConfirm");
+    if (!ctx || !box || ctx.busy) return;
+    const b = ctx.browser;
+    const target = ctx.target;
+    ctx.busy = true;
+    const ok = box.querySelector("#sshConfirmOk");
+    const cancel = box.querySelector("#sshConfirmCancel");
+    const err = box.querySelector("#sshConfirmErr");
+    ok.disabled = true;
+    cancel.disabled = true;
+    ok.textContent = "正在删除…";
+    err.hidden = true;
+    err.textContent = "";
+    try {
+      await invoke("delete_session", {
+        agent: target.agent,
+        id: target.id,
+        cwd: target.cwd || (b && b.room && b.room.local_path) || "",
+      });
+      if (b) {
+        b.detailCache.delete(sessionDetailKey(b, target.agent, target.id));
+        if (b.selectedId === target.id) {
+          b.selectedId = null;
+          b.detail = null;
+          b.detailError = "";
+          b.detailLoading = false;
+          b.loadingOlder = false;
+        }
+        b.detailSeq++;
+        b.room.session_count = Math.max(0, Number(b.room.session_count || 0) - 1);
+        if (ui.sideSessions) ui.sideSessions.delete(b.room.room);
+        if (ui.activeWorkspaceRoom === b.room.room) ui.workspaceSessionId = null;
+      }
+      ctx.busy = false;
+      closeSessionDeleteConfirm();
+      toast(`已删除 ${agentLabel(target.agent)} 会话`);
+      renderProjects();
+      if (ui.activeWorkspaceRoom && ui.sessionBrowsers) {
+        const cur = ui.sessionBrowsers.get(ui.activeWorkspaceRoom);
+        if (cur === b && b.root) loadSessionPage(b, { page: 1, refresh: true });
+      }
+      void loadAccount();
+    } catch (e) {
+      ctx.busy = false;
+      ok.disabled = false;
+      cancel.disabled = false;
+      ok.textContent = "永久删除";
+      err.textContent = "删除失败：" + (e && e.message ? e.message : String(e));
+      err.hidden = false;
+    }
+  }
+
+  function svgIcon(kind) {
+    if (kind === "copy") return `<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg>`;
+    if (kind === "trash") return `<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16"/><path d="M9 7V5a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/><path d="M6.5 7l.8 12a2 2 0 0 0 2 1.8h5.4a2 2 0 0 0 2-1.8l.8-12"/><path d="M10 11v5.5M14 11v5.5"/></svg>`;
+    return "";
+  }
+
+  function renderSessionDetail(b) {
+    const box = b && b.root && b.root.querySelector('[data-role="detail"]');
+    if (!b || !box) return;
+    box.textContent = "";
+    if (!b.selectedId) {
+      const empty = document.createElement("div");
+      empty.className = "ssh-detail-empty";
+      empty.innerHTML = `<div class="ssh-empty-orb">◌</div><b>选择一条会话查看对话内容</b><span>左侧可按来源筛选、全文搜索并翻页浏览。</span>`;
+      box.appendChild(empty);
+      return;
+    }
+    if (b.detailLoading) {
+      const loading = document.createElement("div");
+      loading.className = "ssh-detail-empty";
+      loading.innerHTML = `<div class="ssh-spinner"></div><span>正在读取会话记录…</span>`;
+      box.appendChild(loading);
+      return;
+    }
+    if (b.detailError) {
+      const err = document.createElement("div");
+      err.className = "ssh-detail-empty is-error";
+      err.innerHTML = `<b>读取会话失败</b><span></span>`;
+      err.querySelector("span").textContent = b.detailError;
+      box.appendChild(err);
+      return;
+    }
+    const d = b.detail;
+    if (!d) return;
+    const brief = b.sessions.find((s) => s.id === b.selectedId) || { agent: d.agent, id: d.id, title: d.title, updated_at: d.updated_at };
+    const wrap = document.createElement("div");
+    wrap.className = "ssh-detail-inner";
+
+    const head = document.createElement("div");
+    head.className = "ssh-dhead";
+    head.appendChild(buildSessIcon(d.agent || brief.agent, "sess-ico is-lg"));
+    const htext = document.createElement("div");
+    htext.className = "ssh-dhead-text";
+    const htitle = document.createElement("h3");
+    htitle.textContent = d.title || brief.title || "(untitled)";
+    const hmeta = document.createElement("div");
+    hmeta.className = "ssh-dmeta";
+    const canResume = RESUMABLE_SESSION_AGENTS.has(String(d.agent || "").toLowerCase()) && !!b.room.local_path;
+    const bits = [agentLabel(d.agent), `${d.message_count || brief.message_count || 0} 条消息`];
+    const rt = relTime(d.updated_at || brief.updated_at);
+    if (rt) bits.push(rt);
+    hmeta.textContent = bits.join(" · ");
+    htext.append(htitle, hmeta);
+    head.appendChild(htext);
+
+    const actions = document.createElement("div");
+    actions.className = "ssh-actions";
+    if (canResume) {
+      const go = document.createElement("button");
+      go.type = "button";
+      go.className = "ssh-btn is-primary";
+      go.textContent = "继续会话 ↗";
+      go.title = "在新终端恢复此会话";
+      go.addEventListener("click", async () => {
+        if (go.disabled) return;
+        go.disabled = true;
+        go.textContent = "正在打开终端…";
+        try {
+          await resumeSession(b.room, { agent: d.agent, id: d.id });
+        } finally {
+          go.disabled = false;
+          go.textContent = "继续会话 ↗";
+        }
+      });
+      actions.appendChild(go);
+    }
+    if (canResume && d.resume_command) {
+      const copyCmd = document.createElement("button");
+      copyCmd.type = "button";
+      copyCmd.className = "ssh-btn";
+      copyCmd.innerHTML = `${svgIcon("copy")}<span>复制恢复命令</span>`;
+      copyCmd.addEventListener("click", () => copyToClipboard(d.resume_command, "已复制恢复命令"));
+      actions.appendChild(copyCmd);
+    }
+    const copyId = document.createElement("button");
+    copyId.type = "button";
+    copyId.className = "ssh-btn";
+    copyId.innerHTML = `${svgIcon("copy")}<span>复制 ID</span>`;
+    copyId.addEventListener("click", () => copyToClipboard(d.id || brief.id, "已复制会话 ID"));
+    actions.appendChild(copyId);
+    const deleteBtn = document.createElement("button");
+    deleteBtn.type = "button";
+    deleteBtn.className = "ssh-btn is-danger-ghost";
+    deleteBtn.innerHTML = `${svgIcon("trash")}<span>删除</span>`;
+    deleteBtn.title = "删除这条本地会话（不可恢复）";
+    deleteBtn.addEventListener("click", () => openSessionDeleteConfirm(b, {
+      agent: d.agent || brief.agent,
+      id: d.id || brief.id,
+      title: d.title || brief.title || "(untitled)",
+      cwd: d.cwd || b.room.local_path,
+    }));
+    actions.appendChild(deleteBtn);
+    head.appendChild(actions);
+    wrap.appendChild(head);
+
+    const metaGrid = document.createElement("div");
+    metaGrid.className = "ssh-meta-grid";
+    const addMeta = (label, value, mono) => {
+      if (!value) return;
+      const cell = document.createElement("div");
+      cell.className = "ssh-meta-cell";
+      const l = document.createElement("span");
+      l.className = "ssh-meta-label";
+      l.textContent = label;
+      const v = document.createElement("span");
+      v.className = "ssh-meta-value" + (mono ? " is-mono" : "");
+      v.textContent = value;
+      v.title = value;
+      cell.append(l, v);
+      metaGrid.appendChild(cell);
+    };
+    addMeta("来源", agentLabel(d.agent));
+    addMeta("项目目录", d.cwd || b.room.local_path, true);
+    addMeta("存储路径", d.storage_path, true);
+    addMeta("会话 ID", d.id || brief.id, true);
+    wrap.appendChild(metaGrid);
+
+    const transcript = document.createElement("div");
+    transcript.className = "ssh-transcript";
+    if (d.has_more_older) {
+      const olderBtn = document.createElement("button");
+      olderBtn.type = "button";
+      olderBtn.className = "ssh-older";
+      olderBtn.disabled = !!b.loadingOlder;
+      olderBtn.textContent = b.loadingOlder ? "正在读取更早消息…" : `↑ 加载更早的 ${SESSION_DETAIL_LIMIT} 条消息`;
+      olderBtn.addEventListener("click", () => loadOlderMessages(b));
+      transcript.appendChild(olderBtn);
+    }
+    const msgs = Array.isArray(d.messages) ? d.messages : [];
+    if (!msgs.length) {
+      const empty = document.createElement("div");
+      empty.className = "ssh-transcript-empty";
+      empty.textContent = "这条会话没有可展示的正文消息（可能只包含系统上下文或尚未产生回复）。";
+      transcript.appendChild(empty);
+    } else {
+      msgs.forEach((m) => {
+        const row = document.createElement("div");
+        row.className = "ssh-msg " + (m.role === "user" ? "is-user" : "is-assistant");
+        const who = document.createElement("div");
+        who.className = "ssh-msg-head";
+        const role = document.createElement("span");
+        role.className = "ssh-msg-role";
+        role.textContent = m.role === "user" ? "你" : agentLabel(d.agent);
+        const tm = document.createElement("span");
+        tm.className = "ssh-msg-time";
+        tm.textContent = m.time ? new Date(m.time).toLocaleString("zh-CN", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" }) : "";
+        who.append(role, tm);
+        const bubble = document.createElement("div");
+        bubble.className = "ssh-msg-body";
+        bubble.textContent = m.text || "";
+        row.append(who, bubble);
+        transcript.appendChild(row);
+      });
+      const note = document.createElement("div");
+      note.className = "ssh-truncated";
+      note.textContent = d.has_more_older
+        ? `已加载最新 ${msgs.length} 条，共 ${d.message_count} 条消息`
+        : `已加载全部 ${msgs.length} 条 / 共 ${d.message_count} 条消息`;
+      transcript.appendChild(note);
+    }
+    wrap.appendChild(transcript);
+    box.appendChild(wrap);
+    const preserve = b.pendingPreserve;
+    b.pendingPreserve = null;
+    if (msgs.length) {
+      requestAnimationFrame(() => {
+        if (preserve) transcript.scrollTop = preserve.top + (transcript.scrollHeight - preserve.height);
+        else transcript.scrollTop = transcript.scrollHeight;
+      });
+    }
+  }
+    async function pickFolder(room) {
     const initial = room.local_path || `D:\\ai\\${room.room}`;
     try {
       return await invoke("pick_folder", { initial });
@@ -534,6 +1691,122 @@
       await refresh();
     } catch (e) {
       toast("保存失败：" + String(e));
+    }
+  }
+
+  /* ======================================================== delete project */
+  const del = { room: null, step: 1, also: false, busy: false };
+
+  function findRoom(name) {
+    return ((acct && acct.rooms) || []).find((r) => r.room === name) || null;
+  }
+
+  function openDelete(roomName) {
+    del.room = roomName;
+    del.step = 1;
+    del.also = false;
+    del.busy = false;
+    el.dmKnow.checked = false;
+    el.dmInput.value = "";
+    el.dmError.hidden = true;
+    el.dmError.textContent = "";
+    el.delModal.hidden = false;
+    renderDelete();
+  }
+
+  function closeDelete() {
+    if (del.busy) return;
+    el.delModal.hidden = true;
+    del.room = null;
+  }
+
+  function renderDelete() {
+    if (!del.room) return;
+    const roomName = del.room;
+    const proj = findRoom(roomName);
+    const spaceCount = proj && proj.space_count ? proj.space_count : 0;
+    const docCount = (proj && proj.document_count) || 0;
+    const wsName = (proj && proj.workspace_name) || roomName;
+    const spaceLabel = proj && proj.project_spaces && proj.project_spaces.length ? proj.project_spaces.join("、") : wsName;
+    const canKnowledge = spaceCount > 0;
+    if (!canKnowledge) del.also = false;
+
+    el.dmStep.textContent = `第 ${del.step} / 3 步`;
+    el.dmPane1.hidden = del.step !== 1;
+    el.dmPane2.hidden = del.step !== 2;
+    el.dmPane3.hidden = del.step !== 3;
+    el.dmBack.hidden = del.step === 1;
+    el.dmClose.disabled = del.busy;
+    el.dmCancel.disabled = del.busy;
+    el.dmBack.disabled = del.busy;
+    el.dmKnow.disabled = !canKnowledge || del.busy;
+    el.dmInput.disabled = del.busy;
+
+    if (del.step === 1) {
+      el.dmTitle.textContent = `删除项目 #${roomName}？`;
+      el.dmDesc1.textContent =
+        "将永久删除该项目的作战室消息、文件锁、成员绑定与本机项目映射，删除后无法恢复。";
+      el.dmNext.textContent = "继续删除";
+      el.dmNext.disabled = del.busy;
+    } else if (del.step === 2) {
+      el.dmTitle.textContent = "再次确认删除";
+      el.dmDesc2.textContent = `即将删除项目 #${roomName}，请再次确认。`;
+      el.dmKnowWrap.className = canKnowledge ? "dm-check" : "dm-check is-disabled";
+      el.dmKnow.checked = del.also && canKnowledge;
+      el.dmKnowText.textContent = canKnowledge
+        ? `同时删除知识空间「${spaceLabel}」（${spaceCount} 个空间 · ${docCount} 篇文档，含自动记录子空间）`
+        : "同时删除知识空间（未找到该项目的知识空间）";
+      el.dmKnowHint.textContent = canKnowledge
+        ? "勾选后需在下一步输入完整项目名，才允许删除。"
+        : "没有可删除的知识空间，只删除项目本身。";
+      el.dmNext.textContent = del.also && canKnowledge ? "下一步：输入项目名确认" : "确认删除";
+      el.dmNext.disabled = del.busy;
+    } else {
+      el.dmTitle.textContent = "输入项目名称以确认";
+      el.dmDesc3.textContent = `此操作将永久删除项目 #${roomName} 及知识空间「${spaceLabel}」（${spaceCount} 个空间 · ${docCount} 篇文档），并清空检索索引，不可恢复。请输入完整项目名以确认：`;
+      el.dmTarget.textContent = roomName;
+      el.dmInput.placeholder = `输入 ${roomName}`;
+      el.dmNext.textContent = "永久删除项目与知识空间";
+      el.dmNext.disabled = del.busy || el.dmInput.value.trim() !== roomName;
+    }
+  }
+
+  async function submitDelete() {
+    if (!del.room || del.busy) return;
+    const roomName = del.room;
+    const withKnowledge = del.also;
+    del.busy = true;
+    el.dmError.hidden = true;
+    el.dmNext.textContent = "正在删除…";
+    el.dmNext.disabled = true;
+    el.dmCancel.disabled = true;
+    el.dmBack.disabled = true;
+    el.dmClose.disabled = true;
+    try {
+      const res = await invoke("delete_room", {
+        payload: {
+          room: roomName,
+          delete_knowledge: withKnowledge,
+          confirm_name: withKnowledge ? el.dmInput.value.trim() : "",
+        },
+      });
+      del.busy = false;
+      el.delModal.hidden = true;
+      del.room = null;
+      const spaces = (res && res.deleted_spaces) || 0;
+      const docs = (res && res.deleted_documents) || 0;
+      toast(
+        withKnowledge
+          ? `已删除项目 #${roomName} 及 ${spaces} 个知识空间（${docs} 篇文档）`
+          : `已删除项目 #${roomName}`,
+      );
+      await loadAccount();
+      await refresh();
+    } catch (e) {
+      del.busy = false;
+      el.dmError.textContent = typeof e === "string" ? e : (e && e.message) || String(e);
+      el.dmError.hidden = false;
+      renderDelete();
     }
   }
 
@@ -577,7 +1850,8 @@
 
   /* ============================================================ logs */
   function renderLogs(lines) {
-    const joined = lines.join("\n");
+    const tail = lines.slice(-200);
+    const joined = tail.join("\n");
     if (joined === sig.logs) return;
     const nearBottom = el.logBox.scrollHeight - el.logBox.scrollTop - el.logBox.clientHeight < 40;
     const first = sig.logs === "";
@@ -615,7 +1889,7 @@
       frag.appendChild(span);
     });
     el.logBox.appendChild(frag);
-    el.logHint.textContent = `${lines.length} 行`;
+    el.logHint.textContent = lines.length > tail.length ? `${lines.length} 行 · 显示最近 ${tail.length} 行` : `${lines.length} 行`;
     if (nearBottom || first) el.logBox.scrollTop = el.logBox.scrollHeight;
   }
 
@@ -731,6 +2005,65 @@
     });
   });
 
+  /* ---- delete project modal ---- */
+  el.dmClose.addEventListener("click", closeDelete);
+  el.dmCancel.addEventListener("click", closeDelete);
+  el.delModal.addEventListener("click", (e) => {
+    if (e.target === el.delModal) closeDelete();
+  });
+  el.dmBack.addEventListener("click", () => {
+    if (del.busy || del.step <= 1) return;
+    del.step -= 1;
+    el.dmError.hidden = true;
+    renderDelete();
+  });
+  el.dmKnow.addEventListener("change", () => {
+    del.also = el.dmKnow.checked;
+    renderDelete();
+  });
+  el.dmInput.addEventListener("input", () => {
+    if (del.step === 3) el.dmNext.disabled = del.busy || el.dmInput.value.trim() !== del.room;
+  });
+  el.dmInput.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && del.step === 3 && el.dmInput.value.trim() === del.room && !del.busy) {
+      void submitDelete();
+    }
+  });
+  window.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && ui.sessionDelete) {
+      e.preventDefault();
+      closeSessionDeleteConfirm();
+      return;
+    }
+    if (e.key === "Escape" && ui.activeWorkspaceRoom) {
+      e.preventDefault();
+      closeSessionWorkspace();
+      return;
+    }
+    if (e.key === "Escape" && !el.delModal.hidden) {
+      e.preventDefault();
+      closeDelete();
+    }
+  });
+  el.dmNext.addEventListener("click", () => {
+    if (del.busy || !del.room) return;
+    if (del.step === 1) {
+      del.step = 2;
+      renderDelete();
+    } else if (del.step === 2) {
+      if (del.also) {
+        del.step = 3;
+        el.dmError.hidden = true;
+        renderDelete();
+        requestAnimationFrame(() => el.dmInput.focus());
+      } else {
+        void submitDelete();
+      }
+    } else if (el.dmInput.value.trim() === del.room) {
+      void submitDelete();
+    }
+  });
+
   /* ---- cli probe ---- */
   el.btnProbe.addEventListener("click", () =>
     call(async () => {
@@ -753,15 +2086,40 @@
   el.nav.querySelectorAll("a").forEach((a) => {
     a.addEventListener("click", (ev) => {
       ev.preventDefault();
+      if (ui.activeWorkspaceRoom) closeSessionWorkspace();
       const target = document.getElementById(a.dataset.target);
       if (!target) return;
       setActiveNav(a.dataset.target);
       target.scrollIntoView({ behavior: "smooth", block: "start" });
     });
   });
+  const sideProjToggle = document.getElementById("sideProjToggle");
+  if (sideProjToggle) {
+    sideProjToggle.addEventListener("click", () => {
+      ui.sideProjectsCollapsed = !ui.sideProjectsCollapsed;
+      try { localStorage.setItem("xy.sideProjectsCollapsed", ui.sideProjectsCollapsed ? "1" : "0"); } catch (_) {}
+      renderSideProjects();
+    });
+  }
+  const projSearch = document.getElementById("projSearch");
+  if (projSearch) {
+    projSearch.addEventListener("input", (e) => {
+      ui.projQuery = e.target.value || "";
+      ui.projPage = 1;
+      renderProjects();
+    });
+  }
+  const sideProjSearch = document.getElementById("sideProjSearch");
+  if (sideProjSearch) {
+    sideProjSearch.addEventListener("input", (e) => {
+      ui.sideProjectQuery = e.target.value || "";
+      ui.sideProjectLimit = 8;
+      renderSideProjects();
+    });
+  }
   let scrollTick = 0;
   el.main.addEventListener("scroll", () => {
-    if (scrollTick) return;
+    if (scrollTick || ui.activeWorkspaceRoom) return;
     scrollTick = requestAnimationFrame(() => {
       scrollTick = 0;
       const ids = ["secOverview", "secProjects", "secClis", "secLogs"];

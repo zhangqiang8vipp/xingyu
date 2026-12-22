@@ -24,6 +24,7 @@ type Props = {
   maxHeadByRoom: Record<string, number>;
   t: Translate;
   onChangeRoom: (next: string) => void;
+  onDeleteRoom?: (room: string) => void;
   onSwitchTenant?: (tenantId: string) => void;
   onSelectStage?: (next: StageMode) => void;
   onToggleExpand: () => void;
@@ -59,6 +60,7 @@ export default function FlowGraph({
   maxHeadByRoom,
   t,
   onChangeRoom,
+  onDeleteRoom,
   onSwitchTenant,
   onSelectStage,
   onToggleExpand,
@@ -132,6 +134,19 @@ export default function FlowGraph({
             options={roomOptions}
             onChange={onChangeRoom}
           />
+
+          {room && onDeleteRoom && (
+            <button
+              type="button"
+              className="rm-project-delete"
+              title={t(`删除项目 #${room}`, `Delete project #${room}`)}
+              aria-label={t(`删除项目 #${room}`, `Delete project #${room}`)}
+              onClick={() => onDeleteRoom(room)}
+            >
+              <Icon name="trash" size={13} />
+              <span>{t("删除", "Delete")}</span>
+            </button>
+          )}
 
           {onSelectStage && (
             <div className="rm-stage-pills" role="group" aria-label={t("视图切换", "View switcher")}>

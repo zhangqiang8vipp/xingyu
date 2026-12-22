@@ -1,3 +1,4 @@
 AI 品牌图标来源：
 - claude / codex / gemini / grok / antigravity：站点 site/public/images/agents（官方 / lobe-icons）
-- dsh(DeepSeek) / qwen / kimi / opencode / hermes(Nous Research)：@lobehub/icons-static-svg（官方品牌 SVG）
+- claude-zh（本机在线 claude 实际为 Claude 中文镜像）：D:\ai\mirror-ui\public\icon.svg
+- dsh(DeepSeek) / qwen / kimi / opencode / hermes(Nous Research) / openclaw(OpenClaw)：@lobehub/icons-static-svg（官方品牌 SVG）

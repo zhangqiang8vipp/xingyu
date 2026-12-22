@@ -71,9 +71,10 @@ OFFICIAL_AGENTS = {
     "qwen": ["qwen"],
     "kimi": ["kimi"],
     "hermes": ["hermes"],
+    "openclaw": ["openclaw"],
 }
 
-_WSL_HERMES_CACHE: dict[str, str | None] = {}
+_WSL_CLI_CACHE: dict[str, str | None] = {}
 
 
 def load_custom_agents() -> dict[str, dict]:
@@ -89,17 +90,18 @@ def load_custom_agents() -> dict[str, dict]:
     return {}
 
 
-def _detect_wsl_hermes() -> str | None:
-    """Detect whether Hermes Agent is installed in a local WSL distro (e.g. ai-agent)."""
-    if "distro" in _WSL_HERMES_CACHE:
-        return _WSL_HERMES_CACHE["distro"]
+def _detect_wsl_cli(command: str) -> str | None:
+    """Detect whether a CLI (e.g. hermes / openclaw) is installed in a local WSL distro."""
+    cache_key = command.strip().lower()
+    if cache_key in _WSL_CLI_CACHE:
+        return _WSL_CLI_CACHE[cache_key]
     if not shutil.which("wsl"):
-        _WSL_HERMES_CACHE["distro"] = None
+        _WSL_CLI_CACHE[cache_key] = None
         return None
     for distro in ("ai-agent", "Ubuntu", "Debian"):
         try:
             p = subprocess.run(
-                ["wsl", "-d", distro, "--", "bash", "-lc", "command -v hermes >/dev/null 2>&1 && echo OK"],
+                ["wsl", "-d", distro, "--", "bash", "-lc", f"command -v {cache_key} >/dev/null 2>&1 && echo OK"],
                 stdin=subprocess.DEVNULL,
                 capture_output=True,
                 text=True,
@@ -108,12 +110,20 @@ def _detect_wsl_hermes() -> str | None:
                 timeout=4,
             )
             if p.returncode == 0 and "OK" in (p.stdout or ""):
-                _WSL_HERMES_CACHE["distro"] = distro
+                _WSL_CLI_CACHE[cache_key] = distro
                 return distro
         except Exception:
             continue
-    _WSL_HERMES_CACHE["distro"] = None
+    _WSL_CLI_CACHE[cache_key] = None
     return None
+
+
+def _detect_wsl_hermes() -> str | None:
+    return _detect_wsl_cli("hermes")
+
+
+def _detect_wsl_openclaw() -> str | None:
+    return _detect_wsl_cli("openclaw")
 
 
 def resolve_node_exe() -> str:
@@ -177,6 +187,13 @@ def probe_agent(agent: str) -> tuple[bool, str]:
         if wsl_distro:
             return True, f"ready (wsl:{wsl_distro})"
         return False, "CLI not installed"
+    if a == "openclaw":
+        if shutil.which("openclaw"):
+            return True, "ready"
+        wsl_distro = _detect_wsl_openclaw()
+        if wsl_distro:
+            return True, f"ready (wsl:{wsl_distro})"
+        return False, "CLI not installed"
 
     if a == "claude-us":
         cli_path = Path(os.environ.get("CLAUDE_US_CLI", "").strip() or CLAUDE_US_DEFAULT_CLI)
@@ -202,13 +219,20 @@ def probe_agent(agent: str) -> tuple[bool, str]:
         authed = bool(os.environ.get("ANTIGRAVITY_LS_ADDRESS")) or (home / ".gemini" / "antigravity").is_dir()
         return (True, "ready") if authed else (False, "installed but not initialized (~/.gemini/antigravity)")
     if a == "grok":
-        grok_dir = home / ".grok"
+        # Grok CLI 支持用 GROK_HOME 指定数据目录（本机指向独立的 CLI 目录），登录凭据与 sessions 都在该目录下。
+        grok_dirs = [home / ".grok"]
+        grok_home = os.environ.get("GROK_HOME", "").strip()
+        if grok_home:
+            gh = Path(os.path.expanduser(grok_home))
+            if gh not in grok_dirs:
+                grok_dirs.insert(0, gh)
         has_creds = any(
-            (grok_dir / fname).exists()
-            for fname in ("credentials.json", "auth.json", "oauth.json", "token.json", "sessions")
+            (d / fname).exists()
+            for d in grok_dirs
+            for fname in ("auth.json", "credentials.json", "oauth.json", "token.json", "sessions")
         )
         authed = bool(os.environ.get("XAI_API_KEY")) or has_creds
-        return (True, "ready") if authed else (False, "installed but not signed in (~/.grok)")
+        return (True, "ready") if authed else (False, "installed but not signed in (~/.grok or $GROK_HOME)")
     if a == "gemini":
         authed = bool(os.environ.get("GEMINI_API_KEY")) or (home / ".gemini" / "oauth_creds.json").exists() or (home / ".gemini" / "google_accounts.json").exists()
         return (True, "ready") if authed else (False, "installed but not signed in (~/.gemini)")
@@ -394,7 +418,10 @@ def sanitize_human_prompt_for_claude_us(prompt: str) -> str:
 
 def uses_stdin_prompt(agent: str, prompt: str) -> bool:
     """判断指定 CLI 在超长提示词下是否改用 stdin 管道传入正文，避免命令行长度或转义受限。"""
-    return (agent or "").strip().lower() in ("codex", "claude-us") and len(prompt or "") > CODEX_STDIN_PROMPT_THRESHOLD
+    key = (agent or "").strip().lower()
+    if key == "openclaw":
+        return True
+    return key in ("codex", "claude-us") and len(prompt or "") > CODEX_STDIN_PROMPT_THRESHOLD
 
 
 def should_claude_us_return_zh(prompt: str, model: str = "") -> bool:
@@ -575,6 +602,21 @@ def build_official_cli_cmd(
         if wsl_distro:
             return ["wsl", "-d", wsl_distro, "--", "hermes", "chat", "-q", prompt, "--format", "stream-json"]
         return ["hermes", "chat", "-q", prompt, "--format", "stream-json"]
+    if agent == "openclaw":
+        # 无头单轮执行（不依赖常驻 Gateway），提示词经 stdin 的 --message-file - 传入，避免命令行长度限制。
+        cmd = ["openclaw", "agent", "exec", "--json", "--message-file", "-"]
+        if m:
+            cmd += ["--model", m]
+        if eff:
+            cmd += ["--thinking", eff]
+        if int(timeout or 0) > 0:
+            cmd += ["--timeout", str(min(int(timeout), 3600))]
+        if shutil.which("openclaw"):
+            return cmd
+        wsl_distro = _detect_wsl_openclaw()
+        if wsl_distro:
+            return ["wsl", "-d", wsl_distro, "--", *cmd]
+        return cmd
 
     # Pluggable user-defined adapter in ~/.xingyu/agents.json
     custom = load_custom_agents()
@@ -602,6 +644,7 @@ def parse_cli_json_output(stdout: str) -> tuple[str, str | None]:
     session_id = None
     stream_deltas: list[str] = []
     assistant_chunks: list[str] = []
+    payload_chunks: list[str] = []
     objects = _parse_cli_json_objects(stdout)
     for obj in objects:
         nested_res = obj.get("result") if isinstance(obj.get("result"), dict) else None
@@ -611,14 +654,22 @@ def parse_cli_json_output(stdout: str) -> tuple[str, str | None]:
                 cand.get("conversation_id")
                 or cand.get("session_id")
                 or cand.get("sessionId")
+                or cand.get("session_key")
                 or cand.get("thread_id")
                 or (cand.get("thread") or {}).get("id")
                 or session_id
             )
-            for key in ("result", "response", "reply", "text", "message", "final_message"):
+            for key in ("result", "response", "reply", "text", "message", "final_message", "final"):
                 v = cand.get(key)
                 if isinstance(v, str) and v.strip():
                     text = v
+            payloads = cand.get("payloads")
+            if isinstance(payloads, list):
+                for pl in payloads:
+                    if isinstance(pl, dict) and isinstance(pl.get("text"), str) and pl["text"].strip():
+                        payload_chunks.append(pl["text"])
+                    elif isinstance(pl, str) and pl.strip():
+                        payload_chunks.append(pl)
         item = obj.get("item")
         if isinstance(item, dict) and item.get("type") == "agent_message":
             inner = item.get("text") or item.get("content")
@@ -640,7 +691,8 @@ def parse_cli_json_output(stdout: str) -> tuple[str, str | None]:
                     assistant_chunks.append(blk["text"])
     if not text:
         joined_delta = "".join(stream_deltas).strip()
-        text = joined_delta or (assistant_chunks[-1].strip() if assistant_chunks else "") or stdout.strip()
+        payload_text = "\n".join(payload_chunks).strip()
+        text = joined_delta or payload_text or (assistant_chunks[-1].strip() if assistant_chunks else "") or stdout.strip()
     return text, session_id
 
 
@@ -676,6 +728,13 @@ def extract_cli_json_error(stdout: str) -> str:
     if not objects:
         return ""
     for obj in objects:
+        if obj.get("ok") is False:
+            err_obj = obj.get("error")
+            if isinstance(err_obj, dict):
+                err_msg = err_obj.get("message") or err_obj.get("type") or err_obj.get("kind")
+            else:
+                err_msg = err_obj
+            return str(err_msg or "cli returned ok=false").strip()
         if obj.get("is_error") is True:
             err_msg = (
                 obj.get("result")

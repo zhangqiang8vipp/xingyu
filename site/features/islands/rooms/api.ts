@@ -145,6 +145,23 @@ export type RoomProject = {
   owner_name?: string;
 };
 
+export type RoomProjectSpace = {
+  id: string;
+  name: string;
+  slug: string;
+  document_count: number;
+  is_log?: boolean;
+};
+
+/** 房间对应的项目知识空间概况（作战实验室下的项目空间 + 自动记录子空间，用于删除时提示）。 */
+export type RoomProjectSummary = {
+  workspace_id: string;
+  workspace_name: string;
+  space_count: number;
+  document_count?: number;
+  spaces?: RoomProjectSpace[];
+};
+
 export type HumanDispatch = {
   id: string;
   room: string;
@@ -159,6 +176,7 @@ export type HumanDispatch = {
 
 export type Overview = {
   active_rooms?: string[];
+  room_projects?: Record<string, RoomProjectSummary>;
   online_relays: Relay[];
   online_humans?: HumanPresence[];
   pending_decisions: Question[];
@@ -714,6 +732,30 @@ export async function rewindRoom(input: RewindInput): Promise<RewindResponse> {
   return request<RewindResponse>("/api/v1/war-room/rewind", {
     method: "POST",
     body: JSON.stringify(input),
+  });
+}
+
+export type DeleteRoomResponse = {
+  ok: boolean;
+  room: string;
+  delete_knowledge: boolean;
+  deleted_messages: number;
+  deleted_spaces: number;
+  deleted_documents: number;
+  deleted_bindings: number;
+  workspace_id?: string;
+  workspace_name?: string;
+  workspace_archived?: boolean;
+};
+
+/** 删除项目（房间）；勾选后同时删除该项目绑定的知识空间时必须提供完整项目名作为确认。 */
+export async function deleteRoom(room: string, opts: { deleteKnowledge: boolean; confirmName?: string }): Promise<DeleteRoomResponse> {
+  return request<DeleteRoomResponse>("/api/v1/war-room/rooms/" + encodeURIComponent(room), {
+    method: "DELETE",
+    body: JSON.stringify({
+      delete_knowledge: opts.deleteKnowledge,
+      confirm_name: opts.deleteKnowledge ? opts.confirmName ?? "" : "",
+    }),
   });
 }
 

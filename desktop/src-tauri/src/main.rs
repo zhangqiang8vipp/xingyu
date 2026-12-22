@@ -6,8 +6,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use serde::{Deserialize, Serialize};
-use std::collections::VecDeque;
-use std::io::{BufRead, BufReader};
+use std::collections::{HashMap, VecDeque};
+use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
@@ -20,8 +20,8 @@ use std::os::windows::process::CommandExt;
 
 const RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
 const RUN_VALUE: &str = "XingyuNode";
-const BUILTIN_ORDER: [&str; 11] = [
-    "claude", "claude-us", "codex", "agy", "gemini", "grok", "dsh", "opencode", "qwen", "kimi", "hermes",
+const BUILTIN_ORDER: [&str; 12] = [
+    "claude", "claude-us", "codex", "agy", "gemini", "grok", "dsh", "opencode", "qwen", "kimi", "hermes", "openclaw",
 ];
 
 struct Inner {
@@ -76,6 +76,78 @@ struct StateDto {
     relay_pid: Option<u32>,
 }
 
+#[derive(Serialize, Deserialize, Clone, Default)]
+struct SessionAgentDto {
+    agent: String,
+    count: u32,
+}
+
+#[derive(Serialize, Deserialize, Clone, Default)]
+struct SessionBriefDto {
+    agent: String,
+    id: String,
+    title: String,
+    updated_at: String,
+    #[serde(default)]
+    snippet: String,
+    #[serde(default)]
+    message_count: u32,
+}
+
+#[derive(Serialize, Deserialize, Clone, Default)]
+#[serde(default)]
+struct SessionMessageDto {
+    role: String,
+    text: String,
+    time: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, Default)]
+#[serde(default)]
+struct SessionDetailDto {
+    agent: String,
+    id: String,
+    title: String,
+    cwd: String,
+    created_at: String,
+    updated_at: String,
+    message_count: u32,
+    storage_path: String,
+    messages: Vec<SessionMessageDto>,
+    truncated: bool,
+    has_more_older: bool,
+    first_seq: i64,
+    indexed: bool,
+    resume_command: String,
+    error: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, Default)]
+#[serde(default)]
+struct SessionPageDto {
+    total: u32,
+    page: u32,
+    page_size: u32,
+    pages: u32,
+    has_more: bool,
+    has_prev: bool,
+    agents: Vec<SessionAgentDto>,
+    sessions: Vec<SessionBriefDto>,
+    query_mode: String,
+    source: String,
+    error: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, Default)]
+struct SessionOverviewDto {
+    #[serde(default)]
+    count: u32,
+    #[serde(default)]
+    agents: Vec<SessionAgentDto>,
+    #[serde(default)]
+    sessions: Vec<SessionBriefDto>,
+}
+
 #[derive(Serialize, Clone)]
 struct RoomDto {
     room: String,
@@ -83,6 +155,21 @@ struct RoomDto {
     source: String, // config | auto | ""
     enabled: bool,
     has_relay: bool,
+    workspace_name: Option<String>,
+    space_count: u32,
+    document_count: u32,
+    project_spaces: Vec<String>,
+    session_count: u32,
+    session_agents: Vec<SessionAgentDto>,
+    sessions: Vec<SessionBriefDto>,
+}
+
+#[derive(Clone)]
+struct RoomProjectInfo {
+    workspace_name: String,
+    space_count: u32,
+    document_count: u32,
+    project_spaces: Vec<String>,
 }
 
 #[derive(Serialize, Clone)]
@@ -102,6 +189,15 @@ struct BindingPayload {
     url: String,
     pat: String,
     projects: Vec<ProjectDto>,
+}
+
+#[derive(Deserialize)]
+struct DeleteRoomPayload {
+    room: String,
+    #[serde(default)]
+    delete_knowledge: bool,
+    #[serde(default)]
+    confirm_name: String,
 }
 
 #[derive(Deserialize)]
@@ -380,8 +476,10 @@ fn probe_clis() -> Vec<CliDto> {
             return;
         }
         seen.push(name.to_string());
+        // 本机 claude CLI 实际是 Claude 中文镜像，界面显示为 claude-zh
+        let display_name = if name == "claude" { "claude-zh" } else { name };
         clis.push(CliDto {
-            name: name.to_string(),
+            name: display_name.to_string(),
             ok: active.iter().any(|a| a == &name.to_lowercase()),
             note: note.to_string(),
         });
@@ -407,7 +505,40 @@ fn probe_clis() -> Vec<CliDto> {
     clis
 }
 
-// ---------------------------------------------------------------- relay process
+// ---------------------------------------------------------------- local sessions
+
+fn scan_local_sessions(paths: &[String]) -> HashMap<String, SessionOverviewDto> {
+    if paths.is_empty() {
+        return HashMap::new();
+    }
+    let (py, args) = match resolve_script("local-sessions") {
+        Ok(v) => v,
+        Err(_) => return HashMap::new(),
+    };
+    let mut cmd = Command::new(&py);
+    cmd.args(&args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .env("PYTHONIOENCODING", "utf-8");
+    #[cfg(windows)]
+    {
+        cmd.creation_flags(0x08000000);
+    }
+    let Ok(mut child) = cmd.spawn() else {
+        return HashMap::new();
+    };
+    if let Some(mut stdin) = child.stdin.take() {
+        let payload = serde_json::json!({ "paths": paths });
+        let _ = stdin.write_all(payload.to_string().as_bytes());
+    }
+    let Ok(output) = child.wait_with_output() else {
+        return HashMap::new();
+    };
+    let text = String::from_utf8_lossy(&output.stdout);
+    let start = text.find('{').unwrap_or(0);
+    serde_json::from_str::<HashMap<String, SessionOverviewDto>>(&text[start..]).unwrap_or_default()
+}
 
 fn stop_relay_inner(inner: &Arc<Mutex<Inner>>) {
     let taken = inner.lock().ok().and_then(|mut g| {
@@ -561,6 +692,50 @@ fn detect_local_dir(room: &str) -> Option<String> {
         .map(|p| p.to_string_lossy().to_string())
 }
 
+fn http_delete_json(url: &str, pat: &str, body: &serde_json::Value) -> Result<serde_json::Value, String> {
+    let agent = ureq::AgentBuilder::new()
+        .timeout_connect(std::time::Duration::from_secs(6))
+        .timeout(std::time::Duration::from_secs(20))
+        .build();
+    match agent
+        .delete(url)
+        .set("Authorization", &format!("Bearer {pat}"))
+        .set("Accept", "application/json")
+        .send_json(body.clone())
+    {
+        Ok(resp) => resp
+            .into_json::<serde_json::Value>()
+            .map_err(|e| format!("响应不是合法 JSON：{e}")),
+        Err(ureq::Error::Status(401, _)) => Err("PAT 无效或已过期（401）".into()),
+        Err(ureq::Error::Status(403, _)) => Err("当前账号没有删除该项目的权限（403）".into()),
+        Err(ureq::Error::Status(code, resp)) => {
+            let text = resp.into_string().unwrap_or_default();
+            let msg = serde_json::from_str::<serde_json::Value>(&text)
+                .ok()
+                .and_then(|v| {
+                    let err = v.get("error")?;
+                    err.as_str()
+                        .map(|s| s.to_string())
+                        .or_else(|| err.get("message").and_then(|m| m.as_str()).map(|s| s.to_string()))
+                })
+                .filter(|s| !s.trim().is_empty());
+            Err(msg.unwrap_or_else(|| format!("服务端返回错误（HTTP {code}）")))
+        }
+        Err(ureq::Error::Transport(t)) => Err(format!("无法连接星屿服务：{t}")),
+    }
+}
+
+fn path_escape(s: &str) -> String {
+    let mut out = String::new();
+    for b in s.as_bytes() {
+        match *b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => out.push(*b as char),
+            other => out.push_str(&format!("%{other:02X}")),
+        }
+    }
+    out
+}
+
 fn http_get_json(url: &str, pat: &str) -> Result<serde_json::Value, String> {
     let agent = ureq::AgentBuilder::new()
         .timeout_connect(std::time::Duration::from_secs(6))
@@ -628,8 +803,41 @@ fn fetch_account_inner() -> AccountDto {
 
     let mut rooms: Vec<String> = Vec::new();
     let mut relay_nodes: std::collections::HashMap<String, Vec<String>> = std::collections::HashMap::new();
+    // 房间 → 绑定工作区（知识空间）概况，供删除时提示与二次确认
+    let mut room_projects: std::collections::HashMap<String, RoomProjectInfo> = std::collections::HashMap::new();
 
     if let Ok(ov) = http_get_json(&format!("{base}/war-room/overview"), &pat) {
+        if let Some(map) = ov.get("room_projects").and_then(|v| v.as_object()) {
+            for (room_key, val) in map {
+                let name = val
+                    .get("workspace_name")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                let count = val.get("space_count").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
+                let doc_count = val.get("document_count").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
+                let project_spaces: Vec<String> = val
+                    .get("spaces")
+                    .and_then(|v| v.as_array())
+                    .map(|arr| {
+                        arr.iter()
+                            .filter(|sp| !sp.get("is_log").and_then(|b| b.as_bool()).unwrap_or(false))
+                            .filter_map(|sp| sp.get("name").and_then(|n| n.as_str()).map(|s| s.to_string()))
+                            .filter(|s| !s.trim().is_empty())
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                room_projects.insert(
+                    room_key.to_lowercase(),
+                    RoomProjectInfo {
+                        workspace_name: name,
+                        space_count: count,
+                        document_count: doc_count,
+                        project_spaces,
+                    },
+                );
+            }
+        }
         if let Some(arr) = ov.get("active_rooms").and_then(|v| v.as_array()) {
             for r in arr {
                 if let Some(s) = r.as_str() {
@@ -680,6 +888,17 @@ fn fetch_account_inner() -> AccountDto {
         .map(|room| {
             let key = room.to_lowercase();
             let cfg_path = configured_map.get(&key).cloned().unwrap_or_default();
+            let (workspace_name, space_count, document_count, project_spaces) = room_projects
+                .get(&key)
+                .map(|info| {
+                    (
+                        if info.workspace_name.trim().is_empty() { None } else { Some(info.workspace_name.clone()) },
+                        info.space_count,
+                        info.document_count,
+                        info.project_spaces.clone(),
+                    )
+                })
+                .unwrap_or((None, 0, 0, Vec::new()));
             if !cfg_path.is_empty() {
                 RoomDto {
                     has_relay: relay_nodes.contains_key(&room) || relay_nodes.contains_key(&key),
@@ -687,6 +906,13 @@ fn fetch_account_inner() -> AccountDto {
                     local_path: cfg_path,
                     source: "config".into(),
                     enabled: true,
+                    workspace_name,
+                    space_count,
+                    document_count,
+                    project_spaces,
+                    session_count: 0,
+                    session_agents: Vec::new(),
+                    sessions: Vec::new(),
                 }
             } else if let Some(auto) = detect_local_dir(&room) {
                 RoomDto {
@@ -695,6 +921,13 @@ fn fetch_account_inner() -> AccountDto {
                     local_path: auto,
                     source: "auto".into(),
                     enabled: true,
+                    workspace_name,
+                    space_count,
+                    document_count,
+                    project_spaces,
+                    session_count: 0,
+                    session_agents: Vec::new(),
+                    sessions: Vec::new(),
                 }
             } else {
                 RoomDto {
@@ -703,10 +936,31 @@ fn fetch_account_inner() -> AccountDto {
                     local_path: String::new(),
                     source: String::new(),
                     enabled: false,
+                    workspace_name,
+                    space_count,
+                    document_count,
+                    project_spaces,
+                    session_count: 0,
+                    session_agents: Vec::new(),
+                    sessions: Vec::new(),
                 }
             }
         })
         .collect();
+
+    let paths: Vec<String> = list
+        .iter()
+        .filter(|r| !r.local_path.trim().is_empty())
+        .map(|r| r.local_path.clone())
+        .collect();
+    let overviews = scan_local_sessions(&paths);
+    for r in list.iter_mut() {
+        if let Some(ov) = overviews.get(&r.local_path) {
+            r.session_count = ov.count;
+            r.session_agents = ov.agents.clone();
+            r.sessions = ov.sessions.clone();
+        }
+    }
 
     list.sort_by(|a, b| {
         let rank = |r: &RoomDto| if r.enabled { 0 } else if r.has_relay { 1 } else { 2 };
@@ -723,6 +977,211 @@ fn fetch_account_inner() -> AccountDto {
 #[tauri::command]
 fn fetch_account() -> AccountDto {
     fetch_account_inner()
+}
+
+#[tauri::command]
+async fn list_project_sessions(
+    project_dir: String,
+    query: Option<String>,
+    agent: Option<String>,
+    page: Option<u32>,
+    page_size: Option<u32>,
+    refresh: Option<bool>,
+) -> Result<SessionPageDto, String> {
+    let (py, args) = resolve_script("session-query")?;
+    let mut cmd = Command::new(&py);
+    cmd.args(&args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .env("PYTHONIOENCODING", "utf-8");
+    #[cfg(windows)]
+    {
+        cmd.creation_flags(0x08000000);
+    }
+    let mut child = cmd.spawn().map_err(|e| format!("无法查询会话索引：{e}"))?;
+    if let Some(mut stdin) = child.stdin.take() {
+        let payload = serde_json::json!({
+            "project_dir": project_dir,
+            "query": query.unwrap_or_default(),
+            "agent": agent.unwrap_or_default(),
+            "page": page.unwrap_or(1),
+            "page_size": page_size.unwrap_or(25),
+            "refresh": refresh.unwrap_or(false),
+        });
+        let _ = stdin.write_all(payload.to_string().as_bytes());
+    }
+    let output = child.wait_with_output().map_err(|e| format!("读取会话索引失败：{e}"))?;
+    let text = String::from_utf8_lossy(&output.stdout);
+    let start = text.find('{').ok_or_else(|| "会话索引返回为空".to_string())?;
+    let dto: SessionPageDto = serde_json::from_str(&text[start..]).map_err(|e| format!("解析会话索引失败：{e}"))?;
+    if !dto.error.trim().is_empty() {
+        return Err(dto.error);
+    }
+    Ok(dto)
+}
+
+#[tauri::command]
+async fn get_session_detail(
+    agent: String,
+    id: String,
+    cwd: String,
+    before_seq: Option<i64>,
+    limit: Option<u32>,
+) -> Result<SessionDetailDto, String> {
+    let (py, args) = resolve_script("session-detail")?;
+    let mut cmd = Command::new(&py);
+    cmd.args(&args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .env("PYTHONIOENCODING", "utf-8");
+    #[cfg(windows)]
+    {
+        cmd.creation_flags(0x08000000);
+    }
+    let mut child = cmd.spawn().map_err(|e| format!("无法读取会话详情：{e}"))?;
+    if let Some(mut stdin) = child.stdin.take() {
+        let mut payload = serde_json::json!({ "agent": agent, "id": id, "cwd": cwd });
+        if let Some(l) = limit {
+            payload["limit"] = serde_json::json!(l);
+        }
+        if let Some(b) = before_seq {
+            payload["before_seq"] = serde_json::json!(b);
+        }
+        let _ = stdin.write_all(payload.to_string().as_bytes());
+    }
+    let output = child.wait_with_output().map_err(|e| format!("读取会话详情失败：{e}"))?;
+    let text = String::from_utf8_lossy(&output.stdout);
+    let start = text.find('{').ok_or_else(|| "会话详情返回为空".to_string())?;
+    serde_json::from_str::<SessionDetailDto>(&text[start..]).map_err(|e| format!("解析会话详情失败：{e}"))
+}
+
+#[tauri::command]
+async fn resume_session(agent: String, id: String, cwd: String) -> Result<(), String> {
+    let a = agent.trim().to_lowercase();
+    let sid = id.trim();
+    if sid.is_empty()
+        || sid.len() > 160
+        || !sid.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+    {
+        return Err("会话 ID 不合法".into());
+    }
+    let dir = PathBuf::from(cwd.trim());
+    if !dir.is_dir() {
+        return Err(format!("项目目录不存在：{}", dir.display()));
+    }
+    let (label, cli_args): (&str, Vec<String>) = match a.as_str() {
+        "claude" | "claude-zh" => ("Claude", vec!["claude".into(), "--resume".into(), sid.into()]),
+        "codex" => ("Codex", vec!["codex".into(), "resume".into(), "--no-daemon".into(), sid.into()]),
+        "grok" => ("Grok", vec!["grok".into(), "--resume".into(), sid.into()]),
+        "opencode" => ("OpenCode", vec!["opencode".into(), "--session".into(), sid.into()]),
+        _ => return Err(format!("暂不支持从星屿一键继续 {} 会话", a)),
+    };
+    let short = sid.chars().take(8).collect::<String>();
+    let _title = format!("{label} · {short}");
+    // 这台机器上 wt.exe 的参数化启动会报 0xd0000008（连 wt new-tab cmd.exe 都失败），
+    // 直接用 CREATE_NEW_CONSOLE 起 cmd.exe，由 Windows 默认终端托管，稳定且不经过 wt 命令行解析。
+    Command::new("cmd.exe")
+        .arg("/k")
+        .args(&cli_args)
+        .current_dir(&dir)
+        .creation_flags(0x00000010)
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| format!("无法打开终端：{e}"))
+}
+
+#[tauri::command]
+async fn delete_session(agent: String, id: String, cwd: String) -> Result<serde_json::Value, String> {
+    let sid = id.trim().to_string();
+    if sid.is_empty()
+        || sid.len() > 160
+        || !sid.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+    {
+        return Err("会话 ID 不合法".into());
+    }
+    let (py, args) = resolve_script("session-delete")?;
+    let mut cmd = Command::new(&py);
+    cmd.args(&args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .env("PYTHONIOENCODING", "utf-8");
+    #[cfg(windows)]
+    {
+        cmd.creation_flags(0x08000000);
+    }
+    let mut child = cmd.spawn().map_err(|e| format!("无法删除会话：{e}"))?;
+    if let Some(mut stdin) = child.stdin.take() {
+        let payload = serde_json::json!({ "agent": agent, "id": sid, "cwd": cwd });
+        let _ = stdin.write_all(payload.to_string().as_bytes());
+    }
+    let output = child.wait_with_output().map_err(|e| format!("删除会话失败：{e}"))?;
+    let text = String::from_utf8_lossy(&output.stdout);
+    let start = text.find('{').ok_or_else(|| "删除会话返回为空".to_string())?;
+    let value: serde_json::Value = serde_json::from_str(&text[start..]).map_err(|e| format!("解析删除结果失败：{e}"))?;
+    if value.get("ok").and_then(|v| v.as_bool()) == Some(false) {
+        return Err(value.get("error").and_then(|v| v.as_str()).unwrap_or("删除会话失败").to_string());
+    }
+    Ok(value)
+}
+
+#[tauri::command]
+fn delete_room(state: State<'_, AppState>, payload: DeleteRoomPayload) -> Result<serde_json::Value, String> {
+    let room = payload.room.trim().to_string();
+    if room.is_empty() {
+        return Err("项目名不能为空".into());
+    }
+    let delete_knowledge = payload.delete_knowledge;
+    let confirm = payload.confirm_name.trim().to_string();
+    if delete_knowledge && confirm != room {
+        return Err(format!("项目名不匹配：需要输入「{room}」才能同时删除知识空间"));
+    }
+    let cfg = read_config();
+    let pat = cfg.get("pat").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+    if pat.is_empty() {
+        return Err("还没有连接账号（缺少 PAT）".into());
+    }
+    let Some(base) = api_base(&cfg) else {
+        return Err("服务地址为空".into());
+    };
+    let url = format!("{base}/war-room/rooms/{}", path_escape(&room));
+    let body = serde_json::json!({
+        "delete_knowledge": delete_knowledge,
+        "confirm_name": if delete_knowledge { confirm } else { String::new() },
+    });
+    let res = http_delete_json(&url, &pat, &body)?;
+
+    // 从本机 config 的项目映射里移除（不区分大小写），避免删除后列表残留
+    let mut cfg2 = read_config();
+    let mut changed = false;
+    if let Some(projects) = cfg2.get_mut("projects").and_then(|v| v.as_object_mut()) {
+        let keys: Vec<String> = projects
+            .keys()
+            .filter(|k| k.eq_ignore_ascii_case(&room))
+            .cloned()
+            .collect();
+        for k in keys {
+            projects.remove(&k);
+            changed = true;
+        }
+    }
+    if changed {
+        if let Ok(text) = serde_json::to_string_pretty(&cfg2) {
+            let _ = std::fs::write(config_path(), text);
+        }
+    }
+
+    // 若本机节点正在运行，重启以移除已删除项目的本地映射
+    let was_running = state.0.lock().map(|mut g| child_running(&mut g)).unwrap_or(false);
+    if was_running {
+        stop_relay_inner(&state.0);
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        let _ = spawn_relay(&state);
+    }
+    push_log(&state.0, format!("[node] 已删除项目 {room}（delete_knowledge={delete_knowledge}）"));
+    Ok(res)
 }
 
 #[tauri::command]
@@ -1011,6 +1470,11 @@ fn main() {
             save_binding,
             set_autostart,
             fetch_account,
+            delete_room,
+            resume_session,
+            get_session_detail,
+            list_project_sessions,
+            delete_session,
             pick_folder
         ])
         .setup(move |app| {

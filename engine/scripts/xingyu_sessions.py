@@ -20,9 +20,12 @@ import glob
 import json
 import os
 import re
+import sqlite3
 import threading
 import time
+import urllib.parse
 import urllib.request
+from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -399,6 +402,654 @@ def _scan_agy_sessions(limit: int = 15) -> list[dict]:
     return out
 
 
+def _mtime_iso(path: Path) -> str:
+    try:
+        return datetime.fromtimestamp(path.stat().st_mtime, tz=timezone.utc).isoformat().replace("+00:00", "Z")
+    except Exception:
+        return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+def _clean_prompt_text(text: str) -> str:
+    raw = re.sub(r"<system-reminder>.*?</system-reminder>", " ", text or "", flags=re.DOTALL | re.IGNORECASE)
+    raw = re.sub(r"<[^>]+>", " ", raw)
+    raw = re.sub(r"\s+", " ", raw).strip()
+    return raw[:100]
+
+
+def _scan_grok_sessions(repo_dir: Path, limit: int = 20) -> list[dict]:
+    """Grok CLI stores sessions under $GROK_HOME/sessions/<urlencoded-cwd>/<sid>/."""
+    grok_home = Path(os.environ.get("GROK_HOME") or (Path.home() / ".grok"))
+    root = grok_home / "sessions"
+    if not root.is_dir():
+        return []
+    matched_dirs: list[Path] = []
+    for pdir in root.iterdir():
+        if not pdir.is_dir():
+            continue
+        try:
+            decoded = urllib.parse.unquote(pdir.name).replace("/", os.sep)
+        except Exception:
+            decoded = pdir.name
+        if _cwd_matches_repo(decoded, repo_dir):
+            matched_dirs.append(pdir)
+    session_dirs: list[Path] = []
+    for pdir in matched_dirs:
+        for sdir in pdir.iterdir():
+            if not sdir.is_dir():
+                continue
+            mtime = sdir.stat().st_mtime
+            summary = sdir / "summary.json"
+            if summary.is_file():
+                try:
+                    mtime = max(mtime, summary.stat().st_mtime)
+                except Exception:
+                    pass
+            session_dirs.append((mtime, sdir))
+    session_dirs.sort(key=lambda x: x[0], reverse=True)
+    results: list[dict] = []
+    for _mtime, sdir in session_dirs:
+        if len(results) >= limit:
+            break
+        summary: dict = {}
+        sp = sdir / "summary.json"
+        if sp.is_file():
+            try:
+                summary = json.loads(sp.read_text(encoding="utf-8", errors="ignore"))
+            except Exception:
+                summary = {}
+        info = summary.get("info") if isinstance(summary.get("info"), dict) else {}
+        cwd = str(info.get("cwd") or summary.get("git_root_dir") or "").strip()
+        if not _cwd_matches_repo(cwd, repo_dir):
+            continue
+        title = str(summary.get("session_summary") or "").strip()
+        snippet = ""
+        if not title:
+            chat = sdir / "chat_history.jsonl"
+            if chat.is_file():
+                try:
+                    with chat.open("r", encoding="utf-8", errors="ignore") as fp:
+                        for idx, line in enumerate(fp):
+                            if idx > 80:
+                                break
+                            try:
+                                obj = json.loads(line)
+                            except json.JSONDecodeError:
+                                continue
+                            if obj.get("type") != "user":
+                                continue
+                            content = obj.get("content")
+                            pieces: list[str] = []
+                            if isinstance(content, str):
+                                pieces.append(content)
+                            elif isinstance(content, list):
+                                for part in content:
+                                    if isinstance(part, dict) and part.get("type") == "text":
+                                        pieces.append(str(part.get("text") or ""))
+                            text = _clean_prompt_text(" ".join(pieces))
+                            if text:
+                                snippet = text
+                                break
+                except Exception:
+                    pass
+        sid = str(info.get("id") or sdir.name).strip()
+        title = title or snippet or f"Grok 会话 {sid.replace('-', '')[-8:]}"
+        updated = str(summary.get("updated_at") or summary.get("last_active_at") or "").strip() or _mtime_iso(sp if sp.is_file() else sdir)
+        results.append({
+            "agent": "grok",
+            "id": sid,
+            "title": title,
+            "xy_tagged": bool(parse_xy_title(title)),
+            "cwd": cwd,
+            "updated_at": updated,
+            "snippet": snippet,
+            "message_count": int(summary.get("num_messages") or 0),
+        })
+    return results
+
+
+def _scan_dsh_sessions(repo_dir: Path, limit: int = 20) -> list[dict]:
+    """DeepSeek Harness stores zstd-compressed session event streams under ~/.dsh/sessions."""
+    root = Path.home() / ".dsh" / "sessions"
+    if not root.is_dir():
+        return []
+    try:
+        import zstandard as zstd  # type: ignore
+    except Exception:
+        return []
+    dirs: list[tuple[float, Path]] = []
+    for zpath in glob.glob(str(root / "*" / "*" / "session*.jsonl.zstd")):
+        p = Path(zpath)
+        try:
+            dirs.append((p.stat().st_mtime, p))
+        except Exception:
+            continue
+    dirs.sort(key=lambda x: x[0], reverse=True)
+    results: list[dict] = []
+    for mtime, zpath in dirs:
+        if len(results) >= limit:
+            break
+        header: dict = {}
+        title = ""
+        snippet = ""
+        last_ts = 0
+        msg_count = 0
+        try:
+            with zpath.open("rb") as raw:
+                reader = zstd.ZstdDecompressor().stream_reader(raw)
+                buf = b""
+                total = 0
+                while total < 12_000_000:
+                    chunk = reader.read(65536)
+                    if not chunk:
+                        break
+                    total += len(chunk)
+                    buf += chunk
+                    while b"\n" in buf:
+                        line, buf = buf.split(b"\n", 1)
+                        if not line.strip():
+                            continue
+                        try:
+                            obj = json.loads(line.decode("utf-8", "ignore"))
+                        except Exception:
+                            continue
+                        if not header and obj.get("type") == "session":
+                            header = obj
+                            if not _cwd_matches_repo(str(obj.get("cwd") or ""), repo_dir):
+                                buf = b""
+                                break
+                        if isinstance(obj.get("time"), (int, float)):
+                            last_ts = max(last_ts, int(obj["time"]))
+                        if obj.get("type") in ("user/message", "assistant/message"):
+                            data = obj.get("data") if isinstance(obj.get("data"), dict) else {}
+                            src = data.get("source") if isinstance(data.get("source"), dict) else {}
+                            if src.get("kind") != "user-approval":
+                                msg = data.get("message") if isinstance(data.get("message"), dict) else data
+                                if _clean_for_display(_content_text(msg.get("content"))).strip():
+                                    msg_count += 1
+                        if obj.get("type") == "session/title":
+                            data = obj.get("data") if isinstance(obj.get("data"), dict) else {}
+                            if str(data.get("title") or "").strip():
+                                title = str(data["title"]).strip()
+                        elif not snippet and obj.get("type") == "user/message":
+                            data = obj.get("data") if isinstance(obj.get("data"), dict) else {}
+                            content = data.get("content")
+                            pieces: list[str] = []
+                            if isinstance(content, list):
+                                for part in content:
+                                    if isinstance(part, dict) and part.get("type") == "text":
+                                        pieces.append(str(part.get("text") or ""))
+                            elif isinstance(content, str):
+                                pieces.append(content)
+                            text = _clean_prompt_text(" ".join(pieces))
+                            if text and not text.startswith("The user changed"):
+                                snippet = text
+                    if header and not _cwd_matches_repo(str(header.get("cwd") or ""), repo_dir):
+                        break
+        except Exception:
+            continue
+        if not header or not _cwd_matches_repo(str(header.get("cwd") or ""), repo_dir):
+            continue
+        sid = str(header.get("id") or zpath.parent.name).strip()
+        if sid.startswith("session-"):
+            sid = sid[len("session-"):]
+        updated = _mtime_iso(zpath)
+        if last_ts > 0:
+            try:
+                updated = datetime.fromtimestamp(last_ts / 1000.0, tz=timezone.utc).isoformat().replace("+00:00", "Z")
+            except Exception:
+                pass
+        title = title or snippet or "(untitled)"
+        results.append({
+            "agent": "dsh",
+            "id": sid,
+            "title": title,
+            "xy_tagged": bool(parse_xy_title(title)),
+            "cwd": str(header.get("cwd") or ""),
+            "updated_at": updated,
+            "snippet": snippet,
+            "message_count": msg_count,
+        })
+    return results
+
+
+def _scan_opencode_sessions(repo_dir: Path, limit: int = 20) -> list[dict]:
+    """OpenCode keeps sessions in SQLite at $XDG_DATA_HOME/opencode/opencode.db."""
+    xdg = os.environ.get("XDG_DATA_HOME", "").strip()
+    dbs = []
+    if xdg:
+        dbs.append(Path(xdg) / "opencode" / "opencode.db")
+    dbs.append(Path.home() / ".local" / "share" / "opencode" / "opencode.db")
+    db = next((p for p in dbs if p.is_file()), None)
+    if db is None:
+        return []
+    results: list[dict] = []
+    try:
+        con = sqlite3.connect(f"file:{db.as_posix()}?mode=ro", uri=True, timeout=2)
+        try:
+            rows = con.execute(
+                "select id, project_id, directory, title, time_updated from session order by time_updated desc"
+            ).fetchall()
+            pids: set[str] = set()
+            try:
+                for pid, directory in con.execute("select project_id, directory from project_directory"):
+                    if _cwd_matches_repo(str(directory or ""), repo_dir):
+                        pids.add(str(pid))
+            except Exception:
+                pass
+            for sid, pid, directory, title, updated_ms in rows:
+                if not _cwd_matches_repo(str(directory or ""), repo_dir) and str(pid) not in pids:
+                    continue
+                if len(results) >= limit:
+                    break
+                updated = ""
+                try:
+                    updated = datetime.fromtimestamp(int(updated_ms) / 1000.0, tz=timezone.utc).isoformat().replace("+00:00", "Z")
+                except Exception:
+                    updated = _mtime_iso(db)
+                t = str(title or "").strip() or "(untitled)"
+                try:
+                    msg_count = int(con.execute("select count(*) from message where session_id = ?", (str(sid),)).fetchone()[0])
+                except Exception:
+                    msg_count = 0
+                snippet = ""
+                try:
+                    row = con.execute(
+                        "select p.data from part p join message m on p.message_id = m.id "
+                        "where p.session_id = ? and json_extract(m.data, '$.role') = 'user' "
+                        "and json_extract(p.data, '$.type') = 'text' order by p.time_created asc limit 1",
+                        (str(sid),),
+                    ).fetchone()
+                    if row and isinstance(row[0], str):
+                        try:
+                            snippet = _clean_prompt_text(str(json.loads(row[0]).get("text") or ""))
+                        except Exception:
+                            snippet = _clean_prompt_text(str(row[0]))
+                except Exception:
+                    pass
+                results.append({
+                    "agent": "opencode",
+                    "id": str(sid),
+                    "title": t,
+                    "xy_tagged": bool(parse_xy_title(t)),
+                    "cwd": str(directory or ""),
+                    "updated_at": updated,
+                    "snippet": snippet,
+                    "message_count": msg_count,
+                })
+        finally:
+            con.close()
+    except Exception:
+        return []
+    return results
+
+
+SESSION_SCAN_AGENTS = ["claude", "codex", "grok", "dsh", "opencode"]
+
+
+def summarize_project_sessions(repo_dir: Path, limit: int = 300) -> dict:
+    """Return per-directory recognized session counts by agent + all recent sessions."""
+    items = discover_sessions(repo_dir, agents=SESSION_SCAN_AGENTS, limit=limit)
+    counts = Counter(str(s.get("agent") or "") for s in items)
+    agents = [
+        {"agent": a, "count": c}
+        for a, c in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))
+        if a
+    ]
+    sessions = [
+        {
+            "agent": str(s.get("agent") or ""),
+            "id": str(s.get("id") or ""),
+            "title": str(s.get("title") or "(untitled)"),
+            "updated_at": str(s.get("updated_at") or ""),
+            "snippet": str(s.get("snippet") or ""),
+            "message_count": int(s.get("message_count") or 0),
+        }
+        for s in items[:limit]
+    ]
+    return {"count": len(items), "agents": agents, "sessions": sessions}
+
+
+# ---------------------------------------------------------------------------
+# Session detail reader (for the session browser panel)
+# ---------------------------------------------------------------------------
+
+RESUME_COMMANDS = {
+    "claude": "claude --resume {id}",
+    "codex": "codex resume --no-daemon {id}",
+    "grok": "grok --resume {id}",
+    "opencode": "opencode --session {id}",
+}
+
+
+def _content_text(content) -> str:
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts: list[str] = []
+        for p in content:
+            if isinstance(p, str):
+                parts.append(p)
+            elif isinstance(p, dict) and p.get("type") in ("text", "input_text", "output_text"):
+                txt = p.get("text")
+                if isinstance(txt, str) and txt:
+                    parts.append(txt)
+        return "\n".join(parts)
+    return ""
+
+
+def _clean_for_display(text: str) -> str:
+    raw = re.sub(r"<system-reminder>.*?</system-reminder>", "", text or "", flags=re.DOTALL | re.IGNORECASE)
+    raw = raw.strip()
+    if len(raw) > 8000:
+        raw = raw[:8000].rstrip() + "…"
+    return raw
+
+
+def _detail_result(agent: str, sid: str, title: str, cwd: str, storage_path: str, messages: list[dict], count: int | None = None, full: bool = False) -> dict:
+    total = count if count is not None else len(messages)
+    recent = messages if full else messages[-80:]
+    first_user = next((m["text"] for m in messages if m.get("role") == "user" and m.get("text")), "")
+    first_line = first_user.splitlines()[0][:90] if first_user else ""
+    final_title = (title or "").strip() or first_line or f"{agent} 会话 {sid[-8:]}"
+    updated = ""
+    for m in reversed(messages):
+        if m.get("time"):
+            updated = str(m["time"])
+            break
+    created = str(messages[0].get("time") or "") if messages else ""
+    pat = RESUME_COMMANDS.get(agent)
+    return {
+        "agent": agent,
+        "id": sid,
+        "title": final_title,
+        "cwd": cwd,
+        "created_at": created,
+        "updated_at": updated,
+        "message_count": total,
+        "storage_path": storage_path,
+        "messages": recent,
+        "truncated": (not full) and total > len(recent),
+        "resume_command": pat.format(id=sid) if pat else "",
+    }
+
+
+def _detail_claude(sid: str, repo_dir: Path, full: bool = False) -> dict:
+    root = Path.home() / ".claude" / "projects"
+    matches = list(root.glob(f"*/{sid}.jsonl")) if root.is_dir() else []
+    if not matches:
+        return {"error": f"未找到 Claude 会话文件：{sid}"}
+    fpath = matches[0]
+    messages: list[dict] = []
+    title = ""
+    cwd = str(repo_dir)
+    for line in fpath.read_text(encoding="utf-8", errors="ignore").splitlines():
+        if not line.strip():
+            continue
+        try:
+            obj = json.loads(line)
+        except Exception:
+            continue
+        if isinstance(obj.get("cwd"), str) and obj["cwd"]:
+            cwd = obj["cwd"]
+        t = obj.get("type")
+        if t == "custom-title" and obj.get("customTitle"):
+            title = str(obj["customTitle"]).strip()
+        elif t == "ai-title" and obj.get("aiTitle"):
+            title = str(obj["aiTitle"]).strip()
+        elif t in ("user", "assistant"):
+            msg = obj.get("message") if isinstance(obj.get("message"), dict) else {}
+            text = _clean_for_display(_content_text(msg.get("content")))
+            if text:
+                messages.append({"role": t, "text": text, "time": str(obj.get("timestamp") or "")})
+    return _detail_result("claude", sid, title, cwd, str(fpath), messages, full=full)
+
+
+def _detail_codex(sid: str, repo_dir: Path, full: bool = False) -> dict:
+    sdir = Path.home() / ".codex" / "sessions"
+    target = None
+    cwd = str(repo_dir)
+    if sdir.is_dir():
+        for p in sorted(sdir.glob("**/*.jsonl"), key=lambda x: x.stat().st_mtime, reverse=True):
+            try:
+                with p.open("r", encoding="utf-8", errors="ignore") as fp:
+                    first = fp.readline()
+                o = json.loads(first)
+                payload = o.get("payload") if isinstance(o.get("payload"), dict) else {}
+                if o.get("type") == "session_meta" and str(payload.get("id") or "") == sid:
+                    target = p
+                    cwd = str(payload.get("cwd") or cwd)
+                    break
+            except Exception:
+                continue
+    if target is None:
+        return {"error": f"未找到 Codex 会话文件：{sid}"}
+    messages: list[dict] = []
+    for line in target.read_text(encoding="utf-8", errors="ignore").splitlines():
+        if not line.strip():
+            continue
+        try:
+            obj = json.loads(line)
+        except Exception:
+            continue
+        if obj.get("type") != "response_item":
+            continue
+        payload = obj.get("payload") if isinstance(obj.get("payload"), dict) else {}
+        if payload.get("type") != "message":
+            continue
+        role = str(payload.get("role") or "")
+        if role not in ("user", "assistant"):
+            continue
+        text = _clean_for_display(_content_text(payload.get("content")))
+        if text and role == "user" and (
+            text.startswith("# AGENTS.md instructions")
+            or text.startswith("<environment_context>")
+            or text.startswith("<user_instructions>")
+            or text.startswith("<permissions instructions>")
+            or text.startswith("<turn_aborted>")
+        ):
+            continue
+        if text:
+            messages.append({"role": role, "text": text, "time": str(obj.get("timestamp") or "")})
+    idx_entry = _load_codex_index().get(sid, {})
+    return _detail_result("codex", sid, str(idx_entry.get("thread_name") or ""), cwd, str(target), messages, full=full)
+
+
+def _detail_grok(sid: str, repo_dir: Path, full: bool = False) -> dict:
+    grok_home = Path(os.environ.get("GROK_HOME") or (Path.home() / ".grok"))
+    root = grok_home / "sessions"
+    sdir = None
+    cwd = str(repo_dir)
+    title = ""
+    if root.is_dir():
+        for pdir in root.iterdir():
+            if not pdir.is_dir():
+                continue
+            cand = pdir / sid
+            if cand.is_dir():
+                sdir = cand
+                try:
+                    cwd = urllib.parse.unquote(pdir.name).replace("/", os.sep)
+                except Exception:
+                    pass
+                break
+    if sdir is None:
+        return {"error": f"未找到 Grok 会话目录：{sid}"}
+    sp = sdir / "summary.json"
+    summary: dict = {}
+    if sp.is_file():
+        try:
+            summary = json.loads(sp.read_text(encoding="utf-8", errors="ignore"))
+        except Exception:
+            summary = {}
+    info = summary.get("info") if isinstance(summary.get("info"), dict) else {}
+    title = str(summary.get("session_summary") or "").strip()
+    cwd = str(info.get("cwd") or cwd)
+    messages: list[dict] = []
+    chat = sdir / "chat_history.jsonl"
+    if chat.is_file():
+        for line in chat.read_text(encoding="utf-8", errors="ignore").splitlines():
+            if not line.strip():
+                continue
+            try:
+                obj = json.loads(line)
+            except Exception:
+                continue
+            if obj.get("synthetic_reason") == "system_reminder":
+                continue
+            t = str(obj.get("type") or "")
+            if t not in ("user", "assistant"):
+                continue
+            text = _clean_for_display(_content_text(obj.get("content")))
+            if text:
+                messages.append({"role": t, "text": text, "time": str(obj.get("timestamp") or "")})
+    return _detail_result("grok", sid, title, cwd, str(sdir), messages, int(summary.get("num_messages") or len(messages)), full=full)
+
+
+def _detail_dsh(sid: str, repo_dir: Path, full: bool = False) -> dict:
+    try:
+        import zstandard as zstd  # type: ignore
+    except Exception:
+        return {"error": "当前 Python 缺少 zstandard，无法读取 DSH 压缩会话"}
+    root = Path.home() / ".dsh" / "sessions"
+    zpath = None
+    if root.is_dir():
+        for cand in glob.glob(str(root / "*" / f"*{sid}*" / "*.jsonl.zstd")):
+            zpath = Path(cand)
+            break
+    if zpath is None:
+        return {"error": f"未找到 DSH 会话文件：{sid}"}
+    header: dict = {}
+    cwd = str(repo_dir)
+    title = ""
+    messages: list[dict] = []
+    try:
+        with zpath.open("rb") as raw:
+            reader = zstd.ZstdDecompressor().stream_reader(raw)
+            buf = b""
+            while True:
+                chunk = reader.read(131072)
+                if not chunk:
+                    break
+                buf += chunk
+                while b"\n" in buf:
+                    line, buf = buf.split(b"\n", 1)
+                    if not line.strip():
+                        continue
+                    try:
+                        obj = json.loads(line.decode("utf-8", "ignore"))
+                    except Exception:
+                        continue
+                    t = obj.get("type")
+                    if t == "session" and not header:
+                        header = obj
+                        cwd = str(obj.get("cwd") or cwd)
+                    elif t == "session/title":
+                        data = obj.get("data") if isinstance(obj.get("data"), dict) else {}
+                        if data.get("title"):
+                            title = str(data["title"]).strip()
+                    elif t in ("user/message", "assistant/message"):
+                        data = obj.get("data") if isinstance(obj.get("data"), dict) else {}
+                        src = data.get("source") if isinstance(data.get("source"), dict) else {}
+                        if src.get("kind") == "user-approval":
+                            continue
+                        msg = data.get("message") if isinstance(data.get("message"), dict) else data
+                        text = _clean_for_display(_content_text(msg.get("content")))
+                        if text:
+                            ts = ""
+                            if isinstance(obj.get("time"), (int, float)):
+                                try:
+                                    ts = datetime.fromtimestamp(obj["time"] / 1000.0, tz=timezone.utc).isoformat().replace("+00:00", "Z")
+                                except Exception:
+                                    pass
+                            role = "user" if t == "user/message" else "assistant"
+                            messages.append({"role": role, "text": text, "time": ts})
+    except Exception as e:
+        return {"error": f"读取 DSH 会话失败：{e}"}
+    return _detail_result("dsh", sid, title, cwd, str(zpath), messages, full=full)
+
+
+def _detail_opencode(sid: str, repo_dir: Path, full: bool = False) -> dict:
+    xdg = os.environ.get("XDG_DATA_HOME", "").strip()
+    dbs = []
+    if xdg:
+        dbs.append(Path(xdg) / "opencode" / "opencode.db")
+    dbs.append(Path.home() / ".local" / "share" / "opencode" / "opencode.db")
+    db = next((p for p in dbs if p.is_file()), None)
+    if db is None:
+        return {"error": "未找到 OpenCode 本地数据库"}
+    messages: list[dict] = []
+    title = ""
+    cwd = str(repo_dir)
+    count = 0
+    try:
+        con = sqlite3.connect(f"file:{db.as_posix()}?mode=ro", uri=True, timeout=2)
+        try:
+            row = con.execute("select title, directory from session where id = ?", (sid,)).fetchone()
+            if row:
+                title = str(row[0] or "")
+                cwd = str(row[1] or cwd)
+            count = int(con.execute("select count(*) from message where session_id = ?", (sid,)).fetchone()[0])
+            rows = con.execute(
+                "select id, data, time_created from message where session_id = ? order by time_created asc, rowid asc",
+                (sid,),
+            ).fetchall()
+            for mid, mdata, created_ms in rows:
+                try:
+                    mobj = json.loads(mdata) if isinstance(mdata, str) else {}
+                except Exception:
+                    mobj = {}
+                role = str(mobj.get("role") or "")
+                if role not in ("user", "assistant"):
+                    continue
+                parts = con.execute(
+                    "select data from part where session_id = ? and message_id = ? order by time_created asc, rowid asc",
+                    (sid, mid),
+                ).fetchall()
+                texts: list[str] = []
+                for (pdata,) in parts:
+                    try:
+                        pobj = json.loads(pdata) if isinstance(pdata, str) else {}
+                    except Exception:
+                        pobj = {}
+                    if pobj.get("type") == "text" and isinstance(pobj.get("text"), str):
+                        texts.append(pobj["text"])
+                text = _clean_for_display("\n".join(texts))
+                if not text:
+                    continue
+                ts = ""
+                try:
+                    ts = datetime.fromtimestamp(int(created_ms) / 1000.0, tz=timezone.utc).isoformat().replace("+00:00", "Z")
+                except Exception:
+                    pass
+                messages.append({"role": role, "text": text, "time": ts})
+        finally:
+            con.close()
+    except Exception as e:
+        return {"error": f"读取 OpenCode 会话失败：{e}"}
+    return _detail_result("opencode", sid, title, cwd, str(db), messages, count, full=full)
+
+
+def read_session_detail(agent: str, sid: str, repo_dir: Path, full: bool = False) -> dict:
+    a = (agent or "").strip().lower()
+    sid = (sid or "").strip()
+    if not sid:
+        return {"error": "缺少会话 ID"}
+    try:
+        if a == "claude":
+            return _detail_claude(sid, repo_dir, full=full)
+        if a == "codex":
+            return _detail_codex(sid, repo_dir, full=full)
+        if a == "grok":
+            return _detail_grok(sid, repo_dir, full=full)
+        if a == "dsh":
+            return _detail_dsh(sid, repo_dir, full=full)
+        if a == "opencode":
+            return _detail_opencode(sid, repo_dir, full=full)
+    except Exception as e:
+        return {"error": f"读取会话详情失败：{e}"}
+    return {"error": f"暂不支持读取 {a} 会话详情"}
+
+
 def discover_sessions(repo_dir: Path, agents: list[str] | None = None, limit: int = 15) -> list[dict]:
     """Discover existing local CLI sessions associated with repo_dir."""
     wanted = {a.strip().lower() for a in (agents or ["claude", "codex", "agy"]) if a.strip()}
@@ -407,6 +1058,12 @@ def discover_sessions(repo_dir: Path, agents: list[str] | None = None, limit: in
         found.extend(_scan_claude_sessions(repo_dir, limit=limit))
     if "codex" in wanted:
         found.extend(_scan_codex_sessions(repo_dir, limit=limit))
+    if "grok" in wanted:
+        found.extend(_scan_grok_sessions(repo_dir, limit=limit))
+    if "dsh" in wanted:
+        found.extend(_scan_dsh_sessions(repo_dir, limit=limit))
+    if "opencode" in wanted:
+        found.extend(_scan_opencode_sessions(repo_dir, limit=limit))
     if "agy" in wanted:
         found.extend(_scan_agy_sessions(limit=min(limit, 10)))
 
