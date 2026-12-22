@@ -554,3 +554,4 @@
 - 两者均为 keyset 游标分页（`has_more`/`next_cursor`，默认 30、上限 100），对 `q` 做 `% _ \` 转义避免通配符注入，自动排除 compacted/retracted 消息；全局搜索按人类成员关系过滤，租户隔离。
 - 迁移 `0020_conversation_message_search.sql`：启用 `pg_trgm`，为 `body` 建 GIN trgm 索引及 `(tenant_id, conversation_id, created_at DESC, id DESC)` 复合索引，支撑 10k+ 消息搜索不扫全表。
 - 测试：`TestConversationLoopLive` 增加会话内命中、通配符转义为空、全局命中带会话信息、跨租户隔离四项断言；本地真实 PG 迁移并运行通过；`go test ./...` 全绿；OpenAPI 已补齐。
+- 已提交推送 `ae2988c` 并部署生产：重建上传 arm64 引擎与 migrator（旧版备份 `.bak-search`），migrator 日志 `migrations completed successfully`，`xingyu-engine` healthy；生产 PAT 实测全局搜索 `q=agy` 返回 1 条命中。
