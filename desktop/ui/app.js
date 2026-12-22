@@ -32,6 +32,8 @@
   let projDirty = false;
   let lastLogs = "";
   let firstLoad = true;
+  const sig = { pill: "", clis: "", projects: "" };
+  const pillText = el.statusPill.querySelector("b");
 
   function markDirty() {
     dirty = true;
@@ -86,18 +88,23 @@
 
   function renderProjects(projects) {
     if (projDirty) return;
+    const s = JSON.stringify(projects);
+    if (s === sig.projects) return;
     const active = document.activeElement;
     if (active && el.projList.contains(active)) return;
+    sig.projects = s;
     el.projList.innerHTML = "";
     if (!projects.length) {
       addProjectRow("", "");
-      projDirty = false;
       return;
     }
     projects.forEach((p) => addProjectRow(p.room, p.path));
   }
 
   function renderClis(clis) {
+    const s = JSON.stringify(clis || []);
+    if (s === sig.clis) return;
+    sig.clis = s;
     el.cliList.innerHTML = "";
     const list = clis && clis.length ? clis : [{ name: "(尚未探测)", ok: false, note: "" }];
     list.forEach((c) => {
@@ -115,12 +122,16 @@
   }
 
   function render(state) {
-    // status pill
-    el.statusPill.className = "xn-pill " + (state.running ? "is-on" : state.error ? "is-err" : "is-off");
-    el.statusPill.innerHTML =
-      "<i></i><b>" + (state.running ? "节点运行中" : state.error ? "未运行" : "已停止") + "</b>";
-    el.verText.textContent = "v" + state.version;
-    el.runnerText.textContent = state.runner;
+    // status pill（仅在状态变化时改 DOM，避免每轮重排）
+    const mode = state.running ? "is-on" : state.error ? "is-err" : "is-off";
+    const text = state.running ? "节点运行中" : state.error ? "未运行" : "已停止";
+    if (mode !== sig.pill) {
+      sig.pill = mode;
+      el.statusPill.className = "xn-pill " + mode;
+    }
+    if (pillText && pillText.textContent !== text) pillText.textContent = text;
+    if (el.verText.textContent !== "v" + state.version) el.verText.textContent = "v" + state.version;
+    if (el.runnerText.textContent !== state.runner) el.runnerText.textContent = state.runner;
 
     if (state.error) {
       el.errBox.hidden = false;
@@ -230,8 +241,15 @@
 
   el.btnProbe.addEventListener("click", () =>
     call(async () => {
-      const clis = await invoke("refresh_clis");
-      renderClis(clis);
+      el.btnProbe.disabled = true;
+      el.btnProbe.textContent = "探测中…";
+      try {
+        const clis = await invoke("refresh_clis");
+        renderClis(clis);
+      } finally {
+        el.btnProbe.disabled = false;
+        el.btnProbe.textContent = "重新探测";
+      }
     }),
   );
 
@@ -244,8 +262,9 @@
     }),
   );
 
+  // 每轮等上一轮结束再排下一轮：刷新期间不堆叠请求
   (async function loop() {
     await refresh();
-    setTimeout(loop, 1300);
+    setTimeout(loop, 1500);
   })();
 })();

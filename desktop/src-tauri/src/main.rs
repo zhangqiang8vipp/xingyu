@@ -30,6 +30,8 @@ struct Inner {
     last_error: Option<String>,
     clis: Option<Vec<CliDto>>,
     clis_at: Option<Instant>,
+    probing: bool,
+    autostart: Option<bool>,
 }
 
 #[derive(Clone)]
@@ -126,35 +128,93 @@ fn push_log(inner: &Arc<Mutex<Inner>>, line: impl Into<String>) {
     }
 }
 
+fn pick_python_in_root(root: &PathBuf) -> Option<PathBuf> {
+    let mut versions: Vec<(Vec<u32>, PathBuf)> = Vec::new();
+    let rd = std::fs::read_dir(root).ok()?;
+    for entry in rd.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        if !name.chars().next().map(|c| c.is_ascii_digit()).unwrap_or(false) {
+            continue; // 跳过 latest / 3.13 之类的别名目录
+        }
+        let cand = entry.path().join("python.exe");
+        if cand.is_file() {
+            let ver: Vec<u32> = name
+                .split('.')
+                .filter_map(|s| s.parse::<u32>().ok())
+                .collect();
+            versions.push((ver, cand));
+        }
+    }
+    versions.sort_by(|a, b| b.0.cmp(&a.0));
+    versions.into_iter().next().map(|(_, p)| p)
+}
+
+/// 解析本机 Python：只做文件存在性检查，不拉起任何子进程（避免 mihome/mise 卡住与弹窗）
 fn find_python() -> Option<PathBuf> {
-    if let Ok(p) = std::env::var("XINGYU_PYTHON") {
-        let pb = PathBuf::from(p);
-        if pb.is_file() {
-            return Some(pb);
-        }
-    }
-    // 优先 mise 管理的稳定 Python（避免命中其他应用自带的 runtime）
-    if let Ok(out) = Command::new("mise").args(["which", "python"]).output() {
-        if out.status.success() {
-            let p = String::from_utf8_lossy(&out.stdout).trim().to_string();
-            if !p.is_empty() && PathBuf::from(&p).is_file() {
-                return Some(PathBuf::from(p));
+    static CACHE: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    CACHE
+        .get_or_init(|| {
+            if let Ok(p) = std::env::var("XINGYU_PYTHON") {
+                let pb = PathBuf::from(p);
+                if pb.is_file() {
+                    return Some(pb);
+                }
             }
-        }
-    }
-    if let Some(paths) = std::env::var_os("PATH") {
-        for dir in std::env::split_paths(&paths) {
-            let dir_s = dir.to_string_lossy().to_lowercase();
-            if dir_s.contains("sandbox_runtime") || dir_s.contains("windowsapps") {
-                continue;
+            let mut roots: Vec<PathBuf> = Vec::new();
+            if let Ok(d) = std::env::var("MISE_DATA_DIR") {
+                roots.push(PathBuf::from(d).join("installs").join("python"));
             }
-            let cand = dir.join("python.exe");
-            if cand.is_file() {
-                return Some(cand);
+            if let Ok(h) = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")) {
+                roots.push(
+                    PathBuf::from(h)
+                        .join(".local")
+                        .join("share")
+                        .join("mise")
+                        .join("installs")
+                        .join("python"),
+                );
             }
-        }
-    }
-    None
+            if let Ok(l) = std::env::var("LOCALAPPDATA") {
+                roots.push(PathBuf::from(l).join("mise").join("installs").join("python"));
+            }
+            // PATH 里的 mise shims 目录（…\data\shims）→ 推断同级 installs\python
+            if let Some(paths) = std::env::var_os("PATH") {
+                for dir in std::env::split_paths(&paths) {
+                    let dir_s = dir.to_string_lossy().to_lowercase();
+                    if dir_s.contains("sandbox_runtime") || dir_s.contains("windowsapps") {
+                        continue;
+                    }
+                    if dir_s.ends_with("shims") {
+                        if let Some(data_dir) = dir.parent() {
+                            roots.push(data_dir.join("installs").join("python"));
+                        }
+                    }
+                }
+            }
+            for r in &roots {
+                if let Some(p) = pick_python_in_root(r) {
+                    return Some(p);
+                }
+            }
+            // 兜底：PATH 中的 python.exe（跳过 shim 与其它应用自带 runtime）
+            if let Some(paths) = std::env::var_os("PATH") {
+                for dir in std::env::split_paths(&paths) {
+                    let dir_s = dir.to_string_lossy().to_lowercase();
+                    if dir_s.contains("sandbox_runtime")
+                        || dir_s.contains("windowsapps")
+                        || dir_s.contains("\\shims")
+                    {
+                        continue;
+                    }
+                    let cand = dir.join("python.exe");
+                    if cand.is_file() {
+                        return Some(cand);
+                    }
+                }
+            }
+            None
+        })
+        .clone()
 }
 
 /// 找到 engine/scripts/xingyu.py（未打包时的开发 / 脚本模式）
@@ -436,31 +496,38 @@ fn pump_stream<R: std::io::Read + Send + 'static>(stream: R, tag: &'static str, 
 
 #[tauri::command]
 fn get_state(state: State<'_, AppState>) -> StateDto {
-    let refresh_clis = {
+    // 刷新子进程状态 + 判断是否需要后台重探 CLI（绝不阻塞本命令）
+    let need_probe = {
         let mut inner = state.0.lock().unwrap();
         let _ = child_running(&mut inner);
         let stale = inner
             .clis_at
-            .map(|t| t.elapsed().as_secs() > 30)
+            .map(|t| t.elapsed().as_secs() > 45)
             .unwrap_or(true);
-        if inner.clis.is_none() || stale {
-            inner.clis_at = Some(Instant::now());
+        if (inner.clis.is_none() || stale) && !inner.probing {
+            inner.probing = true;
             true
         } else {
             false
         }
     };
-    if refresh_clis {
-        let clis = probe_clis();
-        if let Ok(mut inner) = state.0.lock() {
-            inner.clis = Some(clis);
-        }
+    if need_probe {
+        let arc = state.0.clone();
+        std::thread::spawn(move || {
+            let clis = probe_clis();
+            if let Ok(mut inner) = arc.lock() {
+                inner.clis = Some(clis);
+                inner.clis_at = Some(Instant::now());
+                inner.probing = false;
+            }
+        });
     }
 
     let cfg = read_config();
     let (runner, engine_ready) = describe_runner();
     let inner = state.0.lock().unwrap();
     let running = inner.child.is_some();
+    let autostart = inner.autostart.unwrap_or(false);
     let pat = cfg.get("pat").and_then(|v| v.as_str()).unwrap_or("").to_string();
     let pat_tail = if pat.len() > 8 {
         format!("…{}", &pat[pat.len() - 4..])
@@ -481,7 +548,7 @@ fn get_state(state: State<'_, AppState>) -> StateDto {
         projects: config_projects(&cfg),
         logs: inner.logs.iter().cloned().collect(),
         error: inner.last_error.clone(),
-        autostart: autostart_enabled(),
+        autostart,
         version: env!("CARGO_PKG_VERSION").to_string(),
         runner,
         engine_ready,
@@ -513,6 +580,7 @@ fn refresh_clis(state: State<'_, AppState>) -> Vec<CliDto> {
     if let Ok(mut inner) = state.0.lock() {
         inner.clis = Some(clis.clone());
         inner.clis_at = Some(Instant::now());
+        inner.probing = false;
     }
     clis
 }
@@ -523,13 +591,13 @@ fn open_cockpit() -> Result<String, String> {
     let url = cockpit_url_from(&cfg);
     #[cfg(windows)]
     {
-        Command::new("cmd")
-            .args(["/C", "start", "", &url])
+        // explorer.exe 是 GUI 子系统程序，不会像 cmd /C start 那样闪黑窗
+        Command::new("explorer")
+            .arg(&url)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
-            .creation_flags(0x08000000)
-            .status()
+            .spawn()
             .map_err(|e| format!("打开浏览器失败: {e}"))?;
     }
     Ok(url)
@@ -606,7 +674,7 @@ fn save_binding(state: State<'_, AppState>, payload: BindingPayload) -> Result<(
 }
 
 #[tauri::command]
-fn set_autostart(payload: AutostartPayload) -> Result<bool, String> {
+fn set_autostart(state: State<'_, AppState>, payload: AutostartPayload) -> Result<bool, String> {
     #[cfg(windows)]
     {
         if payload.enabled {
@@ -635,7 +703,11 @@ fn set_autostart(payload: AutostartPayload) -> Result<bool, String> {
                 .status();
         }
     }
-    Ok(autostart_enabled())
+    let enabled = autostart_enabled();
+    if let Ok(mut inner) = state.0.lock() {
+        inner.autostart = Some(enabled);
+    }
+    Ok(enabled)
 }
 
 fn autostart_enabled() -> bool {
@@ -666,6 +738,8 @@ fn main() {
         last_error: None,
         clis: None,
         clis_at: None,
+        probing: false,
+        autostart: None,
     })));
     let state_for_setup = state.clone();
 
@@ -692,9 +766,13 @@ fn main() {
                 }
             }
 
-            // 启动时：若有配置则自动拉起 relay（失败写入日志，不阻塞界面）
+            // 启动时：缓存开机自启状态 + 若有配置则自动拉起 relay（失败写入日志，不阻塞界面）
             let st = state_for_setup.clone();
             std::thread::spawn(move || {
+                let enabled = autostart_enabled();
+                if let Ok(mut inner) = st.0.lock() {
+                    inner.autostart = Some(enabled);
+                }
                 if let Err(e) = spawn_relay(&st) {
                     push_log(&st.0, format!("[node] 自动启动跳过：{e}"));
                 }
