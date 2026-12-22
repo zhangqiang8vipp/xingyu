@@ -546,3 +546,4 @@
 - `POST /api/v1/conversations/{id}/messages` 成功写入后，通过租户级 SSEHub 广播 `conversation.message` 事件（字段：`conversation_id`、`room`、`message_id`、`kind`、`from_agent`、`to_agent`、`to_agents`、`broadcast`、`at`），载荷保持轻量，消息正文与未读仍走 REST 增量拉取。
 - 复用既有 `GET /api/v1/events/stream`（PAT 鉴权、25s 心跳、租户隔离）；桌面端/Web 现有 4s 轮询可平替为事件触发刷新。
 - 测试：`TestConversationLoopLive` 扩展断言——订阅 SSEHub 后发消息可收到 `conversation.message` 且 `conversation_id`/`message_id` 匹配；本地真实 PG 实跑通过，`go test ./internal/httpapi/... ./internal/mcp/...` 全绿。
+- 已提交推送 `4c97542` 并部署生产：arm64 引擎重建重启（旧版备份 `xingyu-engine.bak-sse`），`xingyu-engine` healthy，`/api/v1/agents` 未鉴权返回 401 正常。
