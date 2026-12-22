@@ -377,6 +377,35 @@ func TestConversationLoopLive(t *testing.T) {
 	if code != 200 || !strings.Contains(mdText, "对话时间线") || strings.Contains(mdText, "sk-proj-abcdefghijklmnopqrstuvwxyz1234567890") {
 		t.Fatalf("digest doc not persisted/redacted: code=%d doc=%v", code, docResp)
 	}
+	// 10c. Per-conversation auto_digest switch: milestone messages auto-distill.
+	code, ad := liveJSON(t, srv, "PATCH", "/api/v1/conversations/"+groupID, token, map[string]any{"auto_digest": true})
+	if code != 200 {
+		t.Fatalf("enable auto_digest = %d %v", code, ad)
+	}
+	if d, _ := ad["data"].(map[string]any); d == nil || d["auto_digest"] != true {
+		t.Fatalf("auto_digest patch response mismatch: %v", ad)
+	}
+	code, conv = liveJSON(t, srv, "GET", "/api/v1/conversations/"+groupID, token, nil)
+	if cd, _ := conv["data"].(map[string]any); code != 200 || cd == nil || cd["auto_digest"] != true {
+		t.Fatalf("auto_digest GET mismatch: %d %v", code, conv)
+	}
+	code, autoMsg := liveJSON(t, srv, "POST", "/api/v1/conversations/"+groupID+"/messages", token, map[string]any{"kind": "result", "body": "auto digest milestone"})
+	autoDoc, _ := autoMsg["digest"].(map[string]any)
+	if code != 201 || autoDoc == nil || autoDoc["document_id"] == "" {
+		t.Fatalf("auto digest on result failed: %d %v", code, autoMsg)
+	}
+	code, off := liveJSON(t, srv, "PATCH", "/api/v1/conversations/"+groupID, token, map[string]any{"auto_digest": false})
+	if code != 200 {
+		t.Fatalf("disable auto_digest = %d %v", code, off)
+	}
+	code, manualMsg := liveJSON(t, srv, "POST", "/api/v1/conversations/"+groupID+"/messages", token, map[string]any{"kind": "decision", "body": "no auto digest when off"})
+	if code != 201 || manualMsg["digest"] != nil {
+		t.Fatalf("auto digest should be off: %d %v", code, manualMsg)
+	}
+	code, _ = liveJSON(t, srv, "PATCH", "/api/v1/conversations/"+groupID, token, map[string]any{})
+	if code != 400 {
+		t.Fatalf("empty patch should be 400, got %d", code)
+	}
 	// 11. Cross-tenant isolation: other user gets 404.
 	code, _ = liveJSON(t, srv, "GET", "/api/v1/conversations/"+groupID, otherToken, nil)
 	if code != 404 {
@@ -441,7 +470,7 @@ func TestConversationLoopLive(t *testing.T) {
 		if err := tx.QueryRow(ctx, `SELECT COUNT(*) FROM agent_room_messages WHERE room = $1 AND conversation_id = $2`, groupRoom, groupID).Scan(&cnt); err != nil {
 			return err
 		}
-		if cnt != 6 {
+		if cnt != 8 {
 			t.Fatalf("expected conversation messages, got %d", cnt)
 		}
 		return nil

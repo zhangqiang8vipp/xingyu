@@ -22,6 +22,7 @@ import {
   renameConversation,
   searchAllMessages,
   searchConversationMessages,
+  setConversationAutoDigest,
   taskAction,
   type AgentProfile,
   type ChatMessage,
@@ -151,6 +152,7 @@ export default function AgentChat({ demo, locale }: StudioProps) {
   const [renamingId, setRenamingId] = useState("");
   const [renameDraft, setRenameDraft] = useState("");
   const [digesting, setDigesting] = useState(false);
+  const [autoDigestBusy, setAutoDigestBusy] = useState(false);
   const [digestNote, setDigestNote] = useState("");
   const [error, setError] = useState("");
   const [mentionOpen, setMentionOpen] = useState(false);
@@ -733,6 +735,23 @@ export default function AgentChat({ demo, locale }: StudioProps) {
     }
   }
 
+  async function toggleAutoDigest() {
+    if (!active || autoDigestBusy) return;
+    const next = !active.auto_digest;
+    setAutoDigestBusy(true);
+    setError("");
+    try {
+      const res = await setConversationAutoDigest(active.id, next);
+      const val = typeof res.auto_digest === "boolean" ? res.auto_digest : next;
+      setConversations(prev => prev.map(c => (c.id === active.id ? { ...c, auto_digest: val } : c)));
+      setDigestNote(val ? t("已开启自动沉淀：结果/决策消息会自动写入知识库。", "Auto-digest on: decision/result messages are saved to knowledge.") : t("已关闭自动沉淀。", "Auto-digest off."));
+    } catch (e) {
+      setError(errText(e));
+    } finally {
+      setAutoDigestBusy(false);
+    }
+  }
+
   return <div className="xm-chat" data-view="chat">
     <aside className="xm-side">
       <div className="xm-side-head">
@@ -805,6 +824,12 @@ export default function AgentChat({ demo, locale }: StudioProps) {
               title={t("搜索消息（本会话或全局）", "Search messages (this chat or all)")}
               onClick={() => { setSearchOpen(v => { if (!v) setTasksOpen(false); return !v; }); }}
             >{searchOpen ? t("关闭搜索", "Close search") : t("搜索", "Search")}</button>}
+            <button
+              className={"xm-digest-btn" + (active.auto_digest ? " is-on" : "")}
+              disabled={autoDigestBusy || demo}
+              title={t("开启后结果/决策消息会自动沉淀到知识库", "Auto-save decision/result messages to knowledge")}
+              onClick={() => void toggleAutoDigest()}
+            >{active.auto_digest ? t("自动沉淀：开", "Auto-digest: on") : t("自动沉淀：关", "Auto-digest: off")}</button>
             <button
               className="xm-digest-btn"
               disabled={digesting || messages.length === 0 || demo}

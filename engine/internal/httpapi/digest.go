@@ -1,7 +1,9 @@
 package httpapi
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -30,15 +32,42 @@ func (r *Router) digestConversation(w http.ResponseWriter, req *http.Request, pc
 	}
 	_ = json.NewDecoder(io.LimitReader(req.Body, 16*1024)).Decode(&in)
 
+	var spaceID uuid.UUID
+	if s := strings.TrimSpace(in.SpaceID); s != "" {
+		id, err := uuid.Parse(s)
+		if err != nil {
+			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid space_id", nil))
+			return
+		}
+		spaceID = id
+	}
+	convID, err := uuid.Parse(strings.TrimSpace(req.PathValue("id")))
+	if err != nil {
+		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid conversation id", nil))
+		return
+	}
+	res, err := r.createConversationDigest(req.Context(), pc, convID, spaceID, in.Title)
+	if err != nil {
+		domain.WriteError(w, pc.RequestID, err)
+		return
+	}
+	domain.WriteJSON(w, http.StatusCreated, res)
+}
+
+// createConversationDigest builds (or re-builds) the knowledge document for a conversation.
+// When spaceID is uuid.Nil the first readable space is used; when title is empty the
+// conversation title + "会话沉淀" is used. It is shared by the manual digest endpoint and
+// the per-conversation auto_digest switch.
+func (r *Router) createConversationDigest(ctx context.Context, pc *domain.PrincipalContext, convID, spaceID uuid.UUID, title string) (map[string]any, error) {
 	var scope *conversationScope
 	var messages []conversationMessage
-	err := r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
+	err := r.svc.AppPool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
 		var err error
-		scope, err = r.requireConversationMember(req, tx, pc, req.PathValue("id"))
+		scope, err = r.requireConversationMemberByID(ctx, tx, pc, convID)
 		if err != nil {
 			return err
 		}
-		rows, err := tx.Query(req.Context(), `
+		rows, err := tx.Query(ctx, `
 			SELECT `+conversationMessageCols+`
 			FROM agent_room_messages
 			WHERE tenant_id=$1 AND conversation_id=$2
@@ -59,43 +88,31 @@ func (r *Router) digestConversation(w http.ResponseWriter, req *http.Request, pc
 		return rows.Err()
 	})
 	if err != nil {
-		domain.WriteError(w, pc.RequestID, err)
-		return
+		return nil, err
 	}
 	// reverse into chronological order
 	for i, j := 0, len(messages)-1; i < j; i, j = i+1, j-1 {
 		messages[i], messages[j] = messages[j], messages[i]
 	}
 	if len(messages) == 0 {
-		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "conversation has no messages to digest", nil))
-		return
+		return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "conversation has no messages to digest", nil)
 	}
 
-	var spaceID uuid.UUID
-	if s := strings.TrimSpace(in.SpaceID); s != "" {
-		id, err := uuid.Parse(s)
+	if spaceID == uuid.Nil {
+		spaces, err := r.svc.Space.ListReadableSpaces(ctx, pc, nil, 20)
 		if err != nil {
-			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid space_id", nil))
-			return
-		}
-		spaceID = id
-	} else {
-		spaces, err := r.svc.Space.ListReadableSpaces(req.Context(), pc, nil, 20)
-		if err != nil {
-			domain.WriteError(w, pc.RequestID, err)
-			return
+			return nil, err
 		}
 		for _, sp := range spaces {
 			spaceID = sp.ID
 			break
 		}
 		if spaceID == uuid.Nil {
-			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "no readable space available; create a space first", nil))
-			return
+			return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "no readable space available; create a space first", nil)
 		}
 	}
 
-	title := strings.TrimSpace(in.Title)
+	title = strings.TrimSpace(title)
 	if title == "" {
 		title = strings.TrimSpace(scope.Title)
 	}
@@ -138,29 +155,81 @@ func (r *Router) digestConversation(w http.ResponseWriter, req *http.Request, pc
 
 	redacted, findings := mcp.SanitizeMarkdown(b.String())
 	summary := fmt.Sprintf("%s 会话沉淀：%d 条消息，%d 条决策/结果。", scope.Kind, len(messages), len(highlights))
-	d, err := r.svc.Doc.Create(req.Context(), pc, doc.CreateInput{
+	tags := []string{"agent-session", "conversation-digest"}
+	result := map[string]any{
+		"message_count": len(messages), "highlights": len(highlights),
+		"redacted": len(findings) > 0, "redaction_findings": len(findings),
+		"source_conversation_id": scope.ID, "source_room": scope.Room,
+		"hint": "Document is now searchable via knowledge_search/context_pack. Use publication_preview + publication_publish(auto_redact=true) to publish safely.",
+	}
+
+	// Re-digesting a conversation updates the single traceable digest document instead of
+	// violating uq_documents_legacy_source; auto_digest can therefore run on every milestone.
+	var existingID uuid.UUID
+	err = r.svc.AppPool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
+		qerr := tx.QueryRow(ctx, `
+			SELECT id FROM documents
+			WHERE tenant_id = $1 AND legacy_source_system = 'xingyu-conversation' AND legacy_source_id = $2
+			LIMIT 1
+		`, pc.TenantID, scope.ID.String()).Scan(&existingID)
+		if errors.Is(qerr, pgx.ErrNoRows) {
+			return nil
+		}
+		return qerr
+	})
+	if err != nil {
+		return nil, err
+	}
+	if existingID != uuid.Nil {
+		cur, gerr := r.svc.Doc.Get(ctx, pc, existingID)
+		if gerr != nil {
+			return nil, gerr
+		}
+		upd, uerr := r.svc.Doc.Update(ctx, pc, doc.UpdateInput{
+			DocumentID:      existingID,
+			BaseVersion:     cur.HeadVersion,
+			Title:           title,
+			Summary:         &summary,
+			ContentMarkdown: redacted,
+			Tags:            tags,
+			ChangeSummary:   "会话沉淀更新",
+		})
+		if uerr != nil {
+			return nil, uerr
+		}
+		result["document_id"] = existingID
+		result["space_id"] = cur.SpaceID
+		result["title"] = title
+		result["slug"] = cur.Slug
+		result["head_version"] = upd.HeadVersion
+		if upd.HeadVersionID != nil {
+			result["head_version_id"] = *upd.HeadVersionID
+		}
+		result["updated"] = upd.Status == "updated"
+		return result, nil
+	}
+
+	d, err := r.svc.Doc.Create(ctx, pc, doc.CreateInput{
 		SpaceID:            spaceID,
 		Title:              title,
 		Summary:            summary,
 		ContentMarkdown:    redacted,
 		OwnershipType:      "shared",
-		Tags:               []string{"agent-session", "conversation-digest"},
+		Tags:               tags,
 		LegacySourceSystem: "xingyu-conversation",
 		LegacySourceID:     scope.ID.String(),
 		LegacySourceURI:    "/studio?view=chat&conversation=" + scope.ID.String(),
 	})
 	if err != nil {
-		domain.WriteError(w, pc.RequestID, err)
-		return
+		return nil, err
 	}
-	domain.WriteJSON(w, http.StatusCreated, map[string]any{
-		"document_id": d.ID, "space_id": d.SpaceID, "title": d.Title, "slug": d.Slug,
-		"head_version": d.HeadVersion, "head_version_id": d.HeadVersionID,
-		"message_count": len(messages), "highlights": len(highlights),
-		"redacted": len(findings) > 0, "redaction_findings": len(findings),
-		"source_conversation_id": scope.ID, "source_room": scope.Room,
-		"hint": "Document is now searchable via knowledge_search/context_pack. Use publication_preview + publication_publish(auto_redact=true) to publish safely.",
-	})
+	result["document_id"] = d.ID
+	result["space_id"] = d.SpaceID
+	result["title"] = d.Title
+	result["slug"] = d.Slug
+	result["head_version"] = d.HeadVersion
+	result["head_version_id"] = d.HeadVersionID
+	return result, nil
 }
 
 func recipientLabel(m conversationMessage) string {

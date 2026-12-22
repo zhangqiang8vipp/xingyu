@@ -1926,6 +1926,7 @@
     chatMentionPop: $("chatMentionPop"),
     chatDigestNote: $("chatDigestNote"),
     btnDigest: $("btnDigest"),
+    btnAutoDigest: $("btnAutoDigest"),
     btnChatMembers: $("btnChatMembers"),
     btnChatSearch: $("btnChatSearch"),
     btnChatTasks: $("btnChatTasks"),
@@ -2293,6 +2294,24 @@
     W.chatTitle.textContent = convTitle(c);
     const members = (c.members || []).map((m) => (m.member_type === "agent" ? "@" + m.member_id : "我"));
     W.chatMeta.textContent = convKindLabel(c.kind) + (members.length ? " · " + members.join(" ") : "") + (c.project_id ? " · 项目 " + c.project_id : "");
+    if (W.btnAutoDigest) {
+      const on = c.auto_digest === true;
+      W.btnAutoDigest.textContent = "自动沉淀：" + (on ? "开" : "关");
+      W.btnAutoDigest.classList.toggle("strong", on);
+    }
+  }
+  async function toggleAutoDigest() {
+    const c = ws.activeConv;
+    if (!c) return;
+    const next = c.auto_digest !== true;
+    try {
+      const res = await studio("PATCH", "/conversations/" + encodeURIComponent(c.id), { auto_digest: next });
+      const val = res && res.data && typeof res.data.auto_digest === "boolean" ? res.data.auto_digest : next;
+      c.auto_digest = val;
+      ws.convs.forEach((x) => { if (x.id === c.id) x.auto_digest = val; });
+      renderChatHeader();
+      showWsToast(val ? "已开启自动沉淀：结果/决策消息会写入知识库" : "已关闭自动沉淀");
+    } catch (e) { showWsToast(wsErr(e)); }
   }
   async function loadMessages(id, silent) {
     try {
@@ -2703,7 +2722,8 @@
     if (e.key === "Escape") W.chatMentionPop.hidden = true;
   });
   W.btnChatSend.addEventListener("click", () => { void sendChat(); });
-  W.btnDigest.addEventListener("click", () => { void digestActive(); });
+  W.btnAutoDigest.addEventListener("click", () => { void toggleAutoDigest(); });
+    W.btnDigest.addEventListener("click", () => { void digestActive(); });
   W.btnChatMembers.addEventListener("click", () => {
     const c = ws.activeConv;
     if (!c) return;

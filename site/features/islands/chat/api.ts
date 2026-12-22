@@ -15,6 +15,7 @@ export type Conversation = {
   last_from?: string;
   last_at?: string;
   unread: number;
+  auto_digest?: boolean;
 };
 
 export type AgentProfile = {
@@ -102,6 +103,14 @@ export async function renameConversation(id: string, title: string): Promise<{ i
   const res = await request<{ data: { id: string; title: string } }>(
     "/api/v1/conversations/" + encodeURIComponent(id),
     { method: "PATCH", body: JSON.stringify({ title }) },
+  );
+  return res.data;
+}
+
+export async function setConversationAutoDigest(id: string, enabled: boolean): Promise<{ id: string; auto_digest: boolean }> {
+  const res = await request<{ data: { id: string; auto_digest: boolean } }>(
+    "/api/v1/conversations/" + encodeURIComponent(id),
+    { method: "PATCH", body: JSON.stringify({ auto_digest: enabled }) },
   );
   return res.data;
 }

@@ -681,3 +681,11 @@
 - 桌面端 `desktop/ui/app.js`：进入 Agent 台先拉取 `GET /api/v1/features`，按开关隐藏不可用入口——`conv_tasks` 隐藏「任务」并关闭任务面板、`conv_search` 隐藏「搜索」并关闭搜索面板、`conv_rename`/`conv_delete` 隐藏会话重命名与删除按钮并在处理函数内再次拦截、`conv_sse` 关闭时不建立 SSE 并提速轮询兜底（8s）。接口不可用时保持全部开启（兼容旧引擎）。
 - Web 端 `site/features/islands/chat/api.ts` 新增 `getFeatures`/`FeatureFlags`；`index.tsx` 初始化拉取快照并按同样六项中的五项控制任务、搜索、重命名、删除与 SSE/轮询（SSE 关闭时 8s 兜底），不可用时默认全开。
 - 验证：桌面端 `node --check desktop/ui/app.js` 通过，`cargo build --release --offline` 成功并重启客户端；Web `npm run typecheck`、`npm run build` 通过，`wrangler deploy` 成功（Version ID `81a1026a-e9ac-4f73-abc3-43f974a5ef9a`）；生产 `/api/v1/features` 六项均为 `true`。
+
+### 2026-12-23 会话自动沉淀开关（Phase 2 知识上下文）
+
+- 引擎：`conversations.go` 的会话响应新增 `auto_digest`（来自 `metadata.auto_digest`）；`PATCH /api/v1/conversations/{id}` 支持只传 `auto_digest` 或 `title`（空 body 返回 400）；开启后发送 `result` / `decision` 消息会在同请求内自动沉淀并返回 `digest` 字段，失败仅记录 WARN 不影响发消息。
+- `digest.go` 抽为可复用的 `createConversationDigest`；同一会话重复沉淀会更新已有 `xingyu-conversation` 文档（按 `legacy_source_system/legacy_source_id` 查找）而不是新建，避免违反唯一约束并减少重复文档。
+- 双端 UI：桌面端会话头部新增「自动沉淀：开/关」按钮；Web 端新增同名按钮并调用 `setConversationAutoDigest`，均立即刷新当前会话状态并提示。
+- 测试：`TestConversationLoopLive` 扩展覆盖开关开启→`result` 消息自动返回 `digest.document_id`→关闭→`decision` 不再自动沉淀→空 PATCH 400；`go test ./...` 全绿。
+- 部署：arm64 引擎重建部署（备份 `.bak-autodigest`）且 healthy，生产会话 GET 返回 `auto_digest:false`；Web 发布 Version ID `7a5d8a2f-9f6e-493a-9dc4-4c0017a3ac82`；桌面 release 重建并重启。
