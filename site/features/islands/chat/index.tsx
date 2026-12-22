@@ -9,6 +9,7 @@ import {
   deleteConversation,
   digestConversation,
   getConversation,
+  getFeatures,
   isBroadcast,
   listAgents,
   listConversations,
@@ -25,6 +26,7 @@ import {
   type AgentProfile,
   type ChatMessage,
   type Conversation,
+  type FeatureFlags,
   type SearchHit,
   type TaskAction,
 } from "./api";
@@ -119,6 +121,15 @@ function msgKindLabel(kind: string, t: (zh: string, en: string) => string): stri
   }
 }
 
+const DEFAULT_FEATURES: FeatureFlags = {
+  conv_tasks: true,
+  conv_search: true,
+  conv_sse: true,
+  conv_rename: true,
+  conv_delete: true,
+  conv_mention_guard: true,
+};
+
 export default function AgentChat({ demo, locale }: StudioProps) {
   const { t } = locale;
   const [agents, setAgents] = useState<AgentProfile[]>(demo ? DEMO_AGENTS : []);
@@ -161,6 +172,7 @@ export default function AgentChat({ demo, locale }: StudioProps) {
   const [tasks, setTasks] = useState<ChatMessage[]>([]);
   const [tasksLoading, setTasksLoading] = useState(false);
   const [tasksErr, setTasksErr] = useState("");
+  const [features, setFeatures] = useState<FeatureFlags>(DEFAULT_FEATURES);
   const demoMore = useRef<Record<string, ChatMessage[]>>({});
   const listRef = useRef<HTMLDivElement | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
@@ -199,6 +211,7 @@ export default function AgentChat({ demo, locale }: StudioProps) {
   refreshRef.current = () => { void refreshConversations(); };
 
   const commitRename = async (id: string, raw: string) => {
+    if (!features.conv_rename) { setRenamingId(""); return; }
     const next = raw.trim();
     setRenamingId("");
     const conv = conversations.find(c => c.id === id);
@@ -216,6 +229,7 @@ export default function AgentChat({ demo, locale }: StudioProps) {
   };
 
   const removeConversation = async (c: Conversation) => {
+    if (!features.conv_delete) return;
     const title = c.title || kindLabel(c.kind, t);
     if (!window.confirm(t(`删除会话「${title}」？删除后不再显示在列表中。`, `Delete conversation "${title}"? It will be hidden from the list.`))) return;
     if (demo) {
@@ -277,12 +291,35 @@ export default function AgentChat({ demo, locale }: StudioProps) {
 
   useEffect(() => {
     if (demo) return;
+    let alive = true;
+    getFeatures()
+      .then(snapshot => {
+        if (!alive) return;
+        setFeatures(prev => {
+          const next = { ...prev };
+          for (const key of Object.keys(prev) as Array<keyof FeatureFlags>) {
+            if (typeof snapshot[key] === "boolean") next[key] = snapshot[key] as boolean;
+          }
+          return next;
+        });
+      })
+      .catch(() => { /* older engine without snapshot endpoint: keep all enabled */ });
+    return () => { alive = false; };
+  }, [demo]);
+
+  useEffect(() => {
+    if (!features.conv_tasks) setTasksOpen(false);
+    if (!features.conv_search) { setSearchOpen(false); setSearchQuery(""); }
+  }, [features.conv_tasks, features.conv_search]);
+
+  useEffect(() => {
+    if (demo) return;
     const timer = setInterval(() => { void refreshConversations(); }, 15000);
     return () => clearInterval(timer);
   }, [demo, refreshConversations]);
 
   useEffect(() => {
-    if (!searchOpen || demo || !searchQuery.trim() || (searchScope === "conv" && !activeId)) {
+    if (!searchOpen || !features.conv_search || demo || !searchQuery.trim() || (searchScope === "conv" && !activeId)) {
       setSearchHits([]);
       setSearchLoading(false);
       setSearchErr("");
@@ -305,10 +342,10 @@ export default function AgentChat({ demo, locale }: StudioProps) {
       })();
     }, 260);
     return () => { alive = false; clearTimeout(timer); };
-  }, [searchOpen, searchQuery, searchScope, activeId, demo]);
+  }, [searchOpen, searchQuery, searchScope, activeId, demo, features.conv_search]);
 
   useEffect(() => {
-    if (!tasksOpen || demo || !activeId) {
+    if (!tasksOpen || !features.conv_tasks || demo || !activeId) {
       setTasks([]);
       setTasksLoading(false);
       setTasksErr("");
@@ -328,7 +365,7 @@ export default function AgentChat({ demo, locale }: StudioProps) {
       }
     })();
     return () => { alive = false; };
-  }, [tasksOpen, activeId, taskFilter, demo]);
+  }, [tasksOpen, activeId, taskFilter, demo, features.conv_tasks]);
 
   const loadOlderConversations = useCallback(async () => {
     if (!convHasMore || convMoreLoading || !convCursor) return;
@@ -436,7 +473,7 @@ export default function AgentChat({ demo, locale }: StudioProps) {
 
   // SSE drives live updates; the interval below is only a slow fallback when the stream drops.
   useEffect(() => {
-    if (demo) return;
+    if (demo || !features.conv_sse) return;
     const es = new EventSource("/api/engine/api/v1/events/stream", { withCredentials: true });
     es.addEventListener("connected", () => {
       // Reconnected (or first connect): catch up on anything missed while offline.
@@ -467,13 +504,13 @@ export default function AgentChat({ demo, locale }: StudioProps) {
       }
     };
     return () => es.close();
-  }, [demo, syncLatest]);
+  }, [demo, syncLatest, features.conv_sse]);
 
   useEffect(() => {
     if (!activeId || demo) return;
-    const timer = setInterval(() => { void syncLatest(activeIdRef.current); }, 30000);
+    const timer = setInterval(() => { void syncLatest(activeIdRef.current); }, features.conv_sse ? 30000 : 8000);
     return () => clearInterval(timer);
-  }, [activeId, demo, syncLatest]);
+  }, [activeId, demo, syncLatest, features.conv_sse]);
 
   useEffect(() => {
     if (stickBottomRef.current) scrollToBottom();
@@ -720,7 +757,7 @@ export default function AgentChat({ demo, locale }: StudioProps) {
           return <div key={c.id} role="listitem" tabIndex={0} className={"xm-conv" + (c.id === activeId ? " is-active" : "")} onClick={() => { if (renamingId !== c.id) void selectConversation(c.id); }}>
             <Avatar name={ag} size={36} online={c.kind === "dm" ? agentByHandle.get(ag.toLowerCase())?.online : undefined} />
             <span className="xm-conv-body">
-              {renamingId === c.id ? <span className="xm-conv-top" onClick={e => e.stopPropagation()}>
+              {renamingId === c.id && features.conv_rename ? <span className="xm-conv-top" onClick={e => e.stopPropagation()}>
                 <input className="xm-ren-input" autoFocus value={renameDraft} maxLength={80} onChange={e => setRenameDraft(e.target.value)}
                   onBlur={() => void commitRename(c.id, renameDraft)}
                   onKeyDown={e => {
@@ -728,7 +765,7 @@ export default function AgentChat({ demo, locale }: StudioProps) {
                     else if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); setRenameDraft(""); setRenamingId(""); }
                   }} />
               </span> : <span className="xm-conv-top">
-                <strong className="xm-line-1" title={t("双击重命名", "Double-click to rename")} onDoubleClick={e => { e.stopPropagation(); setRenamingId(c.id); setRenameDraft(c.title || title); }}>{title}</strong>
+                <strong className="xm-line-1" title={features.conv_rename ? t("双击重命名", "Double-click to rename") : undefined} onDoubleClick={e => { if (!features.conv_rename) return; e.stopPropagation(); setRenamingId(c.id); setRenameDraft(c.title || title); }}>{title}</strong>
                 <time>{clock(c.last_at || c.updated_at)}</time>
               </span>}
               <span className="xm-conv-bottom">
@@ -736,7 +773,7 @@ export default function AgentChat({ demo, locale }: StudioProps) {
                 {c.unread > 0 && <i className="xm-unread">{c.unread > 99 ? "99+" : c.unread}</i>}
               </span>
             </span>
-            <button type="button" className="xm-conv-del" title={t("删除会话", "Delete conversation")} onClick={e => { e.stopPropagation(); void removeConversation(c); }}>×</button>
+            {features.conv_delete && <button type="button" className="xm-conv-del" title={t("删除会话", "Delete conversation")} onClick={e => { e.stopPropagation(); void removeConversation(c); }}>×</button>}
           </div>;
         })}
         {convHasMore && <button className="xm-more" onClick={() => void loadOlderConversations()} disabled={convMoreLoading}>{convMoreLoading ? t("加载中…", "Loading…") : t("加载更多会话", "Load more")}</button>}
@@ -756,18 +793,18 @@ export default function AgentChat({ demo, locale }: StudioProps) {
             <span className="xm-kind-pill">{kindLabel(active.kind, t)}</span>
           </div>
           <div className="xm-main-actions">
-            <button
+            {features.conv_tasks && <button
               className={"xm-digest-btn" + (tasksOpen ? " is-on" : "")}
               disabled={demo}
               title={t("查看本会话任务卡片", "View task cards in this chat")}
               onClick={() => { setTasksOpen(v => { if (!v) { setSearchOpen(false); setSearchQuery(""); } return !v; }); }}
-            >{tasksOpen ? t("关闭任务", "Close tasks") : t("任务", "Tasks")}</button>
-            <button
+            >{tasksOpen ? t("关闭任务", "Close tasks") : t("任务", "Tasks")}</button>}
+            {features.conv_search && <button
               className={"xm-digest-btn" + (searchOpen ? " is-on" : "")}
               disabled={demo}
               title={t("搜索消息（本会话或全局）", "Search messages (this chat or all)")}
               onClick={() => { setSearchOpen(v => { if (!v) setTasksOpen(false); return !v; }); }}
-            >{searchOpen ? t("关闭搜索", "Close search") : t("搜索", "Search")}</button>
+            >{searchOpen ? t("关闭搜索", "Close search") : t("搜索", "Search")}</button>}
             <button
               className="xm-digest-btn"
               disabled={digesting || messages.length === 0 || demo}

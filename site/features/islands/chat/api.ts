@@ -49,6 +49,20 @@ export type ChatMessage = {
 };
 
 export type ConversationPage = { data: Conversation[]; has_more: boolean; next_cursor: string };
+
+export type FeatureFlags = {
+  conv_tasks: boolean;
+  conv_search: boolean;
+  conv_sse: boolean;
+  conv_rename: boolean;
+  conv_delete: boolean;
+  conv_mention_guard: boolean;
+};
+
+export async function getFeatures(): Promise<Partial<FeatureFlags>> {
+  const res = await request<{ data: Partial<FeatureFlags> }>("/api/v1/features");
+  return res.data ?? {};
+}
 export type MessagePage = { data: ChatMessage[]; has_more: boolean; next_cursor: string; unread: number };
 
 export function recipientList(m: { to_agent?: string; to_agents?: string[] }): string[] {

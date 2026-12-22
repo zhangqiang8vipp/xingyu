@@ -1970,8 +1970,27 @@
     lib: { loaded: false, spaces: [], spaceId: "", docs: [], docId: "", openDocId: "", query: "" },
     search: { open: false, global: false, q: "", timer: null, seq: 0 },
     tasks: { open: false, status: "", items: [] },
+    features: { conv_tasks: true, conv_search: true, conv_sse: true, conv_rename: true, conv_delete: true, conv_mention_guard: true },
     picked: new Set(),
   };
+  function featureOn(name) { return ws.features[name] !== false; }
+  async function loadFeatures() {
+    try {
+      const res = await studio("GET", "/features");
+      const d = (res && res.data) || {};
+      Object.keys(ws.features).forEach((k) => { if (typeof d[k] === "boolean") ws.features[k] = d[k]; });
+    } catch (_) {
+      // Older engine without the snapshot endpoint: keep all features enabled.
+    }
+    applyFeatureFlags();
+  }
+  function applyFeatureFlags() {
+    if (W.btnChatTasks) W.btnChatTasks.hidden = !featureOn("conv_tasks");
+    if (W.btnChatSearch) W.btnChatSearch.hidden = !featureOn("conv_search");
+    if (!featureOn("conv_tasks")) closeChatTasks();
+    if (!featureOn("conv_search")) closeChatSearch();
+    renderSideConvs();
+  }
 
   function escHtml(v) {
     return String(v == null ? "" : v).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -2060,7 +2079,8 @@
     W.viewLibrary.hidden = view !== "library";
     setPrimaryActive(view);
     if (view === "chat") {
-      void setupStudioSse();
+      await loadFeatures();
+      if (featureOn("conv_sse")) void setupStudioSse();
       await Promise.all([loadAgents(), loadConversations(true)]);
       if (ws.activeConv && ws.convs.some((c) => c.id === ws.activeConv.id)) {
         await openConversation(ws.activeConv.id, true);
@@ -2152,7 +2172,8 @@
       b.innerHTML =
         '<span class="side-conv-top"><b>' + escHtml(convTitle(c)) + '</b><span class="kind">' + escHtml(convKindLabel(c.kind)) + "</span>" +
         (unread > 0 ? '<span class="unread">' + (unread > 99 ? "99+" : unread) + "</span>" : "") +
-        '<button type="button" class="side-conv-ren" title="重命名">✎</button><button type="button" class="side-conv-del" title="删除会话">×</button></span>' +
+        (featureOn("conv_rename") ? '<button type="button" class="side-conv-ren" title="重命名">✎</button>' : "") +
+        (featureOn("conv_delete") ? '<button type="button" class="side-conv-del" title="删除会话">×</button>' : "") + "</span>" +
         (preview ? "<small>" + escHtml(String(preview).replace(/\s+/g, " ").slice(0, 60)) + "</small>" : "<small>" + escHtml(fmtTime(c.updated_at || c.last_at)) + "</small>");
       b.addEventListener("click", () => {
         void (async () => {
@@ -2177,6 +2198,7 @@
     });
   }
   async function deleteSideConv(c) {
+    if (!featureOn("conv_delete")) return;
     if (!window.confirm("删除会话「" + convTitle(c) + "」？删除后不再显示在列表中。")) return;
     try {
       await studio("DELETE", "/conversations/" + c.id);
@@ -2196,6 +2218,7 @@
     void loadConversations(true);
   }
   function startRenameSideConv(c, row) {
+    if (!featureOn("conv_rename")) return;
     const titleEl = row.querySelector(".side-conv-top b");
     if (!titleEl) return;
     const inp = document.createElement("input");
@@ -2246,7 +2269,7 @@
       if (ws.view !== "chat" || !ws.activeConv || document.hidden) return;
       void loadMessages(ws.activeConv.id, true);
       void loadConversations(true);
-    }, 30000);
+    }, featureOn("conv_sse") ? 30000 : 8000);
   }
   async function openConversation(id, silent) {
     let conv = ws.convs.find((c) => c.id === id) || ws.activeConv;
@@ -2451,6 +2474,7 @@
     }
   }
   function openChatTasks() {
+    if (!featureOn("conv_tasks")) return;
     if (!ws.activeConv || !W.chatTasksPane) return;
     if (ws.search.open) closeChatSearch();
     ws.tasks.open = true;
@@ -2482,6 +2506,7 @@
     W.chatMessages.hidden = false;
   }
   function openChatSearch() {
+    if (!featureOn("conv_search")) return;
     if (!ws.activeConv) return;
     if (ws.tasks.open) closeChatTasks();
     ws.search.open = true;

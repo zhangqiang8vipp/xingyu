@@ -675,3 +675,9 @@
 - 在本地临时库 `xingyu_drill` 完成「pg_dump 备份 → pg_restore 恢复 → 按 0021 回滚说明删索引/列并清理 schema_migrations → `xingyu-engine migrate` 再迁移」全流程演练：恢复后 21 条迁移记录，回滚后 `0021` 记录与 `deleted_at` 列消失，再迁移输出 `applied migration 0021_conversation_soft_delete.sql` 且列与活跃索引恢复。演练后已清理临时库与备份文件。
 - 新增 `docs/runbooks/2026-12-23-migration-rollback-drill.md`，记录演练步骤、生产发布前检查清单与 schema 回滚顺序/风险。
 - 只读核对生产 `schema_migrations` 最新三条为 `0021`、`0020`、`0019`；本轮不改生产。
+
+### 2026-12-23 双端 UI 读取 Feature Flag 快照（Phase 0 / Phase 4）
+
+- 桌面端 `desktop/ui/app.js`：进入 Agent 台先拉取 `GET /api/v1/features`，按开关隐藏不可用入口——`conv_tasks` 隐藏「任务」并关闭任务面板、`conv_search` 隐藏「搜索」并关闭搜索面板、`conv_rename`/`conv_delete` 隐藏会话重命名与删除按钮并在处理函数内再次拦截、`conv_sse` 关闭时不建立 SSE 并提速轮询兜底（8s）。接口不可用时保持全部开启（兼容旧引擎）。
+- Web 端 `site/features/islands/chat/api.ts` 新增 `getFeatures`/`FeatureFlags`；`index.tsx` 初始化拉取快照并按同样六项中的五项控制任务、搜索、重命名、删除与 SSE/轮询（SSE 关闭时 8s 兜底），不可用时默认全开。
+- 验证：桌面端 `node --check desktop/ui/app.js` 通过，`cargo build --release --offline` 成功并重启客户端；Web `npm run typecheck`、`npm run build` 通过，`wrangler deploy` 成功（Version ID `81a1026a-e9ac-4f73-abc3-43f974a5ef9a`）；生产 `/api/v1/features` 六项均为 `true`。
