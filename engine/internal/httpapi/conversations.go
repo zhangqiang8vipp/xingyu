@@ -836,6 +836,202 @@ func (r *Router) listConversationMessages(w http.ResponseWriter, req *http.Reque
 	})
 }
 
+// escapeLikePattern escapes LIKE wildcards in user-supplied search input so queries are literal.
+func escapeLikePattern(s string) string {
+	r := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
+	return r.Replace(s)
+}
+
+func parseConversationSearchLimit(raw string) int {
+	limit := 30
+	if raw != "" {
+		var n int
+		if _, err := fmt.Sscanf(raw, "%d", &n); err == nil && n > 0 {
+			if n > 100 {
+				n = 100
+			}
+			limit = n
+		}
+	}
+	return limit
+}
+
+func (r *Router) searchConversationMessages(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
+	w.Header().Set("Cache-Control", "no-store")
+	if !r.tenantReadOK(w, pc, "knowledge:read") {
+		return
+	}
+	q := req.URL.Query()
+	query := strings.TrimSpace(q.Get("q"))
+	if query == "" {
+		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "q is required", nil))
+		return
+	}
+	if len([]rune(query)) > 200 {
+		query = string([]rune(query)[:200])
+	}
+	limit := parseConversationSearchLimit(strings.TrimSpace(q.Get("limit")))
+	before := strings.TrimSpace(q.Get("before"))
+	messages := make([]conversationMessage, 0)
+	hasMore := false
+	nextCursor := ""
+	err := r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
+		c, err := r.requireConversationMember(req, tx, pc, req.PathValue("id"))
+		if err != nil {
+			return err
+		}
+		where := `tenant_id = $1 AND conversation_id = $2
+			AND COALESCE((metadata->>'compacted')::boolean, FALSE) = FALSE
+			AND COALESCE((metadata->>'retracted')::boolean, FALSE) = FALSE
+			AND body ILIKE $3 ESCAPE '\'`
+		args := []any{pc.TenantID, c.ID, "%" + escapeLikePattern(query) + "%"}
+		if before != "" {
+			cur, err := uuid.Parse(before)
+			if err != nil {
+				return domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid before cursor", nil)
+			}
+			var at time.Time
+			var id uuid.UUID
+			if err := tx.QueryRow(req.Context(), `SELECT created_at, id FROM agent_room_messages WHERE tenant_id=$1 AND conversation_id=$2 AND id=$3`, pc.TenantID, c.ID, cur).Scan(&at, &id); err != nil {
+				return domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "before cursor message not found", nil)
+			}
+			where += fmt.Sprintf(" AND (created_at, id) < ($%d, $%d)", len(args)+1, len(args)+2)
+			args = append(args, at, id)
+		}
+		args = append(args, limit+1)
+		rows, err := tx.Query(req.Context(), fmt.Sprintf(`
+			SELECT %s FROM agent_room_messages WHERE %s
+			ORDER BY created_at DESC, id DESC LIMIT $%d
+		`, conversationMessageCols, where, len(args)), args...)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			m, err := scanConversationMessage(rows)
+			if err != nil {
+				return err
+			}
+			messages = append(messages, m)
+		}
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		if len(messages) > limit {
+			hasMore = true
+			messages = messages[:limit]
+		}
+		if len(messages) > 0 {
+			nextCursor = messages[len(messages)-1].ID.String()
+		}
+		return nil
+	})
+	if err != nil {
+		domain.WriteError(w, pc.RequestID, err)
+		return
+	}
+	domain.WriteJSON(w, http.StatusOK, map[string]any{
+		"data": messages, "messages": messages, "q": query, "has_more": hasMore, "next_cursor": nextCursor,
+	})
+}
+
+// searchAllConversationMessages searches message bodies across every conversation the caller belongs to.
+func (r *Router) searchAllConversationMessages(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
+	w.Header().Set("Cache-Control", "no-store")
+	if !r.tenantReadOK(w, pc, "knowledge:read") {
+		return
+	}
+	q := req.URL.Query()
+	query := strings.TrimSpace(q.Get("q"))
+	if query == "" {
+		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "q is required", nil))
+		return
+	}
+	if len([]rune(query)) > 200 {
+		query = string([]rune(query)[:200])
+	}
+	limit := parseConversationSearchLimit(strings.TrimSpace(q.Get("limit")))
+	before := strings.TrimSpace(q.Get("before"))
+	items := make([]map[string]any, 0)
+	hasMore := false
+	nextCursor := ""
+	userID := pc.EffectiveUserID().String()
+	err := r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
+		where := `m.tenant_id = $1 AND m.body ILIKE $2 ESCAPE '\'
+			AND COALESCE((m.metadata->>'compacted')::boolean, FALSE) = FALSE
+			AND COALESCE((m.metadata->>'retracted')::boolean, FALSE) = FALSE`
+		args := []any{pc.TenantID, "%" + escapeLikePattern(query) + "%"}
+		if before != "" {
+			cur, err := uuid.Parse(before)
+			if err != nil {
+				return domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid before cursor", nil)
+			}
+			var at time.Time
+			var id uuid.UUID
+			if err := tx.QueryRow(req.Context(), `
+				SELECT m.created_at, m.id FROM agent_room_messages m
+				JOIN agent_conversation_members mem ON mem.conversation_id = m.conversation_id AND mem.tenant_id = m.tenant_id
+				WHERE m.tenant_id=$1 AND m.id=$2 AND mem.member_type='human' AND mem.member_id=$3 AND mem.left_at IS NULL
+			`, pc.TenantID, cur, userID).Scan(&at, &id); err != nil {
+				return domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "before cursor message not found", nil)
+			}
+			where += fmt.Sprintf(" AND (m.created_at, m.id) < ($%d, $%d)", len(args)+1, len(args)+2)
+			args = append(args, at, id)
+		}
+		args = append(args, userID, limit+1)
+		rows, err := tx.Query(req.Context(), fmt.Sprintf(`
+			SELECT m.id, m.conversation_id, m.room, m.kind, m.status, m.from_agent, m.to_agent, m.to_agents, m.mentions, m.body,
+			       m.target_node, m.claimed_by_node, m.created_at,
+			       m.metadata->>'reply_to_id', m.metadata->>'session', m.metadata->>'session_title', m.metadata->>'model', m.metadata->>'effort',
+			       COALESCE((m.metadata->>'retracted')::boolean, FALSE),
+			       COALESCE(c.title, ''), c.kind
+			FROM agent_room_messages m
+			JOIN agent_conversations c ON c.id = m.conversation_id AND c.tenant_id = m.tenant_id
+			JOIN agent_conversation_members mem
+			  ON mem.conversation_id = c.id AND mem.tenant_id = c.tenant_id
+			 AND mem.member_type = 'human' AND mem.member_id = $%d AND mem.left_at IS NULL
+			WHERE %s
+			ORDER BY m.created_at DESC, m.id DESC LIMIT $%d
+		`, len(args)-1, where, len(args)), args...)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var m conversationMessage
+			var title, convKind string
+			if err := rows.Scan(&m.ID, &m.ConversationID, &m.Room, &m.Kind, &m.Status, &m.From, &m.To, &m.ToAgents, &m.Mentions, &m.Body,
+				&m.TargetNode, &m.ClaimedBy, &m.At, &m.ReplyTo, &m.Session, &m.Title, &m.Model, &m.Effort, &m.Retracted, &title, &convKind); err != nil {
+				return err
+			}
+			if m.To == "" && len(m.ToAgents) == 0 {
+				m.Broadcast = true
+			}
+			items = append(items, map[string]any{"message": m, "conversation_id": m.ConversationID, "conversation_title": title, "conversation_kind": convKind})
+		}
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		if len(items) > limit {
+			hasMore = true
+			items = items[:limit]
+		}
+		if len(items) > 0 {
+			if msg, ok := items[len(items)-1]["message"].(conversationMessage); ok {
+				nextCursor = msg.ID.String()
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		domain.WriteError(w, pc.RequestID, err)
+		return
+	}
+	domain.WriteJSON(w, http.StatusOK, map[string]any{
+		"data": items, "results": items, "q": query, "has_more": hasMore, "next_cursor": nextCursor,
+	})
+}
+
 type postConversationMessageRequest struct {
 	Body       string   `json:"body"`
 	Kind       string   `json:"kind"`

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"strings"
 	"testing"
@@ -261,6 +262,31 @@ func TestConversationLoopLive(t *testing.T) {
 	}
 	if int(page2["unread"].(float64)) != 3 {
 		t.Fatalf("expected unread=3 before mark read, got %v", page2["unread"])
+	}
+
+	// 7b. Message search: in-conversation, wildcard escaping, global scope and tenant isolation.
+	code, sr := liveJSON(t, srv, "GET", "/api/v1/conversations/"+groupID+"/messages/search?q="+url.QueryEscape("构建"), token, nil)
+	if code != 200 {
+		t.Fatalf("conversation search = %d %v", code, sr)
+	}
+	if hits, _ := sr["data"].([]any); len(hits) != 1 || hits[0].(map[string]any)["id"] != firstMsgID {
+		t.Fatalf("conversation search hits unexpected: %v", sr)
+	}
+	code, sr = liveJSON(t, srv, "GET", "/api/v1/conversations/"+groupID+"/messages/search?q="+url.QueryEscape("%"), token, nil)
+	if code != 200 || len(sr["data"].([]any)) != 0 {
+		t.Fatalf("wildcard should be escaped: %d %v", code, sr)
+	}
+	code, gsr := liveJSON(t, srv, "GET", "/api/v1/conversations/messages/search?q=codex", token, nil)
+	if code != 200 {
+		t.Fatalf("global search = %d %v", code, gsr)
+	}
+	ghits, _ := gsr["data"].([]any)
+	if len(ghits) != 1 || ghits[0].(map[string]any)["conversation_id"] != groupID {
+		t.Fatalf("global search hits unexpected: %v", gsr)
+	}
+	code, gsr = liveJSON(t, srv, "GET", "/api/v1/conversations/messages/search?q="+url.QueryEscape("构建"), otherToken, nil)
+	if code != 200 || len(gsr["data"].([]any)) != 0 {
+		t.Fatalf("global search must be tenant-isolated: %d %v", code, gsr)
 	}
 
 	// 8. Mark read clears unread.

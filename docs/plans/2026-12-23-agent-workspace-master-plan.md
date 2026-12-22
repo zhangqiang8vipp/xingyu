@@ -547,3 +547,10 @@
 - 复用既有 `GET /api/v1/events/stream`（PAT 鉴权、25s 心跳、租户隔离）；桌面端/Web 现有 4s 轮询可平替为事件触发刷新。
 - 测试：`TestConversationLoopLive` 扩展断言——订阅 SSEHub 后发消息可收到 `conversation.message` 且 `conversation_id`/`message_id` 匹配；本地真实 PG 实跑通过，`go test ./internal/httpapi/... ./internal/mcp/...` 全绿。
 - 已提交推送 `4c97542` 并部署生产：arm64 引擎重建重启（旧版备份 `xingyu-engine.bak-sse`），`xingyu-engine` healthy，`/api/v1/agents` 未鉴权返回 401 正常。
+
+### 2026-12-23 会话消息搜索（Phase 2）
+
+- 新增 `GET /api/v1/conversations/{id}/messages/search?q=&before=&limit=`（会话内搜索，校验会话成员）与 `GET /api/v1/conversations/messages/search?q=&before=&limit=`（跨当前用户所属全部会话搜索，返回 `message` + `conversation_id/title/kind`）。
+- 两者均为 keyset 游标分页（`has_more`/`next_cursor`，默认 30、上限 100），对 `q` 做 `% _ \` 转义避免通配符注入，自动排除 compacted/retracted 消息；全局搜索按人类成员关系过滤，租户隔离。
+- 迁移 `0020_conversation_message_search.sql`：启用 `pg_trgm`，为 `body` 建 GIN trgm 索引及 `(tenant_id, conversation_id, created_at DESC, id DESC)` 复合索引，支撑 10k+ 消息搜索不扫全表。
+- 测试：`TestConversationLoopLive` 增加会话内命中、通配符转义为空、全局命中带会话信息、跨租户隔离四项断言；本地真实 PG 迁移并运行通过；`go test ./...` 全绿；OpenAPI 已补齐。
