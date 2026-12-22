@@ -662,3 +662,10 @@
 - 新增认证接口 `GET /api/v1/features` 返回当前生效快照，供双端隐藏不可用入口；OpenAPI 同步。
 - 测试：新增 `features_test.go` 与 `config_test.go`，覆盖默认全开、关闭门禁 404、快照接口与 env 解析；`go test ./...` 全绿。
 - 部署：arm64 引擎重建并强制重建容器（备份 `.bak-flags`），生产 `/api/v1/features` 实测六项均为 `true`。
+
+### 2026-12-23 会话并发写入 / 读取 / SSE 广播压测（Phase 4）
+
+- 新增 `engine/internal/httpapi/conversations_stress_live_test.go`（`XINGYU_LIVE_DB_TEST=1`）：单会话 10 并发写协程 × 10 条消息，同时 4 个读协程请求最新 50 条，并通过 `GET /api/v1/events/stream` 订阅 SSE 校验 `conversation.message` 事件送达与最终持久化。
+- 本地 PG 实测：并发写入 P50 35.8 / P95 101.0 / P99 114.3ms（100/100 成功）；写负载下并发读取 P50 22.6 / P95 90.1 / P99 132.0ms（54 次全部 200）；SSE 100/100 事件在 512ms 窗口内送达。报告见 `docs/performance/2026-12-23-conversation-stress.md`。
+- 加固：`events.SSEHub.Subscribe` 每订阅者缓冲由 32 提升至 128，降低突发广播丢事件概率；`go test ./...` 全绿。
+- 部署：arm64 引擎重建并强制重建容器（备份 `.bak-ssebuf`），生产会话列表接口 200。

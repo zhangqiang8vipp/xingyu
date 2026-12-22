@@ -254,7 +254,7 @@ func NewSSEHub() *SSEHub {
 }
 
 func (h *SSEHub) Subscribe(tenantID uuid.UUID) (chan []byte, func()) {
-	ch := make(chan []byte, 32)
+	ch := make(chan []byte, 128)
 	h.mu.Lock()
 	if h.subs[tenantID] == nil {
 		h.subs[tenantID] = make(map[chan []byte]struct{})
