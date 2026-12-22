@@ -610,3 +610,9 @@
 - 桌面端：SSE 回调识别 `connected` 事件（服务端每次建连/重连都会下发），触发会话列表与本会话消息的即时补偿刷新，避免断线期间漏消息。
 - Web 作战室：`EventSource` 增加 `connected` 事件监听，重连后刷新会话列表并调用 `syncLatest` 增量补齐当前会话消息与未读游标。
 - 校验：生产 SSE 实测返回 `event: connected` 载荷；桌面 `node --check`、`cargo build --release --offline` 通过并重启；站点 `npm run typecheck`、`npm run build` 通过并发布（Version ID `7ad8c278-1485-412b-b50c-7e26427e66af`）。
+
+### 2026-12-23 Phase 0 性能基线（万级消息会话）
+
+- 新增 `engine/internal/httpapi/conversations_perf_live_test.go`（`XINGYU_LIVE_DB_TEST=1` 启用）：单会话 10,000 条消息、n=40 端到端 HTTP 采样，覆盖会话列表/未读、最新 80 条、深页 keyset `before`、已读后列表。
+- 本地 PostgreSQL 基线：会话列表 P95 14.3ms、最新消息 P95 15.5ms、深页消息 P95 14.3ms、已读后列表 P95 13.8ms，P99 均 ≤16.1ms，远低于计划阈值（列表 300ms / 未读 500ms）。报告见 `docs/performance/2026-12-23-conversation-baseline.md`。
+- 复现：`$env:XINGYU_LIVE_DB_TEST="1"; go test ./internal/httpapi -run TestConversationPerfLive -count=1 -v`（配合本地 DATABASE_*_URL）。全量 `go test ./...` 通过。
