@@ -1927,6 +1927,13 @@
     chatDigestNote: $("chatDigestNote"),
     btnDigest: $("btnDigest"),
     btnChatMembers: $("btnChatMembers"),
+    btnChatSearch: $("btnChatSearch"),
+    chatSearchBar: $("chatSearchBar"),
+    chatSearchInput: $("chatSearchInput"),
+    btnChatSearchScope: $("btnChatSearchScope"),
+    btnChatSearchGo: $("btnChatSearchGo"),
+    btnChatSearchClose: $("btnChatSearchClose"),
+    chatSearchPane: $("chatSearchPane"),
     agentCards: $("agentCards"),
     sideConversations: $("sideConversations"),
     btnRefreshConvs: $("btnRefreshConvs"),
@@ -1958,6 +1965,7 @@
     digesting: false,
     pollTimer: null,
     lib: { loaded: false, spaces: [], spaceId: "", docs: [], docId: "", openDocId: "", query: "" },
+    search: { open: false, global: false, q: "", timer: null, seq: 0 },
     picked: new Set(),
   };
 
@@ -2093,7 +2101,15 @@
         '<span class="side-conv-top"><b>' + escHtml(convTitle(c)) + '</b><span class="kind">' + escHtml(convKindLabel(c.kind)) + "</span>" +
         (unread > 0 ? '<span class="unread">' + (unread > 99 ? "99+" : unread) + "</span>" : "") + "</span>" +
         (preview ? "<small>" + escHtml(String(preview).replace(/\s+/g, " ").slice(0, 60)) + "</small>" : "<small>" + escHtml(fmtTime(c.updated_at || c.last_at)) + "</small>");
-      b.addEventListener("click", () => { void openConversation(c.id); });
+      b.addEventListener("click", () => {
+        void (async () => {
+          if (ws.view !== "chat") {
+            ws.activeConv = c;
+            await openWorkspace("chat");
+          }
+          await openConversation(c.id);
+        })();
+      });
       W.sideConversations.appendChild(b);
     });
   }
@@ -2116,6 +2132,7 @@
     W.chatEmpty.hidden = true;
     W.chatThread.hidden = false;
     W.chatDigestNote.hidden = true;
+    closeChatSearch();
     renderChatHeader();
     renderSideConvs();
     await loadMessages(id, silent);
@@ -2162,6 +2179,7 @@
       const mine = m.from_agent === "human";
       const row = document.createElement("div");
       row.className = "chat-msg" + (mine ? " is-mine" : "");
+      if (m.id) row.dataset.msgId = m.id;
       const who = mine ? "我" : (m.from_agent || "agent");
       const to = Array.isArray(m.to_agents) && m.to_agents.length ? m.to_agents.map((a) => "@" + a).join(" ") : (m.to_agent ? "@" + m.to_agent : "广播");
       const meta = document.createElement("div");
@@ -2184,6 +2202,130 @@
       W.chatMessages.appendChild(row);
     });
   }
+  /* ---- message search ---- */
+  function escReg(s) { return String(s).replace(/[.*+?^${}()|[\]\\]/g, "\\$&"); }
+  function hlText(text, q) {
+    const raw = String(text || "");
+    if (!q) return escHtml(raw);
+    const re = new RegExp(escReg(q), "ig");
+    let out = "", last = 0, m;
+    while ((m = re.exec(raw))) {
+      out += escHtml(raw.slice(last, m.index)) + "<mark>" + escHtml(m[0]) + "</mark>";
+      last = m.index + m[0].length;
+      if (!m[0].length) re.lastIndex++;
+    }
+    return out + escHtml(raw.slice(last));
+  }
+  function closeChatSearch() {
+    ws.search.open = false;
+    ws.search.q = "";
+    if (ws.search.timer) { clearTimeout(ws.search.timer); ws.search.timer = null; }
+    W.chatSearchBar.hidden = true;
+    W.chatSearchPane.hidden = true;
+    W.chatSearchPane.innerHTML = "";
+    W.chatMessages.hidden = false;
+  }
+  function openChatSearch() {
+    if (!ws.activeConv) return;
+    ws.search.open = true;
+    W.chatSearchBar.hidden = false;
+    W.chatMessages.hidden = true;
+    W.chatSearchPane.hidden = false;
+    W.btnChatSearchScope.textContent = ws.search.global ? "全局" : "本会话";
+    W.chatSearchInput.placeholder = ws.search.global ? "搜索全部会话消息…" : "搜索本会话消息…";
+    W.chatSearchInput.focus();
+    W.chatSearchInput.select();
+  }
+  function scheduleChatSearch() {
+    if (ws.search.timer) clearTimeout(ws.search.timer);
+    ws.search.timer = setTimeout(() => { void runChatSearch(); }, 260);
+  }
+  async function runChatSearch() {
+    if (!ws.search.open || !ws.activeConv) return;
+    const q = W.chatSearchInput.value.trim();
+    ws.search.q = q;
+    if (!q) {
+      W.chatSearchPane.innerHTML = '<div class="chat-search-empty">输入关键词搜索消息正文，支持自动忽略已撤回消息。</div>';
+      return;
+    }
+    const seq = ++ws.search.seq;
+    W.chatSearchPane.innerHTML = '<div class="chat-search-empty">搜索中…</div>';
+    try {
+      const path = ws.search.global
+        ? "/conversations/messages/search?q=" + encodeURIComponent(q) + "&limit=30"
+        : "/conversations/" + encodeURIComponent(ws.activeConv.id) + "/messages/search?q=" + encodeURIComponent(q) + "&limit=30";
+      const res = await studio("GET", path);
+      if (seq !== ws.search.seq || !ws.search.open) return;
+      const rows = Array.isArray(res.data) ? res.data : [];
+      renderChatSearch(rows, q);
+    } catch (e) {
+      if (seq === ws.search.seq) W.chatSearchPane.innerHTML = '<div class="ws-error">' + escHtml(wsErr(e)) + "</div>";
+    }
+  }
+  function renderChatSearch(rows, q) {
+    W.chatSearchPane.innerHTML = "";
+    const head = document.createElement("div");
+    head.className = "chat-search-count";
+    head.textContent = "找到 " + rows.length + " 条" + (ws.search.global ? "（全局）" : "（本会话）");
+    W.chatSearchPane.appendChild(head);
+    if (!rows.length) {
+      const d = document.createElement("div");
+      d.className = "chat-search-empty";
+      d.textContent = "没有匹配「" + q + "」的消息";
+      W.chatSearchPane.appendChild(d);
+      return;
+    }
+    rows.forEach((hit) => {
+      const m = hit && hit.message ? hit.message : hit;
+      if (!m) return;
+      const cid = hit.conversation_id || m.conversation_id || (ws.activeConv && ws.activeConv.id) || "";
+      const who = m.from_agent === "human" ? "我" : (m.from_agent || "agent");
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "chat-search-hit";
+      const meta = document.createElement("div");
+      meta.className = "chat-search-meta";
+      meta.textContent = who + " · " + fmtTime(m.at || m.created_at) +
+        (hit.conversation_title ? " · " + hit.conversation_title : "") +
+        (m.kind && m.kind !== "chat" ? " · " + m.kind : "");
+      const body = document.createElement("div");
+      body.className = "chat-search-snippet";
+      body.innerHTML = hlText(String(m.body || "").replace(/\s+/g, " ").slice(0, 220), q);
+      b.appendChild(meta);
+      b.appendChild(body);
+      b.addEventListener("click", () => {
+        closeChatSearch();
+        void (async () => {
+          if (cid && (!ws.activeConv || ws.activeConv.id !== cid)) await openConversation(cid, true);
+          const target = W.chatMessages.querySelector('[data-msg-id="' + String(m.id || "").replace(/"/g, "") + '"]');
+          if (target) {
+            target.scrollIntoView({ block: "center", behavior: "smooth" });
+            target.classList.add("is-search-hit");
+            setTimeout(() => target.classList.remove("is-search-hit"), 1800);
+          }
+        })();
+      });
+      W.chatSearchPane.appendChild(b);
+    });
+  }
+  W.btnChatSearch.addEventListener("click", () => {
+    if (!ws.activeConv) return;
+    if (ws.search.open) closeChatSearch(); else openChatSearch();
+  });
+  W.btnChatSearchScope.addEventListener("click", () => {
+    ws.search.global = !ws.search.global;
+    W.btnChatSearchScope.textContent = ws.search.global ? "全局" : "本会话";
+    W.chatSearchInput.placeholder = ws.search.global ? "搜索全部会话消息…" : "搜索本会话消息…";
+    void runChatSearch();
+  });
+  W.btnChatSearchGo.addEventListener("click", () => { void runChatSearch(); });
+  W.btnChatSearchClose.addEventListener("click", closeChatSearch);
+  W.chatSearchInput.addEventListener("input", scheduleChatSearch);
+  W.chatSearchInput.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); void runChatSearch(); }
+    if (e.key === "Escape") { e.preventDefault(); closeChatSearch(); }
+  });
+
   async function sendChat() {
     const text = W.chatInput.value.trim();
     if (!text || !ws.activeConv || ws.sending) return;
@@ -2313,6 +2455,9 @@
     setTimeout(() => W.ncTitle.focus(), 30);
   }
   function closeNewChat() { W.newChatModal.hidden = true; }
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && W.newChatModal && !W.newChatModal.hidden) { e.preventDefault(); closeNewChat(); }
+  });
   W.btnNewChat.addEventListener("click", openNewChat);
   W.ncClose.addEventListener("click", closeNewChat);
   W.ncCancel.addEventListener("click", closeNewChat);

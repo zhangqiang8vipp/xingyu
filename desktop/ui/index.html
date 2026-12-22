@@ -249,10 +249,18 @@
               </div>
               <div class="chat-head-actions">
                 <button id="btnChatMembers" class="mini" type="button">成员</button>
+                <button id="btnChatSearch" class="mini" type="button">搜索</button>
                 <button id="btnDigest" class="mini" type="button">沉淀为知识</button>
               </div>
             </header>
             <div id="chatDigestNote" class="chat-digest-note" hidden></div>
+            <div id="chatSearchBar" class="chat-search-bar" hidden>
+              <input id="chatSearchInput" type="search" placeholder="搜索本会话消息…" autocomplete="off" />
+              <button id="btnChatSearchScope" class="mini" type="button">本会话</button>
+              <button id="btnChatSearchGo" class="mini strong" type="button">搜索</button>
+              <button id="btnChatSearchClose" class="mini" type="button">关闭</button>
+            </div>
+            <div id="chatSearchPane" class="chat-search-pane" hidden></div>
             <div id="chatMessages" class="chat-messages" role="log"></div>
             <footer class="chat-compose">
               <div id="chatMentionPop" class="chat-mention-pop" hidden></div>

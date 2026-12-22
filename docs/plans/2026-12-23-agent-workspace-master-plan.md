@@ -555,3 +555,10 @@
 - 迁移 `0020_conversation_message_search.sql`：启用 `pg_trgm`，为 `body` 建 GIN trgm 索引及 `(tenant_id, conversation_id, created_at DESC, id DESC)` 复合索引，支撑 10k+ 消息搜索不扫全表。
 - 测试：`TestConversationLoopLive` 增加会话内命中、通配符转义为空、全局命中带会话信息、跨租户隔离四项断言；本地真实 PG 迁移并运行通过；`go test ./...` 全绿；OpenAPI 已补齐。
 - 已提交推送 `ae2988c` 并部署生产：重建上传 arm64 引擎与 migrator（旧版备份 `.bak-search`），migrator 日志 `migrations completed successfully`，`xingyu-engine` healthy；生产 PAT 实测全局搜索 `q=agy` 返回 1 条命中。
+
+### 2026-12-23 桌面端接入消息搜索与交互修复（Phase 2）
+
+- 桌面 Agent 台会话头部新增「搜索」入口：可切换「本会话 / 全局」，输入防抖 260ms 自动搜索并高亮命中词；结果展示发送者、时间、会话名与消息类型，点击结果跳转对应会话并定位高亮原消息；支持 Enter 触发与 Esc/关闭按钮退出。
+- 修复从知识库视图点击左栏会话不切回 Agent 台的问题（先切视图再打开会话）。
+- 修复「新建对话」弹窗不支持 Esc 关闭、标题输入框继承胶囊圆角的问题。
+- 已通过 `node --check`、桌面 `cargo build --release --offline` 重建并重启实测：本会话搜索「桌面端」命中 1 条且高亮，切全局后命中带「单聊 · agy」来源并正常返回。

@@ -1058,3 +1058,18 @@ body { font-size: 13px; }
 .nc-agent { display:flex; align-items:center; gap:8px; padding:9px 10px; border:1px solid var(--line); border-radius:10px; background:var(--panel); color:var(--ink); font-size:12.5px; cursor:pointer; text-align:left; }
 .nc-agent.is-picked { border-color:var(--ink); background:var(--tint); }
 .nc-hint { font-size:11.5px; color:var(--ink3); }
+/* ---- 会话消息搜索 ---- */
+.chat-search-bar { flex:none; display:flex; align-items:center; gap:8px; padding:10px 24px; border-bottom:1px solid var(--line); background:var(--panel); }
+.chat-search-bar input { flex:1; min-width:0; height:32px; padding:0 11px; border:1px solid var(--line-2); border-radius:8px; background:var(--bg, var(--paper)); color:var(--ink); font:12.5px/1 var(--sans); outline:0; }
+.chat-search-bar input:focus { border-color:var(--ink3); }
+.chat-search-pane { flex:1; min-height:0; overflow-y:auto; padding:14px 24px 20px; display:flex; flex-direction:column; gap:8px; }
+.chat-search-count { font-size:11px; color:var(--ink3); padding:0 2px 4px; }
+.chat-search-empty { font-size:12.5px; color:var(--ink3); padding:18px 2px; }
+.chat-search-hit { display:flex; flex-direction:column; gap:4px; width:100%; text-align:left; padding:10px 12px; border:1px solid var(--line); border-radius:10px; background:var(--panel); color:var(--ink); cursor:pointer; font:inherit; transition:border-color 0.15s ease, background 0.15s ease; }
+.chat-search-hit:hover { border-color:var(--ink3); background:var(--chip); }
+.chat-search-meta { font-size:10.5px; color:var(--ink3); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.chat-search-snippet { font-size:12.5px; line-height:1.55; color:var(--ink); word-break:break-word; }
+.chat-search-snippet mark { background:color-mix(in srgb, #f5c84b 38%, transparent); color:inherit; border-radius:3px; padding:0 2px; }
+.chat-msg.is-search-hit .chat-bubble { outline:2px solid color-mix(in srgb, #f5c84b 70%, transparent); outline-offset:2px; }
+
+.nc-body .input { flex:none; border-radius:8px; }
