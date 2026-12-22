@@ -3,6 +3,7 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"strconv"
 	"strings"
 
 	"github.com/google/uuid"
@@ -147,6 +148,160 @@ func (s *Server) handleConversationSend(ctx context.Context, pc *domain.Principa
 	delete(in, "conversation_id")
 	forward, _ := json.Marshal(in)
 	return s.handleRoomPost(ctx, pc, forward)
+}
+
+// handleConversationTask lists task cards or advances one through open -> claimed -> done -> open.
+// It mirrors the REST task lifecycle so an agent brought back online can drain its queue via MCP.
+func (s *Server) handleConversationTask(ctx context.Context, pc *domain.PrincipalContext, raw json.RawMessage) (any, error) {
+	var in struct {
+		ConversationID string `json:"conversation_id"`
+		Room           string `json:"room"`
+		Action         string `json:"action"`
+		MessageID      string `json:"message_id"`
+		Status         string `json:"status"`
+		ForAgent       string `json:"for_agent"`
+		Limit          int    `json:"limit"`
+	}
+	if err := json.Unmarshal(raw, &in); err != nil {
+		return nil, err
+	}
+	action := strings.ToLower(strings.TrimSpace(in.Action))
+	if action == "" {
+		action = "list"
+	}
+	convID, err := uuid.Parse(strings.TrimSpace(in.ConversationID))
+	if err != nil {
+		return nil, domain.NewError(400, domain.ErrBadRequest, "conversation_id must be a uuid", nil)
+	}
+	if in.Limit <= 0 || in.Limit > 200 {
+		in.Limit = 50
+	}
+	agent := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(in.ForAgent), "@"))
+	result := map[string]any{}
+	err = s.appPool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
+		var room string
+		err := tx.QueryRow(ctx, `SELECT COALESCE(room, id::text) FROM agent_conversations WHERE tenant_id=$1 AND id=$2 AND deleted_at IS NULL`, pc.TenantID, convID).Scan(&room)
+		if err != nil {
+			return domain.NewError(404, domain.ErrNotFound, "conversation not found", nil)
+		}
+		if room == "" {
+			room = convID.String()
+		}
+		if action == "list" {
+			status := strings.ToLower(strings.TrimSpace(in.Status))
+			if status != "" && status != "open" && status != "claimed" && status != "done" {
+				return domain.NewError(400, domain.ErrBadRequest, "invalid status (open|claimed|done)", nil)
+			}
+			where := "tenant_id=$1 AND conversation_id=$2 AND kind IN ('dispatch','handoff','question') AND COALESCE((metadata->>'retracted')::boolean, FALSE) = FALSE"
+			args := []any{pc.TenantID, convID}
+			if status != "" {
+				where += " AND status=$3"
+				args = append(args, status)
+			}
+			if agent != "" {
+				n := len(args) + 1
+				where += " AND (COALESCE(to_agent,'')='' AND cardinality(to_agents)=0 OR LOWER(to_agent)=$" + strconv.Itoa(n) + " OR EXISTS (SELECT 1 FROM unnest(to_agents) a WHERE LOWER(a)=$" + strconv.Itoa(n) + ") OR EXISTS (SELECT 1 FROM unnest(mentions) mm WHERE LOWER(mm)=$" + strconv.Itoa(n) + "))"
+				args = append(args, agent)
+			}
+			n := len(args) + 1
+			args = append(args, in.Limit)
+			rows, err := tx.Query(ctx, `SELECT id, kind, status, COALESCE(body,''), COALESCE(to_agent,''), to_agents, COALESCE(NULLIF((metadata->>'claimed_by_name'),''), COALESCE(metadata->>'claimed_by_human','')), COALESCE(NULLIF((metadata->>'completed_by_name'),''), COALESCE(metadata->>'completed_by_human','')), COALESCE((metadata->>'retry_count')::int, 0), created_at, updated_at
+				FROM agent_room_messages WHERE `+where+` ORDER BY created_at DESC, id DESC LIMIT $`+strconv.Itoa(n), args...)
+			if err != nil {
+				return err
+			}
+			defer rows.Close()
+			items := make([]map[string]any, 0)
+			for rows.Next() {
+				var id uuid.UUID
+				var kind, st, body, toAgent, claimedBy, completedBy string
+				var toAgents []string
+				var retries int
+				var created, updated any
+				if err := rows.Scan(&id, &kind, &st, &body, &toAgent, &toAgents, &claimedBy, &completedBy, &retries, &created, &updated); err != nil {
+					return err
+				}
+				items = append(items, map[string]any{
+					"message_id": id.String(), "conversation_id": convID.String(), "room": room, "kind": kind, "status": st,
+					"body": body, "to_agent": toAgent, "to_agents": toAgents, "broadcast": toAgent == "" && len(toAgents) == 0,
+					"claimed_by": claimedBy, "completed_by": completedBy, "retry_count": retries,
+					"created_at": created, "updated_at": updated,
+				})
+			}
+			if err := rows.Err(); err != nil {
+				return err
+			}
+			result = map[string]any{"conversation_id": convID.String(), "room": room, "tasks": items, "total": len(items), "action": "list"}
+			return nil
+		}
+		if action != "claim" && action != "complete" && action != "retry" {
+			return domain.NewError(400, domain.ErrBadRequest, "unsupported task action (list|claim|complete|retry)", nil)
+		}
+		msgID, err := uuid.Parse(strings.TrimSpace(in.MessageID))
+		if err != nil {
+			return domain.NewError(400, domain.ErrBadRequest, "message_id must be a uuid", nil)
+		}
+		var kind, status string
+		var retracted bool
+		err = tx.QueryRow(ctx, `SELECT kind, status, COALESCE((metadata->>'retracted')::boolean, FALSE) FROM agent_room_messages WHERE tenant_id=$1 AND conversation_id=$2 AND id=$3 FOR UPDATE`, pc.TenantID, convID, msgID).Scan(&kind, &status, &retracted)
+		if err != nil {
+			return domain.NewError(404, domain.ErrNotFound, "message not found", nil)
+		}
+		if retracted || (kind != "dispatch" && kind != "handoff" && kind != "question") {
+			return domain.NewError(400, domain.ErrBadRequest, "message is not a task card", nil)
+		}
+		switch action {
+		case "claim":
+			if status == "claimed" {
+				return domain.NewError(409, domain.ErrConflict, "task is already claimed", nil)
+			}
+			if status == "done" {
+				return domain.NewError(409, domain.ErrConflict, "task is already done", nil)
+			}
+		case "complete":
+			if status == "done" {
+				return domain.NewError(409, domain.ErrConflict, "task is already done", nil)
+			}
+		case "retry":
+			if status == "open" {
+				return domain.NewError(409, domain.ErrConflict, "task is already open", nil)
+			}
+		}
+		displayName := ""
+		_ = tx.QueryRow(ctx, `SELECT display_name FROM principals WHERE id=$1`, pc.EffectiveUserID()).Scan(&displayName)
+		if displayName == "" {
+			displayName = pc.EffectiveUserID().String()
+		}
+		switch action {
+		case "claim":
+			_, err = tx.Exec(ctx, `UPDATE agent_room_messages SET status='claimed', updated_at=NOW(), metadata=COALESCE(metadata,'{}'::jsonb) || jsonb_build_object('claimed_by_human',$2::text,'claimed_by_name',$3::text,'claimed_at',NOW()::text) WHERE tenant_id=$1 AND id=$4`, pc.TenantID, pc.EffectiveUserID().String(), displayName, msgID)
+		case "complete":
+			_, err = tx.Exec(ctx, `UPDATE agent_room_messages SET status='done', updated_at=NOW(), metadata=(COALESCE(metadata,'{}'::jsonb) - 'retry_at') || jsonb_build_object('completed_by_human',$2::text,'completed_by_name',$3::text,'completed_at',NOW()::text) WHERE tenant_id=$1 AND id=$4`, pc.TenantID, pc.EffectiveUserID().String(), displayName, msgID)
+		case "retry":
+			_, err = tx.Exec(ctx, `UPDATE agent_room_messages SET status='open', updated_at=NOW(), claimed_by_node='', metadata=((COALESCE(metadata,'{}'::jsonb) - 'claimed_by_human' - 'claimed_by_name' - 'claimed_at' - 'completed_by_human' - 'completed_by_name' - 'completed_at') || jsonb_build_object('retry_count', COALESCE((metadata->>'retry_count')::int,0)+1,'retried_at',NOW()::text)) WHERE tenant_id=$1 AND id=$2`, pc.TenantID, msgID)
+		}
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `UPDATE agent_conversations SET updated_at=NOW() WHERE id=$1 AND tenant_id=$2`, convID, pc.TenantID); err != nil {
+			return err
+		}
+		var newStatus string
+		if err := tx.QueryRow(ctx, `SELECT status FROM agent_room_messages WHERE id=$1 AND tenant_id=$2`, msgID, pc.TenantID).Scan(&newStatus); err != nil {
+			return err
+		}
+		result = map[string]any{"conversation_id": convID.String(), "room": room, "message_id": msgID.String(), "action": action, "status": newStatus}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	if s.sse != nil && action != "list" {
+		s.sse.Broadcast(pc.TenantID, "conversation.task", map[string]any{
+			"conversation_id": convID.String(), "room": result["room"], "message_id": in.MessageID, "action": action, "status": result["status"],
+		})
+	}
+	return result, nil
 }
 
 func stringValue(v any) string {

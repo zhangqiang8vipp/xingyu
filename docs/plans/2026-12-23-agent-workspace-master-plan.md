@@ -648,3 +648,9 @@
 
 - 新增 `docs/design/2026-12-23-orca-design-constraints.md`：固化桌面端与 Web 端 ORCA token 对照表、双端组件清单约束与 feature flag 灰度/回滚约定。
 - 明确了按钮/输入/列表/气泡/徽标/任务卡片/弹层/Toast/空状态的双端对应类名与尺寸规范，后续 Phase 3 页面改动以此为评审基线。
+
+### 2026-12-23 MCP 任务流工具（Phase 2 离线队列）
+
+- 新增 `conversation_task`（rooms 扩展工具集，writer）：`action=list` 按会话列出 dispatch/handoff/question 任务卡，支持 `status` 与 `for_agent` 过滤（收件人含该 agent、被 @ 或广播）；`claim`/`complete`/`retry` 按 `message_id` 行锁推进 open→claimed→done→open，冲突返回 409，并广播 `conversation.task` SSE。
+- 更新 MCP 工具面测试与产品手册（总计 33 个工具，core 仍为 10 个；`rooms` 增加 `conversation_task`）。
+- 验证：`go test ./...` 全绿；arm64 引擎重建部署（备份 `.bak-mcptask`），生产 MCP `tools/list?toolset=rooms` 返回 `conversation_task`，对现有会话只读 list 正确返回 open 任务 `01a29f24-0a25-72f9-9ea8-250233c0d769`。

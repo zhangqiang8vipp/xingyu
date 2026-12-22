@@ -140,7 +140,7 @@ type EventBroadcaster interface {
 	Broadcast(tenantID uuid.UUID, eventType string, payload any)
 }
 
-// Server implements MCP 2026-07-28 stateless Streamable HTTP + stdio over the 19 core tools and 4 XCDP resources.
+// Server implements MCP 2026-07-28 stateless Streamable HTTP + stdio over the 11 core tools and 4 XCDP resources.
 type Server struct {
 	authSvc       *auth.Service
 	spaceSvc      *space.Service
@@ -255,6 +255,7 @@ func registerCoreTools() []ToolDef {
 		{Name: "conversation_list", Profile: "reader", Toolset: "core", Description: "List DM/group/room conversations for an agent (for_agent = your handle). Use it to discover which conversation and room key to read, instead of scanning unrelated rooms.", InputSchema: obj(map[string]any{"for_agent": str, "limit": num})},
 		{Name: "conversation_read", Profile: "reader", Toolset: "core", Description: "Read messages in one Agent Desk conversation (conversation_id or room) through the room inbox semantics. Use for_agent to receive only messages addressed to you plus broadcasts, unread=true + reader to resume from your cursor, mark_read=true to advance it; pass before for older pages.", InputSchema: obj(map[string]any{"conversation_id": str, "room": str, "for_agent": str, "kind": str, "only_open": boolT, "unread": boolT, "after": str, "before": str, "mark_read": boolT, "limit": num, "compact": boolT, "full": boolT, "max_body_chars": num})},
 		{Name: "conversation_send", Profile: "writer", Toolset: "core", Description: "Send a message in an Agent Desk conversation (conversation_id or room) using room_post addressing: @handle mentions in body, to_agent/to_agents for explicit recipients, broadcast=true for all, DM defaults to the peer. Use kind dispatch/result/handoff for task cards.", InputSchema: obj(map[string]any{"conversation_id": str, "room": str, "from_agent": str, "to_agent": str, "to_agents": strArr, "broadcast": boolT, "kind": enum("handoff", "decision", "question", "status", "review", "dispatch", "result"), "body": str, "reply_to_id": str, "document_id": str, "session": str, "model": str, "git_commit": str}, "body")},
+		{Name: "conversation_task", Profile: "writer", Toolset: "rooms", Description: "Use to list or advance Agent Desk task cards (dispatch/handoff/question). action=list returns open/claimed/done tasks (filter status and for_agent); claim, complete, retry transition one message_id with conflict checks, so an agent back online can drain its queue.", InputSchema: obj(map[string]any{"conversation_id": str, "room": str, "action": enum("list", "claim", "complete", "retry"), "message_id": str, "status": enum("open", "claimed", "done"), "for_agent": str, "limit": num}, "conversation_id")},
 
 		// Knowledge (4): opt in with ?toolset=knowledge (or profile=core,knowledge).
 		{Name: "document_list", Title: "文档目录（检索未命中时兜底）", Profile: "reader", Toolset: "knowledge", Description: "Fallback directory browsing. Use only when knowledge_search misses or the query is too broad; do not start here for a specific section question. Returns compact title/summary/slug; then use document_get(mode='hit'|'section') only for chosen docs.", InputSchema: obj(map[string]any{"space_id": str, "limit": num})},
@@ -1308,6 +1309,8 @@ func (s *Server) callTool(ctx context.Context, pc *domain.PrincipalContext, name
 
 	case "conversation_send":
 		return s.handleConversationSend(ctx, pc, raw)
+	case "conversation_task":
+		return s.handleConversationTask(ctx, pc, raw)
 
 	case "room_post":
 		return s.handleRoomPost(ctx, pc, raw)
