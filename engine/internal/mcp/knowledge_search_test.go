@@ -69,8 +69,8 @@ func TestProjectSearchHit(t *testing.T) {
 	if _, ok := compact["score"]; ok {
 		t.Fatal("compact hit must omit score")
 	}
-	if _, ok := compact["space_id"]; ok {
-		t.Fatal("compact hit must omit space_id")
+	if compact["space_id"] != h.SpaceID.String() {
+		t.Fatalf("compact hit must expose space_id: %+v", compact)
 	}
 	if compact["lines"] != "200-210" || compact["snippet_complete"] != true || compact["chunk_id"] != h.ChunkID.String() {
 		t.Fatalf("unexpected compact hit: %+v", compact)
@@ -116,6 +116,7 @@ func TestProjectSearchHitBriefAndDetailResolution(t *testing.T) {
 	h := rag.SearchHit{
 		ChunkID:    uuid.New(),
 		DocumentID: uuid.New(),
+		SpaceID:    uuid.New(),
 		Title:      "手册",
 		ASTPath:    "手册 > 六 > 5",
 		StartLine:  200,
@@ -127,6 +128,9 @@ func TestProjectSearchHitBriefAndDetailResolution(t *testing.T) {
 	brief := projectSearchHitBrief(h, 12)
 	if brief["preview"] != "在边缘 16084 调，…" {
 		t.Fatalf("unexpected brief preview: %+v", brief)
+	}
+	if brief["space_id"] != h.SpaceID.String() {
+		t.Fatalf("brief hit must expose space_id: %+v", brief)
 	}
 	if _, ok := brief["snippet"]; ok {
 		t.Fatal("brief projection must not include full snippet")

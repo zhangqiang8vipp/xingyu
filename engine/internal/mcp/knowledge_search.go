@@ -190,7 +190,7 @@ func (s *Server) handleKnowledgeSearch(ctx context.Context, pc *domain.Principal
 
 	// total/detail/hint echo request metadata or tool-description guidance; omit them by default to
 	// keep every payload lean. Only truncation (an actionable anomaly) adds a hint.
-	out := map[string]any{"hits": items}
+	out := map[string]any{"hits": items, "elapsed_ms": time.Since(searchStart).Milliseconds()}
 	if anyTruncated {
 		out["hint"] = "Truncated: raise max_snippet_chars (<=4000) or document_get(mode='hit', before=0, after=0)."
 	}
@@ -372,6 +372,7 @@ func projectSearchHitCapped(h rag.SearchHit, compact bool, maxSnippetChars int) 
 	item := map[string]any{
 		"chunk_id":         h.ChunkID.String(),
 		"document_id":      h.DocumentID.String(),
+		"space_id":         h.SpaceID.String(),
 		"title":            h.Title,
 		"ast_path":         stripDocTitleFromASTPath(h.Title, h.ASTPath),
 		"lines":            fmt.Sprintf("%d-%d", h.StartLine, h.EndLine),
@@ -384,7 +385,6 @@ func projectSearchHitCapped(h rag.SearchHit, compact bool, maxSnippetChars int) 
 	if compact {
 		return item
 	}
-	item["space_id"] = h.SpaceID.String()
 	item["block_id"] = h.BlockID
 	item["score"] = h.Score
 	item["source"] = h.Source
@@ -402,6 +402,7 @@ func projectSearchHitBrief(h rag.SearchHit, previewChars int) map[string]any {
 	return map[string]any{
 		"chunk_id":    h.ChunkID.String(),
 		"document_id": h.DocumentID.String(),
+		"space_id":    h.SpaceID.String(),
 		"title":       h.Title,
 		"ast_path":    stripDocTitleFromASTPath(h.Title, h.ASTPath),
 		"lines":       fmt.Sprintf("%d-%d", h.StartLine, h.EndLine),
