@@ -189,6 +189,19 @@ func TestKnowledgeSearchDiscoveryPriority(t *testing.T) {
 		t.Fatalf("knowledge_search must be the first exposed tool, got %+v", tools[0].Name)
 	}
 	ks := tools[0]
+	if ks.Meta["anthropic/alwaysLoad"] != true {
+		t.Fatalf("knowledge_search must set _meta.anthropic/alwaysLoad=true for Claude Code: %+v", ks.Meta)
+	}
+	var dg ToolDef
+	for _, td := range tools {
+		if td.Name == "document_get" {
+			dg = td
+			break
+		}
+	}
+	if dg.Meta["anthropic/alwaysLoad"] != true {
+		t.Fatalf("document_get must set _meta.anthropic/alwaysLoad=true for Claude Code: %+v", dg.Meta)
+	}
 	if !strings.Contains(ks.Title, "通用") {
 		t.Fatalf("knowledge_search should be described as a general-purpose foundation, got title %q", ks.Title)
 	}

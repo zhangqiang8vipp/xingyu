@@ -1,0 +1,27 @@
+{
+  "name": "xingyu-knowledge",
+  "version": "1.0.0",
+  "description": "XINGYU MCP + thin search-first routing skill for stored team knowledge.",
+  "author": {
+    "name": "XINGYU",
+    "url": "https://zhangwansen.click"
+  },
+  "homepage": "https://zhangwansen.click",
+  "repository": "https://github.com/zhangqiang8vipp/xingyu",
+  "license": "MIT",
+  "keywords": ["xingyu", "knowledge", "mcp", "rag"],
+  "skills": "./skills/",
+  "mcpServers": "./.mcp.json",
+  "interface": {
+    "displayName": "XINGYU Knowledge",
+    "shortDescription": "Search team knowledge in XINGYU via MCP",
+    "longDescription": "Bundles the XINGYU knowledge_search routing skill and remote MCP server configuration, so installing the plugin brings both the tool and its usage policy.",
+    "developerName": "XINGYU",
+    "category": "Productivity",
+    "capabilities": ["Read", "Write"],
+    "websiteURL": "https://zhangwansen.click",
+    "defaultPrompt": [
+      "在 XINGYU 知识库里查一下这个问题相关的文档和章节。"
+    ]
+  }
+}

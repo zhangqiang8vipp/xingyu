@@ -1,0 +1,6 @@
+{
+  "xingyu": {
+    "url": "https://mcp.zhangwansen.click/mcp",
+    "bearer_token_env_var": "XINGYU_MCP_TOKEN"
+  }
+}
