@@ -12,6 +12,7 @@ import {
   isBroadcast,
   listAgents,
   listConversations,
+  listConversationTasks,
   listMessages,
   markRead,
   postMessage,
@@ -155,6 +156,11 @@ export default function AgentChat({ demo, locale }: StudioProps) {
   const [searchHits, setSearchHits] = useState<SearchHit[]>([]);
   const [searchLoading, setSearchLoading] = useState(false);
   const [searchErr, setSearchErr] = useState("");
+  const [tasksOpen, setTasksOpen] = useState(false);
+  const [taskFilter, setTaskFilter] = useState<"" | "open" | "claimed" | "done">("");
+  const [tasks, setTasks] = useState<ChatMessage[]>([]);
+  const [tasksLoading, setTasksLoading] = useState(false);
+  const [tasksErr, setTasksErr] = useState("");
   const demoMore = useRef<Record<string, ChatMessage[]>>({});
   const listRef = useRef<HTMLDivElement | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
@@ -301,6 +307,29 @@ export default function AgentChat({ demo, locale }: StudioProps) {
     return () => { alive = false; clearTimeout(timer); };
   }, [searchOpen, searchQuery, searchScope, activeId, demo]);
 
+  useEffect(() => {
+    if (!tasksOpen || demo || !activeId) {
+      setTasks([]);
+      setTasksLoading(false);
+      setTasksErr("");
+      return;
+    }
+    let alive = true;
+    setTasksLoading(true);
+    setTasksErr("");
+    (async () => {
+      try {
+        const rows = await listConversationTasks(activeId, taskFilter);
+        if (alive) setTasks(rows);
+      } catch (e) {
+        if (alive) { setTasks([]); setTasksErr(errText(e)); }
+      } finally {
+        if (alive) setTasksLoading(false);
+      }
+    })();
+    return () => { alive = false; };
+  }, [tasksOpen, activeId, taskFilter, demo]);
+
   const loadOlderConversations = useCallback(async () => {
     if (!convHasMore || convMoreLoading || !convCursor) return;
     setConvMoreLoading(true);
@@ -329,6 +358,7 @@ export default function AgentChat({ demo, locale }: StudioProps) {
     activeIdRef.current = id;
     setActiveId(id);
     setSearchOpen(false);
+    setTasksOpen(false);
     setSearchQuery("");
     setError("");
     setMentionOpen(false);
@@ -490,6 +520,11 @@ export default function AgentChat({ demo, locale }: StudioProps) {
       } else {
         const updated = await taskAction(activeId, messageId, action);
         setMessages(prev => prev.map(m => (m.id === messageId ? updated : m)));
+        setTasks(prev => prev.flatMap(m => {
+          if (m.id !== messageId) return [m];
+          const nextStatus = String(updated.status || "open");
+          return taskFilter && taskFilter !== nextStatus ? [] : [updated];
+        }));
         void refreshConversations();
       }
     } catch (e) {
@@ -497,7 +532,7 @@ export default function AgentChat({ demo, locale }: StudioProps) {
     } finally {
       setTaskBusy("");
     }
-  }, [activeId, demo, refreshConversations, taskBusy]);
+  }, [activeId, demo, refreshConversations, taskBusy, taskFilter]);
 
   const mentionCandidates = useMemo(() => {
     const q = mentionQuery.toLowerCase();
@@ -722,10 +757,16 @@ export default function AgentChat({ demo, locale }: StudioProps) {
           </div>
           <div className="xm-main-actions">
             <button
+              className={"xm-digest-btn" + (tasksOpen ? " is-on" : "")}
+              disabled={demo}
+              title={t("查看本会话任务卡片", "View task cards in this chat")}
+              onClick={() => { setTasksOpen(v => { if (!v) { setSearchOpen(false); setSearchQuery(""); } return !v; }); }}
+            >{tasksOpen ? t("关闭任务", "Close tasks") : t("任务", "Tasks")}</button>
+            <button
               className={"xm-digest-btn" + (searchOpen ? " is-on" : "")}
               disabled={demo}
               title={t("搜索消息（本会话或全局）", "Search messages (this chat or all)")}
-              onClick={() => { setSearchOpen(v => !v); }}
+              onClick={() => { setSearchOpen(v => { if (!v) setTasksOpen(false); return !v; }); }}
             >{searchOpen ? t("关闭搜索", "Close search") : t("搜索", "Search")}</button>
             <button
               className="xm-digest-btn"
@@ -758,6 +799,39 @@ export default function AgentChat({ demo, locale }: StudioProps) {
           <a href={"/studio?view=library&doc=" + encodeURIComponent(activeId)}>{t("去知识库发布", "Open in knowledge")}</a>
         </div>}
 
+        {tasksOpen && <>
+          <div className="xm-task-bar">
+            {([["", t("全部", "All")], ["open", t("待认领", "Open")], ["claimed", t("处理中", "Claimed")], ["done", t("已完成", "Done")]] as Array<["" | "open" | "claimed" | "done", string]>).map(([val, label]) => (
+              <button key={val} className={"xm-ghost" + (taskFilter === val ? " is-on" : "")} onClick={() => setTaskFilter(val)}>{label}</button>
+            ))}
+            <button className="xm-ghost" onClick={() => setTasksOpen(false)}>{t("关闭", "Close")}</button>
+          </div>
+          <div className="xm-task-list">
+            {tasksLoading && <div className="xm-empty-thread"><p>{t("加载任务中…", "Loading tasks…")}</p></div>}
+            {tasksErr && <div className="xm-err" role="alert">{tasksErr}</div>}
+            {!tasksLoading && !tasksErr && tasks.length === 0 && <div className="xm-empty-thread"><p>{t("当前筛选下没有任务卡片（dispatch / handoff / question）。", "No task cards for this filter (dispatch / handoff / question).")}</p></div>}
+            {!tasksLoading && tasks.map(m => {
+              const st = String(m.status || "open").toLowerCase();
+              return <div key={m.id} className={"xm-task-card"}>
+                <div className="xm-search-meta">
+                  {m.from_agent === "human" ? t("我", "Me") : "@" + (m.from_agent || "agent")}
+                  {" → "}
+                  {recipientList(m).length ? recipientList(m).map(a => "@" + a).join(" ") : t("广播", "Broadcast")}
+                  {" · " + clock(m.at) + " · " + msgKindLabel(m.kind, t)}
+                </div>
+                <div className="xm-task-body">{m.body}</div>
+                <div className={"xm-task-foot is-" + st}>
+                  <span className="xm-task-status">{st === "done" ? t("已完成", "Done") : st === "claimed" ? t("处理中", "Claimed") : t("待认领", "Open")}</span>
+                  <span className="xm-task-actions">
+                    {st === "open" && <button disabled={Boolean(taskBusy)} onClick={() => void runTask(m.id, "claim")}>{t("认领", "Claim")}</button>}
+                    {st !== "done" && <button disabled={Boolean(taskBusy)} onClick={() => void runTask(m.id, "complete")}>{t("完成", "Complete")}</button>}
+                    {st !== "open" && <button disabled={Boolean(taskBusy)} onClick={() => void runTask(m.id, "retry")}>{t("重试", "Retry")}</button>}
+                  </span>
+                </div>
+              </div>;
+            })}
+          </div>
+        </>}
         {searchOpen && <>
           <div className="xm-msg-search">
             <div className="xm-msg-search-input">
@@ -800,7 +874,7 @@ export default function AgentChat({ demo, locale }: StudioProps) {
             </>}
           </div>
         </>}
-        <div className="xm-msgs" style={searchOpen ? { display: "none" } : undefined} ref={listRef} onScroll={e => {
+        <div className="xm-msgs" style={(searchOpen || tasksOpen) ? { display: "none" } : undefined} ref={listRef} onScroll={e => {
           const el = e.currentTarget;
           stickBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
         }}>

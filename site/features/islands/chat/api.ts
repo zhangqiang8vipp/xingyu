@@ -127,6 +127,12 @@ export async function taskAction(id: string, messageId: string, action: TaskActi
   return res.data;
 }
 
+export async function listConversationTasks(id: string, status: "" | "open" | "claimed" | "done" = ""): Promise<ChatMessage[]> {
+  const qs = status ? "?status=" + encodeURIComponent(status) : "";
+  const res = await request<{ data?: ChatMessage[]; tasks?: ChatMessage[] }>("/api/v1/conversations/" + encodeURIComponent(id) + "/tasks" + qs);
+  return res.data ?? res.tasks ?? [];
+}
+
 export async function markRead(id: string, messageId?: string): Promise<void> {
   await request("/api/v1/conversations/" + encodeURIComponent(id) + "/read", {
     method: "POST",

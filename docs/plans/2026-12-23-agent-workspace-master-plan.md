@@ -637,3 +637,9 @@
 
 - 桌面会话头部新增「任务」按钮与任务面板：调用 `GET /conversations/{id}/tasks`，支持 全部/待认领/处理中/已完成 筛选，展示任务卡片正文、收件人、状态，并可直接执行认领/完成/重试（动作后同步刷新消息与列表）。
 - 与消息搜索面板互斥，切换会话自动关闭；`node --check` 通过，`cargo build --release --offline` 成功并重启本机客户端。
+
+### 2026-12-23 Web 作战室任务列表视图（Phase 2 / Phase 3）
+
+- `site/features/islands/chat/api.ts`：新增 `listConversationTasks` 调用 `GET /conversations/{id}/tasks`。
+- `index.tsx`：会话头部新增「任务」按钮与任务面板，与搜索互斥、切换会话自动关闭；支持 全部/待认领/处理中/已完成 筛选，展示收件人/时间/类型/正文/状态，可直接认领、完成、重试并在筛选下同步更新。
+- 验证：`npm run typecheck`、`npm run build` 通过；`wrangler deploy` 成功，Version ID `bc4eba64-c6db-40d1-825c-d30fc67068f5`。
