@@ -255,3 +255,72 @@ func (r *Router) roomMarkRead(w http.ResponseWriter, req *http.Request, pc *doma
 	}
 	domain.WriteJSON(w, http.StatusOK, res)
 }
+
+// roomList 返回服务端游标分页的房间摘要，避免大租户一次性拉全量房间。
+func (r *Router) roomList(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
+	w.Header().Set("Cache-Control", "no-store")
+	if pc.TenantID == uuid.Nil || !pc.HasScope("knowledge:read") {
+		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusForbidden, domain.ErrScopeInsufficient, "knowledge:read scope required", nil))
+		return
+	}
+	cursor := strings.TrimSpace(req.URL.Query().Get("cursor"))
+	if cursor == "" {
+		cursor = strings.TrimSpace(req.URL.Query().Get("after"))
+	}
+	limit := 50
+	if raw := strings.TrimSpace(req.URL.Query().Get("limit")); raw != "" {
+		var n int
+		if _, err := fmt.Sscanf(raw, "%d", &n); err == nil && n > 0 {
+			if n > 100 {
+				n = 100
+			}
+			limit = n
+		}
+	}
+	type roomSummary struct {
+		Room      string `json:"room"`
+		LastAt    string `json:"last_at"`
+		Messages  int    `json:"messages"`
+		NextAfter string `json:"-"`
+	}
+	items := make([]roomSummary, 0)
+	hasMore := false
+	nextCursor := ""
+	err := r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
+		rows, err := tx.Query(req.Context(), `
+			SELECT room, MAX(created_at)::text, COUNT(*)::int
+			FROM agent_room_messages
+			WHERE tenant_id = $1 AND ($2 = '' OR room > $2)
+			GROUP BY room
+			ORDER BY room ASC
+			LIMIT $3
+		`, pc.TenantID, cursor, limit+1)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var item roomSummary
+			if err := rows.Scan(&item.Room, &item.LastAt, &item.Messages); err != nil {
+				return err
+			}
+			items = append(items, item)
+		}
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		if len(items) > limit {
+			hasMore = true
+			items = items[:limit]
+			nextCursor = items[limit-1].Room
+		}
+		return nil
+	})
+	if err != nil {
+		domain.WriteError(w, pc.RequestID, err)
+		return
+	}
+	domain.WriteJSON(w, http.StatusOK, map[string]any{
+		"rooms": items, "has_more": hasMore, "next_cursor": nextCursor,
+	})
+}

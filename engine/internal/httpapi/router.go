@@ -407,6 +407,7 @@ func (r *Router) registerRoutes() {
 		domain.WriteJSON(w, http.StatusOK, res)
 	}))
 	r.mux.HandleFunc("GET /api/v1/war-room/activity", r.withAuth(r.roomActivity))
+	r.mux.HandleFunc("GET /api/v1/war-room/rooms", r.withAuth(r.roomList))
 	r.mux.HandleFunc("POST /api/v1/war-room/read", r.withAuth(r.roomMarkRead))
 	r.mux.HandleFunc("GET /api/v1/agents", r.withAuth(r.listAgents))
 	r.mux.HandleFunc("GET /api/v1/conversations", r.withAuth(r.listConversations))
