@@ -55,6 +55,36 @@
   const CHECK_SVG = '<svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>';
   const DASH_SVG = '<svg viewBox="0 0 24 24"><path d="M7 12h10"/></svg>';
 
+  // 各 CLI 适配器的品牌配色与 SVG 图标（icons/agents/*.svg）
+  const AGENT_BRANDS = {
+    claude: { color: "#D97757", icon: "claude" },
+    "claude-us": { color: "#D97757", icon: "claude" },
+    codex: { color: "#10A37F", icon: "codex", mono: true },
+    agy: { color: "#5B6AF0", icon: "antigravity" },
+    antigravity: { color: "#5B6AF0", icon: "antigravity" },
+    gemini: { color: "#4285F4", icon: "gemini" },
+    grok: { color: "#8B5CF6", icon: "grok", mono: true },
+    dsh: { color: "#4D6BFE", icon: "dsh" },
+    opencode: { color: "#F59E0B", icon: "opencode" },
+    qwen: { color: "#7C6CF6", icon: "qwen" },
+    kimi: { color: "#4B6BFB", icon: "kimi" },
+    hermes: { color: "#10B981", icon: "hermes" },
+  };
+  function brandOf(name) {
+    const k = String(name || "").toLowerCase();
+    if (AGENT_BRANDS[k]) return AGENT_BRANDS[k];
+    if (k.includes("claude")) return AGENT_BRANDS.claude;
+    if (k.includes("codex") || k.includes("openai") || k.includes("gpt")) return AGENT_BRANDS.codex;
+    if (k.includes("gemini")) return AGENT_BRANDS.gemini;
+    if (k.includes("antigravity")) return AGENT_BRANDS.agy;
+    if (k.includes("grok")) return AGENT_BRANDS.grok;
+    if (k.includes("deepseek") || k.includes("dsh")) return AGENT_BRANDS.dsh;
+    if (k.includes("qwen") || k.includes("通义")) return AGENT_BRANDS.qwen;
+    if (k.includes("kimi") || k.includes("moonshot")) return AGENT_BRANDS.kimi;
+    if (k.includes("hermes") || k.includes("nous")) return AGENT_BRANDS.hermes;
+    return { color: "#7C8798", icon: "agent" };
+  }
+
   let st = null; // get_state 结果
   let acct = null; // fetch_account 结果
   let acctLoading = false;
@@ -519,9 +549,19 @@
     list.forEach((c) => {
       const li = document.createElement("li");
       li.className = "cli " + (c.ok ? "is-ok" : "is-miss");
-      const dot = document.createElement("span");
-      dot.className = "dot";
-      dot.innerHTML = c.ok ? CHECK_SVG : DASH_SVG;
+      const brand = brandOf(c.name);
+      li.style.setProperty("--brand", brand.color);
+      const ico = document.createElement("span");
+      ico.className = "agent-ico";
+      const img = document.createElement("img");
+      img.src = "./icons/agents/" + brand.icon + ".svg";
+      img.alt = "";
+      img.draggable = false;
+      if (brand.mono) img.className = "is-mono";
+      const stDot = document.createElement("span");
+      stDot.className = "st";
+      stDot.innerHTML = c.ok ? CHECK_SVG : DASH_SVG;
+      ico.append(img, stDot);
       const meta = document.createElement("div");
       meta.className = "meta";
       const strong = document.createElement("strong");
@@ -530,7 +570,7 @@
       small.textContent = c.note || (c.ok ? "ready" : "未安装");
       small.title = small.textContent;
       meta.append(strong, small);
-      li.append(dot, meta);
+      li.append(ico, meta);
       el.cliList.appendChild(li);
     });
   }

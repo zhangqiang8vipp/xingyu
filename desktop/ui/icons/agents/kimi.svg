@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none">
+  <defs>
+    <linearGradient id="km" x1="3" y1="2" x2="21" y2="22" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#4C8DFF"/>
+      <stop offset="1" stop-color="#5B5BF0"/>
+    </linearGradient>
+    <mask id="km-m">
+      <rect width="24" height="24" fill="#fff"/>
+      <circle cx="16" cy="8.6" r="6.3" fill="#000"/>
+    </mask>
+  </defs>
+  <circle cx="12" cy="12" r="9.3" fill="url(#km)"/>
+  <circle cx="11.4" cy="12.7" r="5.5" fill="#fff" mask="url(#km-m)"/>
+  <circle cx="17.6" cy="6.9" r="1.15" fill="#FDE68A"/>
+</svg>
