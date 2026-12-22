@@ -37,17 +37,20 @@ type SearchRequest struct {
 }
 
 type SearchHit struct {
-	ChunkID      uuid.UUID `json:"chunk_id"`
-	DocumentID   uuid.UUID `json:"document_id"`
-	SpaceID      uuid.UUID `json:"space_id"`
-	BlockID      string    `json:"block_id,omitempty"`
-	Title        string    `json:"title"`
-	ASTPath      string    `json:"ast_path"`
-	StartLine    int       `json:"start_line"`
-	EndLine      int       `json:"end_line"`
-	Snippet      string    `json:"snippet"`
-	Score        float64   `json:"score"`
-	Source       string    `json:"source"` // hybrid | bm25 | hot_fallback
+	ChunkID    uuid.UUID `json:"chunk_id"`
+	DocumentID uuid.UUID `json:"document_id"`
+	SpaceID    uuid.UUID `json:"space_id"`
+	BlockID    string    `json:"block_id,omitempty"`
+	Title      string    `json:"title"`
+	ASTPath    string    `json:"ast_path"`
+	StartLine  int       `json:"start_line"`
+	EndLine    int       `json:"end_line"`
+	Snippet    string    `json:"snippet"`
+	Score      float64   `json:"score"`
+	Source     string    `json:"source"` // hybrid | bm25 | hot_fallback
+	// SnippetComplete is true when Snippet is the complete chunk text (not a truncated preview),
+	// so callers can cite it directly without a follow-up document_get.
+	SnippetComplete bool `json:"snippet_complete"`
 }
 
 type SearchResponse struct {
@@ -63,8 +66,14 @@ type Service struct {
 	catalog    *components.Catalog
 	embedder   EmbeddingAdapter
 	reranker   Reranker
+
 	unlockMu   sync.RWMutex
 	mcpUnlocks map[string]*MCPUnlockSession
+
+	embedCacheMu   sync.Mutex
+	embedCache     map[string]embedCacheEntry
+	candCountMu    sync.Mutex
+	candCountCache map[string]candCountCacheEntry
 }
 
 func (s *Service) SetReranker(r Reranker) {
@@ -72,13 +81,15 @@ func (s *Service) SetReranker(r Reranker) {
 }
 
 func NewService(appPool, workerPool *db.Pool, authSvc *auth.Service, catalog *components.Catalog, embedder EmbeddingAdapter) *Service {
-	return &Service{
+	svc := &Service{
 		appPool:    appPool,
 		workerPool: workerPool,
 		authSvc:    authSvc,
 		catalog:    catalog,
 		embedder:   embedder,
 	}
+	newSearchCaches(svc)
+	return svc
 }
 
 // IndexDocument indexes or purges chunks for a document with monotonic version watermark & SHA-256 embedding reuse.
@@ -229,127 +240,61 @@ func (s *Service) Search(ctx context.Context, pc *domain.PrincipalContext, req S
 
 	qTokens := TokenizeForSearch(q)
 	tierFilter := normalizeTierFilter(req.Tier)
-	var queryVec []float32
-	var queryVecLit string
 	strategy := StrategyBM25Only
 
-	if tierFilter != "raw" && s.embedder != nil && s.embedder.Enabled() {
-		if vecs, err := s.embedder.Embed(ctx, []string{q}); err == nil && len(vecs) == 1 && len(vecs[0]) > 0 {
-			queryVec = vecs[0]
-			queryVecLit = FormatVector(vecs[0])
-			strategy = StrategyExactFiltered
+	// Run query embedding concurrently with the BM25 scan: embedding is an external API call
+	// while BM25 is a local ParadeDB index scan, so overlapping them removes BM25 from the
+	// critical path. The embedding result is cached briefly (see embedQueryCached).
+	type embedOutcome struct {
+		vec []float32
+		ok  bool
+	}
+	var queryVec []float32
+	vectorEligible := tierFilter != "raw" && s.embedder != nil && s.embedder.Enabled()
+	var embedCh chan embedOutcome
+	if vectorEligible {
+		embedCh = make(chan embedOutcome, 1)
+		go func() {
+			vec, _ := s.embedQueryCached(ctx, q)
+			embedCh <- embedOutcome{vec: vec, ok: len(vec) > 0}
+		}()
+	}
+
+	bm25Hits, bm25Err := s.fetchBM25Candidates(ctx, pc.TenantID, readableSpaces, qTokens, tierFilter, searchCandidateLimit)
+	if bm25Err != nil {
+		if embedCh != nil {
+			<-embedCh // drain the goroutine so it does not leak
+		}
+		return nil, fmt.Errorf("rag search: %w", bm25Err)
+	}
+
+	var vecHits []SearchHit
+	if embedCh != nil {
+		eo := <-embedCh
+		if eo.ok {
+			queryVec = eo.vec
+			candCount := s.authorizedCandidateCount(ctx, pc.TenantID, readableSpaces)
+			iterative := candCount > 5000
+			if iterative {
+				strategy = StrategyHNSWIterative
+			} else {
+				strategy = StrategyExactFiltered
+			}
+			vh, verr := s.fetchVectorCandidates(ctx, pc.TenantID, readableSpaces, FormatVector(eo.vec), s.embedder.SpaceID(), tierFilter, iterative, searchCandidateLimit)
+			if verr == nil {
+				vecHits = vh
+			} else {
+				// Vector branch failure degrades gracefully to BM25-only results.
+				strategy = StrategyBM25Only
+			}
 		}
 	}
 
 	var hits []SearchHit
-	err = s.appPool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
-		if queryVecLit != "" {
-			// Adaptive routing based on authorized candidate count
-			var candCount int
-			_ = tx.QueryRow(ctx, `
-				SELECT COUNT(*) FROM document_chunks
-				WHERE is_public_snapshot = FALSE AND space_id = ANY($1::uuid[])
-			`, readableSpaces).Scan(&candCount)
-			if candCount > 5000 {
-				strategy = StrategyHNSWIterative
-				_, _ = tx.Exec(ctx, `SET LOCAL hnsw.iterative_scan = relaxed_order`)
-			}
-
-			rows, err := tx.Query(ctx, `
-				WITH authorized_chunks AS MATERIALIZED (
-					SELECT c.id, c.document_id, c.space_id, c.block_id, d.title, c.ast_path,
-					       c.start_line, c.end_line, c.raw_content
-					FROM document_chunks c
-					JOIN documents d ON d.id = c.document_id
-					WHERE c.is_public_snapshot = FALSE
-					  AND c.e2ee_enabled = FALSE
-					  AND c.space_id = ANY($2::uuid[])
-					  AND d.e2ee_enabled = FALSE
-					  AND d.lifecycle_status = 'active'
-					  AND d.deleted_at IS NULL
-					  AND (
-					    $7 = ''
-					    OR ($7 = 'raw' AND d.slug LIKE 'raw-%')
-					    OR ($7 = 'daily' AND d.slug LIKE 'daily-%')
-					    OR ($7 = 'weekly' AND d.slug LIKE 'weekly-%')
-					    OR ($7 = 'monthly' AND d.slug LIKE 'monthly-%')
-					    OR ($7 = 'canonical' AND d.slug NOT LIKE 'raw-%' AND d.slug NOT LIKE 'daily-%' AND d.slug NOT LIKE 'weekly-%' AND d.slug NOT LIKE 'monthly-%')
-					  )
-				),
-				bm25_top AS (
-					SELECT chunk_id AS id, ROW_NUMBER() OVER (ORDER BY score DESC) AS r_bm25
-					FROM search_chunks_bm25($1, $2, $3, 40)
-				),
-				vec_top AS (
-					SELECT ac.id, ROW_NUMBER() OVER (ORDER BY e.embedding <=> $4::vector) AS r_vec
-					FROM authorized_chunks ac
-					JOIN chunk_embeddings e ON e.chunk_id = ac.id AND e.embedding_space = $5
-					LIMIT 40
-				),
-				fused AS (
-					SELECT COALESCE(b.id, v.id) AS chunk_id,
-					       COALESCE(1.0 / (60.0 + b.r_bm25), 0.0) + COALESCE(1.0 / (60.0 + v.r_vec), 0.0) AS score
-					FROM bm25_top b
-					FULL OUTER JOIN vec_top v ON b.id = v.id
-				)
-				SELECT ac.id, ac.document_id, ac.space_id, ac.block_id, ac.title, ac.ast_path,
-				       ac.start_line, ac.end_line, ac.raw_content, f.score
-				FROM fused f
-				JOIN authorized_chunks ac ON ac.id = f.chunk_id
-				ORDER BY f.score DESC
-				LIMIT $6
-			`, pc.TenantID, readableSpaces, qTokens, queryVecLit, s.embedder.SpaceID(), topK, tierFilter)
-			if err != nil {
-				return err
-			}
-			defer rows.Close()
-			for rows.Next() {
-				var h SearchHit
-				if err := rows.Scan(&h.ChunkID, &h.DocumentID, &h.SpaceID, &h.BlockID, &h.Title, &h.ASTPath, &h.StartLine, &h.EndLine, &h.Snippet, &h.Score); err != nil {
-					return err
-				}
-				h.Source = "hybrid"
-				hits = append(hits, h)
-			}
-			return rows.Err()
-		}
-
-		// BM25-only path (zero API key required, native ParadeDB BM25 scan via tenant-verified search_chunks_bm25)
-		rows, err := tx.Query(ctx, `
-			SELECT b.chunk_id, b.document_id, b.space_id, b.block_id, b.title, b.ast_path,
-			       b.start_line, b.end_line, b.raw_content, b.score
-			FROM search_chunks_bm25($1, $2, $3, 40) b
-			JOIN documents d ON d.id = b.document_id
-			JOIN document_chunks dc ON dc.id = b.chunk_id
-			WHERE d.e2ee_enabled = FALSE
-			  AND dc.e2ee_enabled = FALSE
-			  AND (
-			  $5 = ''
-			  OR ($5 = 'raw' AND d.slug LIKE 'raw-%')
-			  OR ($5 = 'daily' AND d.slug LIKE 'daily-%')
-			  OR ($5 = 'weekly' AND d.slug LIKE 'weekly-%')
-			  OR ($5 = 'monthly' AND d.slug LIKE 'monthly-%')
-			  OR ($5 = 'canonical' AND d.slug NOT LIKE 'raw-%' AND d.slug NOT LIKE 'daily-%' AND d.slug NOT LIKE 'weekly-%' AND d.slug NOT LIKE 'monthly-%')
-			)
-			ORDER BY b.score DESC
-			LIMIT $4
-		`, pc.TenantID, readableSpaces, qTokens, topK, tierFilter)
-		if err != nil {
-			return err
-		}
-		defer rows.Close()
-		for rows.Next() {
-			var h SearchHit
-			if err := rows.Scan(&h.ChunkID, &h.DocumentID, &h.SpaceID, &h.BlockID, &h.Title, &h.ASTPath, &h.StartLine, &h.EndLine, &h.Snippet, &h.Score); err != nil {
-				return err
-			}
-			h.Source = "bm25"
-			hits = append(hits, h)
-		}
-		return rows.Err()
-	})
-	if err != nil {
-		return nil, fmt.Errorf("rag search: %w", err)
+	if len(vecHits) > 0 {
+		hits = fuseHybridHits(bm25Hits, vecHits, q, topK)
+	} else {
+		hits = truncateBM25Hits(bm25Hits, topK)
 	}
 
 	// Hot-doc exact fallback for documents updated in the last 30s that haven't finished async indexing

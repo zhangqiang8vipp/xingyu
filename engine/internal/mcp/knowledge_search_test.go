@@ -1,0 +1,175 @@
+package mcp
+
+import (
+	"context"
+	"testing"
+
+	"github.com/google/uuid"
+	"github.com/xingyu/engine/internal/doc"
+	"github.com/xingyu/engine/internal/domain"
+	"github.com/xingyu/engine/internal/rag"
+)
+
+func TestMergeAdjacentHits(t *testing.T) {
+	docA := uuid.New()
+	docB := uuid.New()
+	hits := []rag.SearchHit{
+		{DocumentID: docA, ChunkID: uuid.New(), StartLine: 10, EndLine: 20, Snippet: "a10-20", Score: 0.9, SnippetComplete: true},
+		{DocumentID: docA, ChunkID: uuid.New(), StartLine: 21, EndLine: 30, Snippet: "a21-30", Score: 0.8, SnippetComplete: true},
+		{DocumentID: docB, ChunkID: uuid.New(), StartLine: 1, EndLine: 5, Snippet: "b1-5", Score: 0.7, SnippetComplete: true},
+		{DocumentID: docA, ChunkID: uuid.New(), StartLine: 15, EndLine: 18, Snippet: "dup", Score: 0.6, SnippetComplete: true}, // contained in first
+		{DocumentID: docA, ChunkID: uuid.New(), StartLine: 40, EndLine: 45, Snippet: "a40-45", Score: 0.5, SnippetComplete: true},
+	}
+	out := mergeAdjacentHits(hits)
+	if len(out) != 3 {
+		t.Fatalf("expected 3 merged hits, got %d: %+v", len(out), out)
+	}
+	if out[0].DocumentID != docA || out[0].StartLine != 10 || out[0].EndLine != 30 {
+		t.Fatalf("unexpected merged range: %+v", out[0])
+	}
+	if out[0].Snippet != "a10-20\na21-30" || !out[0].SnippetComplete {
+		t.Fatalf("unexpected merged snippet: %+v", out[0])
+	}
+	if out[1].DocumentID != docB || out[2].StartLine != 40 {
+		t.Fatalf("order/merge broken: %+v", out)
+	}
+}
+
+func TestFilterHitsByScoreRatio(t *testing.T) {
+	hits := []rag.SearchHit{{Score: 1.0}, {Score: 0.8}, {Score: 0.4}}
+	if got := filterHitsByScoreRatio(hits, 0); len(got) != 3 {
+		t.Fatalf("ratio 0 should disable filter, got %d", len(got))
+	}
+	if got := filterHitsByScoreRatio(hits, 0.5); len(got) != 2 {
+		t.Fatalf("ratio 0.5 should keep 2 hits, got %d", len(got))
+	}
+	if got := filterHitsByScoreRatio(hits, 0.9); len(got) != 1 {
+		t.Fatalf("ratio 0.9 should keep 1 hit, got %d", len(got))
+	}
+}
+
+func TestProjectSearchHit(t *testing.T) {
+	h := rag.SearchHit{
+		ChunkID:         uuid.New(),
+		DocumentID:      uuid.New(),
+		SpaceID:         uuid.New(),
+		BlockID:         "blk",
+		Title:           "手册",
+		ASTPath:         "手册 > 六 > 5",
+		StartLine:       200,
+		EndLine:         210,
+		Snippet:         "curl ...",
+		Score:           0.5,
+		Source:          "hybrid",
+		SnippetComplete: true,
+	}
+	compact := projectSearchHit(h, true)
+	if _, ok := compact["score"]; ok {
+		t.Fatal("compact hit must omit score")
+	}
+	if _, ok := compact["space_id"]; ok {
+		t.Fatal("compact hit must omit space_id")
+	}
+	if compact["lines"] != "200-210" || compact["snippet_complete"] != true || compact["chunk_id"] != h.ChunkID.String() {
+		t.Fatalf("unexpected compact hit: %+v", compact)
+	}
+	full := projectSearchHit(h, false)
+	if full["score"] != 0.5 || full["source"] != "hybrid" || full["space_id"] != h.SpaceID.String() {
+		t.Fatalf("full hit missing fields: %+v", full)
+	}
+}
+
+func TestLimitRunesAndCompactDocSection(t *testing.T) {
+	s, trunc := limitRunes("一二三四五六七八九十", 4, 0)
+	if s != "一二三四…" || !trunc {
+		t.Fatalf("unexpected limitRunes: %q %v", s, trunc)
+	}
+	s, trunc = limitRunes("short", 10, 0)
+	if s != "short" || trunc {
+		t.Fatalf("short content must not be truncated: %q %v", s, trunc)
+	}
+	s, trunc = limitRunes("abcdef", 100, 5)
+	if s != "abcde…" || !trunc {
+		t.Fatalf("hardMax clamp failed: %q %v", s, trunc)
+	}
+
+	d := &doc.Document{ID: uuid.New(), Title: "T", ContentMarkdown: "L1\nL2\nL3\nL4\nL5"}
+	sec := compactDocSection(d, 2, 5, 4)
+	if sec["content"] != "L2\nL…" || sec["truncated"] != true {
+		t.Fatalf("section max_chars not applied: %+v", sec)
+	}
+	secNoCap := compactDocSection(d, 2, 3, 0)
+	if secNoCap["content"] != "L2\nL3" {
+		t.Fatalf("unexpected section content: %+v", secNoCap)
+	}
+	if _, has := secNoCap["truncated"]; has {
+		t.Fatalf("uncapped section should not set truncated: %+v", secNoCap)
+	}
+}
+
+func TestProjectSearchHitBriefAndDetailResolution(t *testing.T) {
+	h := rag.SearchHit{
+		ChunkID:    uuid.New(),
+		DocumentID: uuid.New(),
+		Title:      "手册",
+		ASTPath:    "手册 > 六 > 5",
+		StartLine:  200,
+		EndLine:    210,
+		Snippet:    "### 5. 边缘模拟告警接口\n\n在边缘 16084 调，无需登录态，curl 命令如下……",
+		Score:      0.5,
+		Source:     "hybrid",
+	}
+	brief := projectSearchHitBrief(h, 12)
+	if brief["preview"] != "### 5. 边缘模拟告…" {
+		t.Fatalf("unexpected brief preview: %+v", brief)
+	}
+	if _, ok := brief["snippet"]; ok {
+		t.Fatal("brief projection must not include full snippet")
+	}
+	if _, ok := brief["start_line"]; ok {
+		t.Fatal("brief projection should only carry lines anchor")
+	}
+	if brief["lines"] != "200-210" || brief["chunk_id"] != h.ChunkID.String() || brief["ast_path"] != h.ASTPath {
+		t.Fatalf("brief projection missing directory fields: %+v", brief)
+	}
+
+	yes, no := true, false
+	if got := resolveSearchDetail(knowledgeSearchInput{}); got != "compact" {
+		t.Fatalf("default detail should be compact, got %q", got)
+	}
+	if got := resolveSearchDetail(knowledgeSearchInput{Detail: "BRIEF"}); got != "brief" {
+		t.Fatalf("detail brief not normalized: %q", got)
+	}
+	if got := resolveSearchDetail(knowledgeSearchInput{Detail: "AUTO"}); got != "auto" {
+		t.Fatalf("detail auto not normalized: %q", got)
+	}
+	if got := resolveSearchDetail(knowledgeSearchInput{Compact: &no}); got != "full" {
+		t.Fatalf("compact=false should fall back to full, got %q", got)
+	}
+	if got := resolveSearchDetail(knowledgeSearchInput{Compact: &yes, Detail: "brief"}); got != "brief" {
+		t.Fatalf("explicit detail should win over compact flag, got %q", got)
+	}
+}
+
+func TestKnowledgeSearchAndDocumentGetSchemasExposeTokenSavingParams(t *testing.T) {
+	srv := NewServer(nil, nil, nil, nil, nil, nil, nil, nil)
+	pc := &domain.PrincipalContext{ToolProfiles: []string{"reader", "writer"}}
+	resp := srv.Dispatch(context.Background(), pc, RPCRequest{JSONRPC: "2.0", ID: []byte("1"), Method: "tools/list"})
+	tools := resp.Result.(map[string]any)["tools"].([]ToolDef)
+	byName := map[string]ToolDef{}
+	for _, td := range tools {
+		byName[td.Name] = td
+	}
+	ksProps, _ := byName["knowledge_search"].InputSchema["properties"].(map[string]any)
+	for _, k := range []string{"space_id", "space_ids", "compact", "detail", "preview_chars", "min_score_ratio", "top_k", "tier"} {
+		if _, ok := ksProps[k]; !ok {
+			t.Fatalf("knowledge_search schema missing %q", k)
+		}
+	}
+	dgProps, _ := byName["document_get"].InputSchema["properties"].(map[string]any)
+	for _, k := range []string{"chunk_id", "chunk_ids", "before", "after", "max_chars", "mode"} {
+		if _, ok := dgProps[k]; !ok {
+			t.Fatalf("document_get schema missing %q", k)
+		}
+	}
+}

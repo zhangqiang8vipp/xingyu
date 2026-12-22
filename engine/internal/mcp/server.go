@@ -18,8 +18,8 @@ import (
 	"github.com/xingyu/engine/internal/collab"
 	"github.com/xingyu/engine/internal/components"
 	"github.com/xingyu/engine/internal/db"
-	"github.com/xingyu/engine/internal/domain"
 	"github.com/xingyu/engine/internal/doc"
+	"github.com/xingyu/engine/internal/domain"
 	"github.com/xingyu/engine/internal/guomi"
 	"github.com/xingyu/engine/internal/ingest"
 	"github.com/xingyu/engine/internal/memory"
@@ -116,13 +116,13 @@ type EventBroadcaster interface {
 
 // Server implements MCP 2026-07-28 stateless Streamable HTTP + stdio over the 19 core tools and 4 XCDP resources.
 type Server struct {
-	authSvc  *auth.Service
-	spaceSvc *space.Service
-	docSvc   *doc.Service
-	ragSvc   *rag.Service
-	memSvc   *memory.Service
-	pubSvc   *pub.Service
-	tasks    *agent.TaskRuntime
+	authSvc       *auth.Service
+	spaceSvc      *space.Service
+	docSvc        *doc.Service
+	ragSvc        *rag.Service
+	memSvc        *memory.Service
+	pubSvc        *pub.Service
+	tasks         *agent.TaskRuntime
 	catalog       *components.Catalog
 	ingestSvc     *ingest.Service
 	collabSvc     *collab.Service
@@ -191,14 +191,14 @@ func registerCoreTools() []ToolDef {
 	return []ToolDef{
 		// Reader (18)
 		{Name: "identity_whoami", Profile: "reader", Description: "Current actor, tenant, profiles, auth epoch", InputSchema: obj(map[string]any{})},
-		{Name: "space_list", Profile: "reader", Description: "List readable knowledge spaces", InputSchema: obj(map[string]any{"workspace_id": str, "limit": num})},
-		{Name: "document_list", Profile: "reader", Description: "List document summaries in a space (or all readable spaces)", InputSchema: obj(map[string]any{"space_id": str, "limit": num})},
-		{Name: "knowledge_search", Profile: "reader", Description: "Hybrid BM25+Vector search returning snippets & line anchors (tier: canonical/monthly/weekly/daily/raw). Optionally pass private_key or set XINGYU_E2EE_PRIVATE_KEY / X-Xingyu-E2EE-Key to include decrypted E2EE hits.", InputSchema: obj(map[string]any{"query": str, "tier": str, "top_k": num, "private_key": str}, "query")},
+		{Name: "space_list", Profile: "reader", Description: "List readable knowledge spaces. Treat space.description as trigger metadata (what lives here / when to search here): pick the matching space_id first, then scope knowledge_search or context_pack with it instead of searching all spaces.", InputSchema: obj(map[string]any{"workspace_id": str, "limit": num})},
+		{Name: "document_list", Profile: "reader", Description: "List document summaries (title, summary, slug) in a space (or all readable spaces). Use it as the directory layer: pick candidates here, then document_get(mode='outline') before reading a section.", InputSchema: obj(map[string]any{"space_id": str, "limit": num})},
+		{Name: "knowledge_search", Profile: "reader", Description: "Pinpoint hybrid BM25+Vector search. Scope with space_id (uuid/slug/name) or space_ids. detail: 'compact' (default, citation-ready: snippet is the complete chunk text when snippet_complete=true — cite directly, do NOT re-read), 'brief' (directory layer only: title+lines+short preview; follow up with document_get(mode='hit', chunk_id) for the body), 'auto' (top1 compact + rest brief), 'full' (adds score/source/space_id). Only use document_get(mode='hit', chunk_id, before, after) when surrounding lines are needed. min_score_ratio (0-1) trims low-relevance tail hits. tier: canonical/monthly/weekly/daily/raw. Optionally pass private_key or set XINGYU_E2EE_PRIVATE_KEY / X-Xingyu-E2EE-Key to include decrypted E2EE hits.", InputSchema: obj(map[string]any{"query": str, "space_id": str, "space_ids": map[string]any{"type": "array", "items": map[string]any{"type": "string"}}, "tier": str, "top_k": num, "detail": str, "preview_chars": num, "compact": map[string]any{"type": "boolean"}, "min_score_ratio": map[string]any{"type": "number"}, "private_key": str}, "query")},
 		{Name: "context_pack", Profile: "reader", Description: "1-call budgeted context pack: hybrid search + memories + relations + ADR decisions (format='markdown' saves ~35% tokens). Supports optional private_key / XINGYU_E2EE_PRIVATE_KEY for E2EE docs.", InputSchema: obj(map[string]any{"query": str, "space_id": str, "tier": str, "token_budget": num, "format": str, "include_memories": map[string]any{"type": "boolean"}, "include_relations": map[string]any{"type": "boolean"}, "private_key": str}, "query")},
 		{Name: "knowledge_health", Profile: "reader", Description: "1-call workspace audit: open proposals, conflicts, stale/drifted docs, search misses", InputSchema: obj(map[string]any{"limit": num})},
 		{Name: "knowledge_check_contradictions", Profile: "reader", Description: "Check if a statement/decision contradicts existing docs or memories", InputSchema: obj(map[string]any{"statement": str, "space_id": str, "top_k": num}, "statement")},
 		{Name: "room_read", Profile: "reader", Description: "Read War Room messages, active leases & online relays (compact=true folds history; full=true disables body cap; claim_for+node_id claims tasks)", InputSchema: obj(map[string]any{"room": str, "session": str, "for_agent": str, "kind": str, "only_open": map[string]any{"type": "boolean"}, "claim_for": str, "node_id": str, "compact": map[string]any{"type": "boolean"}, "full": map[string]any{"type": "boolean"}, "max_body_chars": num, "include_archived": map[string]any{"type": "boolean"}, "limit": num})},
-		{Name: "document_get", Profile: "reader", Description: "Read doc: outline (default, saves tokens), section (start_line..end_line), or full. Supports optional private_key / XINGYU_E2EE_PRIVATE_KEY to decrypt E2EE docs & embedded vault blocks.", InputSchema: obj(map[string]any{"document_id": str, "mode": str, "start_line": num, "end_line": num, "private_key": str, "reveal_vaults": map[string]any{"type": "boolean"}}, "document_id")},
+		{Name: "document_get", Profile: "reader", Description: "Read doc: outline (default, saves tokens), section (start_line..end_line, optional max_chars), hit (chunk_id OR chunk_ids[] from knowledge_search + before/after: small token-capped window around hit(s); batch reads up to 10 chunks in one call), or full. document_id only needed for outline/section/full. Supports optional private_key / XINGYU_E2EE_PRIVATE_KEY to decrypt E2EE docs & embedded vault blocks.", InputSchema: obj(map[string]any{"document_id": str, "chunk_id": str, "chunk_ids": map[string]any{"type": "array", "items": map[string]any{"type": "string"}}, "mode": str, "start_line": num, "end_line": num, "before": num, "after": num, "max_chars": num, "private_key": str, "reveal_vaults": map[string]any{"type": "boolean"}})},
 		{Name: "document_history", Profile: "reader", Description: "List document version history", InputSchema: obj(map[string]any{"document_id": str, "limit": num}, "document_id")},
 		{Name: "relation_list", Profile: "reader", Description: "List citation relations for a document", InputSchema: obj(map[string]any{"document_id": str}, "document_id")},
 		{Name: "memory_recall", Profile: "reader", Description: "Recall scoped agent memories", InputSchema: obj(map[string]any{"query": str, "scope_type": str, "epistemic_filter": str, "limit": num})},
@@ -384,7 +384,7 @@ func (s *Server) Dispatch(ctx context.Context, pc *domain.PrincipalContext, req 
 			Result: map[string]any{
 				"protocolVersion": pv,
 				"serverInfo":      map[string]any{"name": "xingyu-engine", "version": "2.0.0"},
-				"instructions":    "XINGYU Knowledge OS & War Room. Rules: (1) Prefer context_pack for search+memory+relations, document_get(outline->section) for reading, document_patch for edits. (2) War Room real-time streaming: BEFORE starting any multi-agent discussion or task (even pre-repo), immediately post kickoff via room_post (or run `xingyu.py discuss --room <room> -p <agent>:<model>@<effort>`) and post each agent's result via room_post the moment that agent finishes—NEVER run multi-CLI tasks silently into local scratch files waiting for all agents. When dispatching to online_relays, call room_read first and ask user if >=2 PCs online. (3) Full playbook on demand: resource xingyu://guide/product-manual.",
+				"instructions":    "XINGYU Knowledge OS & War Room. Rules: (1) Token-first reading (progressive disclosure): discover spaces via space_list descriptions (trigger metadata) and scope with space_id; for broad candidate lists call knowledge_search(detail='brief') (directory layer: title+lines+preview) then document_get(mode='hit', chunk_id) for the body; for direct answers use context_pack(query, space_id) or knowledge_search(query, space_id, top_k<=5) and trust hits with snippet_complete=true as the complete chunk text (cite directly, never re-read); document_get(outline->section/full) for docs, document_patch for edits. (2) War Room real-time streaming: BEFORE starting any multi-agent discussion or task (even pre-repo), immediately post kickoff via room_post (or run `xingyu.py discuss --room <room> -p <agent>:<model>@<effort>`) and post each agent's result via room_post the moment that agent finishes—NEVER run multi-CLI tasks silently into local scratch files waiting for all agents. When dispatching to online_relays, call room_read first and ask user if >=2 PCs online. (3) Full playbook on demand: resource xingyu://guide/product-manual.",
 				"capabilities": map[string]any{
 					"tools":     map[string]any{"listChanged": true},
 					"resources": map[string]any{"listChanged": false},
@@ -526,71 +526,47 @@ func (s *Server) callTool(ctx context.Context, pc *domain.PrincipalContext, name
 		if err != nil {
 			return nil, err
 		}
-		return map[string]any{"total": len(spaces), "spaces": compactSpaces(spaces)}, nil
+		return map[string]any{"total": len(spaces), "spaces": compactSpaces(spaces), "hint": "Space descriptions are trigger metadata: pick the matching space by name/description, then scope knowledge_search or context_pack with its space_id instead of searching all spaces."}, nil
 
 	case "knowledge.search":
-		var in struct {
-			rag.SearchRequest
-			PrivateKey string `json:"private_key"`
-		}
-		_ = json.Unmarshal(raw, &in)
-		privHex, _ := s.ResolveMCPPrivateKey(ctx, pc, in.PrivateKey)
-		in.SearchRequest.E2EEPrivateKey = privHex
-		return s.ragSvc.Search(ctx, pc, in.SearchRequest)
+		return s.handleKnowledgeSearch(ctx, pc, raw)
 
 	case "document.get":
 		var in struct {
-			DocumentID   string `json:"document_id"`
-			Mode         string `json:"mode"`
-			StartLine    int    `json:"start_line"`
-			EndLine      int    `json:"end_line"`
-			PrivateKey   string `json:"private_key"`
-			RevealVaults *bool  `json:"reveal_vaults"`
+			DocumentID   string   `json:"document_id"`
+			ChunkID      string   `json:"chunk_id"`
+			ChunkIDs     []string `json:"chunk_ids"`
+			Mode         string   `json:"mode"`
+			StartLine    int      `json:"start_line"`
+			EndLine      int      `json:"end_line"`
+			Before       *int     `json:"before"`
+			After        *int     `json:"after"`
+			MaxChars     int      `json:"max_chars"`
+			PrivateKey   string   `json:"private_key"`
+			RevealVaults *bool    `json:"reveal_vaults"`
 		}
 		if err := json.Unmarshal(raw, &in); err != nil {
 			return nil, err
+		}
+		mode := strings.ToLower(strings.TrimSpace(in.Mode))
+		if mode == "" {
+			if strings.TrimSpace(in.ChunkID) != "" || len(in.ChunkIDs) > 0 {
+				mode = "hit"
+			} else {
+				mode = "outline"
+			}
+		}
+		if mode == "hit" {
+			if len(in.ChunkIDs) > 0 {
+				return s.readDocumentHits(ctx, pc, in.ChunkIDs, in.Before, in.After, in.MaxChars, in.PrivateKey, in.RevealVaults)
+			}
+			return s.readDocumentHit(ctx, pc, in.ChunkID, in.Before, in.After, in.MaxChars, in.PrivateKey, in.RevealVaults)
 		}
 		d, err := s.resolveDocByAnyID(ctx, pc, in.DocumentID)
 		if err != nil {
 			return nil, err
 		}
-		privHex, _ := s.ResolveMCPPrivateKey(ctx, pc, in.PrivateKey)
-		if d.E2EEEnabled {
-			if privHex != "" {
-				if opened, decErr := guomi.OpenDocEnvelope(d.ContentMarkdown, privHex); decErr == nil {
-					copyDoc := *d
-					copyDoc.Title = opened.Title
-					copyDoc.Summary = opened.Summary
-					copyDoc.Tags = opened.Tags
-					copyDoc.ContentMarkdown = opened.ContentMarkdown
-					d = &copyDoc
-				} else {
-					copyDoc := *d
-					copyDoc.ContentMarkdown = "[E2EE_KEY_MISMATCH: 当前提供的私钥与该私密文档的密钥不匹配。]"
-					d = &copyDoc
-				}
-			} else {
-				copyDoc := *d
-				copyDoc.Summary = ""
-				copyDoc.ContentMarkdown = "[E2EE_LOCKED: 该文档为端到端加密私密文档。可选择：(1) 调用时传入 private_key 参数，(2) 在本地环境变量 XINGYU_E2EE_PRIVATE_KEY / 请求头 X-Xingyu-E2EE-Key 配置私钥，或 (3) 在工作台「设置 → 安全密钥」开启云端 MCP 临时只读解锁。]"
-				d = &copyDoc
-			}
-		}
-		revealVaults := privHex != ""
-		if in.RevealVaults != nil {
-			revealVaults = *in.RevealVaults
-		}
-		if revealVaults && privHex != "" && !strings.HasPrefix(d.ContentMarkdown, "[E2EE_") {
-			if decryptedMD, cnt := guomi.DecryptMarkdownVaults(d.ContentMarkdown, privHex); cnt > 0 {
-				copyDoc := *d
-				copyDoc.ContentMarkdown = decryptedMD
-				d = &copyDoc
-			}
-		}
-		mode := strings.ToLower(strings.TrimSpace(in.Mode))
-		if mode == "" {
-			mode = "outline"
-		}
+		d, _ = s.openDocForRead(ctx, pc, d, in.PrivateKey, in.RevealVaults)
 		switch mode {
 		case "outline":
 			out := compactDocOutline(d)
@@ -603,7 +579,7 @@ func (s *Server) callTool(ctx context.Context, pc *domain.PrincipalContext, name
 			}
 			return out, nil
 		case "section":
-			return compactDocSection(d, in.StartLine, in.EndLine), nil
+			return compactDocSection(d, in.StartLine, in.EndLine, in.MaxChars), nil
 		default:
 			return d, nil
 		}
@@ -1061,7 +1037,9 @@ func (s *Server) callTool(ctx context.Context, pc *domain.PrincipalContext, name
 		return pack, nil
 
 	case "knowledge_health":
-		var in struct{ Limit int `json:"limit"` }
+		var in struct {
+			Limit int `json:"limit"`
+		}
 		_ = json.Unmarshal(raw, &in)
 		return s.buildKnowledgeHealth(ctx, pc, in.Limit)
 
@@ -1081,7 +1059,9 @@ func (s *Server) callTool(ctx context.Context, pc *domain.PrincipalContext, name
 		return s.handleRoomLease(ctx, pc, raw)
 
 	case "space_members":
-		var in struct{ SpaceID string `json:"space_id"` }
+		var in struct {
+			SpaceID string `json:"space_id"`
+		}
 		_ = json.Unmarshal(raw, &in)
 		sp, err := s.resolveSpaceByAnyID(ctx, pc, in.SpaceID)
 		if err != nil {
@@ -1206,7 +1186,7 @@ func (s *Server) callTool(ctx context.Context, pc *domain.PrincipalContext, name
 			if err != nil {
 				return nil, err
 			}
-			return map[string]any{"space_id": sp.ID, "space_name": sp.Name, "total": len(docs), "documents": compactDocs(docs)}, nil
+			return map[string]any{"space_id": sp.ID, "space_name": sp.Name, "total": len(docs), "documents": compactDocs(docs), "hint": "Directory layer: pick candidate documents by title/summary, then document_get(mode='outline') to see headings before reading a bounded section or hit window."}, nil
 		}
 		spaces, err := s.spaceSvc.ListReadableSpaces(ctx, pc, nil, 50)
 		if err != nil {
@@ -1218,11 +1198,11 @@ func (s *Server) callTool(ctx context.Context, pc *domain.PrincipalContext, name
 			for _, d := range docs {
 				all = append(all, d)
 				if len(all) >= in.Limit {
-					return map[string]any{"total": len(all), "documents": compactDocs(all)}, nil
+					return map[string]any{"total": len(all), "documents": compactDocs(all), "hint": "Directory layer: pick candidate documents by title/summary, then document_get(mode='outline') to see headings before reading a bounded section or hit window."}, nil
 				}
 			}
 		}
-		return map[string]any{"total": len(all), "documents": compactDocs(all)}, nil
+		return map[string]any{"total": len(all), "documents": compactDocs(all), "hint": "Directory layer: pick candidate documents by title/summary, then document_get(mode='outline') to see headings before reading a bounded section or hit window."}, nil
 
 	case "space_create":
 		if !pc.HasProfile("writer") {
@@ -1412,7 +1392,9 @@ func (s *Server) callTool(ctx context.Context, pc *domain.PrincipalContext, name
 		return map[string]any{"total": len(items), "categories": items}, err
 
 	case "page_get":
-		var in struct{ Slug string `json:"slug"` }
+		var in struct {
+			Slug string `json:"slug"`
+		}
 		_ = json.Unmarshal(raw, &in)
 		if s.appPool == nil {
 			return nil, domain.NewError(http.StatusNotFound, domain.ErrNotFound, "page not found", nil)
@@ -1465,7 +1447,9 @@ func (s *Server) callTool(ctx context.Context, pc *domain.PrincipalContext, name
 		if s.appPool == nil {
 			return map[string]any{"total": 0, "attachments": []any{}}, nil
 		}
-		var in struct{ Limit int `json:"limit"` }
+		var in struct {
+			Limit int `json:"limit"`
+		}
 		_ = json.Unmarshal(raw, &in)
 		if in.Limit <= 0 {
 			in.Limit = 20

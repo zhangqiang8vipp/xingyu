@@ -133,9 +133,11 @@ func (s *Server) getPrompt(id json.RawMessage, name string, args map[string]stri
 
 const productManualMarkdown = `# XINGYU Playbook (Compact)
 
-## 1. Read & Edit (Token-First)
-- **Context**: Use ` + "`context_pack(query, token_budget)`" + ` (hybrid BM25+vector + memories + relations + ADR decisions).
-- **Read**: ` + "`document_get`" + ` defaults to ` + "`outline`" + `; fetch specific ranges with ` + "`mode=\"section\"`" + `.
+## 1. Read & Edit (Token-First, Progressive Disclosure)
+- **Discover (L1 metadata)**: Call ` + "`space_list`" + ` and read each ` + "`space.description`" + ` (what lives here / when to search here) to pick the right ` + "`space_id`" + `; call ` + "`document_list`" + ` for the document directory (title + summary).
+- **Directory search (L1)**: For broad or uncertain queries use ` + "`knowledge_search(query, space_id, detail='brief')`" + ` — returns only title, ast_path, lines and a short preview; pick ` + "`chunk_id`" + ` then call ` + "`document_get(mode='hit', chunk_id, before=0, after=0)`" + ` for the body. ` + "`detail='auto'`" + ` returns top1 compact + the rest brief; ` + "`chunk_ids=[...]`" + ` batch-reads up to 10 hit windows in one call.
+- **Pinpoint answer (L2)**: ` + "`knowledge_search(query, space_id/space_ids, top_k<=5)`" + ` (default ` + "`detail='compact'`" + `) — hits with ` + "`snippet_complete=true`" + ` are the complete chunk text, cite them directly and do NOT call ` + "`document_get`" + ` again. Use ` + "`min_score_ratio`" + ` (e.g. 0.6) to trim low-relevance tail hits. ` + "`context_pack(query, space_id, token_budget)`" + ` is the one-call search+memories+relations alternative.
+- **Read (L3)**: ` + "`document_get`" + ` defaults to ` + "`outline`" + ` (saves tokens); fetch a bounded range with ` + "`mode=\"section\", start_line, end_line, max_chars`" + `; for a search hit that needs surrounding context use ` + "`mode=\"hit\", chunk_id, before=6, after=6, max_chars=1500`" + ` (small window, never the whole chapter).
 - **Edit**: Always use ` + "`document_patch`" + ` (` + "`replace_text/replace_lines/replace_section/insert_after_heading/append`" + `); reserve ` + "`document_update`" + ` for full rewrites.
 - **Clip**: ` + "`document_ingest_url(space_id, url)`" + `.
 
