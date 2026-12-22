@@ -30,17 +30,46 @@ const (
 
 type knowledgeSearchInput struct {
 	Query           string   `json:"query"`
-	SpaceID         string   `json:"space_id"`
-	SpaceIDs        []string `json:"space_ids"`
+	SpaceID         spaceRef `json:"space_id"` // accepts a single space reference or an array
 	Tier            string   `json:"tier"`
 	TopK            int      `json:"top_k"`
-	Compact         *bool    `json:"compact"`
 	Detail          string   `json:"detail"` // auto (default) | brief | compact | full
-	PreviewChars    int      `json:"preview_chars"`
 	MaxSnippetChars int      `json:"max_snippet_chars"`
 	MinScoreRatio   float64  `json:"min_score_ratio"`
 	PrivateKey      string   `json:"private_key"`
-	Debug           bool     `json:"debug"`
+}
+
+// spaceRef accepts either a JSON string or an array of strings for space_id.
+type spaceRef struct {
+	Refs []string
+}
+
+func (s *spaceRef) UnmarshalJSON(data []byte) error {
+	trimmed := strings.TrimSpace(string(data))
+	if trimmed == "" || trimmed == "null" {
+		s.Refs = nil
+		return nil
+	}
+	if strings.HasPrefix(trimmed, `"`) {
+		var one string
+		if err := json.Unmarshal(data, &one); err != nil {
+			return err
+		}
+		if v := strings.TrimSpace(one); v != "" {
+			s.Refs = []string{v}
+		}
+		return nil
+	}
+	var many []string
+	if err := json.Unmarshal(data, &many); err != nil {
+		return fmt.Errorf("space_id must be a string or an array of strings")
+	}
+	for _, m := range many {
+		if v := strings.TrimSpace(m); v != "" {
+			s.Refs = append(s.Refs, v)
+		}
+	}
+	return nil
 }
 
 // resolveSearchDetail normalizes the progressive-disclosure level:
@@ -59,17 +88,12 @@ func resolveSearchDetail(in knowledgeSearchInput) string {
 	case "compact":
 		return "compact"
 	}
-	if in.Compact != nil {
-		if !*in.Compact {
-			return "full"
-		}
-		return "compact"
-	}
 	return defaultSearchDetail
+
 }
 
 // handleKnowledgeSearch is the token-frugal MCP wrapper around the hybrid RAG search:
-//   - space_id / space_ids scope the search to specific spaces (uuid, slug or name)
+//   - space_id scopes the search to one or more spaces (uuid, slug or name; string or array)
 //   - default top_k is 5 (not 10) to keep payloads small
 //   - adjacent / overlapping hits in the same document are merged and fully-contained hits dropped
 //   - optional relative score cutoff (min_score_ratio) trims low-relevance tail hits
@@ -94,7 +118,7 @@ func (s *Server) handleKnowledgeSearch(ctx context.Context, pc *domain.Principal
 		topK = maxSearchTopK
 	}
 
-	spaceIDs, err := s.resolveSearchSpaceIDs(ctx, pc, in.SpaceID, in.SpaceIDs)
+	spaceIDs, err := s.resolveSearchSpaceIDs(ctx, pc, in.SpaceID.Refs)
 	if err != nil {
 		return nil, err
 	}
@@ -118,13 +142,7 @@ func (s *Server) handleKnowledgeSearch(ctx context.Context, pc *domain.Principal
 	hits = filterHitsByScoreRatio(hits, in.MinScoreRatio)
 
 	detail := resolveSearchDetail(in)
-	previewChars := in.PreviewChars
-	if previewChars <= 0 {
-		previewChars = defaultPreviewChars
-	}
-	if previewChars > maxPreviewChars {
-		previewChars = maxPreviewChars
-	}
+	previewChars := defaultPreviewChars
 	snippetChars := in.MaxSnippetChars
 	if snippetChars <= 0 {
 		snippetChars = defaultMaxSnippetChars
@@ -184,7 +202,7 @@ func (s *Server) handleKnowledgeSearch(ctx context.Context, pc *domain.Principal
 	}
 	// Diagnostics (strategy/timings) are only paid for when explicitly requested; normal
 	// agent search payloads stay lean.
-	if detail == "full" || in.Debug {
+	if detail == "full" {
 		out["strategy_used"] = res.StrategyUsed
 		out["total_ms"] = res.TotalMS
 		out["timings"] = map[string]any{
@@ -212,18 +230,9 @@ func searchDetailHint(detail string) string {
 	}
 }
 
-// resolveSearchSpaceIDs turns space_id / space_ids references (uuid, slug or name) into UUIDs.
-// When all inputs are empty it returns nil, meaning "search every readable space".
-func (s *Server) resolveSearchSpaceIDs(ctx context.Context, pc *domain.PrincipalContext, single string, multi []string) ([]uuid.UUID, error) {
-	refs := make([]string, 0, len(multi)+1)
-	if v := strings.TrimSpace(single); v != "" {
-		refs = append(refs, v)
-	}
-	for _, m := range multi {
-		if v := strings.TrimSpace(m); v != "" {
-			refs = append(refs, v)
-		}
-	}
+// resolveSearchSpaceIDs turns space_id references (uuid, slug or name) into UUIDs.
+// When empty it returns nil, meaning "search every readable space".
+func (s *Server) resolveSearchSpaceIDs(ctx context.Context, pc *domain.PrincipalContext, refs []string) ([]uuid.UUID, error) {
 	if len(refs) == 0 {
 		return nil, nil
 	}

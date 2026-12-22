@@ -131,41 +131,78 @@ func (s *Server) getPrompt(id json.RawMessage, name string, args map[string]stri
 	}
 }
 
-const productManualMarkdown = `# XINGYU Playbook (Compact)
-
-## 1. Read & Edit (Token-First, Progressive Disclosure)
-- **Discover (L1 metadata)**: Call ` + "`space_list`" + ` and read each ` + "`space.description`" + ` (what lives here / when to search here) to pick the right ` + "`space_id`" + `; call ` + "`document_list`" + ` for the document directory (title + summary).
-- **Directory search (L1)**: For broad or uncertain queries use ` + "`knowledge_search(query, space_id, detail='brief')`" + ` — returns only title, path, lines and a short preview; pick ` + "`chunk_id`" + ` then call ` + "`document_get(mode='hit', chunk_id, before=0, after=0)`" + ` for the body. ` + "`detail='auto'`" + ` (default) returns top1 full chunk + the rest brief; ` + "`chunk_ids=[...]`" + ` batch-reads up to 10 hit windows in one call.
-- **Pinpoint answer (L2)**: ` + "`knowledge_search(query, space_id/space_ids, top_k<=5)`" + ` (default ` + "`detail='auto'`" + `: top1 is the full chunk, remaining hits are brief directory rows; pass ` + "`detail='compact'`" + ` only when you need full chunks for every hit). Hits with ` + "`snippet_complete=true`" + ` are the complete chunk text, cite them directly and do NOT call ` + "`document_get`" + ` again. Use ` + "`min_score_ratio`" + ` (e.g. 0.6) to trim low-relevance tail hits. ` + "`context_pack(query, space_id, token_budget)`" + ` is the one-call search+memories+relations alternative.
-- **Read (L3)**: ` + "`document_get`" + ` defaults to ` + "`outline`" + ` (saves tokens); fetch a bounded range with ` + "`mode=\"section\", start_line, end_line, max_chars`" + `; for a search hit that needs surrounding context use ` + "`mode=\"hit\", chunk_id, before=6, after=6, max_chars=1500`" + ` (small window, never the whole chapter).
-- **Edit**: Always use ` + "`document_patch`" + ` (` + "`replace_text/replace_lines/replace_section/insert_after_heading/append`" + `); reserve ` + "`document_update`" + ` for full rewrites.
-- **Clip**: ` + "`document_ingest_url(space_id, url)`" + `.
-
-## 2. Truth, Health & Publishing
-- Check conflicts before major decisions: ` + "`knowledge_check_contradictions(statement)`" + `.
-- Audit proposals, conflicts, stale/drifted docs & search misses: ` + "`knowledge_health`" + `.
-- Preview before publishing (` + "`publication_preview`" + `); pass ` + "`auto_redact=true`" + ` to ` + "`publication_publish`" + ` to sanitize secrets/private IPs.
-
-## 3. Multi-Agent War Room & Relay
-- **Real-Time Streaming (Mandatory)**: NEVER run multi-CLI discussions or sub-tasks silently into local scratch files waiting for all agents to finish before reporting.
-  - For repo-optional multi-model roundtables (algorithm/architecture/review panels, even before a Git repo exists), run: ` + "`uv run python engine/scripts/xingyu.py discuss --room <room> -p <cli>:<model>@<effort> -p ... --topic \"...\"`" + `. It auto-ensures Tier-1/Tier-2 spaces, posts kickoff immediately, and streams each agent's result via ` + "`room_post`" + ` the instant that agent finishes.
-  - If orchestrating manually, post kickoff (` + "`room_post(kind=\"status\")`" + ` + per-agent ` + "`kind=\"handoff\"`" + `) BEFORE launching CLIs, and post each agent's ` + "`room_post(kind=\"result\", reply_to_id=...)`" + ` immediately upon completion.
-- **Reasoning Effort**: ` + "`room_post`" + ` and ` + "`xingyu.py`" + ` support ` + "`effort`" + ` (` + "`low/medium/high/xhigh/max`" + `) and ` + "`model@effort`" + ` shorthand (e.g. ` + "`gpt-6.3-astra@high`" + `, ` + "`grok-4.7@high`" + `, ` + "`gemini-pro-orchestrator@high`" + `).
-- Call ` + "`room_read(room)`" + ` first when dispatching to ` + "`online_relays`" + ` (available ` + "`agents`" + `, Git freshness, existing ` + "`sessions`" + `) and ` + "`active_leases`" + `; **never** dispatch (` + "`kind=\"dispatch\"`" + `) to an agent missing from ` + "`online_relays[].agents`" + `.
-- If >=2 PCs are online for the room, ask the user which ` + "`target_node`" + ` to run on. Stale-Git PCs require ` + "`confirm_stale=true`" + `.
-- Reuse existing local CLI sessions via ` + "`native_session_id`" + ` or ` + "`auto_attach=true`" + `; pass ` + "`session_title`" + ` for unified ` + "`[XY:<room>/<session>] <title>`" + ` naming.
-- When a CLI posts ` + "`kind=\"question\"`" + ` (` + "`[NEED_DECISION]`" + `), show options to the user and reply with ` + "`room_post(kind=\"dispatch\", reply_to_id=<id>, session=<same>, to_agent=<same>)`" + `.
-- Pass ` + "`compact=true`" + ` to ` + "`room_read`" + ` to fold old chatter.
-- **Checkpoint Rewind**: Call ` + "`room_rewind(room, to_message_id|retract_id, mode='full'|'messages_and_docs'|'messages')`" + ` (or ` + "`action='restore', batch_id`" + `) to retract wrong steps/decisions, roll back docs, and signal Relay to restore Git worktrees & CLI sessions; or pass ` + "`supersedes_id`" + ` in ` + "`room_post`" + ` to replace an outdated card.
-
-## 4. Knowledge Flywheel & Two-Tier Isolation
-- Record major choices with ` + "`room_post(kind=\"decision\", git_commit, rejected_alternatives)`" + `.
-- **Tier 1 (Main Space)**: authoritative docs & confirmed rules only. Never dump raw logs here.
-- **Tier 2 (Auto-Log Subspace)**: ` + "`raw-YYYY-MM-DD-<agent>`" + ` -> ` + "`daily`" + ` -> ` + "`weekly`" + ` -> ` + "`monthly`" + `.
-- Never hardcode model names for scheduled curation; let the user pick or use deterministic ` + "`xingyu.py daily`" + `.
-`
+const productManualMarkdown = "# XINGYU Playbook (Compact)\n\n## 0. Toolsets (Progressive Disclosure)\n- Default `tools/list` exposes only **core** (7 tools): `space_list`, `knowledge_search`, `document_get`, `document_patch`, `document_create`, `room_read`, `room_post`.\n- Optional toolsets loaded on demand: `knowledge` (`document_list`, `context_pack`, `knowledge_health`, `knowledge_check_contradictions`), `memory` (`memory_recall`, `memory_remember`), `docs` (`document_update`, `document_propose`, `proposal_review`, `conflict_resolve`, `document_archive`, `relation_create`), `rooms` (`room_rewind`, `room_lease`), `publish` (`publication_preview`, `publication_apply`), `admin` (`space_manage`, `space_members`, `access_manage`, `page_get`, `page_update`, `attachment_list`).\n- Load with HTTP `/mcp?toolset=core,knowledge` (or `?toolset=all`; legacy `?profile=war-room`) or stdio `-toolset`. Without reloading, read resource `xingyu://tools/catalog` then `xingyu://tools/schema/<name>`.\n- Common merges: history/relations -> `document_get(mode='history'|'relations')`; proposals/conflicts -> `knowledge_health(view='proposals'|'conflicts')`; space create/update/invite -> `space_manage(action=...)`; access grant/revoke -> `access_manage(action=...)`; publish/retract -> `publication_apply(action=...)`; URL ingest -> `document_create(source_url=...)`.\n\n## 1. Read & Edit (Token-First, Progressive Disclosure)\n- **Discover (L1 metadata)**: Call `space_list` and read each `space.description` (what lives here / when to search here) to pick the right `space_id`; call `document_list` (knowledge toolset) for the document directory (title + summary).\n- **Directory search (L1)**: For broad or uncertain queries use `knowledge_search(query, space_id, detail='brief')` — returns only title, path, lines and a short preview; pick `chunk_id` then call `document_get(mode='hit', chunk_id, before=0, after=0)` for the body. `detail='auto'` (default) returns top1 full chunk + the rest brief; `chunk_ids=[...]` batch-reads up to 10 hit windows in one call.\n- **Pinpoint answer (L2)**: `knowledge_search(query, space_id (string or array), top_k<=5)` (default `detail='auto'`: top1 is the full chunk, remaining hits are brief directory rows; pass `detail='compact'` only when you need full chunks for every hit). Hits with `snippet_complete=true` are the complete chunk text, cite them directly and do NOT call `document_get` again. Use `min_score_ratio` (e.g. 0.6) to trim low-relevance tail hits. `context_pack(query, space_id, token_budget)` is the one-call search+memories+relations alternative.\n- **Read (L3)**: `document_get` defaults to `outline` (saves tokens); fetch a bounded range with `mode=\"section\", start_line, end_line, max_chars`; for a search hit that needs surrounding context use `mode=\"hit\", chunk_id, before=6, after=6, max_chars=1500` (small window, never the whole chapter). Use `mode='history'` for version history and `mode='relations'` for citation edges.\n- **Edit**: Always use `document_patch` (`replace_text/replace_lines/replace_section/insert_after_heading/append`); reserve `document_update` (docs toolset) for full rewrites.\n- **Clip**: `document_create(space_id, source_url)` fetches a web page safely as Markdown.\n\n## 2. Truth, Health & Publishing\n- Check conflicts before major decisions: `knowledge_check_contradictions(statement)` (knowledge toolset).\n- Audit proposals, conflicts, stale/drifted docs & search misses: `knowledge_health(view='all'|'summary'|'proposals'|'conflicts'|'stale'|'drifted'|'misses')`.\n- Preview before publishing (`publication_preview`, publish toolset); pass `auto_redact=true` to `publication_apply(action='publish')` to sanitize secrets/private IPs; `action='retract'` withdraws.\n\n## 3. Multi-Agent War Room & Relay\n- **Real-Time Streaming (Mandatory)**: NEVER run multi-CLI discussions or sub-tasks silently into local scratch files waiting for all agents to finish before reporting.\n  - For repo-optional multi-model roundtables (algorithm/architecture/review panels, even before a Git repo exists), run: `uv run python engine/scripts/xingyu.py discuss --room <room> -p <cli>:<model>@<effort> -p ... --topic \"...\"`. It auto-ensures Tier-1/Tier-2 spaces, posts kickoff immediately, and streams each agent's result via `room_post` the instant that agent finishes.\n  - If orchestrating manually, post kickoff (`room_post(kind=\"status\")` + per-agent `kind=\"handoff\"`) BEFORE launching CLIs, and post each agent's `room_post(kind=\"result\", reply_to_id=...)` immediately upon completion.\n- **Reasoning Effort**: `room_post` and `xingyu.py` support `effort` (`low/medium/high/xhigh/max`) and `model@effort` shorthand.\n- Call `room_read(room)` first when dispatching to `online_relays` (available `agents`, Git freshness, existing `sessions`) and `active_leases`; **never** dispatch (`kind=\"dispatch\"`) to an agent missing from `online_relays[].agents`.\n- If >=2 PCs are online for the room, ask the user which `target_node` to run on. Stale-Git PCs require `confirm_stale=true`.\n- Reuse existing local CLI sessions via `native_session_id` or `auto_attach=true`; pass `session_title` for unified `[XY:<room>/<session>] <title>` naming.\n- When a CLI posts `kind=\"question\"` (`[NEED_DECISION]`), show options to the user and reply with `room_post(kind=\"dispatch\", reply_to_id=<id>, session=<same>, to_agent=<same>)`.\n- Pass `compact=true` to `room_read` to fold old chatter.\n- **Checkpoint Rewind**: Call `room_rewind` (rooms toolset; `action='rewind_to'|'retract_one'|'restore'`, `mode='full'|'messages_and_docs'|'messages'`) to retract wrong steps/decisions, roll back docs, and signal Relay to restore Git worktrees & CLI sessions; or pass `supersedes_id` in `room_post` to replace an outdated card.\n\n## 4. Knowledge Flywheel & Two-Tier Isolation\n- Record major choices with `room_post(kind=\"decision\", git_commit, rejected_alternatives)`.\n- **Tier 1 (Main Space)**: authoritative docs & confirmed rules only. Never dump raw logs here.\n- **Tier 2 (Auto-Log Subspace)**: `raw-YYYY-MM-DD-<agent>` -> `daily` -> `weekly` -> `monthly`.\n- Never hardcode model names for scheduled curation; let the user pick or use deterministic `xingyu.py daily`."
 
 func (s *Server) readDynamicResource(ctx context.Context, pc *domain.PrincipalContext, id json.RawMessage, uri string) (RPCResponse, bool) {
+	switch {
+	case uri == "xingyu://tools/catalog":
+		groups := map[string][]map[string]any{}
+		counts := map[string]int{}
+		for _, t := range s.tools {
+			if !toolAllowedForPC(pc, t) {
+				continue
+			}
+			summary := t.Description
+			if i := strings.Index(summary, ". "); i > 0 {
+				summary = summary[:i+1]
+			}
+			if len([]rune(summary)) > 160 {
+				summary = string([]rune(summary)[:160]) + "…"
+			}
+			groups[t.Toolset] = append(groups[t.Toolset], map[string]any{
+				"name":       t.Name,
+				"profile":    t.Profile,
+				"read_only":  t.Annotations["readOnlyHint"],
+				"summary":    summary,
+				"schema_uri": "xingyu://tools/schema/" + t.Name,
+			})
+			counts[t.Toolset]++
+		}
+		currentFilter, _ := ctx.Value(mcpToolSetKey).(string)
+		payload := map[string]any{
+			"default_toolset": "core",
+			"current_filter":  currentFilter,
+			"toolsets":        groups,
+			"counts":          counts,
+			"how_to_load":     "HTTP /mcp?toolset=core,knowledge (comma-separated toolsets; all=everything; legacy war-room preset) or header X-Xingyu-MCP-Toolset; stdio -toolset / XINGYU_MCP_TOOLSET. Or read xingyu://tools/schema/<name> for a single full schema without reloading.",
+		}
+		b, _ := json.Marshal(payload)
+		return RPCResponse{
+			JSONRPC: "2.0",
+			ID:      id,
+			Result: map[string]any{
+				"contents": []map[string]any{{"uri": uri, "mimeType": "application/json", "text": string(b)}},
+			},
+		}, true
+
+	case strings.HasPrefix(uri, "xingyu://tools/schema/"):
+		name := strings.TrimPrefix(uri, "xingyu://tools/schema/")
+		for _, t := range s.tools {
+			if t.Name != name {
+				continue
+			}
+			if !toolAllowedForPC(pc, t) {
+				return RPCResponse{JSONRPC: "2.0", ID: id, Error: &RPCError{Code: -32002, Message: "tool not available for current profile: " + name}}, true
+			}
+			payload := map[string]any{
+				"name":        t.Name,
+				"toolset":     t.Toolset,
+				"profile":     t.Profile,
+				"description": t.Description,
+				"inputSchema": t.InputSchema,
+				"annotations": t.Annotations,
+			}
+			b, _ := json.Marshal(payload)
+			return RPCResponse{
+				JSONRPC: "2.0",
+				ID:      id,
+				Result: map[string]any{
+					"contents": []map[string]any{{"uri": uri, "mimeType": "application/json", "text": string(b)}},
+				},
+			}, true
+		}
+		return RPCResponse{JSONRPC: "2.0", ID: id, Error: &RPCError{Code: -32002, Message: "tool not found: " + name}}, true
+	}
 	switch uri {
 	case "xingyu://guide/product-manual":
 		return RPCResponse{

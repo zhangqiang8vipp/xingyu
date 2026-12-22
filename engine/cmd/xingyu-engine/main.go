@@ -118,6 +118,7 @@ func main() {
 		fs := flag.NewFlagSet("mcp-stdio", flag.ExitOnError)
 		pat := fs.String("pat", os.Getenv("XINGYU_PAT"), "Personal Access Token")
 		e2eeKey := fs.String("e2ee-key", os.Getenv("XINGYU_E2EE_PRIVATE_KEY"), "SM2 E2EE Private Key (64-hex)")
+		toolset := fs.String("toolset", os.Getenv("XINGYU_MCP_TOOLSET"), "MCP toolset filter: core (default), core,knowledge, all, war-room")
 		_ = fs.Parse(os.Args[2:])
 
 		app, cleanup, err := buildApp(ctx, cfg)
@@ -131,7 +132,7 @@ func main() {
 			slog.Error("authenticate PAT failed", "err", err)
 			os.Exit(1)
 		}
-		mcpCtx := mcp.WithE2EEPrivateKey(ctx, *e2eeKey)
+		mcpCtx := mcp.WithToolset(mcp.WithE2EEPrivateKey(ctx, *e2eeKey), *toolset)
 		if err := app.mcpServer.ServeStdio(mcpCtx, pc, os.Stdin, os.Stdout); err != nil {
 			slog.Error("mcp stdio error", "err", err)
 			os.Exit(1)
@@ -410,19 +411,19 @@ func buildApp(ctx context.Context, cfg config.Config) (*application, func(), err
 	mcpSrv.SetLLM(cfg.LLMBaseURL, cfg.LLMAPIKey, cfg.LLMModel)
 
 	router := httpapi.NewRouter(httpapi.Services{
-		AppPool:   appPool,
-		AdminPool: adminPool,
-		Auth:      authSvc,
-		OAuth:     oauthSvc,
-		Space:     spaceSvc,
-		Doc:       docSvc,
-		RAG:       ragSvc,
-		Chat:      chatSvc,
-		Memory:    memSvc,
-		Pub:       pubSvc,
-		Stats:     statsCol,
-		Blob:      blobSvc,
-		Tasks:     taskRuntime,
+		AppPool:            appPool,
+		AdminPool:          adminPool,
+		Auth:               authSvc,
+		OAuth:              oauthSvc,
+		Space:              spaceSvc,
+		Doc:                docSvc,
+		RAG:                ragSvc,
+		Chat:               chatSvc,
+		Memory:             memSvc,
+		Pub:                pubSvc,
+		Stats:              statsCol,
+		Blob:               blobSvc,
+		Tasks:              taskRuntime,
 		MCP:                mcpSrv,
 		SSE:                sseHub,
 		WSHub:              wsHub,

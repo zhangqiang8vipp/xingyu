@@ -37,23 +37,6 @@ const mcpToolSetKey mcpCtxKey = "mcp_tool_set"
 // rawTextResponse lets a tool return pre-formatted compact Markdown directly without JSON-string escaping.
 type rawTextResponse string
 
-var mcpCoreToolSet = map[string]bool{
-	"context_pack":     true,
-	"knowledge_search": true,
-	"document_get":     true,
-	"document_patch":   true,
-	"document_create":  true,
-	"document_list":    true,
-	"space_list":       true,
-	"memory_recall":    true,
-	"memory_remember":  true,
-	"room_read":        true,
-	"room_post":        true,
-	"room_rewind":      true,
-	"room_lease":       true,
-	"knowledge_health": true,
-}
-
 var mcpWarRoomToolSet = map[string]bool{
 	"room_read":      true,
 	"room_post":      true,
@@ -64,15 +47,50 @@ var mcpWarRoomToolSet = map[string]bool{
 	"document_patch": true,
 }
 
-func toolAllowedByProfile(name, profile string) bool {
-	switch strings.ToLower(strings.TrimSpace(profile)) {
-	case "core", "slim":
-		return mcpCoreToolSet[name]
-	case "war-room", "warroom", "rooms":
-		return mcpWarRoomToolSet[name]
-	default:
-		return true
+// toolAllowedByToolset decides which tools are visible in tools/list.
+// Empty filter defaults to the 7-tool core set. Filter accepts comma-separated
+// toolsets (core,knowledge,...), "all"/"*", or the legacy "war-room" preset.
+// Profiles/PAT scopes remain the actual authorization boundary.
+func toolAllowedByToolset(t ToolDef, filter string) bool {
+	filter = strings.ToLower(strings.TrimSpace(filter))
+	if filter == "" {
+		filter = "core"
 	}
+	recognized := false
+	for _, part := range strings.FieldsFunc(filter, func(r rune) bool { return r == ',' || r == ' ' || r == '+' }) {
+		switch part {
+		case "all", "*":
+			return true
+		case "core", "slim":
+			recognized = true
+			if t.Toolset == "core" {
+				return true
+			}
+		case "war-room", "warroom":
+			recognized = true
+			if mcpWarRoomToolSet[t.Name] {
+				return true
+			}
+		case "knowledge", "memory", "docs", "rooms", "publish", "admin":
+			recognized = true
+			if t.Toolset == part {
+				return true
+			}
+		default:
+			if t.Toolset == part {
+				recognized = true
+				return true
+			}
+		}
+	}
+	if !recognized {
+		return t.Toolset == "core"
+	}
+	return false
+}
+
+func toolAllowedForPC(pc *domain.PrincipalContext, t ToolDef) bool {
+	return pc.HasProfile(t.Profile) || (t.Profile == "reader" && len(pc.ToolProfiles) > 0)
 }
 
 // RPCRequest is a JSON-RPC 2.0 request envelope.
@@ -106,8 +124,10 @@ type RPCError struct {
 type ToolDef struct {
 	Name        string         `json:"name"`
 	Profile     string         `json:"-"`
+	Toolset     string         `json:"-"`
 	Description string         `json:"description"`
 	InputSchema map[string]any `json:"inputSchema"`
+	Annotations map[string]any `json:"annotations,omitempty"`
 }
 
 // EventBroadcaster 向租户实时事件流广播协作房间状态变更，避免 mcp 与 events 包耦合。
@@ -189,32 +209,16 @@ func registerCoreTools() []ToolDef {
 	}
 	str := map[string]any{"type": "string"}
 	num := map[string]any{"type": "integer"}
-	return []ToolDef{
-		// Reader (18)
-		{Name: "identity_whoami", Profile: "reader", Description: "Current actor, tenant, profiles, auth epoch", InputSchema: obj(map[string]any{})},
-		{Name: "space_list", Profile: "reader", Description: "List readable spaces. space.description is trigger metadata: pick the matching space_id and scope knowledge_search/context_pack.", InputSchema: obj(map[string]any{"workspace_id": str, "limit": num})},
-		{Name: "document_list", Profile: "reader", Description: "List document summaries (title, summary, slug) in a space or all readable spaces; then document_get(mode='outline').", InputSchema: obj(map[string]any{"space_id": str, "limit": num})},
-		{Name: "knowledge_search", Profile: "reader", Description: "Hybrid BM25+Vector search. Scope with space_id (uuid/slug/name) or space_ids. detail: auto (default; top1 full chunk + rest brief directory rows), brief (title+path+lines+preview), compact (all hits full chunk), full (+score/source/space_id/timings). snippet_complete=true means cite snippet directly; snippet_truncated=true means document_get(mode='hit', chunk_id, before=0, after=0) or raise max_snippet_chars (default 1200 max 4000). min_score_ratio trims tail. debug=true adds timings. tier: canonical/monthly/weekly/daily/raw. Optional private_key or XINGYU_E2EE_PRIVATE_KEY for E2EE docs.", InputSchema: obj(map[string]any{"query": str, "space_id": str, "space_ids": map[string]any{"type": "array", "items": map[string]any{"type": "string"}}, "tier": str, "top_k": num, "detail": str, "preview_chars": num, "max_snippet_chars": num, "compact": map[string]any{"type": "boolean"}, "min_score_ratio": map[string]any{"type": "number"}, "private_key": str, "debug": map[string]any{"type": "boolean"}}, "query")},
-		{Name: "context_pack", Profile: "reader", Description: "1-call budgeted context pack: search + memories + relations + ADR decisions (format='markdown' saves ~35% tokens). Optional private_key for E2EE.", InputSchema: obj(map[string]any{"query": str, "space_id": str, "tier": str, "token_budget": num, "format": str, "include_memories": map[string]any{"type": "boolean"}, "include_relations": map[string]any{"type": "boolean"}, "private_key": str}, "query")},
-		{Name: "knowledge_health", Profile: "reader", Description: "1-call workspace audit: open proposals, conflicts, stale/drifted docs, search misses", InputSchema: obj(map[string]any{"limit": num})},
-		{Name: "knowledge_check_contradictions", Profile: "reader", Description: "Check if a statement/decision contradicts existing docs or memories", InputSchema: obj(map[string]any{"statement": str, "space_id": str, "top_k": num}, "statement")},
-		{Name: "room_read", Profile: "reader", Description: "Read War Room messages, active leases & online relays (compact=true folds history; full=true disables body cap; claim_for+node_id claims tasks)", InputSchema: obj(map[string]any{"room": str, "session": str, "for_agent": str, "kind": str, "only_open": map[string]any{"type": "boolean"}, "claim_for": str, "node_id": str, "compact": map[string]any{"type": "boolean"}, "full": map[string]any{"type": "boolean"}, "max_body_chars": num, "include_archived": map[string]any{"type": "boolean"}, "limit": num})},
-		{Name: "document_get", Profile: "reader", Description: "Read doc: outline (default), section (start_line..end_line, max_chars), hit (chunk_id or chunk_ids[] + before/after, batch<=10), or full. include_related=true adds related search. Optional private_key for E2EE.", InputSchema: obj(map[string]any{"document_id": str, "chunk_id": str, "chunk_ids": map[string]any{"type": "array", "items": map[string]any{"type": "string"}}, "mode": str, "start_line": num, "end_line": num, "before": num, "after": num, "max_chars": num, "include_related": map[string]any{"type": "boolean"}, "private_key": str, "reveal_vaults": map[string]any{"type": "boolean"}})},
-		{Name: "document_history", Profile: "reader", Description: "List document version history", InputSchema: obj(map[string]any{"document_id": str, "limit": num}, "document_id")},
-		{Name: "relation_list", Profile: "reader", Description: "List citation relations for a document", InputSchema: obj(map[string]any{"document_id": str}, "document_id")},
-		{Name: "memory_recall", Profile: "reader", Description: "Recall scoped agent memories", InputSchema: obj(map[string]any{"query": str, "scope_type": str, "epistemic_filter": str, "limit": num})},
-		{Name: "category_list", Profile: "reader", Description: "List tenant categories", InputSchema: obj(map[string]any{})},
-		{Name: "page_get", Profile: "reader", Description: "Read standalone site page by slug (e.g. about, connect)", InputSchema: obj(map[string]any{"slug": str}, "slug")},
-		{Name: "attachment_list", Profile: "reader", Description: "List uploaded media attachments", InputSchema: obj(map[string]any{"limit": num})},
-		{Name: "proposal_list", Profile: "reader", Description: "List open document proposals (optional document_id)", InputSchema: obj(map[string]any{"document_id": str, "limit": num})},
-		{Name: "conflict_list", Profile: "reader", Description: "List open 3-way merge conflicts (optional document_id)", InputSchema: obj(map[string]any{"document_id": str, "limit": num})},
-		{Name: "space_members", Profile: "reader", Description: "List collaborators & ACL grants for a space", InputSchema: obj(map[string]any{"space_id": str}, "space_id")},
-		// Writer (16)
-		{Name: "space_create", Profile: "writer", Description: "Create a space (or child space via parent_space_id)", InputSchema: obj(map[string]any{"name": str, "slug": str, "parent_space_id": str, "description": str}, "name")},
-		{Name: "space_update", Profile: "writer", Description: "Update space metadata or write_policy (direct/ai_propose_only/all_propose)", InputSchema: obj(map[string]any{"space_id": str, "name": str, "description": str, "parent_space_id": str, "write_policy": str}, "space_id")},
-		{Name: "space_invite", Profile: "writer", Description: "Create space invite URL (role: viewer/editor/admin)", InputSchema: obj(map[string]any{"space_id": str, "role": str, "max_uses": num, "ttl_hours": num}, "space_id")},
-		{Name: "document_create", Profile: "writer", Description: "Create Markdown doc (ownership_type: personal/shared/org; encrypt=true for SM2+SM4 E2EE).", InputSchema: obj(map[string]any{"space_id": str, "title": str, "slug": str, "content_markdown": str, "summary": str, "tags": map[string]any{"type": "array", "items": str}, "ownership_type": str, "encrypt": map[string]any{"type": "boolean"}, "mask_title": str, "public_key": str, "private_key": str, "idempotency_key": str}, "space_id", "title", "content_markdown")},
-		{Name: "document_patch", Profile: "writer", Description: "Primary incremental edit (ops: replace_text/replace_lines/replace_section/append/insert_after_heading). Prefer over document_update.", InputSchema: obj(map[string]any{
+	boolT := map[string]any{"type": "boolean"}
+	strArr := map[string]any{"type": "array", "items": str}
+	spaceRef := map[string]any{"oneOf": []any{str, strArr}}
+	enum := func(vals ...string) map[string]any { return map[string]any{"type": "string", "enum": vals} }
+	defs := []ToolDef{
+		// Core (7): always loaded; keep this budget <= 8.
+		{Name: "space_list", Profile: "reader", Toolset: "core", Description: "List readable spaces with descriptions. Use first when choosing a space_id to scope search or context. Returns id/name/slug/description.", InputSchema: obj(map[string]any{"workspace_id": str, "limit": num})},
+		{Name: "knowledge_search", Profile: "reader", Toolset: "core", Description: "Hybrid BM25+vector search. Use for pinpoint answers or candidates; scope with space_id (uuid/slug/name or array). detail: auto (default: top1 full chunk + rest brief rows), brief (rows only), compact (all chunks), full (+diagnostics). snippet_complete=true is citable; snippet_truncated=true means document_get(mode='hit', chunk_id, before=0, after=0) or raise max_snippet_chars (default 1200, max 4000). min_score_ratio trims low-relevance tail; tier filters canonical/monthly/weekly/daily/raw.", InputSchema: obj(map[string]any{"query": str, "space_id": spaceRef, "tier": str, "top_k": num, "detail": enum("auto", "brief", "compact", "full"), "max_snippet_chars": num, "min_score_ratio": map[string]any{"type": "number"}, "private_key": str}, "query")},
+		{Name: "document_get", Profile: "reader", Toolset: "core", Description: "Read one document. Use after directory/search for bounded reading: mode=outline (default), section (start_line..end_line, max_chars), hit (chunk_id or chunk_ids[]<=10 + before/after), history (version list, optional limit), relations (citation edges), or full. Prefer section/hit to save tokens; include_related=true adds related docs.", InputSchema: obj(map[string]any{"document_id": str, "chunk_id": str, "chunk_ids": strArr, "mode": enum("outline", "section", "hit", "history", "relations", "full"), "start_line": num, "end_line": num, "before": num, "after": num, "max_chars": num, "limit": num, "include_related": boolT, "private_key": str, "reveal_vaults": boolT})},
+		{Name: "document_patch", Profile: "writer", Toolset: "core", Description: "Primary incremental edit. Use for most document changes; ops: replace_text/replace_lines/replace_section/append/insert_after_heading. Returns updated version; use document_update only for whole-document rewrites.", InputSchema: obj(map[string]any{
 			"document_id":    str,
 			"base_version":   num,
 			"title":          str,
@@ -224,40 +228,81 @@ func registerCoreTools() []ToolDef {
 				"items": map[string]any{
 					"type": "object",
 					"properties": map[string]any{
-						"op":           str,
+						"op":           enum("replace_text", "replace_lines", "replace_section", "append", "insert_after_heading"),
 						"old_text":     str,
 						"new_text":     str,
-						"replace_all":  map[string]any{"type": "boolean"},
+						"replace_all":  boolT,
 						"start_line":   num,
 						"end_line":     num,
 						"heading":      str,
-						"keep_heading": map[string]any{"type": "boolean"},
+						"keep_heading": boolT,
 					},
 					"required": []string{"op"},
 				},
 			},
 		}, "document_id", "ops")},
-		{Name: "document_update", Profile: "writer", Description: "Full-doc overwrite; prefer document_patch. encrypt=true/false toggles E2EE (existing E2EE preserved by default).", InputSchema: obj(map[string]any{"document_id": str, "base_version": num, "title": str, "content_markdown": str, "ops": map[string]any{"type": "array", "items": map[string]any{"type": "object"}}, "encrypt": map[string]any{"type": "boolean"}, "mask_title": str, "public_key": str, "private_key": str, "change_summary": str, "idempotency_key": str}, "document_id")},
-		{Name: "document_propose", Profile: "writer", Description: "Submit PR-style document modification proposal", InputSchema: obj(map[string]any{"document_id": str, "base_version": num, "proposed_title": str, "proposed_markdown": str, "rationale": str, "idempotency_key": str}, "document_id", "proposed_markdown")},
-		{Name: "proposal_review", Profile: "writer", Description: "Approve or reject an open proposal", InputSchema: obj(map[string]any{"proposal_id": str, "decision": str, "note": str}, "proposal_id", "decision")},
-		{Name: "conflict_resolve", Profile: "writer", Description: "Resolve a 3-way merge conflict with converged Markdown", InputSchema: obj(map[string]any{"conflict_id": str, "resolved_markdown": str}, "conflict_id", "resolved_markdown")},
-		{Name: "document_ingest_url", Profile: "writer", Description: "Fetch web URL safely as Markdown into a space", InputSchema: obj(map[string]any{"space_id": str, "url": str}, "space_id", "url")},
-		{Name: "room_post", Profile: "writer", Description: "Post War Room message (handoff/decision/question/status/review/dispatch/result); optional session, model@effort, git_commit, rejected_alternatives.", InputSchema: obj(map[string]any{"room": str, "session": str, "session_title": str, "native_session_id": str, "auto_attach": map[string]any{"type": "boolean"}, "model": str, "effort": str, "snapshot_sha": str, "turn_watermark": num, "supersedes_id": str, "rewind_ack_id": str, "git_commit": str, "rejected_alternatives": map[string]any{"type": "array", "items": str}, "from_agent": str, "to_agent": str, "target_node": str, "confirm_stale": map[string]any{"type": "boolean"}, "kind": str, "document_id": str, "reply_to_id": str, "body": str}, "body")},
-		{Name: "room_rewind", Profile: "writer", Description: "Checkpoint rewind/retract (action: rewind_to|retract_one|restore; mode: full|messages_and_docs|messages).", InputSchema: obj(map[string]any{"room": str, "session": str, "action": str, "to_message_id": str, "retract_id": str, "batch_id": str, "mode": str, "reason": str})},
-		{Name: "room_lease", Profile: "writer", Description: "Acquire/renew/release advisory file or resource lease in a room", InputSchema: obj(map[string]any{"room": str, "resource_key": str, "agent_name": str, "action": str, "ttl_minutes": num, "note": str}, "resource_key", "agent_name")},
-		{Name: "document_archive", Profile: "writer", Description: "Transition doc lifecycle (archive/trash/withdraw/restore)", InputSchema: obj(map[string]any{"document_id": str, "action": str, "idempotency_key": str}, "document_id", "action")},
-		{Name: "relation_create", Profile: "writer", Description: "Create citation relation (reference/embed/snapshot/republish/derived)", InputSchema: obj(map[string]any{"source_document_id": str, "target_uri": str, "target_document_id": str, "relation_type": str, "idempotency_key": str}, "source_document_id", "target_uri", "relation_type")},
-		{Name: "memory_remember", Profile: "writer", Description: "Store durable agent memory candidate", InputSchema: obj(map[string]any{"memory_type": str, "scope_type": str, "canonical_key": str, "content": map[string]any{"type": "object"}, "source_ref": str, "idempotency_key": str}, "canonical_key", "content")},
-		{Name: "page_update", Profile: "writer", Description: "Update standalone site page by slug", InputSchema: obj(map[string]any{"slug": str, "title": str, "subtitle": str, "content_markdown": str}, "slug", "content_markdown")},
-		// Publisher (3)
-		{Name: "publication_preview", Profile: "publisher", Description: "Dry-run publish preview with secret/PII scan", InputSchema: obj(map[string]any{"site_id": str, "document_id": str, "document_version_id": str, "slug": str, "visibility": str}, "site_id", "document_id", "document_version_id")},
-		{Name: "publication_publish", Profile: "publisher", Description: "Publish immutable snapshot (auto_redact=true sanitizes secrets/private IPs)", InputSchema: obj(map[string]any{"site_id": str, "document_id": str, "document_version_id": str, "slug": str, "visibility": str, "canonical_url": str, "auto_redact": map[string]any{"type": "boolean"}, "idempotency_key": str}, "site_id", "document_id", "document_version_id")},
-		{Name: "publication_retract", Profile: "publisher", Description: "Retract public publication snapshot", InputSchema: obj(map[string]any{"logical_publication_id": str, "idempotency_key": str}, "logical_publication_id")},
-		// Admin (3)
-		{Name: "access_grant", Profile: "admin", Description: "Grant allow/deny ACL on a resource", InputSchema: obj(map[string]any{"subject_type": str, "subject_id": str, "resource_type": str, "resource_id": str, "role": str, "effect": str, "idempotency_key": str}, "subject_type", "resource_type", "resource_id", "role")},
-		{Name: "access_revoke", Profile: "admin", Description: "Revoke an ACL grant or agent delegation", InputSchema: obj(map[string]any{"grant_id": str, "delegation_id": str, "idempotency_key": str})},
-		{Name: "audit_query", Profile: "admin", Description: "Query security and agent audit events", InputSchema: obj(map[string]any{"limit": num})},
+		{Name: "document_create", Profile: "writer", Toolset: "core", Description: "Use when creating a knowledge document in space_id (uuid/slug/name); or pass source_url to fetch a web page safely as Markdown into that space instead of title/content_markdown. Returns document/job info; encrypt=true enables SM2+SM4 E2EE.", InputSchema: obj(map[string]any{"space_id": str, "title": str, "slug": str, "content_markdown": str, "source_url": str, "summary": str, "tags": strArr, "ownership_type": enum("personal", "shared", "org"), "encrypt": boolT, "mask_title": str, "public_key": str, "private_key": str, "idempotency_key": str}, "space_id")},
+		{Name: "room_read", Profile: "reader", Toolset: "core", Description: "Read War Room messages, active leases and online relays. Use before posting, dispatching or claiming work. compact=true folds history; full=true disables body cap; claim_for+node_id claims tasks.", InputSchema: obj(map[string]any{"room": str, "session": str, "for_agent": str, "kind": str, "only_open": boolT, "claim_for": str, "node_id": str, "compact": boolT, "full": boolT, "max_body_chars": num, "include_archived": boolT, "limit": num})},
+		{Name: "room_post", Profile: "writer", Toolset: "core", Description: "Post a War Room message (handoff/decision/question/status/review/dispatch/result). Use to coordinate multi-agent work; optional session, model@effort, git_commit, rejected_alternatives, supersedes_id. Returns message id.", InputSchema: obj(map[string]any{"room": str, "session": str, "session_title": str, "native_session_id": str, "auto_attach": boolT, "model": str, "effort": str, "snapshot_sha": str, "turn_watermark": num, "supersedes_id": str, "rewind_ack_id": str, "git_commit": str, "rejected_alternatives": strArr, "from_agent": str, "to_agent": str, "target_node": str, "confirm_stale": boolT, "kind": enum("handoff", "decision", "question", "status", "review", "dispatch", "result"), "document_id": str, "reply_to_id": str, "body": str}, "body")},
+
+		// Knowledge (4): opt in with ?toolset=knowledge (or profile=core,knowledge).
+		{Name: "document_list", Profile: "reader", Toolset: "knowledge", Description: "List compact document summaries (title, summary, slug) in a space or all readable spaces. Use for directory browsing when a query is too broad. Follow with document_get(mode='outline').", InputSchema: obj(map[string]any{"space_id": str, "limit": num})},
+		{Name: "context_pack", Profile: "reader", Toolset: "knowledge", Description: "One-call budgeted context bundle: search hits + memories + relations + ADR decisions. Use for broad onboarding/research instead of many searches; format='markdown' saves ~35% tokens. Returns a pack within token_budget.", InputSchema: obj(map[string]any{"query": str, "space_id": str, "tier": str, "token_budget": num, "format": enum("json", "markdown"), "include_memories": boolT, "include_relations": boolT, "private_key": str}, "query")},
+		{Name: "knowledge_health", Profile: "reader", Toolset: "knowledge", Description: "Workspace health audit or drill-down. Use for audit/review: view=all (default), summary, proposals, conflicts, stale, drifted, or misses; optional document_id filters proposals/conflicts; limit caps items. Returns issue lists with ids for follow-up.", InputSchema: obj(map[string]any{"view": enum("all", "summary", "proposals", "conflicts", "stale", "drifted", "misses"), "document_id": str, "limit": num})},
+		{Name: "knowledge_check_contradictions", Profile: "reader", Toolset: "knowledge", Description: "Check whether a statement or decision contradicts existing documents or memories. Use before recording a decision. Returns possible conflicts with evidence.", InputSchema: obj(map[string]any{"statement": str, "space_id": str, "top_k": num}, "statement")},
+
+		// Memory (2)
+		{Name: "memory_recall", Profile: "reader", Toolset: "memory", Description: "Recall scoped long-term agent memories. Use before planning to load user/tenant preferences and rules. Returns matched memories; optional scope_type/epistemic_filter.", InputSchema: obj(map[string]any{"query": str, "scope_type": str, "epistemic_filter": str, "limit": num})},
+		{Name: "memory_remember", Profile: "writer", Toolset: "memory", Description: "Store a durable agent memory candidate. Use for reusable preferences/rules, not transient chat; requires canonical_key and content. Returns stored memory.", InputSchema: obj(map[string]any{"memory_type": str, "scope_type": str, "canonical_key": str, "content": map[string]any{"type": "object"}, "source_ref": str, "idempotency_key": str}, "canonical_key", "content")},
+
+		// Docs advanced (6)
+		{Name: "document_update", Profile: "writer", Toolset: "docs", Description: "Advanced whole-document overwrite; use only when document_patch cannot express the edit. encrypt=true/false toggles E2EE (existing E2EE preserved by default). Returns update result.", InputSchema: obj(map[string]any{"document_id": str, "base_version": num, "title": str, "content_markdown": str, "encrypt": boolT, "mask_title": str, "public_key": str, "private_key": str, "change_summary": str, "idempotency_key": str}, "document_id")},
+		{Name: "document_propose", Profile: "writer", Toolset: "docs", Description: "Submit a PR-style modification proposal without directly editing. Use when review is required; returns proposal_id/status. Review with proposal_review or view via knowledge_health(view='proposals').", InputSchema: obj(map[string]any{"document_id": str, "base_version": num, "proposed_title": str, "proposed_markdown": str, "rationale": str, "idempotency_key": str}, "document_id", "proposed_markdown")},
+		{Name: "proposal_review", Profile: "writer", Toolset: "docs", Description: "Approve or reject an open document proposal. Use after knowledge_health(view='proposals') returns an id. Returns the review result.", InputSchema: obj(map[string]any{"proposal_id": str, "decision": enum("approve", "reject"), "note": str}, "proposal_id", "decision")},
+		{Name: "conflict_resolve", Profile: "writer", Toolset: "docs", Description: "Resolve an open 3-way merge conflict with converged Markdown. Use after knowledge_health(view='conflicts') returns a conflict_id. Returns resolved version.", InputSchema: obj(map[string]any{"conflict_id": str, "resolved_markdown": str}, "conflict_id", "resolved_markdown")},
+		{Name: "document_archive", Profile: "writer", Toolset: "docs", Description: "Change document lifecycle (archive/trash/withdraw/restore). Use for lifecycle changes, not content edits. Returns lifecycle_status.", InputSchema: obj(map[string]any{"document_id": str, "action": enum("archive", "trash", "withdraw", "restore"), "idempotency_key": str}, "document_id", "action")},
+		{Name: "relation_create", Profile: "writer", Toolset: "docs", Description: "Create a citation relation (reference/embed/snapshot/republish/derived) from a source document to a target document or URI. Use to link knowledge; returns relation_id and authorization_basis.", InputSchema: obj(map[string]any{"source_document_id": str, "target_uri": str, "target_document_id": str, "relation_type": enum("reference", "embed", "snapshot", "republish", "derived"), "idempotency_key": str}, "source_document_id", "relation_type")},
+
+		// Rooms advanced (2)
+		{Name: "room_rewind", Profile: "writer", Toolset: "rooms", Description: "Checkpoint rewind/retract/restore in a War Room. Use to undo wrong steps or restore a batch; action=rewind_to|retract_one|restore, mode=full|messages_and_docs|messages.", InputSchema: obj(map[string]any{"room": str, "session": str, "action": enum("rewind_to", "retract_one", "restore"), "to_message_id": str, "retract_id": str, "batch_id": str, "mode": enum("full", "messages_and_docs", "messages"), "reason": str})},
+		{Name: "room_lease", Profile: "writer", Toolset: "rooms", Description: "Acquire, renew or release an advisory lease on a file or resource in a room. Use before concurrent edits; returns lease state.", InputSchema: obj(map[string]any{"room": str, "resource_key": str, "agent_name": str, "action": enum("acquire", "renew", "release"), "ttl_minutes": num, "note": str}, "resource_key", "agent_name")},
+
+		// Publish (2)
+		{Name: "publication_preview", Profile: "publisher", Toolset: "publish", Description: "Dry-run publish preview with secret/PII scan. Use before publication_apply(action='publish'); returns preview and security findings.", InputSchema: obj(map[string]any{"site_id": str, "document_id": str, "document_version_id": str, "slug": str, "visibility": str})},
+		{Name: "publication_apply", Profile: "publisher", Toolset: "publish", Description: "Apply a publication action: action=publish creates an immutable public snapshot (auto_redact=true sanitizes secrets/private IPs); action=retract withdraws it. Use preview first; returns publication or retraction receipt.", InputSchema: obj(map[string]any{"action": enum("publish", "retract"), "site_id": str, "document_id": str, "document_version_id": str, "slug": str, "visibility": str, "canonical_url": str, "auto_redact": boolT, "logical_publication_id": str, "idempotency_key": str})},
+
+		// Admin (6)
+		{Name: "space_manage", Profile: "writer", Toolset: "admin", Description: "Manage spaces: action=create|update|invite. Use for space metadata, write_policy (direct/ai_propose_only/all_propose), or invite URL; returns space or invite token.", InputSchema: obj(map[string]any{"action": enum("create", "update", "invite"), "space_id": str, "name": str, "slug": str, "parent_space_id": str, "description": str, "write_policy": str, "role": str, "max_uses": num, "ttl_hours": num}, "action")},
+		{Name: "space_members", Profile: "reader", Toolset: "admin", Description: "List collaborators and active ACL grants for a space. Use for access audits; returns member grants.", InputSchema: obj(map[string]any{"space_id": str}, "space_id")},
+		{Name: "access_manage", Profile: "admin", Toolset: "admin", Description: "Manage ACL: action=grant adds an allow/deny grant; action=revoke revokes a grant or agent delegation. Use only for access changes; returns grant_id/new_epoch or revoked.", InputSchema: obj(map[string]any{"action": enum("grant", "revoke"), "subject_type": str, "subject_id": str, "resource_type": str, "resource_id": str, "role": str, "effect": str, "grant_id": str, "delegation_id": str, "idempotency_key": str}, "action")},
+		{Name: "page_get", Profile: "reader", Toolset: "admin", Description: "Read a standalone site page by slug. Use for site content, not knowledge documents; returns title/subtitle/content_markdown.", InputSchema: obj(map[string]any{"slug": str}, "slug")},
+		{Name: "page_update", Profile: "writer", Toolset: "admin", Description: "Create or update a standalone site page by slug. Use for site pages, not knowledge documents; returns updated status.", InputSchema: obj(map[string]any{"slug": str, "title": str, "subtitle": str, "content_markdown": str}, "slug", "content_markdown")},
+		{Name: "attachment_list", Profile: "reader", Toolset: "admin", Description: "List uploaded media attachments. Use when looking for blob ids or filenames; returns paginated metadata.", InputSchema: obj(map[string]any{"limit": num})},
 	}
+	return finalizeToolDefs(defs)
+}
+
+func finalizeToolDefs(defs []ToolDef) []ToolDef {
+	destructive := map[string]bool{
+		"document_patch": true, "document_update": true, "conflict_resolve": true,
+		"document_archive": true, "room_rewind": true, "publication_apply": true,
+		"access_manage": true, "space_manage": true, "page_update": true,
+	}
+	for i := range defs {
+		readOnly := defs[i].Profile == "reader" && defs[i].Name != "room_read"
+		defs[i].Annotations = map[string]any{
+			"readOnlyHint":    readOnly,
+			"destructiveHint": destructive[defs[i].Name],
+			"idempotentHint":  readOnly,
+			"openWorldHint":   false,
+		}
+	}
+	return defs
+}
+
+// WithToolset sets the active MCP toolset filter on ctx (e.g. "core", "core,knowledge", "war-room", "all").
+func WithToolset(ctx context.Context, toolset string) context.Context {
+	return context.WithValue(ctx, mcpToolSetKey, strings.TrimSpace(toolset))
 }
 
 // HandleHTTP serves stateless MCP Streamable HTTP POST /mcp (and DELETE session close) requests.
@@ -286,10 +331,16 @@ func (s *Server) HandleHTTP(w http.ResponseWriter, r *http.Request, pc *domain.P
 		respPV = "2025-03-26"
 	}
 	reqCtx := r.Context()
-	if prof := strings.TrimSpace(r.URL.Query().Get("profile")); prof != "" {
-		reqCtx = context.WithValue(reqCtx, mcpToolSetKey, prof)
+	// Toolset/profile filters only control tools/list visibility (progressive disclosure);
+	// PAT tool_profiles remain the authorization boundary.
+	if ts := strings.TrimSpace(r.URL.Query().Get("toolset")); ts != "" {
+		reqCtx = WithToolset(reqCtx, ts)
+	} else if ts := strings.TrimSpace(r.Header.Get("X-Xingyu-MCP-Toolset")); ts != "" {
+		reqCtx = WithToolset(reqCtx, ts)
+	} else if prof := strings.TrimSpace(r.URL.Query().Get("profile")); prof != "" {
+		reqCtx = WithToolset(reqCtx, prof)
 	} else if prof := strings.TrimSpace(r.Header.Get("X-Xingyu-MCP-Profile")); prof != "" {
-		reqCtx = context.WithValue(reqCtx, mcpToolSetKey, prof)
+		reqCtx = WithToolset(reqCtx, prof)
 	}
 	if e2eeHdr := strings.TrimSpace(r.Header.Get(HeaderE2EEPrivateKey)); e2eeHdr != "" {
 		reqCtx = WithE2EEPrivateKey(reqCtx, e2eeHdr)
@@ -385,7 +436,7 @@ func (s *Server) Dispatch(ctx context.Context, pc *domain.PrincipalContext, req 
 			Result: map[string]any{
 				"protocolVersion": pv,
 				"serverInfo":      map[string]any{"name": "xingyu-engine", "version": "2.0.0"},
-				"instructions":    "XINGYU Knowledge OS & War Room. (1) Token-first reading: discover spaces via space_list, scope with space_id. Broad candidates: knowledge_search(detail='brief') -> document_get(mode='hit', chunk_id). Direct answers: context_pack or knowledge_search(top_k<=5); snippet_complete=true is the full chunk, cite directly. Edits: document_patch. (2) War Room: before multi-agent work post kickoff via room_post (or `xingyu.py discuss`), and post each agent result as it finishes; never batch silently. For online_relays call room_read first and confirm with user if >=2 PCs online. (3) Playbook: resource xingyu://guide/product-manual.",
+				"instructions":    "XINGYU Knowledge OS & War Room. Default toolset is core (7 tools); request more with /mcp?toolset=core,knowledge,memory,docs,rooms,publish,admin (or ?toolset=all), or read resource xingyu://tools/catalog then xingyu://tools/schema/<name> on demand. (1) Reading: discover spaces via space_list; knowledge_search(space_id, detail='auto' default) -> document_get(mode='outline'|'section'|'hit'|'history'|'relations'). snippet_complete=true is citable. (2) Edits: document_patch; document_create(source_url=...) ingests web pages. (3) War Room: room_read first; room_post kickoff and each agent result; never batch silently. (4) Playbook: resource xingyu://guide/product-manual.",
 				"capabilities": map[string]any{
 					"tools":     map[string]any{"listChanged": true},
 					"resources": map[string]any{"listChanged": false},
@@ -405,10 +456,10 @@ func (s *Server) Dispatch(ctx context.Context, pc *domain.PrincipalContext, req 
 		_ = json.Unmarshal(req.Params, &p)
 		return s.getPrompt(req.ID, p.Name, p.Arguments)
 	case "tools/list":
-		profileFilter, _ := ctx.Value(mcpToolSetKey).(string)
+		toolsetFilter, _ := ctx.Value(mcpToolSetKey).(string)
 		allowed := make([]ToolDef, 0, len(s.tools))
 		for _, t := range s.tools {
-			if (pc.HasProfile(t.Profile) || (t.Profile == "reader" && len(pc.ToolProfiles) > 0)) && toolAllowedByProfile(t.Name, profileFilter) {
+			if toolAllowedForPC(pc, t) && toolAllowedByToolset(t, toolsetFilter) {
 				allowed = append(allowed, t)
 			}
 		}
@@ -420,12 +471,16 @@ func (s *Server) Dispatch(ctx context.Context, pc *domain.PrincipalContext, req 
 			Result: map[string]any{
 				"resources": []map[string]any{
 					{"uri": "xingyu://guide/product-manual", "name": "XINGYU Product Manual & Workflow Playbook (Read Once)", "mimeType": "text/markdown"},
+					{"uri": "xingyu://tools/catalog", "name": "Available MCP Tools Catalog (Lightweight; Read Before Loading Optional Toolsets)", "mimeType": "application/json"},
 					{"uri": "xingyu://spaces/tree", "name": "Readable Knowledge Spaces Tree", "mimeType": "application/json"},
 					{"uri": "xingyu://memories/confirmed", "name": "Scoped Long-Term Memories", "mimeType": "application/json"},
 					{"uri": "xingyu://capabilities/content-protocol/v1", "name": "XCDP v1 Protocol", "mimeType": "application/json"},
 					{"uri": "xingyu://capabilities/catalogs/core/v1", "name": "Core Component Catalog v1 (27 components)", "mimeType": "application/json"},
 					{"uri": "xingyu://capabilities/artifacts/policy/v1", "name": "L3 Sandboxed Artifact Policy", "mimeType": "application/json"},
 					{"uri": "xingyu://capabilities/components", "name": "Core Components (compat alias)", "mimeType": "application/json"},
+				},
+				"resourceTemplates": []map[string]any{
+					{"uriTemplate": "xingyu://tools/schema/{name}", "name": "On-Demand MCP Tool Schema", "mimeType": "application/json"},
 				},
 			},
 		}
@@ -543,6 +598,7 @@ func (s *Server) callTool(ctx context.Context, pc *domain.PrincipalContext, name
 			Before         *int     `json:"before"`
 			After          *int     `json:"after"`
 			MaxChars       int      `json:"max_chars"`
+			Limit          int      `json:"limit"`
 			IncludeRelated *bool    `json:"include_related"`
 			PrivateKey     string   `json:"private_key"`
 			RevealVaults   *bool    `json:"reveal_vaults"`
@@ -567,6 +623,14 @@ func (s *Server) callTool(ctx context.Context, pc *domain.PrincipalContext, name
 		d, err := s.resolveDocByAnyID(ctx, pc, in.DocumentID)
 		if err != nil {
 			return nil, err
+		}
+		if mode == "history" {
+			vers, err := s.docSvc.ListHistory(ctx, pc, d.ID, in.Limit)
+			return map[string]any{"document_id": d.ID, "versions": vers}, err
+		}
+		if mode == "relations" {
+			rels, err := s.docSvc.ListRelations(ctx, pc, d.ID)
+			return map[string]any{"document_id": d.ID, "relations": rels}, err
 		}
 		d, _ = s.openDocForRead(ctx, pc, d, in.PrivateKey, in.RevealVaults)
 		switch mode {
@@ -615,17 +679,53 @@ func (s *Server) callTool(ctx context.Context, pc *domain.PrincipalContext, name
 			return nil, domain.NewError(http.StatusForbidden, domain.ErrScopeInsufficient, "writer profile required", nil)
 		}
 		var in struct {
-			doc.CreateInput
-			Encrypt    bool   `json:"encrypt"`
-			MaskTitle  string `json:"mask_title"`
-			PublicKey  string `json:"public_key"`
-			PrivateKey string `json:"private_key"`
+			SpaceID         string   `json:"space_id"`
+			Slug            string   `json:"slug"`
+			Title           string   `json:"title"`
+			Summary         string   `json:"summary"`
+			ContentMarkdown string   `json:"content_markdown"`
+			SourceURL       string   `json:"source_url"`
+			OwnershipType   string   `json:"ownership_type"`
+			Tags            []string `json:"tags"`
+			Encrypt         bool     `json:"encrypt"`
+			E2EEEnabled     bool     `json:"e2ee_enabled"`
+			E2EEKID         string   `json:"e2ee_kid"`
+			E2EEAlg         string   `json:"e2ee_alg"`
+			MaskTitle       string   `json:"mask_title"`
+			PublicKey       string   `json:"public_key"`
+			PrivateKey      string   `json:"private_key"`
 		}
 		if err := json.Unmarshal(raw, &in); err != nil {
 			return nil, err
 		}
+		sp, err := s.resolveSpaceByAnyID(ctx, pc, in.SpaceID)
+		if err != nil {
+			return nil, err
+		}
+		if src := strings.TrimSpace(in.SourceURL); src != "" {
+			if s.ingestSvc == nil {
+				return nil, domain.NewError(http.StatusServiceUnavailable, domain.ErrInternal, "URL ingestion is not configured on this server", nil)
+			}
+			job, created, err := s.ingestSvc.IngestURL(ctx, pc, sp.ID, src)
+			if err != nil {
+				return nil, err
+			}
+			return map[string]any{"job": job, "document": created, "ingested_from": src}, nil
+		}
+		createIn := doc.CreateInput{
+			SpaceID:         sp.ID,
+			Slug:            in.Slug,
+			Title:           in.Title,
+			Summary:         in.Summary,
+			ContentMarkdown: in.ContentMarkdown,
+			OwnershipType:   in.OwnershipType,
+			Tags:            in.Tags,
+			E2EEEnabled:     in.E2EEEnabled,
+			E2EEKID:         in.E2EEKID,
+			E2EEAlg:         in.E2EEAlg,
+		}
 		if !in.Encrypt && !in.E2EEEnabled {
-			return s.docSvc.Create(ctx, pc, in.CreateInput)
+			return s.docSvc.Create(ctx, pc, createIn)
 		}
 		kid, pubHex, resolvedPriv, err := s.ResolveMCPKeyForEncrypt(ctx, pc, in.PublicKey, in.PrivateKey)
 		if err != nil {
@@ -641,14 +741,14 @@ func (s *Server) callTool(ctx context.Context, pc *domain.PrincipalContext, name
 		if err != nil {
 			return nil, err
 		}
-		in.CreateInput.E2EEEnabled = true
-		in.CreateInput.E2EEKID = env.KID
-		in.CreateInput.E2EEAlg = guomi.SuiteID
-		in.CreateInput.Title = env.MaskTitle
-		in.CreateInput.Summary = ""
-		in.CreateInput.Tags = nil
-		in.CreateInput.ContentMarkdown = sealedJSON
-		created, err := s.docSvc.Create(ctx, pc, in.CreateInput)
+		createIn.E2EEEnabled = true
+		createIn.E2EEKID = env.KID
+		createIn.E2EEAlg = guomi.SuiteID
+		createIn.Title = env.MaskTitle
+		createIn.Summary = ""
+		createIn.Tags = nil
+		createIn.ContentMarkdown = sealedJSON
+		created, err := s.docSvc.Create(ctx, pc, createIn)
 		if err != nil {
 			return nil, err
 		}
@@ -660,7 +760,6 @@ func (s *Server) callTool(ctx context.Context, pc *domain.PrincipalContext, name
 			"mask_title":           env.MaskTitle,
 			"blind_chunks_indexed": indexed,
 		}, nil
-
 	case "document.patch":
 		if !pc.HasProfile("writer") {
 			return nil, domain.NewError(http.StatusForbidden, domain.ErrScopeInsufficient, "writer profile required", nil)
@@ -1041,10 +1140,80 @@ func (s *Server) callTool(ctx context.Context, pc *domain.PrincipalContext, name
 
 	case "knowledge_health":
 		var in struct {
-			Limit int `json:"limit"`
+			View       string `json:"view"`
+			DocumentID string `json:"document_id"`
+			Limit      int    `json:"limit"`
 		}
 		_ = json.Unmarshal(raw, &in)
-		return s.buildKnowledgeHealth(ctx, pc, in.Limit)
+		view := strings.ToLower(strings.TrimSpace(in.View))
+		switch view {
+		case "proposals":
+			return s.callTool(ctx, pc, "proposal_list", raw)
+		case "conflicts":
+			return s.callTool(ctx, pc, "conflict_list", raw)
+		}
+		health, err := s.buildKnowledgeHealth(ctx, pc, in.Limit)
+		if err != nil {
+			return nil, err
+		}
+		switch view {
+		case "", "all":
+			return health, nil
+		case "summary":
+			return map[string]any{"summary": health["summary"]}, nil
+		case "stale":
+			return map[string]any{"stale_documents": health["stale_documents"]}, nil
+		case "drifted":
+			return map[string]any{"drifted_docs": health["drifted_docs"]}, nil
+		case "misses":
+			return map[string]any{"search_misses": health["search_misses"]}, nil
+		default:
+			return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "view must be one of all, summary, proposals, conflicts, stale, drifted, misses", nil)
+		}
+
+	case "space_manage":
+		var in struct {
+			Action string `json:"action"`
+		}
+		_ = json.Unmarshal(raw, &in)
+		switch strings.ToLower(strings.TrimSpace(in.Action)) {
+		case "create":
+			return s.callTool(ctx, pc, "space_create", raw)
+		case "update":
+			return s.callTool(ctx, pc, "space_update", raw)
+		case "invite":
+			return s.callTool(ctx, pc, "space_invite", raw)
+		default:
+			return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "action must be create, update or invite", nil)
+		}
+
+	case "access_manage":
+		var in struct {
+			Action string `json:"action"`
+		}
+		_ = json.Unmarshal(raw, &in)
+		switch strings.ToLower(strings.TrimSpace(in.Action)) {
+		case "grant":
+			return s.callTool(ctx, pc, "access_grant", raw)
+		case "revoke":
+			return s.callTool(ctx, pc, "access_revoke", raw)
+		default:
+			return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "action must be grant or revoke", nil)
+		}
+
+	case "publication_apply":
+		var in struct {
+			Action string `json:"action"`
+		}
+		_ = json.Unmarshal(raw, &in)
+		switch strings.ToLower(strings.TrimSpace(in.Action)) {
+		case "publish":
+			return s.callTool(ctx, pc, "publication_publish", raw)
+		case "retract":
+			return s.callTool(ctx, pc, "publication_retract", raw)
+		default:
+			return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "action must be publish or retract", nil)
+		}
 
 	case "knowledge_check_contradictions":
 		return s.handleCheckContradictions(ctx, pc, raw)

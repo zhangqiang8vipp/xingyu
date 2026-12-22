@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"testing"
 
@@ -134,12 +135,8 @@ func TestProjectSearchHitBriefAndDetailResolution(t *testing.T) {
 		t.Fatalf("brief projection missing directory fields: %+v", brief)
 	}
 
-	yes, no := true, false
 	if got := resolveSearchDetail(knowledgeSearchInput{}); got != "auto" {
 		t.Fatalf("default detail should be auto (top1 full + rest brief), got %q", got)
-	}
-	if got := resolveSearchDetail(knowledgeSearchInput{Compact: &yes}); got != "compact" {
-		t.Fatalf("compact=true should explicitly request compact, got %q", got)
 	}
 	if got := resolveSearchDetail(knowledgeSearchInput{Detail: "BRIEF"}); got != "brief" {
 		t.Fatalf("detail brief not normalized: %q", got)
@@ -147,11 +144,14 @@ func TestProjectSearchHitBriefAndDetailResolution(t *testing.T) {
 	if got := resolveSearchDetail(knowledgeSearchInput{Detail: "AUTO"}); got != "auto" {
 		t.Fatalf("detail auto not normalized: %q", got)
 	}
-	if got := resolveSearchDetail(knowledgeSearchInput{Compact: &no}); got != "full" {
-		t.Fatalf("compact=false should fall back to full, got %q", got)
+	if got := resolveSearchDetail(knowledgeSearchInput{Detail: "compact"}); got != "compact" {
+		t.Fatalf("detail compact not accepted: %q", got)
 	}
-	if got := resolveSearchDetail(knowledgeSearchInput{Compact: &yes, Detail: "brief"}); got != "brief" {
-		t.Fatalf("explicit detail should win over compact flag, got %q", got)
+	if got := resolveSearchDetail(knowledgeSearchInput{Detail: "full"}); got != "full" {
+		t.Fatalf("detail full not accepted: %q", got)
+	}
+	if got := resolveSearchDetail(knowledgeSearchInput{Detail: "unknown"}); got != "auto" {
+		t.Fatalf("unknown detail should fall back to auto, got %q", got)
 	}
 }
 
@@ -182,13 +182,21 @@ func TestKnowledgeSearchAndDocumentGetSchemasExposeTokenSavingParams(t *testing.
 		byName[td.Name] = td
 	}
 	ksProps, _ := byName["knowledge_search"].InputSchema["properties"].(map[string]any)
-	for _, k := range []string{"space_id", "space_ids", "compact", "detail", "preview_chars", "max_snippet_chars", "min_score_ratio", "top_k", "tier", "debug"} {
+	if len(ksProps) > 8 {
+		t.Fatalf("knowledge_search must expose <=8 params, got %d: %v", len(ksProps), ksProps)
+	}
+	for _, k := range []string{"query", "space_id", "detail", "max_snippet_chars", "min_score_ratio", "top_k", "tier", "private_key"} {
 		if _, ok := ksProps[k]; !ok {
 			t.Fatalf("knowledge_search schema missing %q", k)
 		}
 	}
+	for _, removed := range []string{"space_ids", "compact", "preview_chars", "debug"} {
+		if _, ok := ksProps[removed]; ok {
+			t.Fatalf("knowledge_search schema must remove obsolete param %q", removed)
+		}
+	}
 	dgProps, _ := byName["document_get"].InputSchema["properties"].(map[string]any)
-	for _, k := range []string{"chunk_id", "chunk_ids", "before", "after", "max_chars", "include_related", "mode"} {
+	for _, k := range []string{"chunk_id", "chunk_ids", "before", "after", "max_chars", "include_related", "mode", "limit"} {
 		if _, ok := dgProps[k]; !ok {
 			t.Fatalf("document_get schema missing %q", k)
 		}
@@ -235,5 +243,29 @@ func TestProjectSearchHitCappedTruncatesAndMarksIncomplete(t *testing.T) {
 		t.Fatalf("snippet within cap should stay complete: %+v", short)
 	} else if _, has := short["snippet_truncated"]; has {
 		t.Fatalf("untruncated snippet must omit snippet_truncated: %+v", short)
+	}
+}
+
+func TestSpaceRefAcceptsStringOrArray(t *testing.T) {
+	var one knowledgeSearchInput
+	if err := json.Unmarshal([]byte(`{"query":"x","space_id":"卫健 委"}`), &one); err != nil {
+		t.Fatal(err)
+	}
+	if len(one.SpaceID.Refs) != 1 || one.SpaceID.Refs[0] != "卫健 委" {
+		t.Fatalf("unexpected single space ref: %+v", one.SpaceID.Refs)
+	}
+	var many knowledgeSearchInput
+	if err := json.Unmarshal([]byte(`{"query":"x","space_id":["a","b"]}`), &many); err != nil {
+		t.Fatal(err)
+	}
+	if len(many.SpaceID.Refs) != 2 || many.SpaceID.Refs[1] != "b" {
+		t.Fatalf("unexpected array space refs: %+v", many.SpaceID.Refs)
+	}
+	var empty knowledgeSearchInput
+	if err := json.Unmarshal([]byte(`{"query":"x","space_id":null}`), &empty); err != nil {
+		t.Fatal(err)
+	}
+	if len(empty.SpaceID.Refs) != 0 {
+		t.Fatalf("null space_id should be empty: %+v", empty.SpaceID.Refs)
 	}
 }
