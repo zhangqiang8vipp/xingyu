@@ -121,7 +121,7 @@ func TestProjectSearchHitBriefAndDetailResolution(t *testing.T) {
 		Source:     "hybrid",
 	}
 	brief := projectSearchHitBrief(h, 12)
-	if brief["preview"] != "### 5. 边缘模拟告…" {
+	if brief["preview"] != "在边缘 16084 调，…" {
 		t.Fatalf("unexpected brief preview: %+v", brief)
 	}
 	if _, ok := brief["snippet"]; ok {
@@ -130,13 +130,16 @@ func TestProjectSearchHitBriefAndDetailResolution(t *testing.T) {
 	if _, ok := brief["start_line"]; ok {
 		t.Fatal("brief projection should only carry lines anchor")
 	}
-	if brief["lines"] != "200-210" || brief["chunk_id"] != h.ChunkID.String() || brief["ast_path"] != h.ASTPath {
+	if brief["lines"] != "200-210" || brief["chunk_id"] != h.ChunkID.String() || brief["ast_path"] != "六 > 5" {
 		t.Fatalf("brief projection missing directory fields: %+v", brief)
 	}
 
 	yes, no := true, false
-	if got := resolveSearchDetail(knowledgeSearchInput{}); got != "compact" {
-		t.Fatalf("default detail should be compact, got %q", got)
+	if got := resolveSearchDetail(knowledgeSearchInput{}); got != "auto" {
+		t.Fatalf("default detail should be auto (top1 full + rest brief), got %q", got)
+	}
+	if got := resolveSearchDetail(knowledgeSearchInput{Compact: &yes}); got != "compact" {
+		t.Fatalf("compact=true should explicitly request compact, got %q", got)
 	}
 	if got := resolveSearchDetail(knowledgeSearchInput{Detail: "BRIEF"}); got != "brief" {
 		t.Fatalf("detail brief not normalized: %q", got)
@@ -152,6 +155,23 @@ func TestProjectSearchHitBriefAndDetailResolution(t *testing.T) {
 	}
 }
 
+func TestStripDocTitleFromASTPath(t *testing.T) {
+	cases := []struct {
+		title, path, want string
+	}{
+		{"手册", "手册 > 六 > 5", "六 > 5"},
+		{"卫健委平台交接原稿汇编（2026-12-21）：测试环境·演示材料·各班次详细记录", "卫健委平台交接原稿汇编（2026-12-21）：测试环境 · 演示材料 · 各班次详细记录 > 23. 做了什么 > 23.3 13 张截图", "23. 做了什么 > 23.3 13 张截图"},
+		{"丰台卫健委视频安防平台运维与交接手册（综合版）", "丰台卫健委视频安防综合治理平台运维与交接手册（综合版） > 六、通用原理与排障 > 5. 边缘模拟告警接口", "六、通用原理与排障 > 5. 边缘模拟告警接口"},
+		{"无关标题", "另一个文档 > 章节", "另一个文档 > 章节"},
+		{"单段", "单段", "单段"},
+	}
+	for _, c := range cases {
+		if got := stripDocTitleFromASTPath(c.title, c.path); got != c.want {
+			t.Errorf("stripDocTitleFromASTPath(%q, %q) = %q, want %q", c.title, c.path, got, c.want)
+		}
+	}
+}
+
 func TestKnowledgeSearchAndDocumentGetSchemasExposeTokenSavingParams(t *testing.T) {
 	srv := NewServer(nil, nil, nil, nil, nil, nil, nil, nil)
 	pc := &domain.PrincipalContext{ToolProfiles: []string{"reader", "writer"}}
@@ -162,7 +182,7 @@ func TestKnowledgeSearchAndDocumentGetSchemasExposeTokenSavingParams(t *testing.
 		byName[td.Name] = td
 	}
 	ksProps, _ := byName["knowledge_search"].InputSchema["properties"].(map[string]any)
-	for _, k := range []string{"space_id", "space_ids", "compact", "detail", "preview_chars", "max_snippet_chars", "min_score_ratio", "top_k", "tier"} {
+	for _, k := range []string{"space_id", "space_ids", "compact", "detail", "preview_chars", "max_snippet_chars", "min_score_ratio", "top_k", "tier", "debug"} {
 		if _, ok := ksProps[k]; !ok {
 			t.Fatalf("knowledge_search schema missing %q", k)
 		}

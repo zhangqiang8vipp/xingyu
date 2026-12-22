@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"unicode"
 
 	"github.com/google/uuid"
 	"github.com/xingyu/engine/internal/domain"
@@ -21,6 +22,10 @@ const (
 	defaultMaxSnippetChars = 1200
 	minSnippetChars        = 200
 	maxSnippetChars        = 4000
+	// Auto mode gives the top hit a little more room: merged adjacent chunks can exceed the
+	// per-chunk 1200-char cap, and truncating the answer-ready top1 would force a second read.
+	defaultAutoTop1SnippetChars = 2000
+	defaultSearchDetail         = "auto"
 )
 
 type knowledgeSearchInput struct {
@@ -30,18 +35,19 @@ type knowledgeSearchInput struct {
 	Tier            string   `json:"tier"`
 	TopK            int      `json:"top_k"`
 	Compact         *bool    `json:"compact"`
-	Detail          string   `json:"detail"` // brief | compact | full (progressive disclosure levels)
+	Detail          string   `json:"detail"` // auto (default) | brief | compact | full
 	PreviewChars    int      `json:"preview_chars"`
 	MaxSnippetChars int      `json:"max_snippet_chars"`
 	MinScoreRatio   float64  `json:"min_score_ratio"`
 	PrivateKey      string   `json:"private_key"`
+	Debug           bool     `json:"debug"`
 }
 
 // resolveSearchDetail normalizes the progressive-disclosure level:
-//   - "brief": directory layer only (title, ast_path, lines, ~80-char preview) — Skill L1 metadata
-//   - "compact" (default): citation-ready fields incl. full chunk snippet — Skill L2 body
-//   - "auto": top1 is compact (answer-ready), remaining hits are brief (directory rows)
-//   - "full": everything incl. score/space_id/block_id/source
+//   - "auto" (default): top1 is compact (answer-ready), remaining hits are brief directory rows
+//   - "brief": directory layer only (title, ast_path, lines, ~80-char preview)
+//   - "compact": citation-ready fields incl. full chunk snippet for every hit
+//   - "full": everything incl. score/space_id/block_id/source/timings
 func resolveSearchDetail(in knowledgeSearchInput) string {
 	switch strings.ToLower(strings.TrimSpace(in.Detail)) {
 	case "brief":
@@ -53,10 +59,13 @@ func resolveSearchDetail(in knowledgeSearchInput) string {
 	case "compact":
 		return "compact"
 	}
-	if in.Compact != nil && !*in.Compact {
-		return "full"
+	if in.Compact != nil {
+		if !*in.Compact {
+			return "full"
+		}
+		return "compact"
 	}
-	return "compact"
+	return defaultSearchDetail
 }
 
 // handleKnowledgeSearch is the token-frugal MCP wrapper around the hybrid RAG search:
@@ -64,7 +73,7 @@ func resolveSearchDetail(in knowledgeSearchInput) string {
 //   - default top_k is 5 (not 10) to keep payloads small
 //   - adjacent / overlapping hits in the same document are merged and fully-contained hits dropped
 //   - optional relative score cutoff (min_score_ratio) trims low-relevance tail hits
-//   - compact output (default true) keeps only the fields an agent needs to cite or drill down
+//   - default detail=auto: top1 full chunk (answer-ready), remaining hits brief directory rows
 func (s *Server) handleKnowledgeSearch(ctx context.Context, pc *domain.PrincipalContext, raw json.RawMessage) (any, error) {
 	var in knowledgeSearchInput
 	if err := json.Unmarshal(raw, &in); err != nil {
@@ -127,44 +136,43 @@ func (s *Server) handleKnowledgeSearch(ctx context.Context, pc *domain.Principal
 		snippetChars = maxSnippetChars
 	}
 	items := make([]map[string]any, 0, len(hits))
+	anyTruncated := false
+	top1SnippetChars := snippetChars
+	if detail == "auto" && in.MaxSnippetChars <= 0 && top1SnippetChars < defaultAutoTop1SnippetChars {
+		top1SnippetChars = defaultAutoTop1SnippetChars
+	}
 	for i, h := range hits {
+		var item map[string]any
 		switch detail {
 		case "brief":
-			items = append(items, projectSearchHitBrief(h, previewChars))
+			item = projectSearchHitBrief(h, previewChars)
 		case "auto":
 			if i == 0 {
-				items = append(items, projectSearchHitCapped(h, true, snippetChars))
+				item = projectSearchHitCapped(h, true, top1SnippetChars)
 			} else {
-				items = append(items, projectSearchHitBrief(h, previewChars))
+				item = projectSearchHitBrief(h, previewChars)
 			}
 		case "full":
-			items = append(items, projectSearchHitCapped(h, false, snippetChars))
+			item = projectSearchHitCapped(h, false, snippetChars)
 		default:
-			items = append(items, projectSearchHitCapped(h, true, snippetChars))
+			item = projectSearchHitCapped(h, true, snippetChars)
 		}
+		if v, ok := item["snippet_truncated"].(bool); ok && v {
+			anyTruncated = true
+		}
+		items = append(items, item)
 	}
 
-	hint := "snippet_complete=true: cite snippet directly. Need context: document_get(mode='hit', chunk_id, before=6, after=6). snippet_truncated=true: raise max_snippet_chars (<=4000) or read hit with max_chars=4000."
-	if detail == "brief" {
-		hint = "Directory rows only: pick chunk_id, then document_get(mode='hit', chunk_id, before=0, after=0) for full chunk."
-	}
-	if detail == "auto" {
-		hint = "Top hit is compact (cite if snippet_complete); rest are directory rows. Use document_get(mode='hit', chunk_id, before=0, after=0) only for rows you need."
+	hint := searchDetailHint(detail)
+	if anyTruncated {
+		hint += " snippet_truncated=true → raise max_snippet_chars (<=4000) or document_get(mode='hit', chunk_id, before=0, after=0)."
 	}
 
 	out := map[string]any{
-		"hits":          items,
-		"total":         len(items),
-		"detail":        detail,
-		"strategy_used": res.StrategyUsed,
-		"total_ms":      res.TotalMS,
-		"timings": map[string]any{
-			"embed_ms":  res.EmbedMS,
-			"bm25_ms":   res.BM25MS,
-			"vec_ms":    res.VecMS,
-			"rerank_ms": res.RerankMS,
-		},
-		"hint": hint,
+		"hits":   items,
+		"total":  len(items),
+		"detail": detail,
+		"hint":   hint,
 	}
 	if len(res.AutoScopedSpaces) > 0 {
 		ids := make([]string, 0, len(res.AutoScopedSpaces))
@@ -172,9 +180,36 @@ func (s *Server) handleKnowledgeSearch(ctx context.Context, pc *domain.Principal
 			ids = append(ids, id.String())
 		}
 		out["auto_scoped_space_ids"] = ids
-		out["hint"] = hint + " Auto-scoped to named space; pass space_id/space_ids to override."
+		out["hint"] = hint + " Auto-scoped; pass space_id to override."
+	}
+	// Diagnostics (strategy/timings) are only paid for when explicitly requested; normal
+	// agent search payloads stay lean.
+	if detail == "full" || in.Debug {
+		out["strategy_used"] = res.StrategyUsed
+		out["total_ms"] = res.TotalMS
+		out["timings"] = map[string]any{
+			"embed_ms":  res.EmbedMS,
+			"bm25_ms":   res.BM25MS,
+			"vec_ms":    res.VecMS,
+			"rerank_ms": res.RerankMS,
+		}
 	}
 	return out, nil
+}
+
+// searchDetailHint returns the shortest instruction that still tells an agent whether a hit can
+// be cited directly and how to drill into a directory row.
+func searchDetailHint(detail string) string {
+	switch detail {
+	case "brief":
+		return "Directory rows only: document_get(mode='hit', chunk_id, before=0, after=0) for a full chunk."
+	case "auto":
+		return "Top1=full chunk (cite if snippet_complete=true); rest=brief rows — document_get(mode='hit', chunk_id, before=0, after=0) for rows you need."
+	case "full":
+		return "Full view incl. diagnostics; cite snippet when snippet_complete=true."
+	default:
+		return "snippet_complete=true → cite snippet directly; need context → document_get(mode='hit', chunk_id, before=6, after=6)."
+	}
 }
 
 // resolveSearchSpaceIDs turns space_id / space_ids references (uuid, slug or name) into UUIDs.
@@ -322,7 +357,7 @@ func projectSearchHitCapped(h rag.SearchHit, compact bool, maxSnippetChars int) 
 		"chunk_id":         h.ChunkID.String(),
 		"document_id":      h.DocumentID.String(),
 		"title":            h.Title,
-		"ast_path":         h.ASTPath,
+		"ast_path":         stripDocTitleFromASTPath(h.Title, h.ASTPath),
 		"lines":            fmt.Sprintf("%d-%d", h.StartLine, h.EndLine),
 		"snippet":          snippet,
 		"snippet_complete": complete,
@@ -343,7 +378,7 @@ func projectSearchHitCapped(h rag.SearchHit, compact bool, maxSnippetChars int) 
 // projectSearchHitBrief is the directory-level (Skill L1) projection: enough metadata to pick
 // a candidate (title, heading path, line anchor, short preview) without the body text.
 func projectSearchHitBrief(h rag.SearchHit, previewChars int) map[string]any {
-	preview := collapseWhitespace(h.Snippet)
+	preview := briefPreviewText(h.Snippet)
 	r := []rune(preview)
 	if len(r) > previewChars {
 		preview = string(r[:previewChars]) + "…"
@@ -352,10 +387,82 @@ func projectSearchHitBrief(h rag.SearchHit, previewChars int) map[string]any {
 		"chunk_id":    h.ChunkID.String(),
 		"document_id": h.DocumentID.String(),
 		"title":       h.Title,
-		"ast_path":    h.ASTPath,
+		"ast_path":    stripDocTitleFromASTPath(h.Title, h.ASTPath),
 		"lines":       fmt.Sprintf("%d-%d", h.StartLine, h.EndLine),
 		"preview":     preview,
 	}
+}
+
+// briefPreviewText drops a leading Markdown heading line (its heading is already in ast_path)
+// so the short preview shows body content instead of repeating the section title.
+func briefPreviewText(snippet string) string {
+	lines := strings.Split(strings.TrimSpace(snippet), "\n")
+	for len(lines) > 0 {
+		line := strings.TrimSpace(lines[0])
+		if line == "" || strings.HasPrefix(line, "#") {
+			lines = lines[1:]
+			continue
+		}
+		break
+	}
+	if len(lines) == 0 {
+		return collapseWhitespace(snippet)
+	}
+	return collapseWhitespace(strings.Join(lines, " "))
+}
+
+// stripDocTitleFromASTPath removes the leading document-root segment from ast_path because the
+// separate "title" field already carries it. The root segment may differ slightly from the title
+// (e.g. a shortened title without "综合"), so equality or a long shared prefix is accepted.
+func stripDocTitleFromASTPath(title, astPath string) string {
+	astPath = strings.TrimSpace(astPath)
+	parts := strings.Split(astPath, " > ")
+	if len(parts) < 2 {
+		return astPath
+	}
+	if !sameDocRoot(title, parts[0]) {
+		return astPath
+	}
+	return strings.TrimSpace(strings.Join(parts[1:], " > "))
+}
+
+func sameDocRoot(title, root string) bool {
+	a, b := normalizeRoot(title), normalizeRoot(root)
+	if a == "" || b == "" {
+		return false
+	}
+	if a == b {
+		return true
+	}
+	ra, rb := []rune(a), []rune(b)
+	n := len(ra)
+	if len(rb) < n {
+		n = len(rb)
+	}
+	if n < 8 {
+		return false
+	}
+	prefix := 0
+	for prefix < n && ra[prefix] == rb[prefix] {
+		prefix++
+	}
+	suffix := 0
+	for suffix < n-prefix && ra[len(ra)-1-suffix] == rb[len(rb)-1-suffix] {
+		suffix++
+	}
+	// Titles are sometimes shortened in the middle (e.g. "视频安防平台..." vs
+	// "视频安防综合治理平台..."), so accept prefix + suffix coverage rather than prefix alone.
+	return prefix+suffix >= 8 && (prefix+suffix)*100 >= n*60
+}
+
+func normalizeRoot(s string) string {
+	var b strings.Builder
+	for _, r := range strings.ToLower(s) {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
 }
 
 func collapseWhitespace(s string) string {
