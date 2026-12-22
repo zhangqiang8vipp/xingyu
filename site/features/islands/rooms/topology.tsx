@@ -329,7 +329,7 @@ export default function Topology({
           aria-pressed={stage === "lanes"}
           onClick={() => onSelectStage("lanes")}
         >
-          <span>{t("会话泳道", "Sessions")}</span>
+          <span>{t("调度看板", "Dispatch")}</span>
         </button>
         <button
           type="button"

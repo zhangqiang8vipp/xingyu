@@ -149,7 +149,7 @@ export default function FlowGraph({
                 aria-pressed={stage === "lanes"}
                 onClick={() => onSelectStage("lanes")}
               >
-                {t("泳道", "Lanes")}
+                {t("调度", "Board")}
               </button>
               <button
                 type="button"

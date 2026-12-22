@@ -27,6 +27,7 @@ import ChoiceCard from "./choice-card";
 import CommandDeck from "./command-deck";
 import Composer, { type ConsoleTarget } from "./composer";
 import { demoRoomSnapshot } from "./demo";
+import DispatchBoard from "./dispatch-board";
 import ExecutionCard, { LiveStreamPanel } from "./execution-card";
 import FlowGraph from "./flow-graph";
 import {
@@ -181,7 +182,6 @@ export default function Rooms(props: StudioProps) {
   const [inspectorTab, setInspectorTab] = useState<"diff" | "locks" | "env">("diff");
   const canvasRef = useRef<HTMLDivElement>(null);
   const [feedAllFolded, setFeedAllFolded] = useState(false);
-  const [foldedLanes, setFoldedLanes] = useState<Record<string, boolean>>({});
 
   useEffect(() => {
     document.body.dataset.xingyuRooms = "true";
@@ -407,50 +407,6 @@ export default function Rooms(props: StudioProps) {
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [activeAgentName, agentSteps.length, fleet, fullscreen, setStepCursor, stage, stepCursor]);
-
-  // Session Swimlanes (collapsible accordion lanes)
-  const lanes = useMemo(() => {
-    const map = new Map<
-      string,
-      {
-        key: string;
-        room: string;
-        session: string;
-        title?: string;
-        messages: Message[];
-        agents: Set<string>;
-        hasOpenQuestion: boolean;
-        latestCommit?: string;
-      }
-    >();
-    for (const msg of (data?.messages ?? []).filter(m => !m.rewind_event)) {
-      const parsed = parseRelayTelemetry(msg.body);
-      const sess = msg.session || parsed.session || "default";
-      const key = `${msg.room}/${sess}`;
-      let lane = map.get(key);
-      if (!lane) {
-        lane = {
-          key,
-          room: msg.room,
-          session: sess,
-          title: msg.session_title || parsed.title || parsed.headline,
-          messages: [],
-          agents: new Set(),
-          hasOpenQuestion: false,
-        };
-        map.set(key, lane);
-      }
-      if (!lane.title && (msg.session_title || parsed.title || parsed.headline)) {
-        lane.title = msg.session_title || parsed.title || parsed.headline;
-      }
-      if (!lane.latestCommit && msg.git_commit) lane.latestCommit = msg.git_commit;
-      if (msg.from_agent && msg.from_agent !== "human") lane.agents.add(msg.from_agent);
-      if (msg.to_agent && msg.to_agent !== "human") lane.agents.add(msg.to_agent);
-      if (msg.kind === "question" && msg.status === "open") lane.hasOpenQuestion = true;
-      lane.messages.push(msg);
-    }
-    return [...map.values()];
-  }, [data?.messages]);
 
   // Aggregate changed files across messages for Right Inspector Tab 1 ("变更")
   const aggregatedDiffFiles = useMemo(() => {
@@ -1202,7 +1158,7 @@ export default function Rooms(props: StudioProps) {
                     <div className="rm-desk-ident">
                       <strong>
                         {stage === "lanes"
-                          ? t("并行会话泳道", "Session Swimlanes")
+                          ? t("调度看板", "Dispatch board")
                           : stage === "decisions"
                             ? t("关键技术决策", "Decisions Archive")
                             : t("全员协作", "All Turns")}
@@ -1457,98 +1413,19 @@ export default function Rooms(props: StudioProps) {
                 );
               })()}
 
-              {/* Mode 3: Collapsible Session Swimlanes */}
+              {/* Mode 3: Dispatch Board (ORCA-inspired status lanes) */}
               {data && stage === "lanes" && (
-                <div className="rm-feed">
-                  {lanes.map(lane => {
-                    const isFolded = Boolean(foldedLanes[lane.key]);
-                    const committed = Boolean(lane.latestCommit);
-                    const laneIsWorking = Boolean(
-                      (data.live_streams ?? []).some(
-                        st =>
-                          st.room.toLowerCase() === lane.room.toLowerCase() &&
-                          (st.session || "default").toLowerCase() === lane.session.toLowerCase(),
-                      ) ||
-                        fleet.some(
-                          p =>
-                            p.state === "working" &&
-                            p.activeRoom?.toLowerCase() === lane.room.toLowerCase() &&
-                            (!p.activeSession || p.activeSession.toLowerCase() === lane.session.toLowerCase()),
-                        ),
-                    );
-                    return (
-                      <article className="rm-session-card" key={lane.key}>
-                        <button
-                          type="button"
-                          className="rm-lane-head"
-                          aria-expanded={!isFolded}
-                          onClick={() =>
-                            setFoldedLanes(prev => ({ ...prev, [lane.key]: !isFolded }))
-                          }
-                        >
-                          <span className="rm-chevron">{isFolded ? "▸" : "▾"}</span>
-                          <strong>{lane.title || lane.session}</strong>
-                          <span className="rm-tele-line">
-                            #{lane.room}/{lane.session} · {[...lane.agents].map(a => `@${a}`).join(", ")}
-                          </span>
-                          <span
-                            className={
-                              lane.hasOpenQuestion
-                                ? "rm-side-badge is-warn"
-                                : laneIsWorking
-                                  ? "rm-side-badge is-work"
-                                  : committed
-                                    ? "rm-side-badge is-ok"
-                                    : "rm-side-muted"
-                            }
-                          >
-                            {lane.hasOpenQuestion
-                              ? t("待确认", "Choice")
-                              : laneIsWorking
-                                ? t("执行中", "Active")
-                                : committed
-                                  ? `git:${lane.latestCommit!.slice(0, 7)}`
-                                  : t("已完成", "Done")}
-                          </span>
-                        </button>
-                        {!isFolded && (
-                          <div className="rm-lane-body">
-                            {lane.messages.map((m, i) => (
-                              <ExecutionCard
-                                key={`${m.id}:${m.retracted ? "r" : "a"}`}
-                                message={m}
-                                liveStream={matchLiveStream(m)}
-                                variant="feed"
-                                defaultFolded={matchLiveStream(m) ? false : i >= 1}
-                                hasLaterSteps={i > 0}
-                                lang={lang}
-                                t={t}
-                                canPost={data.can_post}
-                                onFocusAgent={ag => {
-                                  setSelectedAgent(ag.toLowerCase());
-                                  setStage("desk");
-                                }}
-                                onSaveMemory={saveDecisionToMemory}
-                                onRequestRewind={requestRewind}
-                                onRestoreBatch={(bid, rm) => void restoreRewindBatch(bid, rm)}
-                                onReplySession={msg =>
-                                  focusConsole({
-                                    kind: "dispatch",
-                                    room: msg.room,
-                                    session: lane.session,
-                                    to_agent: [...lane.agents][0] || "",
-                                  })
-                                }
-                              />
-                            ))}
-                          </div>
-                        )}
-                      </article>
-                    );
-                  })}
-                </div>
+                <DispatchBoard
+                  data={data}
+                  fleet={fleet}
+                  zh={zh}
+                  t={t}
+                  onOpenAgent={agent => {
+                    setSelectedAgent(agent.toLowerCase());
+                    setStage("desk");
+                  }}
+                />
               )}
-
               {/* Mode 4: Decisions Archive */}
               {data && stage === "decisions" && (
                 <div className="rm-feed">
