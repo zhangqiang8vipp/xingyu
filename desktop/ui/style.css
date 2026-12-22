@@ -970,6 +970,9 @@ body { font-size: 13px; }
 .side-conv-top .unread { margin-left:auto; min-width:16px; height:16px; border-radius:99px; background:var(--ink); color:var(--paper); font-size:10px; display:grid; place-items:center; padding:0 4px; flex:none; }
 .side-conv small { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--ink3); font-size:11px; }
 .side-conv-empty { padding:8px 10px; color:var(--ink3); font-size:11.5px; }
+.side-conv-skel { display:flex; flex-direction:column; gap:6px; padding:8px 10px; border-radius:8px; }
+.side-conv-skel i, .chat-skel i { display:block; height:8px; border-radius:999px; background:var(--chip); animation:blink 1.2s ease-in-out infinite; }
+.side-conv-skel i.short, .chat-skel i.short { height:7px; opacity:.75; }
 .side-conv-ren { margin-left:2px; flex:none; border:0; background:transparent; color:var(--ink3); cursor:pointer; font-size:11px; padding:0 2px; opacity:0; }
 .side-conv:hover .side-conv-ren, .side-conv.is-active .side-conv-ren { opacity:1; }
 .side-conv-ren:hover { color:var(--ink); }
@@ -1024,6 +1027,13 @@ body { font-size: 13px; }
 .chat-older:hover:not(:disabled) { background:var(--tint); color:var(--ink); }
 .chat-older:disabled { opacity:.5; cursor:default; }
 .chat-msg { content-visibility:auto; contain-intrinsic-size:auto 64px; }
+.chat-skel { display:flex; flex-direction:column; gap:16px; padding:8px 2px; }
+.chat-msg-skel { display:flex; align-items:flex-start; gap:10px; max-width:78%; }
+.chat-msg-skel.is-mine { align-self:flex-end; flex-direction:row-reverse; }
+.chat-skel-av { width:26px; height:26px; border-radius:50%; flex:none; background:var(--chip); animation:blink 1.2s ease-in-out infinite; }
+.chat-skel-bubble { width:min(320px, 58vw); display:flex; flex-direction:column; gap:7px; padding:10px 12px; border:1px solid var(--line); border-radius:12px; background:var(--panel); }
+.chat-skel-bubble i { height:9px; }
+@media (prefers-reduced-motion: reduce) { .side-conv-skel i, .chat-skel i, .chat-skel-av { animation:none; opacity:.6; } }
 .chat-compose { flex:none; padding:10px 24px 16px; border-top:1px solid var(--line); position:relative; background:var(--panel); }
 .chat-compose-box { display:flex; align-items:flex-end; gap:8px; padding:8px 8px 8px 12px; border:1px solid var(--line-2); border-radius:12px; background:var(--bg, var(--paper)); }
 .chat-compose-box:focus-within { border-color:var(--ink3); }

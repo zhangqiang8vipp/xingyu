@@ -751,3 +751,9 @@
 - 桌面端 `desktop/ui/app.js`：Agent 台会话消息补齐游标分页状态（`messagesConvId / msgHasMore / msgCursor / msgOlderLoading`）；`loadMessages` 静默刷新改为按 ID 合并最新 80 条并更新任务状态，不再覆盖已加载的旧历史或重置滚动位置；新增「↑ 加载更早的消息」按钮与 `loadOlderChatMessages()`（`before` 游标 + 滚动锚点保持）；发送消息后保留已加载历史。
 - 长列表渲染：桌面 `.chat-msg` 与 Web `.xm-msg-row` 增加 `content-visibility: auto` + `contain-intrinsic-size`，让长会话仅渲染可视区域附近消息，降低 10k 条历史滚动成本。
 - 验证：`node --check desktop/ui/app.js`、Web `npm run typecheck` 与 `npm run build` 通过；生产接口 `GET /api/v1/conversations/{id}/messages?limit=1` 返回 `has_more=true` 与 `next_cursor`，使用 `before` 翻页返回更早一条且 `has_more=false`；Web Worker 已部署（Version ID `baa1dd99-76d6-467d-be91-58f641cd725b`），桌面 release 已重建并重启，`/studio?view=chat&demo=1` 返回 200。
+
+### 2026-12-23 桌面端 Agent 台首屏骨架屏（Phase 3 首屏体验）
+
+- 桌面端 `desktop/ui/app.js`：会话列表首次加载显示 5 行骨架占位（带 `aria-busy`）；切换到尚未缓存的消息会话时先渲染 4 行左右交替的消息气泡骨架，并加入 `msgSeq` 请求序号防竞态，避免快速切换会话时旧响应覆盖或骨架悬空；加载失败时按是否静默刷新决定是否展示错误。
+- `desktop/ui/style.css`：新增 `.side-conv-skel`、`.chat-skel`、`.chat-msg-skel` 等骨架样式，复用 `blink` 呼吸动画，并在 `prefers-reduced-motion` 下关闭动画。
+- 验证：`node --check desktop/ui/app.js`、`cargo build --release --offline` 通过；桌面端已重启，窗口正常加载会话列表，无布局回归。

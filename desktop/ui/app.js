@@ -1961,10 +1961,13 @@
   const ws = {
     view: "",
     convs: [],
+    convLoaded: false,
+    convLoading: false,
     agents: [],
     activeConv: null,
     messages: [],
     messagesConvId: "",
+    msgSeq: 0,
     msgHasMore: false,
     msgCursor: "",
     msgOlderLoading: false,
@@ -2149,17 +2152,36 @@
 
   /* ---- conversation list (sidebar) ---- */
   async function loadConversations(silent) {
+    const firstLoad = !ws.convLoaded && !ws.convs.length;
+    if (firstLoad) {
+      ws.convLoading = true;
+      renderSideConvs();
+    }
     try {
       const res = await studio("GET", "/conversations?limit=50");
       ws.convs = Array.isArray(res.data) ? res.data : [];
+      ws.convLoading = false;
+      ws.convLoaded = true;
       renderSideConvs();
     } catch (e) {
+      ws.convLoading = false;
+      ws.convLoaded = true;
       if (!silent) W.sideConversations.innerHTML = '<div class="side-conv-empty">' + escHtml(wsErr(e)) + "</div>";
       else if (!ws.convs.length) W.sideConversations.innerHTML = '<div class="side-conv-empty">' + escHtml(wsErr(e)) + "</div>";
     }
   }
   function renderSideConvs() {
     W.sideConversations.innerHTML = "";
+    W.sideConversations.setAttribute("aria-busy", ws.convLoading ? "true" : "false");
+    if (ws.convLoading && !ws.convs.length) {
+      for (let i = 0; i < 5; i++) {
+        const s = document.createElement("div");
+        s.className = "side-conv-skel";
+        s.innerHTML = '<i style="width:' + (46 + (i * 13) % 28) + '%"></i><i class="short" style="width:' + (58 + (i * 9) % 30) + '%"></i>';
+        W.sideConversations.appendChild(s);
+      }
+      return;
+    }
     if (!ws.convs.length) {
       const d = document.createElement("div");
       d.className = "side-conv-empty";
@@ -2318,9 +2340,14 @@
     } catch (e) { showWsToast(wsErr(e)); }
   }
   async function loadMessages(id, silent) {
+    const seq = ++ws.msgSeq;
+    const showSkeleton = ws.messagesConvId !== id;
+    if (showSkeleton && ws.activeConv && ws.activeConv.id === id) renderMessageSkeleton();
     try {
       const res = await studio("GET", "/conversations/" + encodeURIComponent(id) + "/messages?limit=80");
       if (!ws.activeConv || ws.activeConv.id !== id) return;
+      if (ws.msgSeq !== seq) return;
+      W.chatMessages.removeAttribute("aria-busy");
       const rows = Array.isArray(res.data) ? res.data : [];
       const latest = rows.slice().reverse();
       const wasBottom = isNearBottom();
@@ -2354,10 +2381,25 @@
       }
       if (wasBottom) W.chatMessages.scrollTop = W.chatMessages.scrollHeight;
     } catch (e) {
-      if (!silent) {
+      if (!ws.activeConv || ws.activeConv.id !== id || ws.msgSeq !== seq) return;
+      if (!silent || ws.messagesConvId !== id) {
+        W.chatMessages.removeAttribute("aria-busy");
         W.chatMessages.innerHTML = '<div class="ws-error">' + escHtml(wsErr(e)) + "</div>";
       }
     }
+  }
+  function renderMessageSkeleton() {
+    W.chatMessages.innerHTML = "";
+    W.chatMessages.setAttribute("aria-busy", "true");
+    const wrap = document.createElement("div");
+    wrap.className = "chat-skel";
+    for (let i = 0; i < 4; i++) {
+      const row = document.createElement("div");
+      row.className = "chat-msg-skel" + (i % 2 ? " is-mine" : "");
+      row.innerHTML = '<i class="chat-skel-av"></i><div class="chat-skel-bubble"><i style="width:' + (62 + (i * 7) % 24) + '%"></i><i class="short" style="width:' + (38 + (i * 11) % 26) + '%"></i></div>';
+      wrap.appendChild(row);
+    }
+    W.chatMessages.appendChild(wrap);
   }
   async function loadOlderChatMessages() {
     const c = ws.activeConv;
@@ -2394,6 +2436,7 @@
   }
   function renderMessages() {
     W.chatMessages.innerHTML = "";
+    W.chatMessages.removeAttribute("aria-busy");
     if (!ws.messages.length) {
       const d = document.createElement("div");
       d.className = "chat-empty-thread";
