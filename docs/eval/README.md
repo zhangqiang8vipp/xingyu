@@ -20,6 +20,13 @@ go run ./cmd/xingyu-eval -cases ..\docs\eval\retrieval-eval.json -url https://mc
 - 2 条来自线上 `rag_query_logs` 的真实问题（个人密码账号、服务密钥与接入凭证总表）。
 - `xingyu 引擎 部署 端口` 存在同分文档（周报与正式规范都包含同一条 RULE），当前允许两个文档 ID，避免分页顺序造成假失败。
 
+## 2026-12-22 首轮日志观察
+
+- `mcp_activity_logs` 在 2026-12-16 至 12-22 共 394,477 行，但几乎全部是 `POST / mcp.rpc / 200`，平均 0.7ms、p95 1ms。原因是旧实现把 HTTP method 当 method、把 `mcp.rpc` 硬编码成 tool_name，无法看出真实工具调用。本次已改为记录 JSON-RPC method（如 `tools/list`、`tools/call`）和真实 tool_name（如 `knowledge_search`），并改为异步落库避免拖慢响应。
+- `rag_query_logs` 原先只有 8 条真实查询（含 2026-12-22 08:07 的一条 miss：`Navicat`），其余查询以 `密码`、`服务密钥与接入凭证总表`、`个人密码账号在哪呢？` 为主，全部命中。`Navicat` 无命中说明知识库暂缺该主题内容，属于后续可补录项。
+- 评测集首轮线上回放：10/10 通过。10 条用例在 `rag_query_logs` 中记录的服务端检索耗时为 44～92ms，Top1 均符合预期。
+- `xingyu 引擎 部署 端口` 的周报与正式规范存在同分情况，分页顺序可能互换，因此评测集接受两个文档 ID；后续若需要强制唯一 Top1，应单独增加稳定 tie-break 规则，而不是让评测假失败。
+
 ## 真实日志采集说明
 
 - MCP `knowledge_search` 现在会异步写入 `rag_query_logs`（E2EE 私钥查询不落库），记录 query、strategy、hit_count、top_score、latency_ms、is_miss。
