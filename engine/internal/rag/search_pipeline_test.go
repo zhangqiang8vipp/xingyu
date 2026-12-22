@@ -483,7 +483,7 @@ func TestSearchResultCacheKeyAndInvalidation(t *testing.T) {
 func TestLightweightRerankNearTieUsesLexicalProximity(t *testing.T) {
 	docID, spID := uuid.New(), uuid.New()
 	noise := SearchHit{ChunkID: uuid.New(), DocumentID: docID, SpaceID: spID, Title: "杂项记录", ASTPath: "附录", Snippet: "无关内容", Score: 1.00}
-	best := SearchHit{ChunkID: uuid.New(), DocumentID: docID, SpaceID: spID, Title: "卫健委接口手册", ASTPath: "六、通用原理与排障 > 5. 边缘模拟告警接口", Snippet: "卫健委 告警 发送", Score: 0.98}
+	best := SearchHit{ChunkID: uuid.New(), DocumentID: docID, SpaceID: spID, Title: "卫健委接口手册", ASTPath: "六、通用原理与排障 > 5. 边缘模拟告警接口", Snippet: "卫健委 告警 发送", Score: 0.998}
 	got := lightweightRerank("卫健委 告警 发送", []SearchHit{noise, best})
 	if got[0].ChunkID != best.ChunkID {
 		t.Fatalf("near-tie group should promote exact heading/phrase match, got %s", got[0].Title)

@@ -35,7 +35,7 @@ const (
 	// short window, and every IndexDocument bumps the tenant generation to invalidate it.
 	searchResultCacheTTL = 5 * time.Second
 	searchResultCacheMax = 512
-	localRerankTieBand   = 0.02
+	localRerankTieBand   = 0.005
 
 	// Query embedding is an external API call (measured ~210-320ms from the Oracle VPS, worst
 	// ~1s) while BM25 is a local index scan (~10-20ms). When BM25 already produced enough
@@ -1059,7 +1059,7 @@ func rankBM25Hits(hits []SearchHit, query string, topK int) []SearchHit {
 }
 
 // lightweightRerank is a zero-network local reranker: it only reorders near-tied candidates
-// (within 2% of their group leader) using exact heading phrase, term coverage and adjacent-term
+// (within 0.5% of their group leader) using exact heading phrase, term coverage and adjacent-term
 // proximity. Far-apart scores keep the fused order, so this improves ambiguous tie cases without
 // destabilising strong Top1 hits or adding an external model round-trip.
 func lightweightRerank(query string, hits []SearchHit) []SearchHit {
