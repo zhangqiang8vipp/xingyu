@@ -156,7 +156,7 @@ func (r *Router) roomActivity(w http.ResponseWriter, req *http.Request, pc *doma
 			SELECT m.room, COUNT(*) AS cnt,
 			       COUNT(*) FILTER (
 			         WHERE m.assignee_principal_id = $2
-			            OR (m.to_agent <> '' AND (LOWER(m.to_agent) = LOWER($3) OR LOWER(m.to_agent) = LOWER($4) OR LOWER(m.to_agent) = LOWER('@' || $4)))
+			            OR (m.to_agent <> '' AND (LOWER(m.to_agent) = LOWER($3) OR LOWER(m.to_agent) = LOWER($4) OR LOWER(m.to_agent) = LOWER('@' || $4) OR EXISTS (SELECT 1 FROM unnest(m.to_agents) ta WHERE LOWER(ta) = LOWER($3) OR LOWER(ta) = LOWER($4) OR LOWER(ta) = LOWER('@' || $4))))
 			       ) AS directed
 			FROM agent_room_messages m
 			LEFT JOIN agent_room_read_state rs

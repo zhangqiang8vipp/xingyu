@@ -57,6 +57,8 @@ func (s *Server) handleRoomPost(ctx context.Context, pc *domain.PrincipalContext
 		RejectedAlternatives []string       `json:"rejected_alternatives"`
 		FromAgent            string         `json:"from_agent"`
 		ToAgent              string         `json:"to_agent"`
+		ToAgents             []string       `json:"to_agents"`
+		Broadcast            bool           `json:"broadcast"`
 		ToHuman              string         `json:"to_human"` // optional: human account (email or handle) assigned via a dispatch
 		TargetNode           string         `json:"target_node"`
 		ConfirmStale         bool           `json:"confirm_stale"`
@@ -79,6 +81,33 @@ func (s *Server) handleRoomPost(ctx context.Context, pc *domain.PrincipalContext
 		fromAgent = "agent"
 	}
 	toAgent := strings.TrimSpace(strings.TrimPrefix(in.ToAgent, "@"))
+	toAgents := make([]string, 0, len(in.ToAgents)+1)
+	seenRecipients := map[string]bool{}
+	addRecipient := func(raw string) {
+		name := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(raw), "@"))
+		if name == "" {
+			return
+		}
+		key := strings.ToLower(name)
+		if seenRecipients[key] {
+			return
+		}
+		seenRecipients[key] = true
+		toAgents = append(toAgents, name)
+	}
+	addRecipient(toAgent)
+	for _, r := range in.ToAgents {
+		addRecipient(r)
+	}
+	if in.Broadcast {
+		toAgents = toAgents[:0]
+		seenRecipients = map[string]bool{}
+	}
+	if len(toAgents) > 0 {
+		toAgent = strings.Join(toAgents, ",")
+	} else {
+		toAgent = ""
+	}
 	humanTarget := strings.TrimSpace(strings.TrimPrefix(in.ToHuman, "@"))
 	kind := strings.ToLower(strings.TrimSpace(in.Kind))
 	if kind == "" {
@@ -187,17 +216,23 @@ func (s *Server) handleRoomPost(ctx context.Context, pc *domain.PrincipalContext
 			} else {
 				toAgent = display
 			}
+			toAgents = []string{toAgent}
+			seenRecipients = map[string]bool{strings.ToLower(toAgent): true}
 		}
 		// Pre-flight multi-PC safety checks for dispatch BEFORE inserting
 		if kind == "dispatch" && assigneeID == nil {
+			lowerRecipients := make([]string, 0, len(toAgents))
+			for _, r := range toAgents {
+				lowerRecipients = append(lowerRecipients, strings.ToLower(r))
+			}
 			rows, qerr := tx.Query(ctx, `
 				SELECT node_id, rooms_meta FROM agent_relay_nodes
 				WHERE status = 'online'
 				  AND last_seen_at > NOW() - INTERVAL '90 seconds'
 				  AND $1 = ANY(rooms)
-				  AND ($2 = '' OR LOWER($2) = ANY(agents))
+				  AND (cardinality($2::text[]) = 0 OR EXISTS (SELECT 1 FROM unnest(agents) ag WHERE LOWER(ag) = ANY($2::text[])))
 				ORDER BY last_seen_at DESC
-			`, room, toAgent)
+			`, room, lowerRecipients)
 			if qerr == nil {
 				defer rows.Close()
 				for rows.Next() {
@@ -231,7 +266,7 @@ func (s *Server) handleRoomPost(ctx context.Context, pc *domain.PrincipalContext
 			}
 
 			// If no node matched this specific agent, inspect what agents ARE actually online for this room
-			if len(matchingNodes) == 0 && toAgent != "" {
+			if len(matchingNodes) == 0 && len(toAgents) > 0 {
 				arows, aerr := tx.Query(ctx, `
 					SELECT DISTINCT unnest(agents) FROM agent_relay_nodes
 					WHERE status = 'online' AND last_seen_at > NOW() - INTERVAL '90 seconds' AND $1 = ANY(rooms)
@@ -303,10 +338,10 @@ func (s *Server) handleRoomPost(ctx context.Context, pc *domain.PrincipalContext
 			}
 		}
 		if err := tx.QueryRow(ctx, `
-			INSERT INTO agent_room_messages (tenant_id, room, from_agent, to_agent, target_node, kind, status, document_id, body, metadata, actor_id, assignee_principal_id)
-			VALUES ($1, $2, $3, $4, $5, $6, 'open', $7, $8, $9::jsonb, $10, $11)
+			INSERT INTO agent_room_messages (tenant_id, room, from_agent, to_agent, to_agents, target_node, kind, status, document_id, body, metadata, actor_id, assignee_principal_id)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, 'open', $8, $9, $10::jsonb, $11, $12)
 			RETURNING id, created_at
-		`, pc.TenantID, room, fromAgent, toAgent, targetNode, kind, docPtr, body, string(metaJSON), pc.ActorID, assigneeID).Scan(&msgID, &createdAt); err != nil {
+		`, pc.TenantID, room, fromAgent, toAgent, toAgents, targetNode, kind, docPtr, body, string(metaJSON), pc.ActorID, assigneeID).Scan(&msgID, &createdAt); err != nil {
 			return err
 		}
 		if supID, perr := uuid.Parse(strings.TrimSpace(in.SupersedesID)); perr == nil {
@@ -337,6 +372,8 @@ func (s *Server) handleRoomPost(ctx context.Context, pc *domain.PrincipalContext
 		"room":       room,
 		"from_agent": fromAgent,
 		"to_agent":   toAgent,
+		"to_agents":  toAgents,
+		"broadcast":  len(toAgents) == 0,
 		"kind":       kind,
 		"status":     "open",
 		"created_at": createdAt.Format(time.RFC3339),
@@ -476,7 +513,7 @@ func (s *Server) handleRoomRead(ctx context.Context, pc *domain.PrincipalContext
 				WITH picked AS (
 					SELECT id FROM agent_room_messages
 					WHERE room = $1
-					  AND LOWER(to_agent) = LOWER($2)
+					  AND (LOWER(to_agent) = LOWER($2) OR EXISTS (SELECT 1 FROM unnest(to_agents) ta WHERE LOWER(ta) = LOWER($2)))
 					  AND kind IN ('dispatch', 'handoff')
 					  AND ($3 = '' OR kind = $3)
 					  AND status = 'open'
@@ -567,7 +604,7 @@ func (s *Server) handleRoomRead(ctx context.Context, pc *domain.PrincipalContext
 
 		where := []string{
 			"room = $1",
-			"($2 = '' OR LOWER(to_agent) = LOWER($2) OR to_agent = '')",
+			"($2 = '' OR LOWER(to_agent) = LOWER($2) OR to_agent = '' OR EXISTS (SELECT 1 FROM unnest(to_agents) ta WHERE LOWER(ta) = LOWER($2)))",
 			"($3 = '' OR kind = $3)",
 			"($4 = FALSE OR status = 'open')",
 			"($5 = TRUE OR COALESCE((metadata->>'compacted')::boolean, FALSE) = FALSE)",
@@ -703,7 +740,7 @@ func (s *Server) handleRoomRead(ctx context.Context, pc *domain.PrincipalContext
 				_ = tx.QueryRow(ctx, `
 					SELECT COUNT(*) FROM agent_room_messages
 					WHERE room = $1
-					  AND ($2 = '' OR LOWER(to_agent) = LOWER($2) OR to_agent = '')
+					  AND ($2 = '' OR LOWER(to_agent) = LOWER($2) OR to_agent = '' OR EXISTS (SELECT 1 FROM unnest(to_agents) ta WHERE LOWER(ta) = LOWER($2)))
 					  AND ($3 = '' OR kind = $3)
 					  AND ($4 = FALSE OR status = 'open')
 					  AND ($5 = TRUE OR COALESCE((metadata->>'compacted')::boolean, FALSE) = FALSE)
