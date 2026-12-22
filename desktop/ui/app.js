@@ -220,9 +220,18 @@
   async function loadAccount() {
     if (acctLoading) return;
     acctLoading = true;
+    if (!acct) {
+      try {
+        const cached = await invoke("fetch_account", { fast: true });
+        if (cached && cached.ok) {
+          acct = cached;
+          renderAccount();
+        }
+      } catch (_) {}
+    }
     if (!acct) renderAccount();
     try {
-      acct = await invoke("fetch_account");
+      acct = await invoke("fetch_account", { fast: false });
     } catch (e) {
       acct = { ok: false, rooms: [], error: String(e), display_name: "", handle: "", role: "", email: "" };
     } finally {
@@ -339,7 +348,7 @@
         await invoke("save_binding", {
           payload: { node_id: (st && (st.node_id || st.hostname)) || "", url: (st && st.url) || "", pat, projects },
         });
-        const res = await invoke("fetch_account");
+        const res = await invoke("fetch_account", { fast: false });
         if (res && res.ok) {
           acct = res;
           ui.editPat = false;

@@ -206,7 +206,7 @@ struct SessionOverviewDto {
     sessions: Vec<SessionBriefDto>,
 }
 
-#[derive(Serialize, Clone)]
+#[derive(Serialize, Deserialize, Clone)]
 struct RoomDto {
     room: String,
     local_path: String,
@@ -230,7 +230,7 @@ struct RoomProjectInfo {
     project_spaces: Vec<String>,
 }
 
-#[derive(Serialize, Clone)]
+#[derive(Serialize, Deserialize, Clone)]
 struct AccountDto {
     ok: bool,
     display_name: String,
@@ -239,6 +239,54 @@ struct AccountDto {
     email: String,
     rooms: Vec<RoomDto>,
     error: Option<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct AccountCache {
+    url: String,
+    pat_tail: String,
+    account: AccountDto,
+}
+
+fn account_cache_path() -> PathBuf {
+    xingyu_dir().join("account-cache.json")
+}
+
+fn account_cache_identity() -> (String, String) {
+    let cfg = read_config();
+    let url = cfg.get("url").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+    let pat = cfg.get("pat").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+    let tail = pat.chars().rev().take(6).collect::<String>().chars().rev().collect::<String>();
+    (url, tail)
+}
+
+fn load_account_cache() -> Option<AccountDto> {
+    let raw = std::fs::read_to_string(account_cache_path()).ok()?;
+    let cache: AccountCache = serde_json::from_str(&raw).ok()?;
+    let (url, tail) = account_cache_identity();
+    if cache.url != url || cache.pat_tail != tail || !cache.account.ok {
+        return None;
+    }
+    Some(cache.account)
+}
+
+fn save_account_cache(account: &AccountDto) {
+    if !account.ok {
+        return;
+    }
+    let (url, pat_tail) = account_cache_identity();
+    let cache = AccountCache { url, pat_tail, account: account.clone() };
+    if let Ok(raw) = serde_json::to_string(&cache) {
+        let path = account_cache_path();
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let tmp = path.with_extension("json.tmp");
+        if std::fs::write(&tmp, raw).is_ok() {
+            let _ = std::fs::remove_file(&path);
+            let _ = std::fs::rename(&tmp, &path);
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -1033,8 +1081,17 @@ fn fetch_account_inner() -> AccountDto {
 }
 
 #[tauri::command]
-fn fetch_account() -> AccountDto {
-    fetch_account_inner()
+fn fetch_account(fast: Option<bool>) -> AccountDto {
+    if fast.unwrap_or(false) {
+        if let Some(cached) = load_account_cache() {
+            return cached;
+        }
+    }
+    let account = fetch_account_inner();
+    if account.ok {
+        save_account_cache(&account);
+    }
+    account
 }
 
 #[tauri::command]
