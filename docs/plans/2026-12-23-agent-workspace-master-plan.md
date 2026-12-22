@@ -632,3 +632,8 @@
 
 - `internal/httpapi/conversations.go`：新增 `restrictMentionsToMembers`，将请求 `mentions` 与正文提取的 `@handle` 合并后，仅保留当前会话 active agent 成员并返回成员规范 ID（大小写不敏感、去重）；未知/非成员提及不再参与收件人路由。
 - 测试：新增 `TestRestrictMentionsToMembers`，`go test ./...` 全绿；arm64 引擎已重建并强制重建容器（备份 `.bak-mention`），容器 healthy。
+
+### 2026-12-23 桌面端任务列表视图（Phase 2 / Phase 3）
+
+- 桌面会话头部新增「任务」按钮与任务面板：调用 `GET /conversations/{id}/tasks`，支持 全部/待认领/处理中/已完成 筛选，展示任务卡片正文、收件人、状态，并可直接执行认领/完成/重试（动作后同步刷新消息与列表）。
+- 与消息搜索面板互斥，切换会话自动关闭；`node --check` 通过，`cargo build --release --offline` 成功并重启本机客户端。

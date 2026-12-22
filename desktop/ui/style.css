@@ -1092,3 +1092,9 @@ body { font-size: 13px; }
 .chat-task-actions { display: inline-flex; gap: 5px; }
 .chat-task-actions button { height: 22px; padding: 0 9px; border-radius: 7px; border: 1px solid var(--line); background: var(--paper); color: var(--ink); font-size: 11px; cursor: pointer; }
 .chat-task-actions button:hover { border-color: color-mix(in srgb, var(--accent, #3b82d6) 45%, var(--line)); background: color-mix(in srgb, var(--accent, #3b82d6) 10%, var(--paper)); }
+
+/* tasks pane */
+.chat-task-tabs { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; margin-bottom: 4px; }
+.chat-task-tabs .mini:last-child { margin-left: auto; }
+.chat-task-card { border: 1px solid var(--line); border-radius: 12px; background: var(--paper); padding: 11px 13px; display: flex; flex-direction: column; gap: 4px; }
+.chat-task-body { font-size: 13px; line-height: 1.55; color: var(--ink); white-space: pre-wrap; word-break: break-word; }

@@ -1928,6 +1928,8 @@
     btnDigest: $("btnDigest"),
     btnChatMembers: $("btnChatMembers"),
     btnChatSearch: $("btnChatSearch"),
+    btnChatTasks: $("btnChatTasks"),
+    chatTasksPane: $("chatTasksPane"),
     chatSearchBar: $("chatSearchBar"),
     chatSearchInput: $("chatSearchInput"),
     btnChatSearchScope: $("btnChatSearchScope"),
@@ -1967,6 +1969,7 @@
     sseReady: false,
     lib: { loaded: false, spaces: [], spaceId: "", docs: [], docId: "", openDocId: "", query: "" },
     search: { open: false, global: false, q: "", timer: null, seq: 0 },
+    tasks: { open: false, status: "", items: [] },
     picked: new Set(),
   };
 
@@ -2252,6 +2255,7 @@
     W.chatThread.hidden = false;
     W.chatDigestNote.hidden = true;
     closeChatSearch();
+    closeChatTasks();
     renderChatHeader();
     renderSideConvs();
     await loadMessages(id, silent);
@@ -2353,10 +2357,106 @@
     try {
       await studio("POST", "/conversations/" + encodeURIComponent(id) + "/messages/" + encodeURIComponent(messageID) + "/" + action, {});
       await loadMessages(id, true);
+      if (ws.tasks.open) await loadTasks();
       await loadConversations(true);
     } catch (e) {
       showWsToast(wsErr(e));
     }
+  }
+  /* ---- tasks view ---- */
+  function closeChatTasks() {
+    ws.tasks.open = false;
+    if (W.chatTasksPane) {
+      W.chatTasksPane.hidden = true;
+      W.chatTasksPane.innerHTML = "";
+    }
+    if (W.chatMessages) W.chatMessages.hidden = false;
+  }
+  function renderTasksPane() {
+    const pane = W.chatTasksPane;
+    if (!pane) return;
+    pane.innerHTML = "";
+    const bar = document.createElement("div");
+    bar.className = "chat-task-tabs";
+    [["", "全部"], ["open", "待认领"], ["claimed", "处理中"], ["done", "已完成"]].forEach(([val, label]) => {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "mini" + (ws.tasks.status === val ? " strong" : "");
+      b.textContent = label;
+      b.addEventListener("click", () => { ws.tasks.status = val; void loadTasks(); });
+      bar.appendChild(b);
+    });
+    const close = document.createElement("button");
+    close.type = "button";
+    close.className = "mini";
+    close.textContent = "关闭";
+    close.addEventListener("click", () => { closeChatTasks(); });
+    bar.appendChild(close);
+    pane.appendChild(bar);
+    if (!ws.tasks.items.length) {
+      const empty = document.createElement("div");
+      empty.className = "chat-search-empty";
+      empty.textContent = "当前筛选下没有任务卡片（dispatch / handoff / question）。";
+      pane.appendChild(empty);
+      return;
+    }
+    ws.tasks.items.forEach((m) => {
+      const card = document.createElement("div");
+      card.className = "chat-task-card";
+      const meta = document.createElement("div");
+      meta.className = "chat-msg-meta";
+      const to = Array.isArray(m.to_agents) && m.to_agents.length ? m.to_agents.map((a) => "@" + a).join(" ") : (m.to_agent ? "@" + m.to_agent : "广播");
+      meta.textContent = (m.from_agent || "agent") + " → " + to + " · " + fmtTime(m.at || m.created_at) + " · " + (m.kind || "task");
+      const body = document.createElement("div");
+      body.className = "chat-task-body";
+      body.textContent = m.body || "";
+      const status = String(m.status || "open").toLowerCase();
+      const foot = document.createElement("div");
+      foot.className = "chat-task-foot is-" + status;
+      const badge = document.createElement("span");
+      badge.className = "chat-task-status";
+      badge.textContent = status === "done" ? "已完成" : status === "claimed" ? "处理中" : "待认领";
+      foot.appendChild(badge);
+      const actions = document.createElement("span");
+      actions.className = "chat-task-actions";
+      const addBtn = (label, action) => {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.textContent = label;
+        b.addEventListener("click", () => { void doTaskAction(m.id, action); });
+        actions.appendChild(b);
+      };
+      if (status === "open") addBtn("认领", "claim");
+      if (status !== "done") addBtn("完成", "complete");
+      if (status !== "open") addBtn("重试", "retry");
+      foot.appendChild(actions);
+      card.appendChild(meta);
+      card.appendChild(body);
+      card.appendChild(foot);
+      pane.appendChild(card);
+    });
+  }
+  async function loadTasks() {
+    if (!ws.activeConv || !W.chatTasksPane) return;
+    const id = ws.activeConv.id;
+    W.chatTasksPane.innerHTML = '<div class="chat-search-empty">加载任务中…</div>';
+    try {
+      const qs = ws.tasks.status ? "?status=" + encodeURIComponent(ws.tasks.status) : "";
+      const res = await studio("GET", "/conversations/" + encodeURIComponent(id) + "/tasks" + qs);
+      if (!ws.activeConv || ws.activeConv.id !== id || !ws.tasks.open) return;
+      ws.tasks.items = Array.isArray(res.data) ? res.data : (Array.isArray(res.tasks) ? res.tasks : []);
+      renderTasksPane();
+    } catch (e) {
+      W.chatTasksPane.innerHTML = '<div class="ws-error">' + escHtml(wsErr(e)) + "</div>";
+    }
+  }
+  function openChatTasks() {
+    if (!ws.activeConv || !W.chatTasksPane) return;
+    if (ws.search.open) closeChatSearch();
+    ws.tasks.open = true;
+    W.chatMessages.hidden = true;
+    W.chatTasksPane.hidden = false;
+    void loadTasks();
   }
   /* ---- message search ---- */
   function escReg(s) { return String(s).replace(/[.*+?^${}()|[\]\\]/g, "\\$&"); }
@@ -2383,6 +2483,7 @@
   }
   function openChatSearch() {
     if (!ws.activeConv) return;
+    if (ws.tasks.open) closeChatTasks();
     ws.search.open = true;
     W.chatSearchBar.hidden = false;
     W.chatMessages.hidden = true;
@@ -2464,6 +2565,7 @@
       W.chatSearchPane.appendChild(b);
     });
   }
+  W.btnChatTasks.addEventListener("click", () => { if (ws.tasks.open) closeChatTasks(); else openChatTasks(); });
   W.btnChatSearch.addEventListener("click", () => {
     if (!ws.activeConv) return;
     if (ws.search.open) closeChatSearch(); else openChatSearch();
