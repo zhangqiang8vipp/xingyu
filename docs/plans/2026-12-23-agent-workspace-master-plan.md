@@ -539,3 +539,4 @@
 - 将已有 `handleConversationRead` / `handleConversationSend` 正式注册为 MCP core 工具 `conversation_read`、`conversation_send`：按 `conversation_id`（或 `room`）解析会话，分别薄封装 `room_read` / `room_post`，继承 `for_agent` 收件人过滤、未读游标、`mark_read`、多收件人/广播与任务卡片 kind 语义；Agent 无需切出 core 工具集即可完成「发现 → 增量读取 → 回传结果」闭环。
 - 工具面：core 8 → 10，总工具 30 → 32（`compact_test.go` 同步校验 core 必含三个 `conversation_*` 工具、角色 profile 权限与 catalog 计数）；`prompts_resources.go` 与 `docs/guides/agent-integration-v1.md` 已同步。
 - 验证：`go test ./...` 全绿（含 MCP 工具面治理与权限测试）。
+- 已部署生产（提交 `186d5e1`）：交叉编译 Linux arm64 引擎替换 `/opt/xingyu/xingyu-engine`（旧版备份 `xingyu-engine.bak-mcpconv`），用 `docker compose --env-file .env.prod -f docker-compose.oracle.yml build/up -d engine` 重建重启，`xingyu-engine` healthy；生产 `/mcp?toolset=all` 实测列出 `conversation_list, conversation_read, conversation_send`。
