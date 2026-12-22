@@ -1,7 +1,7 @@
 import { Icon } from "../icons";
 import { SelectMenu } from "../ui-kit";
 import type { Snapshot, TenantSummary, Translate } from "./api";
-import { brandOf } from "./agent-icons";
+import { AgentIcon } from "./agent-icons";
 import type { AgentProfile } from "./protocol";
 
 type StageMode = "desk" | "timeline" | "lanes" | "decisions";
@@ -36,9 +36,10 @@ type Props = {
 };
 
 /**
- * 顶部单行可折叠「四端实时流光编排拓扑条」（Sim Studio / LangGraph 风格）：
- * - 折叠态（42px）：一行展示项目选择、四端在线脉冲链路、编排图开关与左右侧栏折叠按钮
- * - 展开态（188px）：自适应 SVG 贝塞尔流光曲线，连接「多端主机 → 并发智能体 → 锁定的文件/产出」，点击节点直达工位
+ * 顶部单行可折叠「四端实时流光编排条」：
+ * - 折叠态（44px）：一行展示项目选择、视图切换、编排条开关与左右侧栏折叠按钮
+ * - 展开态：紧凑的三段流水线（接入终端 → 并行智能体 → 文件锁与产出），
+ *   细线分组、状态点着色，点击智能体直达工位；不再占用整屏空间。
  */
 export default function FlowGraph({
   data,
@@ -98,12 +99,6 @@ export default function FlowGraph({
         kind: "commit" as const,
       })),
   ].slice(0, 5);
-
-  const svgH = 176;
-  const bandY = (i: number, total: number) => 24 + ((i + 0.5) * (svgH - 28)) / Math.max(1, total);
-  const hostY = (i: number) => bandY(i, hosts.length);
-  const agentY = (i: number) => bandY(i, agents.length);
-  const artY = (i: number) => bandY(i, artifacts.length);
 
   return (
     <header className={expanded ? "rm-flowbar is-expanded" : "rm-flowbar"}>
@@ -253,150 +248,104 @@ export default function FlowGraph({
         </div>
       </div>
 
-      {/* Collapsible Live Animated Multi-Endpoint SVG Orchestration Graph */}
+      {/* Collapsible compact orchestration strip: endpoints → agents → locks/outputs */}
       {expanded && (
-        <div className="rm-graph-stage" role="region" aria-label={t("多端智能体实时编排图", "Live multi-endpoint orchestration graph")}>
-          <svg viewBox={`0 0 960 ${svgH}`} preserveAspectRatio="xMidYMid meet" className="rm-graph-svg">
-            <defs>
-              <linearGradient id="rm-edge-active" x1="0%" y1="0%" x2="100%" y2="0%">
-                <stop offset="0%" stopColor="#1268db" stopOpacity="0.35" />
-                <stop offset="100%" stopColor="#14a87e" stopOpacity="0.85" />
-              </linearGradient>
-              <linearGradient id="rm-edge-warn" x1="0%" y1="0%" x2="100%" y2="0%">
-                <stop offset="0%" stopColor="#1268db" stopOpacity="0.35" />
-                <stop offset="100%" stopColor="#ea9318" stopOpacity="0.95" />
-              </linearGradient>
-            </defs>
-
-            {/* Column Headers */}
-            <text x="26" y="14" className="rm-svg-col">{t("接入终端 (Endpoints)", "Endpoints")}</text>
-            <text x="392" y="14" className="rm-svg-col">{t("并行智能体 (Agents)", "Parallel Agents")}</text>
-            <text x="752" y="14" className="rm-svg-col">{t("文件锁与产出 (Locks & Commits)", "Locks & Outputs")}</text>
-
-            {/* Edges: Endpoint -> Agent */}
-            {hosts.map((h, hi) =>
-              agents.map((ag, ai) => {
-                const hosted = ag.devices.some(d => d.nodeId === h.node_id);
-                if (!hosted) return null;
-                const y1 = hostY(hi);
-                const y2 = agentY(ai);
-                const isPrimary = ag.primaryNode === h.node_id;
-                const isLive = isPrimary && (ag.state === "working" || ag.state === "awaiting_input");
-                const stroke =
-                  ag.state === "awaiting_input" && isPrimary
-                    ? "url(#rm-edge-warn)"
-                    : isPrimary
-                      ? "url(#rm-edge-active)"
-                      : "var(--rule)";
+        <div
+          className="rm-graph-stage"
+          role="region"
+          aria-label={t("多端智能体实时编排图", "Live multi-endpoint orchestration graph")}
+        >
+          <div className="rm-org-col">
+            <span className="rm-org-label">
+              {t("接入终端", "Endpoints")}
+              <em>{hosts.length}</em>
+            </span>
+            <div className="rm-org-items">
+              {hosts.map(h => {
+                const entries = Object.entries(h.rooms_meta ?? {});
+                const meta = (room && h.rooms_meta?.[room]) || entries[0]?.[1];
+                const branch = (meta?.branch || "main").replace("feat/", "");
                 return (
-                  <path
-                    key={`e-ha-${h.node_id}-${ag.agent}`}
-                    d={`M 210 ${y1} C 295 ${y1}, 305 ${y2}, 386 ${y2}`}
-                    fill="none"
-                    stroke={stroke}
-                    strokeWidth={isPrimary ? 1.8 : 1.1}
-                    className={isLive ? "rm-svg-flow" : undefined}
-                  />
+                  <span
+                    key={h.node_id}
+                    className="rm-org-node"
+                    title={`${h.node_id} · ${meta?.branch || "main"} (${h.agents.join(", ")})`}
+                  >
+                    <i className="rm-org-dot is-ok" aria-hidden="true" />
+                    <strong>{h.node_id}</strong>
+                    <small>{branch}</small>
+                  </span>
                 );
-              }),
-            )}
+              })}
+            </div>
+          </div>
 
-            {/* Edges: Agent -> File Lock / Commit Artifact */}
-            {agents.map((ag, ai) =>
-              artifacts.map((art, ki) => {
-                if (art.holder !== ag.agent) return null;
-                const y1 = agentY(ai);
-                const y2 = artY(ki);
-                const active = ag.state === "working" || ag.state === "awaiting_input";
+          <span className="rm-org-arrow" aria-hidden="true">→</span>
+
+          <div className="rm-org-col">
+            <span className="rm-org-label">
+              {t("并行智能体", "Parallel agents")}
+              <em>{agents.length}</em>
+            </span>
+            <div className="rm-org-items">
+              {agents.map(ag => {
+                const selected = selectedAgent === ag.agent;
+                const dotCls =
+                  ag.state === "awaiting_input"
+                    ? "is-warn"
+                    : ag.state === "working"
+                      ? "is-work"
+                      : ag.state === "degraded"
+                        ? "is-err"
+                        : ag.state === "standby"
+                          ? "is-ok"
+                          : "is-idle";
+                const stateText =
+                  ag.state === "awaiting_input"
+                    ? t("待确认", "Choice")
+                    : ag.state === "working"
+                      ? t("执行中", "Active")
+                      : ag.recentDiff
+                        ? `+${ag.recentDiff.insertions}`
+                        : t("待命", "Idle");
                 return (
-                  <path
-                    key={`e-ak-${ag.agent}-${art.key}`}
-                    d={`M 564 ${y1} C 650 ${y1}, 660 ${y2}, 744 ${y2}`}
-                    fill="none"
-                    stroke={art.kind === "lock" ? "url(#rm-edge-warn)" : "url(#rm-edge-active)"}
-                    strokeWidth={1.6}
-                    className={active ? "rm-svg-flow" : undefined}
-                  />
+                  <button
+                    key={ag.agent}
+                    type="button"
+                    className={selected ? "rm-org-node is-agent is-selected" : "rm-org-node is-agent"}
+                    aria-pressed={selected}
+                    onClick={() => onSelectAgent(ag.agent)}
+                  >
+                    <i className={`rm-org-dot ${dotCls}`} aria-hidden="true" />
+                    <AgentIcon name={ag.agent} size={13} />
+                    <strong>@{ag.agent}</strong>
+                    <small>{stateText}</small>
+                  </button>
                 );
-              }),
-            )}
+              })}
+            </div>
+          </div>
 
-            {/* Nodes Column 1: Endpoints */}
-            {hosts.map((h, hi) => {
-              const y = hostY(hi);
-              const entries = Object.entries(h.rooms_meta ?? {});
-              const meta = (room && h.rooms_meta?.[room]) || entries[0]?.[1];
-              return (
-                <g key={h.node_id} transform={`translate(22, ${y - 14})`}>
-                  <rect width="188" height="28" rx="8" className="rm-svg-box" />
-                  <circle cx="13" cy="14" r="3.8" fill="#14a87e" />
-                  <text x="24" y="17.5" className="rm-svg-title">{h.node_id}</text>
-                  <text x="180" y="17.5" textAnchor="end" className="rm-svg-sub">
-                    {(meta?.branch || "main").replace("feat/", "")}
-                  </text>
-                </g>
-              );
-            })}
+          <span className="rm-org-arrow" aria-hidden="true">→</span>
 
-            {/* Nodes Column 2: Interactive Agents */}
-            {agents.map((ag, ai) => {
-              const y = agentY(ai);
-              const color = brandOf(ag.agent).color;
-              const selected = selectedAgent === ag.agent;
-              const dotColor =
-                ag.state === "awaiting_input"
-                  ? "#ea9318"
-                  : ag.state === "working"
-                    ? "#1268db"
-                    : ag.state === "degraded"
-                      ? "#dc2626"
-                      : ag.state === "standby"
-                        ? "#14a87e"
-                        : "#8a99ad";
-              return (
-                <g
-                  key={ag.agent}
-                  transform={`translate(386, ${y - 14})`}
-                  className="rm-svg-node"
-                  onClick={() => onSelectAgent(ag.agent)}
-                >
-                  <rect
-                    width="178"
-                    height="28"
-                    rx="8"
-                    className={selected ? "rm-svg-box is-selected" : "rm-svg-box"}
-                    style={{ stroke: selected ? color : undefined }}
-                  />
-                  {ag.state === "awaiting_input" && (
-                    <circle cx="14" cy="14" r="7" fill="#ea9318" opacity="0.22" className="rm-svg-pulse" />
-                  )}
-                  <circle cx="14" cy="14" r="4" fill={dotColor} />
-                  <text x="25" y="17.5" className="rm-svg-title">@{ag.agent}</text>
-                  <text x="170" y="17.5" textAnchor="end" className="rm-svg-sub">
-                    {ag.state === "awaiting_input"
-                      ? t("待确认", "Choice")
-                      : ag.state === "working"
-                        ? t("执行中", "Active")
-                        : ag.recentDiff
-                          ? `+${ag.recentDiff.insertions}`
-                          : t("待命", "Idle")}
-                  </text>
-                </g>
-              );
-            })}
-
-            {/* Nodes Column 3: Locks & Outputs */}
-            {artifacts.map((art, ki) => {
-              const y = artY(ki);
-              return (
-                <g key={art.key} transform={`translate(744, ${y - 13})`}>
-                  <rect width="194" height="26" rx="7" className="rm-svg-box is-art" />
-                  <text x="10" y="16.5" className="rm-svg-mono">{art.label}</text>
-                  <text x="186" y="16.5" textAnchor="end" className="rm-svg-sub">{art.sub}</text>
-                </g>
-              );
-            })}
-          </svg>
+          <div className="rm-org-col">
+            <span className="rm-org-label">
+              {t("文件锁与产出", "Locks & outputs")}
+              <em>{artifacts.length}</em>
+            </span>
+            <div className="rm-org-items">
+              {artifacts.length === 0 ? (
+                <span className="rm-org-empty">{t("当前没有锁定或提交产出", "No locks or commits yet")}</span>
+              ) : (
+                artifacts.map(art => (
+                  <span key={art.key} className={`rm-org-node is-art is-${art.kind}`}>
+                    <code>{art.label}</code>
+                    <small>{art.sub}</small>
+                  </span>
+                ))
+              )}
+            </div>
+          </div>
         </div>
       )}
     </header>
