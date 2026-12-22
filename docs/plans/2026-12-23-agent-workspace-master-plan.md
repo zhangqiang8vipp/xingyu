@@ -697,3 +697,11 @@
 - 会话沉淀（手动与 `auto_digest`）的时间线条目附带「引用：… · 来源：…」，方便从知识文档回溯原始引用。
 - 测试：`TestConversationLoopLive` 新增引用/来源归一化、持久化回读与超过 20 项返回 400 的断言；`go test ./...` 全绿。
 - 部署：arm64 引擎重建部署（备份 `.bak-cite`）并重启容器。
+
+### 2026-12-23 Feature Flag 按租户/用户覆盖（Phase 4 灰度）
+
+- 新增迁移 `0022_feature_flag_overrides.sql`：`feature_flag_overrides` 表按 `(tenant_id, subject_type, subject_id, feature)` 存储覆盖值，带租户 RLS 与 app/worker 授权。
+- 解析优先级改为：进程 `XINGYU_FEATURES` 快照 < 租户覆盖 < 用户覆盖；`GET /api/v1/features` 返回调用者实际生效值，`requireFeature` / mention guard 均按请求身份实时判断。
+- 新增 `PUT /api/v1/features/{name}`（admin scope）写入租户或用户覆盖，`DELETE /api/v1/features/{name}?subject_type=&subject_id=` 移除覆盖回落下一级；OpenAPI 已同步。
+- 测试：`features_test.go` 覆盖非 admin 403 与未知 flag 400；`TestConversationLoopLive` 覆盖租户关闭→搜索 404→用户覆盖开启→删除用户回落到租户→删除租户恢复快照；`go test ./...` 全绿。
+- 部署：生产已应用迁移 `0022`，arm64 引擎重建部署（备份 `.bak-overrides`）并重启。

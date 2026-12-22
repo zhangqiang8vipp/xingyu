@@ -144,6 +144,10 @@ func TestConversationLoopLive(t *testing.T) {
 	defer srv.Close()
 
 	token := issueTestPAT(t, ctx, authSvc, tenantID, userID, "main")
+	_, adminToken, err := authSvc.CreatePAT(ctx, &domain.PrincipalContext{TenantID: tenantID, ActorID: userID, ActorType: "user"}, "admin", []string{"admin"}, []string{"reader", "writer"}, nil, 1)
+	if err != nil {
+		t.Fatalf("create admin pat: %v", err)
+	}
 	otherToken := issueTestPAT(t, ctx, authSvc, otherTenantID, otherUserID, "other")
 
 	// 1. Agents: relay-discovered agents are listed and online.
@@ -440,6 +444,47 @@ func TestConversationLoopLive(t *testing.T) {
 	})
 	if code != 400 {
 		t.Fatalf("over-limit references = %d, want 400", code)
+	}
+	// 10e. Feature-flag overrides: env snapshot < tenant override < user override.
+	code, _ = liveJSON(t, srv, "PUT", "/api/v1/features/"+FeatureConvSearch, token, map[string]any{"enabled": false})
+	if code != 403 {
+		t.Fatalf("non-admin feature override = %d, want 403", code)
+	}
+	code, _ = liveJSON(t, srv, "PUT", "/api/v1/features/"+FeatureConvSearch, adminToken, map[string]any{"enabled": false, "subject_type": "tenant"})
+	if code != 200 {
+		t.Fatalf("tenant override = %d", code)
+	}
+	code, flags := liveJSON(t, srv, "GET", "/api/v1/features", token, nil)
+	if fd, _ := flags["data"].(map[string]any); code != 200 || fd == nil || fd[FeatureConvSearch] != false {
+		t.Fatalf("tenant override not effective: %d %v", code, flags)
+	}
+	code, _ = liveJSON(t, srv, "GET", "/api/v1/conversations/"+groupID+"/messages/search?q=x", token, nil)
+	if code != 404 {
+		t.Fatalf("disabled search should be 404, got %d", code)
+	}
+	code, _ = liveJSON(t, srv, "PUT", "/api/v1/features/"+FeatureConvSearch, adminToken, map[string]any{"enabled": true, "subject_type": "user", "subject_id": userID.String()})
+	if code != 200 {
+		t.Fatalf("user override = %d", code)
+	}
+	code, flags = liveJSON(t, srv, "GET", "/api/v1/features", token, nil)
+	if fd, _ := flags["data"].(map[string]any); code != 200 || fd == nil || fd[FeatureConvSearch] != true {
+		t.Fatalf("user override should beat tenant: %d %v", code, flags)
+	}
+	code, _ = liveJSON(t, srv, "DELETE", "/api/v1/features/"+FeatureConvSearch+"?subject_type=user&subject_id="+userID.String(), adminToken, nil)
+	if code != 200 {
+		t.Fatalf("delete user override = %d", code)
+	}
+	code, flags = liveJSON(t, srv, "GET", "/api/v1/features", token, nil)
+	if fd, _ := flags["data"].(map[string]any); code != 200 || fd == nil || fd[FeatureConvSearch] != false {
+		t.Fatalf("fallback to tenant override failed: %d %v", code, flags)
+	}
+	code, _ = liveJSON(t, srv, "DELETE", "/api/v1/features/"+FeatureConvSearch, adminToken, nil)
+	if code != 200 {
+		t.Fatalf("delete tenant override = %d", code)
+	}
+	code, flags = liveJSON(t, srv, "GET", "/api/v1/features", token, nil)
+	if fd, _ := flags["data"].(map[string]any); code != 200 || fd == nil || fd[FeatureConvSearch] != true {
+		t.Fatalf("delete should restore snapshot: %d %v", code, flags)
 	}
 	// 11. Cross-tenant isolation: other user gets 404.
 	code, _ = liveJSON(t, srv, "GET", "/api/v1/conversations/"+groupID, otherToken, nil)

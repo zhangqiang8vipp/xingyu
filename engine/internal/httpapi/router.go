@@ -416,6 +416,8 @@ func (r *Router) registerRoutes() {
 	r.mux.HandleFunc("POST /api/v1/war-room/read", r.withAuth(r.roomMarkRead))
 	r.mux.HandleFunc("GET /api/v1/agents", r.withAuth(r.listAgents))
 	r.mux.HandleFunc("GET /api/v1/features", r.withAuth(r.listFeatures))
+	r.mux.HandleFunc("PUT /api/v1/features/{name}", r.withAuth(r.putFeatureOverride))
+	r.mux.HandleFunc("DELETE /api/v1/features/{name}", r.withAuth(r.deleteFeatureOverride))
 	r.mux.HandleFunc("GET /api/v1/conversations", r.withAuth(r.listConversations))
 	r.mux.HandleFunc("POST /api/v1/conversations", r.withAuth(r.createConversation))
 	r.mux.HandleFunc("GET /api/v1/conversations/{id}", r.withAuth(r.getConversation))

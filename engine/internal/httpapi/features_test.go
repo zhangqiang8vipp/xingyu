@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/xingyu/engine/internal/domain"
@@ -28,11 +29,30 @@ func TestFeatureFlagGateReturns404(t *testing.T) {
 	}
 	rec := httptest.NewRecorder()
 	pc := &domain.PrincipalContext{RequestID: "req-test"}
-	if r.requireFeature(rec, pc, FeatureConvRename) {
+	if r.requireFeature(rec, httptest.NewRequest(http.MethodPost, "/", nil), pc, FeatureConvRename) {
 		t.Fatal("expected disabled feature to fail gate")
 	}
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("status = %d, want 404", rec.Code)
+	}
+}
+
+func TestFeatureOverrideRejectsNonAdminAndUnknownFlag(t *testing.T) {
+	r := &Router{svc: Services{Features: map[string]bool{}}}
+	req := httptest.NewRequest(http.MethodPut, "/api/v1/features/conv_tasks", strings.NewReader(`{"enabled":false}`))
+	req.SetPathValue("name", FeatureConvTasks)
+	rec := httptest.NewRecorder()
+	r.putFeatureOverride(rec, req, &domain.PrincipalContext{RequestID: "req-test"})
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("non-admin status = %d, want 403", rec.Code)
+	}
+	admin := &domain.PrincipalContext{RequestID: "req-test", Scopes: map[string]bool{"admin": true}}
+	req = httptest.NewRequest(http.MethodPut, "/api/v1/features/nope", strings.NewReader(`{"enabled":false}`))
+	req.SetPathValue("name", "nope")
+	rec = httptest.NewRecorder()
+	r.putFeatureOverride(rec, req, admin)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("unknown flag status = %d, want 400", rec.Code)
 	}
 }
 

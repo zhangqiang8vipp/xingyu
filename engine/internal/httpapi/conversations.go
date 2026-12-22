@@ -875,7 +875,7 @@ func parseConversationSearchLimit(raw string) int {
 
 func (r *Router) searchConversationMessages(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
 	w.Header().Set("Cache-Control", "no-store")
-	if !r.requireFeature(w, pc, FeatureConvSearch) {
+	if !r.requireFeature(w, req, pc, FeatureConvSearch) {
 		return
 	}
 	if !r.tenantReadOK(w, pc, "knowledge:read") {
@@ -958,7 +958,7 @@ func (r *Router) searchConversationMessages(w http.ResponseWriter, req *http.Req
 // searchAllConversationMessages searches message bodies across every conversation the caller belongs to.
 func (r *Router) searchAllConversationMessages(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
 	w.Header().Set("Cache-Control", "no-store")
-	if !r.requireFeature(w, pc, FeatureConvSearch) {
+	if !r.requireFeature(w, req, pc, FeatureConvSearch) {
 		return
 	}
 	if !r.tenantReadOK(w, pc, "knowledge:read") {
@@ -1325,7 +1325,7 @@ func (r *Router) postConversationMessage(w http.ResponseWriter, req *http.Reques
 		for _, m := range extractMentions(body, agentHandles) {
 			mentions = append(mentions, m)
 		}
-		if r.featureOn(FeatureConvMentionGuard) {
+		if r.featureOnFor(req.Context(), pc, FeatureConvMentionGuard) {
 			mentions = restrictMentionsToMembers(mentions, agentHandles)
 		}
 		toAgent, toAgents := resolveConversationRecipients(c.Kind, in.ToAgent, in.ToAgents, in.Broadcast, mentions, members)
@@ -1440,7 +1440,7 @@ var conversationTaskKinds = map[string]bool{"dispatch": true, "handoff": true, "
 // Optional ?status=open|claimed|done filters by task state; newest first, max 200.
 func (r *Router) listConversationTasks(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
 	w.Header().Set("Cache-Control", "no-store")
-	if !r.requireFeature(w, pc, FeatureConvTasks) {
+	if !r.requireFeature(w, req, pc, FeatureConvTasks) {
 		return
 	}
 	if !r.tenantReadOK(w, pc, "knowledge:read") {
@@ -1491,7 +1491,7 @@ func (r *Router) listConversationTasks(w http.ResponseWriter, req *http.Request,
 // Transitions are row-locked so concurrent claims cannot both succeed.
 func (r *Router) conversationTaskAction(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext, action string) {
 	w.Header().Set("Cache-Control", "no-store")
-	if !r.requireFeature(w, pc, FeatureConvTasks) {
+	if !r.requireFeature(w, req, pc, FeatureConvTasks) {
 		return
 	}
 	if !r.tenantReadOK(w, pc, "knowledge:read") {
@@ -1790,7 +1790,7 @@ func (r *Router) removeConversationMember(w http.ResponseWriter, req *http.Reque
 
 func (r *Router) renameConversation(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
 	w.Header().Set("Cache-Control", "no-store")
-	if !r.requireFeature(w, pc, FeatureConvRename) {
+	if !r.requireFeature(w, req, pc, FeatureConvRename) {
 		return
 	}
 	if !r.tenantReadOK(w, pc, "knowledge:read") {
@@ -1876,7 +1876,7 @@ func (r *Router) renameConversation(w http.ResponseWriter, req *http.Request, pc
 
 func (r *Router) deleteConversation(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
 	w.Header().Set("Cache-Control", "no-store")
-	if !r.requireFeature(w, pc, FeatureConvDelete) {
+	if !r.requireFeature(w, req, pc, FeatureConvDelete) {
 		return
 	}
 	if !r.tenantReadOK(w, pc, "knowledge:read") {
