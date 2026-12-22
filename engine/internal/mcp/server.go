@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -305,6 +306,38 @@ func WithToolset(ctx context.Context, toolset string) context.Context {
 	return context.WithValue(ctx, mcpToolSetKey, strings.TrimSpace(toolset))
 }
 
+// mcpToolName extracts the tool name for tools/call requests so activity telemetry records
+// real tool usage instead of a generic transport method.
+func mcpToolName(req RPCRequest) string {
+	if req.Method != "tools/call" {
+		return ""
+	}
+	var p struct {
+		Name string `json:"name"`
+	}
+	_ = json.Unmarshal(req.Params, &p)
+	return p.Name
+}
+
+// recordMCPActivityAsync writes one row per JSON-RPC request without adding latency to the
+// response path. Best-effort only; telemetry failures are intentionally ignored.
+func (s *Server) recordMCPActivityAsync(pc *domain.PrincipalContext, method, toolName string, statusCode int, duration time.Duration) {
+	if s.appPool == nil || pc == nil {
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_ = s.appPool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
+			_, err := tx.Exec(ctx, `
+				INSERT INTO mcp_activity_logs (id, tenant_id, actor_id, client_label, method, tool_name, status_code, duration_ms)
+				VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+			`, domain.NewID(), pc.TenantID, pc.ActorID, pc.ActorType, method, toolName, statusCode, int(duration.Milliseconds()))
+			return err
+		})
+	}()
+}
+
 // HandleHTTP serves stateless MCP Streamable HTTP POST /mcp (and DELETE session close) requests.
 func (s *Server) HandleHTTP(w http.ResponseWriter, r *http.Request, pc *domain.PrincipalContext) {
 	if r.Method == http.MethodDelete {
@@ -354,10 +387,18 @@ func (s *Server) HandleHTTP(w http.ResponseWriter, r *http.Request, pc *domain.P
 		}
 		responses := make([]RPCResponse, 0, len(batch))
 		for _, item := range batch {
+			t0 := time.Now()
 			if isNotificationID(item.ID) {
+				s.recordMCPActivityAsync(pc, item.Method, mcpToolName(item), http.StatusAccepted, time.Since(t0))
 				continue
 			}
-			responses = append(responses, s.Dispatch(reqCtx, pc, item))
+			resp := s.Dispatch(reqCtx, pc, item)
+			code := http.StatusOK
+			if resp.Error != nil {
+				code = http.StatusBadRequest
+			}
+			s.recordMCPActivityAsync(pc, item.Method, mcpToolName(item), code, time.Since(t0))
+			responses = append(responses, resp)
 		}
 		if len(responses) == 0 {
 			w.WriteHeader(http.StatusAccepted)
@@ -372,19 +413,28 @@ func (s *Server) HandleHTTP(w http.ResponseWriter, r *http.Request, pc *domain.P
 		domain.WriteJSON(w, http.StatusBadRequest, RPCResponse{JSONRPC: "2.0", ID: json.RawMessage("null"), Error: &RPCError{Code: -32700, Message: "parse error"}})
 		return
 	}
+	reqStarted := time.Now()
+	toolName := mcpToolName(req)
 	// Any JSON-RPC message without ID (e.g. notifications/initialized) MUST return 202 Accepted with empty body
 	if isNotificationID(req.ID) {
+		s.recordMCPActivityAsync(pc, req.Method, toolName, http.StatusAccepted, time.Since(reqStarted))
 		slog.Info("mcp_rpc", "method", req.Method, "notification", true)
 		w.WriteHeader(http.StatusAccepted)
 		return
 	}
 	// Validate optional Mcp-Method header consistency
 	if hdrMethod := strings.TrimSpace(r.Header.Get("Mcp-Method")); hdrMethod != "" && hdrMethod != req.Method {
+		s.recordMCPActivityAsync(pc, req.Method, toolName, http.StatusBadRequest, time.Since(reqStarted))
 		domain.WriteJSON(w, http.StatusBadRequest, RPCResponse{JSONRPC: "2.0", ID: req.ID, Error: &RPCError{Code: -32600, Message: "Mcp-Method header does not match JSON-RPC method"}})
 		return
 	}
 	resp := s.Dispatch(reqCtx, pc, req)
-	slog.Info("mcp_rpc", "method", req.Method, "id", string(req.ID), "has_err", resp.Error != nil)
+	actCode := http.StatusOK
+	if resp.Error != nil {
+		actCode = http.StatusBadRequest
+	}
+	s.recordMCPActivityAsync(pc, req.Method, toolName, actCode, time.Since(reqStarted))
+	slog.Info("mcp_rpc", "method", req.Method, "tool", toolName, "id", string(req.ID), "has_err", resp.Error != nil, "ms", time.Since(reqStarted).Milliseconds())
 	if req.Method == "initialize" {
 		if m, ok := resp.Result.(map[string]any); ok {
 			if pv, ok := m["protocolVersion"].(string); ok && pv != "" {

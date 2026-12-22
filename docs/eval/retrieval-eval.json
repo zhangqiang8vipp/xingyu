@@ -1,0 +1,80 @@
+{
+  "version": 1,
+  "description": "XINGYU MCP retrieval regression set. Top1 must match an accepted document id and contain expected_ast_contains. Cases include canonical baselines plus real queries observed in rag_query_logs.",
+  "cases": [
+    {
+      "id": "weijianwei_alert_send",
+      "query": "卫健委 告警 发送",
+      "category": "baseline",
+      "accepted_doc_ids": ["01a27cce-dfc2-7020-83e5-2e2a370f4224"],
+      "expected_ast_contains": "边缘模拟告警接口"
+    },
+    {
+      "id": "weijianwei_simulated_alert",
+      "query": "模拟告警 发送",
+      "category": "baseline",
+      "accepted_doc_ids": ["01a27cce-dfc2-7020-83e5-2e2a370f4224"],
+      "expected_ast_contains": "边缘模拟告警接口"
+    },
+    {
+      "id": "gateway_cert_renew_2026",
+      "query": "网关 证书 续期 2026",
+      "category": "baseline",
+      "accepted_doc_ids": ["01a281e7-e393-7aa9-a10b-b02448ca343f"],
+      "expected_ast_contains": "管理端与卸载服务证书提取规范"
+    },
+    {
+      "id": "nvr_playback_missing",
+      "query": "录像回放 调不出来 怎么办",
+      "category": "baseline",
+      "accepted_doc_ids": ["01a27cce-dfce-75ae-acef-78f140e4de11"],
+      "expected_ast_contains": "NVR-240"
+    },
+    {
+      "id": "alarm_push_config",
+      "query": "报警推送怎么配置",
+      "category": "baseline",
+      "accepted_doc_ids": ["01a281e7-e393-7aa9-a10b-b02448ca343f"],
+      "expected_ast_contains": "辅警无 6443"
+    },
+    {
+      "id": "paradedb_disk_502",
+      "query": "ParadeDB 磁盘 502",
+      "category": "baseline",
+      "accepted_doc_ids": ["01a27cce-dfce-75ae-acef-78f140e4de11"],
+      "expected_ast_contains": "磁盘 100%"
+    },
+    {
+      "id": "gameviewer_reverse_xor",
+      "query": "GameViewer 逆向 xor edx",
+      "category": "baseline",
+      "accepted_doc_ids": ["01a28e1c-3e1a-70b8-85d5-e442a8531f47"],
+      "expected_ast_contains": "最终补丁内容"
+    },
+    {
+      "id": "xingyu_engine_deploy_port",
+      "query": "xingyu 引擎 部署 端口",
+      "category": "baseline_tie",
+      "accepted_doc_ids": [
+        "01a27e6f-3ed9-78ba-ac27-6a3e51a30932",
+        "01a27f21-716e-72cf-933c-0393d3447562"
+      ],
+      "expected_ast_contains": "RULE-20261216-2126",
+      "note": "Weekly summary and canonical ADR carry the same rule heading and can tie exactly; both are valid top1 answers."
+    },
+    {
+      "id": "real_log_personal_credentials",
+      "query": "个人密码账号在哪呢？",
+      "category": "real_query_log",
+      "accepted_doc_ids": ["01a28826-84f5-70c6-9b59-73fc4e82d716"],
+      "expected_ast_contains": "账号主表"
+    },
+    {
+      "id": "real_log_service_credentials",
+      "query": "服务密钥与接入凭证总表",
+      "category": "real_query_log",
+      "accepted_doc_ids": ["01a2829b-6b89-7916-887e-72e6836a631a"],
+      "expected_ast_contains": "服务凭证"
+    }
+  ]
+}

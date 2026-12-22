@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"time"
 	"unicode"
 
 	"github.com/google/uuid"
@@ -109,6 +110,7 @@ func (s *Server) handleKnowledgeSearch(ctx context.Context, pc *domain.Principal
 	if s.ragSvc == nil {
 		return nil, domain.NewError(http.StatusServiceUnavailable, domain.ErrBadRequest, "search service unavailable", nil)
 	}
+	searchStart := time.Now()
 
 	topK := in.TopK
 	if topK <= 0 {
@@ -137,6 +139,11 @@ func (s *Server) handleKnowledgeSearch(ctx context.Context, pc *domain.Principal
 	if err != nil {
 		return nil, err
 	}
+	topScore := float32(0)
+	if len(res.Hits) > 0 {
+		topScore = float32(res.Hits[0].Score)
+	}
+	s.logSearchQueryAsync(pc, in.Query, string(res.StrategyUsed), len(res.Hits), topScore, int(time.Since(searchStart).Milliseconds()), in.PrivateKey == "")
 
 	hits := mergeAdjacentHits(res.Hits)
 	hits = filterHitsByScoreRatio(hits, in.MinScoreRatio)
@@ -210,6 +217,24 @@ func (s *Server) handleKnowledgeSearch(ctx context.Context, pc *domain.Principal
 		}
 	}
 	return out, nil
+}
+
+// logSearchQueryAsync records MCP knowledge_search traffic in rag_query_logs for real-query
+// evaluation and miss analysis. E2EE-key searches are skipped so key-bearing queries are never
+// persisted. Logging is best-effort and off the response path.
+func (s *Server) logSearchQueryAsync(pc *domain.PrincipalContext, query, strategy string, hitCount int, topScore float32, latencyMs int, allow bool) {
+	if !allow || s.appPool == nil || s.ragSvc == nil || pc == nil || strings.TrimSpace(query) == "" {
+		return
+	}
+	q := []rune(query)
+	if len(q) > 500 {
+		query = string(q[:500])
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_ = s.ragSvc.LogQuery(ctx, pc, query, strategy, hitCount, topScore, latencyMs, hitCount == 0)
+	}()
 }
 
 // resolveSearchSpaceIDs turns space_id references (uuid, slug or name) into UUIDs.
