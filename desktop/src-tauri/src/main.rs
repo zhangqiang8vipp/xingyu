@@ -18,6 +18,63 @@ use tauri::{AppHandle, Manager, State};
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
 
+#[cfg(windows)]
+mod single_instance {
+    use std::ffi::c_void;
+
+    type Handle = *mut c_void;
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn CreateMutexW(attrs: *mut c_void, initial_owner: i32, name: *const u16) -> Handle;
+        fn GetLastError() -> u32;
+    }
+
+    #[link(name = "user32")]
+    extern "system" {
+        fn FindWindowW(class: *const u16, title: *const u16) -> Handle;
+        fn ShowWindow(hwnd: Handle, cmd: i32) -> i32;
+        fn SetForegroundWindow(hwnd: Handle) -> i32;
+    }
+
+    pub struct Guard(Handle);
+    // The mutex handle is process-wide and only released when the process exits.
+    unsafe impl Send for Guard {}
+
+    pub fn acquire() -> Option<Guard> {
+        let name: Vec<u16> = "Local\\XingyuNode.SingleInstance.v1"
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
+        unsafe {
+            let h = CreateMutexW(std::ptr::null_mut(), 0, name.as_ptr());
+            // Fail open on unexpected API errors so an OS quirk never blocks startup.
+            if h.is_null() {
+                return Some(Guard(h));
+            }
+            // ERROR_ALREADY_EXISTS = 183: another Xingyu Node instance owns the lock.
+            if GetLastError() == 183 {
+                return None;
+            }
+            Some(Guard(h))
+        }
+    }
+
+    pub fn focus_existing() {
+        let title: Vec<u16> = "星屿节点 · Xingyu Node"
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
+        unsafe {
+            let hwnd = FindWindowW(std::ptr::null(), title.as_ptr());
+            if !hwnd.is_null() {
+                ShowWindow(hwnd, 5); // SW_SHOW
+                SetForegroundWindow(hwnd);
+            }
+        }
+    }
+}
+
 const RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
 const RUN_VALUE: &str = "XingyuNode";
 const BUILTIN_ORDER: [&str; 12] = [
@@ -1445,6 +1502,17 @@ fn autostart_enabled() -> bool {
 // ---------------------------------------------------------------- app
 
 fn main() {
+    // Only one tray client may run per Windows session. A second launch brings
+    // the existing window forward instead of stacking duplicate tray icons/relays.
+    #[cfg(windows)]
+    let _instance_guard = match single_instance::acquire() {
+        Some(guard) => guard,
+        None => {
+            single_instance::focus_existing();
+            return;
+        }
+    };
+
     let state = AppState(Arc::new(Mutex::new(Inner {
         child: None,
         logs: VecDeque::new(),

@@ -26,6 +26,10 @@ DEFAULT_PAGE_SIZE = 25
 MAX_PAGE_SIZE = 100
 SEARCH_MARK_START = "⟦"
 SEARCH_MARK_END = "⟧"
+# List/detail queries must never pull the multi-megabyte `body` column unless a
+# search fallback actually needs it; keeping this projection small is what makes
+# deep session lists fast once a project has tens of thousands of sessions.
+LIST_COLUMNS = "id, agent, sid, title, updated_at, snippet, message_count"
 
 
 def db_path() -> Path:
@@ -205,17 +209,26 @@ def _upsert_session(
     _fts_insert(con, rowid, title, snippet, body)
 
 
+def _full_fts_row(con: sqlite3.Connection, row: sqlite3.Row | dict) -> sqlite3.Row | dict:
+    """Fetch title/snippet/body required by the external-content FTS delete protocol."""
+    if "body" in row.keys():
+        return row
+    full = con.execute("SELECT id, title, snippet, body FROM sessions WHERE id=?", (int(row["id"]),)).fetchone()
+    return full if full is not None else row
+
+
 def _touch_session_meta(con: sqlite3.Connection, row: sqlite3.Row, title: str, snippet: str, source_updated_at: str) -> None:
-    _fts_delete(con, row)
+    full = _full_fts_row(con, row)
+    _fts_delete(con, full)
     con.execute(
         "UPDATE sessions SET title=?, snippet=?, source_updated_at=?, indexed_at=? WHERE id=?",
         (title, snippet or str(row["snippet"] or ""), source_updated_at, _now_iso(), int(row["id"])),
     )
-    _fts_insert(con, int(row["id"]), title, snippet or str(row["snippet"] or ""), str(row["body"] or ""))
+    _fts_insert(con, int(row["id"]), title, snippet or str(row["snippet"] or ""), str(full["body"] or ""))
 
 
 def _delete_session(con: sqlite3.Connection, row: sqlite3.Row) -> None:
-    _fts_delete(con, row)
+    _fts_delete(con, _full_fts_row(con, row))
     con.execute("DELETE FROM sessions WHERE id=?", (int(row["id"]),))
 
 
@@ -237,7 +250,7 @@ def _summary(con: sqlite3.Connection, project_dir: str) -> dict:
     ).fetchall()
     total = sum(int(r["c"] or 0) for r in agent_rows)
     latest = con.execute(
-        "SELECT * FROM sessions WHERE project_dir=? ORDER BY updated_at DESC, id DESC LIMIT 1",
+        f"SELECT {LIST_COLUMNS} FROM sessions WHERE project_dir=? ORDER BY updated_at DESC, id DESC LIMIT 1",
         (project_dir,),
     ).fetchone()
     meta = con.execute("SELECT value FROM index_meta WHERE key=?", (f"project:{project_dir}",)).fetchone()
@@ -285,7 +298,10 @@ def sync_project(repo_dir: Path | str, force: bool = False) -> dict:
             items = xs.discover_sessions(rdir, agents=xs.SESSION_SCAN_AGENTS, limit=MAX_SESSIONS_PER_PROJECT)
         except Exception:
             items = []
-        existing_rows = con.execute("SELECT * FROM sessions WHERE project_dir=?", (key,)).fetchall()
+        existing_rows = con.execute(
+            "SELECT id, agent, sid, source_updated_at, message_count, title, snippet FROM sessions WHERE project_dir=?",
+            (key,),
+        ).fetchall()
         existing: dict[tuple[str, str], sqlite3.Row] = {
             (str(r["agent"] or ""), str(r["sid"] or "")): r for r in existing_rows
         }
@@ -400,7 +416,7 @@ def _query_with_fts(con: sqlite3.Connection, project_dir: str, q: str, agent: st
     total = int(con.execute(f"SELECT COUNT(*) {from_sql} WHERE {where_sql}", params).fetchone()[0])
     rows = con.execute(
         f"""
-        SELECT s.id, s.agent, s.sid, s.title, s.updated_at, s.snippet, s.message_count, s.body,
+        SELECT s.id, s.agent, s.sid, s.title, s.updated_at, s.snippet, s.message_count,
                snippet(sessions_fts, -1, '{SEARCH_MARK_START}', '{SEARCH_MARK_END}', '…', 18) AS hit
         {from_sql}
         WHERE {where_sql}
@@ -425,7 +441,7 @@ def _query_with_like(con: sqlite3.Connection, project_dir: str, q: str, agent: s
     where_sql = " AND ".join(where)
     total = int(con.execute(f"SELECT COUNT(*) FROM sessions WHERE {where_sql}", params).fetchone()[0])
     rows = con.execute(
-        f"SELECT * FROM sessions WHERE {where_sql} ORDER BY updated_at DESC, id DESC LIMIT ? OFFSET ?",
+        f"SELECT {LIST_COLUMNS} FROM sessions WHERE {where_sql} ORDER BY updated_at DESC, id DESC LIMIT ? OFFSET ?",
         [*params, limit, offset],
     ).fetchall()
     return total, rows
@@ -478,7 +494,7 @@ def query_sessions(
             where_sql = " AND ".join(where)
             total = int(con.execute(f"SELECT COUNT(*) FROM sessions WHERE {where_sql}", params).fetchone()[0])
             rows = con.execute(
-                f"SELECT * FROM sessions WHERE {where_sql} ORDER BY updated_at DESC, id DESC LIMIT ? OFFSET ?",
+                f"SELECT {LIST_COLUMNS} FROM sessions WHERE {where_sql} ORDER BY updated_at DESC, id DESC LIMIT ? OFFSET ?",
                 [*params, page_size, offset],
             ).fetchall()
         pages = max(1, (total + page_size - 1) // page_size)
@@ -494,7 +510,10 @@ def query_sessions(
                 if hit:
                     snippet_text = hit
                 else:
-                    body = str(r["body"] or "")
+                    # Only pull the large body text when a short/LIKE query did
+                    # not produce an FTS snippet for this particular row.
+                    body_row = con.execute("SELECT body FROM sessions WHERE id=?", (int(r["id"]),)).fetchone()
+                    body = str(body_row["body"] or "") if body_row else ""
                     where_text = body if q.lower() in body.lower() else (snippet_text + "\n" + body)
                     snippet_text = _make_excerpt(where_text, q)
             sessions_out.append(_brief_from_row(r, snippet_text))
