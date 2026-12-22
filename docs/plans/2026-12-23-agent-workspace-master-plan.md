@@ -763,3 +763,9 @@
 - 桌面端 `desktop/ui/app.js`：会话列表改为 `limit=30` 游标分页，新增 `convCursor / convHasMore / convMoreLoading / convSeq`；首屏或静默刷新拉取第一页后按 ID 合并，保留已加载的旧分页会话，不清空历史；新增「加载更多会话」按钮与 `loadOlderConversations()`，按 `cursor` 追加去重，并用请求序号防止刷新与翻页竞态。
 - `desktop/ui/style.css`：新增 `.side-conv-more` 按钮样式与禁用态。
 - 验证：`node --check desktop/ui/app.js`、`cargo build --release --offline` 通过；生产 `GET /api/v1/conversations?limit=1` 返回标准 `data / has_more / next_cursor` 结构；桌面端已重启并正常加载侧栏会话列表。
+
+### 2026-12-23 Agent 定向读取 Token 节省测量（Phase 2 验收）
+
+- 新增 `engine/internal/mcp/conversations_token_live_test.go`（`XINGYU_LIVE_DB_TEST=1` 时运行）：在 10 Agent 群聊中构造 112 条消息（100 条发给其他 Agent、8 条定向 `agy`、4 条广播），对比全量房间读取与 `conversation_read(for_agent=agy)` 第一页响应。
+- 实测：全量读取 50 条 / 8,538 字符 / 约 7,610 token；定向读取 12 条 / 2,040 字符 / 约 1,644 token；消息数 -76%、估算 token 约 -78%。
+- 报告：`docs/performance/2026-12-23-agent-token-savings.md`（含复现命令与本地合成场景边界）。
