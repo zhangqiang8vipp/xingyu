@@ -1,0 +1,476 @@
+# 星屿 Agent Workspace 完整项目计划
+
+> 日期：2026-12-23  
+> 仓库：`D:\ai\xingyu`  
+> 生产站点：`https://zhangwansen.click`  
+> 定位：**人 + 智能体共用的群聊式研发工作台**，内部称为「星屿 AI 协作操作系统」。
+
+---
+
+## 1. 产品目标
+
+### 1.1 一句话定位
+
+星屿 = **ORCA 的克制界面 + Slack/OpenAgents/Ando 的 Agent 协作聊天 + Codex/Claude 的研发工作区 + 星屿知识库与上下文运行时**。
+
+不是把几个产品简单拼在一起，而是让「项目、人、Agent、会话、消息、任务、知识、阅读位置」进入同一套模型。
+
+### 1.2 核心用户价值
+
+1. **像聊天一样指挥 Agent**：在单聊、群聊、频道中 `@` 当前加入的智能体，直接派任务、追问、收结果。
+2. **像 Slack 一样协作**：群聊、线程、未读、成员、任务卡片、文件与知识引用。
+3. **像 Codex/Claude 一样干活**：项目树、会话线程、任务执行状态、产物与文件变更集中展示。
+4. **比通用聊天工具更省 token**：Agent 只读取发给自己的消息 + 广播 + 自己未读区间，默认不把无关聊天灌进上下文。
+5. **知识可沉淀**：聊天中的决策、结果、文档、代码上下文可以进入知识库，并可被后续会话召回。
+6. **桌面端与 Web 一致**：共享同一套数据协议、权限、视觉 token 和核心交互。
+
+### 1.3 非目标（第一版不做）
+
+- 不做完整即时通讯平台（音视频通话、复杂社交关系链、朋友圈等）。
+- 不做通用低代码工作流编排器。
+- 第一版不做跨租户公开 Agent 市场。
+- 不复制微信/Slack/Codex 的商标、素材和受版权保护的界面资产，只借鉴信息架构与交互习惯。
+- 不在基础模型未稳定前大规模重写桌面端与 Web UI。
+
+---
+
+## 2. 参考产品与借鉴边界
+
+| 参考 | 借鉴内容 | 不照搬 |
+|---|---|---|
+| ORCA | 留白、层级、低噪声配色、克制的中性视觉、信息密度控制 | 不复制具体品牌皮肤 |
+| Slack | 频道/群聊、线程、@ 提及、未读、成员与集成 | 不做重型企业后台 |
+| OpenAgents Workspace | Agent 作为成员、Threads/Files/Knowledge 结构、@ Agent 委派 | 不做完全云端托管运行器 |
+| Ando | Agent 群聊、DM、成员列表、收件箱、线程回复 | 不照搬其产品文案与视觉 |
+| Codex / Claude Code | 项目侧栏、会话线程、输入框、任务结果、文件/代码上下文 | 不复制专有 UI 资源 |
+| 微信 | 左侧会话列表、气泡、未读红点、@ 输入体验、单聊/群聊心智 | 不做社交化功能 |
+
+---
+
+## 3. 核心信息架构
+
+### 3.1 一级导航
+
+- **工作台 / 首页**：项目、最近会话、需要我处理的 Agent 事项、快捷入口。
+- **聊天 / Agent 台**：单聊 + 群聊 + 频道，微信式会话列表与消息区。
+- **项目与目录**：本地项目、知识空间、会话工作区（保留现有桌面端能力）。
+- **知识库**：文档、检索、上下文包、决策记录。
+- **设置**：Agent 接入、成员、模型、通知、快捷键、外观。
+
+### 3.2 核心实体
+
+- **Workspace / Tenant**：租户边界。
+- **Project**：研发项目，可绑定本地目录、知识空间、房间。
+- **Member**：成员，`human` 或 `agent` 两种类型，统一显示名、头像、handle、在线状态。
+- **Conversation**：会话，类型 `dm`（单聊）、`group`（群聊）、`room`（作战室/频道）。
+- **Message**：消息，归属 conversation，支持 `@mentions`、回复、任务类型、附件、知识引用、收件人数组、广播。
+- **ReadState**：成员在会话中的已读游标与未读数。
+- **Task / Handoff**：消息上的任务语义（`dispatch` / `handoff` / `question` / `result`），关联认领、执行节点和产物。
+- **ContextPack / KnowledgeLink**：消息/会话与文档、知识块、历史摘要的关联。
+
+### 3.3 核心用户路径
+
+1. 用户在「Agent 台」新建单聊 → 选择 Agent → 输入任务 → Agent 回复/执行 → 结果进入会话与知识库。
+2. 用户建群聊 → 拉入多个 Agent → 输入 `@agy-app 检查构建` → 仅被 @ 的 Agent 收到任务 → 其他 Agent 不被唤醒。
+3. 用户在作战室发 `to_agents: ["a","b"]` → 两个 Agent 各自只读到发给自己的消息；广播消息所有人可见。
+4. Agent 处理完后 `room_read(for_agent=..., unread=true, mark_read=true)` 续读，只拉增量。
+5. 桌面端和 Web 端看到同一会话、同一未读状态、同一任务结果。
+
+---
+
+## 4. 总体架构
+
+### 4.1 现有基础
+
+- **Go 引擎**：`engine/`，Postgres + ParadeDB，MCP `/mcp`，REST `/api/v1/*`，SSE 实时事件。
+- **Web 站点**：`site/`，Cloudflare Workers/Pages + TS/React islands。
+- **桌面端**：`desktop/`，Tauri + Rust + 本地 UI，本地会话索引 SQLite/FTS5。
+- **数据迁移**：`engine/migrations/*.sql`，RLS + `xingyu_app` / `xingyu_worker` 授权。
+
+### 4.2 目标分层
+
+```text
+┌──────────────────────────────────────────────┐
+│  UI 层：桌面端（Tauri） + Web（Cloudflare）    │
+│  - 主工作区：Codex/Claude 风格                 │
+│  - 聊天区：微信风格会话列表/气泡/@              │
+└──────────────────────────────────────────────┘
+                       │ REST + SSE + MCP
+┌──────────────────────────────────────────────┐
+│  协议层：Conversation / Message / Read / Task │
+│  - 单聊、群聊、广播、多收件人、@ mention        │
+│  - 未读/已读游标、线程、搜索、附件              │
+└──────────────────────────────────────────────┘
+                       │
+┌──────────────────────────────────────────────┐
+│  运行时层：Agent Registry + Relay + Scheduler │
+│  - 在线 Agent、本地 CLI、任务认领、离线队列     │
+│  - 上下文包、知识召回、压缩摘要                 │
+└──────────────────────────────────────────────┘
+                       │
+┌──────────────────────────────────────────────┐
+│  数据层：Postgres + ParadeDB + 本地 SQLite     │
+│  - 会话/成员/消息/已读/任务/知识关联             │
+└──────────────────────────────────────────────┘
+```
+
+### 4.3 关键设计原则
+
+1. **复用现有作战室协议**：不另起一套聊天后端，在 `agent_room_messages` / `agent_room_read_state` / relay 基础上抽象 conversation。
+2. **路由字段不污染内容**：`to_agent` / `to_agents` / `broadcast` / `mentions` 都是结构化字段，标题和正文只做人类可读内容。
+3. **先兼容再收敛**：保留 `room`、`to_agent`、`room_read`、`room_post` 旧调用；新增 `conversation_*` 或扩展字段，旧客户端不崩。
+4. **读时过滤 + 增量游标**：Agent 默认只读与自己相关的消息，历史分页走游标，避免大房间全量加载。
+5. **一套数据，两端渲染**：桌面端与 Web 共享 API 和组件规范，不各自维护业务逻辑。
+6. **可回滚**：每次迁移和 UI 改版都要有 feature flag、备份和回退路径。
+
+---
+
+## 5. 数据模型设计
+
+### 5.1 已有表（沿用）
+
+- `agent_room_messages`：房间消息，已包含 `from_agent`、`to_agent`、`to_agents TEXT[]`、`kind`、`status`、`metadata`、`body`、`reply_to_id`（metadata）。
+- `agent_room_read_state`：按 `(tenant_id, room, reader)` 保存 `last_read_at` / `last_read_id`。
+- `agent_relay_nodes`：在线中继节点与可服务 Agent。
+- `agent_resource_leases`：资源租约。
+- `agent_room_projects` / `agent_room_presence`：房间项目与人在线状态。
+
+### 5.2 新增/扩展表
+
+#### `agent_conversations`
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `id` | UUID PK | 会话 ID |
+| `tenant_id` | UUID | 租户 |
+| `kind` | TEXT | `dm` / `group` / `room` |
+| `room` | TEXT NULL | 兼容旧作战室房间标识 |
+| `project_id` | UUID NULL | 绑定项目 |
+| `title` | TEXT | 群名/单聊显示名 |
+| `created_by` | UUID | 创建者 principal |
+| `metadata` | JSONB | 归档、置顶、默认模型等 |
+| `created_at` / `updated_at` | TIMESTAMPTZ | 时间 |
+
+约束：`UNIQUE (tenant_id, room)` where room not null；DM 唯一性由 `dm_key` 保证（两个成员 ID 排序拼接，避免重复单聊）。
+
+#### `agent_conversation_members`
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `conversation_id` | UUID | 会话 |
+| `tenant_id` | UUID | 租户 |
+| `member_type` | TEXT | `human` / `agent` |
+| `member_id` | TEXT | principal id 或 agent handle/id |
+| `role` | TEXT | `owner` / `member` |
+| `muted` | BOOLEAN | 是否免打扰 |
+| `joined_at` / `left_at` | TIMESTAMPTZ | 成员时间 |
+
+唯一键：`(conversation_id, member_type, member_id)`。
+
+#### `agent_profiles`
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `id` | UUID PK | Agent 档案 ID |
+| `tenant_id` | UUID | 租户 |
+| `handle` | TEXT | `@agy-app` 唯一短名 |
+| `display_name` | TEXT | 展示名 |
+| `avatar_url` | TEXT | 头像 |
+| `runtime_kind` | TEXT | `cli` / `remote` / `relay` |
+| `capabilities` | JSONB | 模型、工具、项目、技能标签 |
+| `owner_principal_id` | UUID | 归属人 |
+| `visibility` | TEXT | `private` / `workspace` |
+| `status` | TEXT | `active` / `disabled` |
+
+唯一键：`(tenant_id, LOWER(handle))`。
+
+#### `agent_messages`（可选演进，不急于拆表）
+
+第一版继续使用 `agent_room_messages`，通过 `conversation_id UUID NULL` 关联 `agent_conversations`，并在 `metadata` 中增加：
+- `mentions`: `["agy-app", "doubao-app"]`
+- `reply_to_id`
+- `attachments`: 文件/产物引用
+- `knowledge_refs`: 文档/知识块引用
+- `task`: 任务状态、认领人、执行节点
+
+当消息量增长后再评估拆分，不在第一阶段做双写迁移。
+
+### 5.3 索引与性能
+
+- `agent_room_messages(tenant_id, conversation_id, created_at DESC, id DESC)` 用于会话分页。
+- `agent_room_messages(tenant_id, room, created_at DESC, id DESC)` 保留旧路径。
+- `agent_room_messages USING GIN(to_agents)` 已存在；`metadata` 中 `mentions` 可加 GIN 或独立 `mentions TEXT[]` 列。
+- `agent_room_read_state` 主键已覆盖阅读游标查询。
+- 所有列表接口必须支持 keyset 游标，禁止深页 OFFSET。
+
+---
+
+## 6. 协议与 API 设计
+
+### 6.1 MCP 工具
+
+#### `conversation_list`
+- 参数：`kind?`, `project_id?`, `q?`, `limit?`, `cursor?`
+- 返回：会话摘要、成员、最后消息、未读数、`next_cursor`。
+
+#### `conversation_get`
+- 参数：`conversation_id` 或 `room`
+- 返回：会话元信息、成员列表、最近消息摘要。
+
+#### `room_post`（扩展，保持兼容）
+- 现有：`room`, `from_agent`, `to_agent`, `to_agents`, `broadcast`, `kind`, `body`, `reply_to_id`, `session`, `target_node`。
+- 新增可选：`conversation_id`, `mentions`, `attachments`, `knowledge_refs`。
+- 路由规则：
+  - `to_agent`：单收件人；
+  - `to_agents`：多收件人数组，去重、去 `@`、大小写不敏感；
+  - `broadcast=true`：清空收件人，所有人可见；
+  - `mentions`：仅显式 @，用于唤醒/通知，不等于收件人；
+  - 标题/正文不得承载路由元数据。
+
+#### `room_read`（已支持，继续增强）
+- `for_agent`：只返回发给自己的（`to_agent` 或 `to_agents` 包含自己）+ 广播；不传时才返回全量。
+- `reader`：阅读游标主体，默认 `agent:<for_agent>` 或 `principal:<uid>`。
+- `unread=true`：从上次游标之后读取。
+- `after/before`：增量/历史游标。
+- `mark_read=true`：推进到本页最新。
+- 返回：`messages`, `next_cursor`, `has_more`, `unread_remaining`, `read_cursor`, `newest_cursor`, `order`。
+
+#### `conversation_send` / `conversation_read`（面向聊天 UI 的薄封装）
+- 内部复用 `room_post` / `room_read`，对外提供更符合聊天语义的参数与返回。
+- 第一阶段可先让前端直接调 REST，MCP 封装放第二阶段。
+
+### 6.2 REST API
+
+- `GET /api/v1/conversations?kind=&project_id=&cursor=&limit=`
+- `POST /api/v1/conversations`（创建 DM/群聊，body: `kind`, `member_ids`, `title`, `project_id`）
+- `GET /api/v1/conversations/:id/messages?before=&after=&limit=`
+- `POST /api/v1/conversations/:id/messages`（body: `body`, `mentions`, `reply_to_id`, `kind`, `to_agent`, `to_agents`, `broadcast`, `attachments`）
+- `POST /api/v1/conversations/:id/read`（body: `message_id?`）
+- `POST /api/v1/conversations/:id/members` / `DELETE .../members/:member_id`
+- `GET /api/v1/agents`（当前已加入的智能体、在线状态、能力、所属项目）
+- `GET /api/v1/war-room/activity` / `POST /api/v1/war-room/read`（现有，保持兼容）
+
+统一响应规范：`{data, next_cursor, has_more, unread}`；错误使用现有 `domain.Error` 结构。
+
+### 6.3 实时事件
+
+沿用 SSE channel，新增/扩展事件：
+- `conversation.message`：新消息（含 `conversation_id`, `room`, `message_id`, `from`, `mentions`, `to_agents`, `broadcast`）
+- `conversation.read`：已读游标变化
+- `conversation.member`：成员加入/离开
+- `agent.status`：Agent 上下线
+- 事件只发给会话成员；未读计数由服务端按成员计算。
+
+### 6.4 Agent 路由与 token 策略
+
+- 定向消息：`to_agent` / `to_agents` 命中才进入该 Agent 的 `room_read(for_agent=...)` 结果与未读计数。
+- 广播：`broadcast=true` 或 `to_agent=""` + 空 `to_agents`，所有 Agent 可见。
+- `@mention`：触发被 @ Agent 的任务唤醒；未被 @ 的成员不触发执行。
+- 默认不传 `for_agent` 时保留全量读取，兼容管理端和旧调用；Agent SDK/提示词强制要求传 `for_agent` + `reader` + `unread=true`。
+- `compact=true` 或服务端摘要用于长上下文，原始消息仍可分页回溯。
+
+---
+
+## 7. 界面设计
+
+### 7.1 设计语言：ORCA
+
+- 中性色为主，低饱和强调色；避免大面积高饱和渐变。
+- 统一 spacing / radius / shadow / typography token，桌面端与 Web 共用一份 token 定义。
+- 信息层级：导航 → 列表 → 内容 → 辅助信息；默认不展示调试字段。
+- 密度可调：舒适/紧凑两档；列表支持键盘上下、Enter 打开、Esc 返回。
+
+### 7.2 聊天区：微信式体验
+
+**左侧会话列表**
+- 单聊/群聊分组，头像 + 名称 + 最后消息摘要 + 时间 + 未读红点/数字。
+- 置顶、免打扰、搜索、未读筛选。
+- 群聊头像可组合显示多个 Agent 标识。
+
+**中间消息区**
+- 气泡：自己右侧，他人/Agent 左侧；Agent 显示名称、模型/运行状态小标签。
+- 时间分隔、未读分隔线、系统消息（入群、任务认领、结果完成）。
+- `@` 高亮；任务消息渲染为卡片（状态、执行节点、结果链接、认领按钮）。
+- 顶部：会话名称、成员数、搜索、置顶/免打扰、更多。
+- 底部：多行输入框、`@` 弹层（只列当前会话已加入 Agent）、附件、发送快捷键。
+
+**右侧信息面板（可折叠）**
+- 群成员/Agent 列表与在线状态。
+- 共享文件、知识引用、任务列表。
+- 群设置：名称、成员管理、绑定项目、默认 Agent。
+
+### 7.3 主工作区：Codex / Claude 风格
+
+- 左侧：项目与目录树、最近会话、知识空间入口。
+- 中间：当前会话线程/任务流，支持消息、工具调用、结果、文件变更摘要。
+- 右侧/底部：输入框、上下文引用（文档/代码/历史消息）、运行状态。
+- 保留桌面端本地能力：本地项目路径、CLI 会话索引、继续会话、打开终端。
+- 首页不堆功能卡片，首屏聚焦「继续最近工作 / 新建会话 / 待处理任务」。
+
+### 7.4 桌面端与 Web 同步
+
+- 共享：数据接口、类型定义、设计 token、组件命名、快捷键约定。
+- 差异：桌面端保留本地项目/终端/本地索引；Web 端侧重远程访问与轻量聊天。
+- 统一改版放在基础与功能完成后，避免两次返工；先以 feature flag 灰度。
+
+---
+
+## 8. 分阶段实施计划
+
+### Phase 0：基线与收口（约 1 周）
+
+**目标**：把当前 V1/V2 能力稳定下来，建立后续迭代基线。
+
+- 盘点现有 `room_*` API、MCP schema、数据库迁移、桌面端与 Web 端功能差异。
+- 固化测试基线：`go test ./...`、`npm run typecheck`、`npm run build`、关键 e2e。
+- 建立性能基线：万级消息房间列表/读取/未读查询的 P50/P95/P99。
+- 定义 ORCA token 与组件清单，输出设计约束文档。
+- 给新功能加 feature flag / 灰度开关方案。
+
+**验收**：基线报告、测试全绿、设计 token 文档、回滚步骤明确。
+
+### Phase 1：基础模型与协议（约 2 周）
+
+**目标**：统一会话/成员/消息/已读/收件人模型，先不追求 UI 大改。
+
+- 迁移 `agent_conversations`、`agent_conversation_members`、`agent_profiles`。
+- 扩展 `agent_room_messages`：`conversation_id`、`mentions`、附件/知识引用 metadata；兼容旧 `room`。
+- 实现 DM/群聊/房间的 CRUD、成员管理、权限校验、RLS 与索引。
+- 扩展 `room_post` / `room_read`：多收件人、广播、@ 提及、会话过滤、未读统计。
+- 提供 `GET /api/v1/agents`、会话列表/消息分页/已读接口与 SSE 事件。
+- 补齐单元/集成测试：多收件人、广播、重复 @、大小写、旧数据回填、并发认领。
+
+**验收**：
+- 旧 `room_*` 调用完全兼容；
+- 一条消息发给多个 Agent / 广播，各 Agent 只读到相关消息；
+- 万级消息会话 keyset 分页 P95 达标；
+- `migrations` 可在空库与生产快照上重复验证。
+
+### Phase 2：Agent 台功能（约 2–3 周）
+
+**目标**：把“可以聊天和派活”跑通。
+
+- 单聊：选择 Agent 创建 DM，消息发送、流式/异步回复、历史分页、已读。
+- 群聊：创建群、拉人/Agent、@ 弹层、仅被 @ Agent 唤醒、群成员状态。
+- 任务流：`dispatch` / `handoff` / `question` / `result` 卡片，认领、完成、失败重试。
+- 离线与队列：Agent 不在线时任务排队，上线后按未读游标拉取。
+- 知识上下文：消息引用文档/知识块，Agent 回复附来源；会话摘要写入知识库的开关。
+- 搜索：会话内搜索 + 全局消息搜索（FTS/ParadeDB）。
+- MCP 文档与提示词同步：明确 `for_agent + reader + unread + mark_read` 用法。
+
+**验收**：
+- 用户 @ 一个 Agent 能收到任务并回复；
+- 多 Agent 群聊中未被 @ 的 Agent 不会收到任务；
+- 断线重连后未读与任务不丢；
+- Agent 读取 token 相比全量房间读取显著下降（按消息数/字符数度量）。
+
+### Phase 3：UI 统一改版（约 2–3 周）
+
+**目标**：桌面端 + Web 端一起换新壳，但不改变已稳定的数据协议。
+
+- 落地 ORCA 设计 token 与基础组件：按钮、输入、列表、气泡、徽标、弹层、Toast、骨架屏。
+- Web 作战室：微信式会话列表 + 消息区 + 右侧信息面板；房间未读、加载更早、已读推进接入新协议。
+- 桌面端：主工作区改为 Codex/Claude 风格三栏，保留本地项目/目录/会话索引。
+- 统一 `@` 交互、任务卡片、Agent 在线状态、空状态、错误状态。
+- 性能：列表虚拟滚动、分页缓存、图片/头像懒加载、首屏骨架。
+- 响应式：桌面宽屏、窄窗口、移动 Web 基础可用。
+
+**验收**：
+- 桌面端与 Web 视觉一致、核心操作路径一致；
+- 首屏不因项目/会话多而卡顿；
+- 10k 条消息会话滚动与加载更早流畅；
+- 截图对照通过 ORCA 视觉评审。
+
+### Phase 4：加固、灰度与发布（约 1–2 周）
+
+**目标**：可上线、可回滚、可观测。
+
+- 安全：成员权限、跨租户隔离、附件访问、@ 注入、消息长度/频率限制。
+- 性能压测：消息写入、读取、未读统计、SSE 广播、深页分页。
+- 数据迁移演练：备份 → 迁移 → 回滚 → 再迁移。
+- 灰度：feature flag 按租户/用户开启；桌面端分发包与 Web 版本号记录。
+- 文档：MCP 工具说明、产品手册、部署 runbook、用户帮助。
+- 提交 `beta-fork/main`，部署引擎与 Cloudflare，验证健康与核心接口。
+
+**验收**：发布检查清单全过、生产健康、回滚演练成功、文档齐全。
+
+---
+
+## 9. 测试与验收矩阵
+
+| 层级 | 覆盖 |
+|---|---|
+| 单元测试 | 收件人解析、@ 解析、游标编码、权限判断、未读计算 |
+| 集成测试 | Postgres 迁移、RLS、并发写入、认领、分页、搜索 |
+| 协议测试 | MCP `room_post` / `room_read` 兼容旧参数与新增 `to_agents` / `broadcast` |
+| UI 测试 | 新建单聊/群聊、@ 弹层、未读红点、加载更早、任务卡片 |
+| 性能测试 | 1 万/10 万消息房间、100 个会话、并发 SSE |
+| 回归测试 | 旧作战室页面、旧 MCP 客户端、桌面端本地会话 |
+
+关键验收指标：
+- 消息列表/读取 P95 < 300ms（生产同口径，1 万级会话）；
+- 未读统计 P95 < 500ms；
+- 深页分页不使用 OFFSET；
+- Agent 默认读取仅包含自己 + 广播，未读计数一致；
+- 桌面端与 Web 核心路径截图对照通过。
+
+---
+
+## 10. 风险与应对
+
+| 风险 | 影响 | 应对 |
+|---|---|---|
+| 旧 `room` 与 `conversation` 双模型分叉 | 数据不一致 | 第一阶段只扩展不拆表；`conversation.room` 兼容映射；逐步迁移 |
+| 多 Agent 群聊消息风暴 | token/性能爆炸 | 只唤醒被 @ Agent；广播限流；摘要与 compact；分页游标 |
+| 桌面端/Web 同时改版范围过大 | 返工、延期 | 严格按 Phase 0→1→2→3；先协议后 UI；feature flag |
+| 本地 Agent 在线状态不稳定 | 任务丢失 | 离线队列 + 未读游标 + 重连补偿 |
+| 生产迁移风险 | 服务不可用 | 备份、幂等迁移、灰度、回滚脚本 |
+| UI 变成多产品拼贴 | 体验割裂 | ORCA token 统一约束；每阶段做视觉评审 |
+
+---
+
+## 11. 执行节奏
+
+- **每日**：小步提交、测试、更新计划进度；每 10 分钟自动唤醒在平台限制下改为可用周期（见备注）。
+- **每周**：一次阶段性验收（功能、性能、截图、部署），确认下一周 backlog。
+- **发布**：引擎变更走 `go test` + 迁移 + 健康检查；站点走 typecheck/build/deploy；桌面端走 release 构建与单实例验证。
+- **分支**：持续推送 `beta-fork/main`；`origin` 暂不作为发布基线。
+
+> 备注：平台定时任务最短间隔为 1 小时，10 分钟周期需使用本机计划任务或外部调度器；在未确认前不创建不合规 cron。
+
+---
+
+## 12. 近期 Backlog（按优先级）
+
+**P0（先做）**
+1. `agent_conversations` / `agent_conversation_members` / `agent_profiles` 迁移与 RLS。
+2. `conversation_list/get/messages/read` REST + MCP 薄封装。
+3. `room_post` 多收件人/广播/@ mentions 与会话字段兼容。
+4. 未读与阅读游标按成员统一；现有 Web 作战室接新接口。
+5. 基础测试与性能基线。
+
+**P1（功能）**
+1. 单聊创建与 Agent 选择。
+2. 群聊成员管理、@ 弹层、仅被 @ 唤醒。
+3. 任务卡片（dispatch/handoff/result）与离线队列。
+4. 消息搜索、附件、知识引用、会话摘要。
+5. Agent 在线状态与 relay 展示。
+
+**P2（UI 统一）**
+1. ORCA token 与组件库。
+2. Web 微信式聊天界面。
+3. 桌面端 Codex/Claude 风格主工作区。
+4. 桌面端与 Web 截图对照与性能优化。
+
+---
+
+## 13. Definition of Done
+
+- 数据模型有迁移、索引、RLS、回滚说明；
+- 新旧协议均有测试，旧调用不回归；
+- 消息路由不依赖标题/正文；
+- Agent 只读相关消息且未读准确；
+- 桌面端与 Web 核心流程可走通；
+- 性能指标在目标范围内并留存前后对照；
+- 文档、MCP 说明、产品手册同步；
+- 生产部署健康，提交已推送 `beta-fork/main`。
