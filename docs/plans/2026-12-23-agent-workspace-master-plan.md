@@ -769,3 +769,9 @@
 - 新增 `engine/internal/mcp/conversations_token_live_test.go`（`XINGYU_LIVE_DB_TEST=1` 时运行）：在 10 Agent 群聊中构造 112 条消息（100 条发给其他 Agent、8 条定向 `agy`、4 条广播），对比全量房间读取与 `conversation_read(for_agent=agy)` 第一页响应。
 - 实测：全量读取 50 条 / 8,538 字符 / 约 7,610 token；定向读取 12 条 / 2,040 字符 / 约 1,644 token；消息数 -76%、估算 token 约 -78%。
 - 报告：`docs/performance/2026-12-23-agent-token-savings.md`（含复现命令与本地合成场景边界）。
+
+### 2026-12-23 双端会话消息列表分页缓存（Phase 3 性能/分页缓存）
+
+- 桌面端 `desktop/ui/app.js`：`ws` 新增按会话的 LRU 消息缓存 `msgCache`（最多保留 8 个会话，含消息列表、`msgCursor`、`msgHasMore`）。切换回已访问会话时立即恢复历史与分页状态并渲染，不再显示骨架屏，再静默拉取最新 80 条按 ID 合并；发送、加载更早、静默刷新后同步写回缓存；会话删除（本地删除与 SSE `conversation.deleted`）同步清理对应缓存。
+- Web 端 `site/features/islands/chat/index.tsx`：`msgCacheRef` 缓存每个会话的消息与分页游标，状态变化时自动同步；`selectConversation` 命中缓存时先恢复消息与「加载更早」状态，再拉取最新 60 条增量合并（保留已加载旧历史与游标），无缓存才显示加载态；删除会话与 SSE 删除事件同步清理缓存。
+- 验证：`node --check desktop/ui/app.js`、`cargo build --release --offline` 通过并重启桌面客户端；Web `npm run typecheck`、`npm run build`、`wrangler deploy` 通过，Version ID `e6d11911-f39e-454e-a27c-ad22e313b7b1`，生产 `/studio?view=chat` 返回 200。

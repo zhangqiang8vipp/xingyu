@@ -184,9 +184,28 @@ export default function AgentChat({ demo, locale }: StudioProps) {
   const activeIdRef = useRef("");
   const refreshRef = useRef<() => void>(() => {});
   const stickBottomRef = useRef(true);
+  const msgCacheRef = useRef(new Map<string, { messages: ChatMessage[]; cursor: string; hasMore: boolean }>());
+  const msgOwnerRef = useRef("");
+
+  const putMsgCache = useCallback((id: string, msgs: ChatMessage[], cursor: string, hasMore: boolean) => {
+    if (!id) return;
+    msgCacheRef.current.delete(id);
+    msgCacheRef.current.set(id, { messages: msgs.slice(), cursor, hasMore });
+    while (msgCacheRef.current.size > 8) {
+      const oldest = msgCacheRef.current.keys().next().value;
+      if (!oldest) break;
+      msgCacheRef.current.delete(oldest);
+    }
+  }, []);
 
   latestIdRef.current = messages.length > 0 ? messages[messages.length - 1].id : "";
   activeIdRef.current = activeId;
+
+  // Keep the per-conversation message cache in sync with loaded history and paging cursors.
+  useEffect(() => {
+    if (!activeId || msgOwnerRef.current !== activeId) return;
+    putMsgCache(activeId, messages, msgCursor, msgHasMore);
+  }, [activeId, messages, msgCursor, msgHasMore, putMsgCache]);
 
   const active = useMemo(() => conversations.find(c => c.id === activeId), [conversations, activeId]);
   const activeAgents = useMemo(() => agentMembers(active), [active]);
@@ -236,14 +255,16 @@ export default function AgentChat({ demo, locale }: StudioProps) {
     const title = c.title || kindLabel(c.kind, t);
     if (!window.confirm(t(`删除会话「${title}」？删除后不再显示在列表中。`, `Delete conversation "${title}"? It will be hidden from the list.`))) return;
     if (demo) {
+      msgCacheRef.current.delete(c.id);
       setConversations(prev => prev.filter(x => x.id !== c.id));
-      if (activeId === c.id) { setActiveId(""); setMessages([]); }
+      if (activeId === c.id) { setActiveId(""); msgOwnerRef.current = ""; setMessages([]); }
       return;
     }
     try {
       await deleteConversation(c.id);
+      msgCacheRef.current.delete(c.id);
       setConversations(prev => prev.filter(x => x.id !== c.id));
-      if (activeId === c.id) { setActiveId(""); setMessages([]); }
+      if (activeId === c.id) { setActiveId(""); msgOwnerRef.current = ""; setMessages([]); }
     } catch (e) {
       window.alert(errText(e));
     }
@@ -403,29 +424,60 @@ export default function AgentChat({ demo, locale }: StudioProps) {
     setError("");
     setMentionOpen(false);
     stickBottomRef.current = true;
-    setMsgHasMore(false);
-    setMsgCursor("");
     if (demo) {
+      setMsgHasMore(false);
+      setMsgCursor("");
       setMessages(demoMore.current[id] ?? []);
       setConversations(prev => prev.map(c => (c.id === id ? { ...c, unread: 0 } : c)));
       scrollToBottom();
       return;
     }
-    setMsgLoading(true);
-    setMessages([]);
+    const cached = msgCacheRef.current.get(id);
+    if (cached) {
+      msgCacheRef.current.delete(id);
+      msgCacheRef.current.set(id, cached);
+      msgOwnerRef.current = id;
+      setMessages(cached.messages);
+      setMsgHasMore(cached.hasMore);
+      setMsgCursor(cached.cursor);
+      setMsgLoading(false);
+      setConversations(prev => prev.map(c => (c.id === id ? { ...c, unread: 0 } : c)));
+      scrollToBottom();
+    } else {
+      msgOwnerRef.current = id;
+      setMsgLoading(true);
+      setMsgHasMore(false);
+      setMsgCursor("");
+      setMessages([]);
+    }
     try {
       const page = await listMessages(id, { limit: 60 });
       if (activeIdRef.current !== id) return;
-      setMessages([...page.data].reverse());
-      setMsgHasMore(page.has_more);
-      setMsgCursor(page.next_cursor);
+      const fresh = [...page.data].reverse();
+      if (cached) {
+        // Refresh the newest page in place without dropping older pages already loaded from cache.
+        setMessages(prev => {
+          const byId = new Map(prev.map(m => [m.id, m]));
+          const merged = prev.slice();
+          for (const m of fresh) {
+            const cur = byId.get(m.id);
+            if (cur) Object.assign(cur, m);
+            else { merged.push(m); byId.set(m.id, m); }
+          }
+          return merged;
+        });
+      } else {
+        setMessages(fresh);
+        setMsgHasMore(page.has_more);
+        setMsgCursor(page.next_cursor);
+      }
       setConversations(prev => prev.map(c => (c.id === id ? { ...c, unread: 0 } : c)));
       markRead(id).catch(() => {});
       scrollToBottom();
     } catch (e) {
-      setError(errText(e));
+      if (!cached) setError(errText(e));
     } finally {
-      setMsgLoading(false);
+      if (activeIdRef.current === id) setMsgLoading(false);
     }
   }, [demo, scrollToBottom]);
 
@@ -490,8 +542,11 @@ export default function AgentChat({ demo, locale }: StudioProps) {
         const name = parsed?.event || "";
         if (name !== "conversation.message" && name !== "conversation.task" && name !== "conversation.updated" && name !== "conversation.deleted" && name !== "war_room.message" && name !== "war_room.people") return;
         if (name === "conversation.deleted") {
-          if (parsed.data?.conversation_id && parsed.data.conversation_id === activeIdRef.current) {
+          const deletedId = parsed.data?.conversation_id || "";
+          if (deletedId) msgCacheRef.current.delete(deletedId);
+          if (deletedId && deletedId === activeIdRef.current) {
             setActiveId("");
+            msgOwnerRef.current = "";
             setMessages([]);
           }
           refreshRef.current();

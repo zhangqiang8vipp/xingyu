@@ -1975,6 +1975,7 @@
     msgHasMore: false,
     msgCursor: "",
     msgOlderLoading: false,
+    msgCache: new Map(),
     sending: false,
     digesting: false,
     pollTimer: null,
@@ -2057,6 +2058,7 @@
           if (name !== "conversation.message" && name !== "conversation.task" && name !== "conversation.updated" && name !== "conversation.deleted" && name !== "war_room.message" && name !== "war_room.people") return;
           if (ws.view !== "chat") return;
           if (name === "conversation.deleted") {
+            if (d.conversation_id) ws.msgCache.delete(d.conversation_id);
             if (ws.activeConv && d.conversation_id === ws.activeConv.id) {
               ws.activeConv = null;
               stopPoll();
@@ -2275,6 +2277,7 @@
       window.alert("删除失败：" + wsErr(e));
       return;
     }
+    ws.msgCache.delete(c.id);
     if (ws.activeConv && ws.activeConv.id === c.id) {
       ws.activeConv = null;
       stopPoll();
@@ -2340,6 +2343,32 @@
       void loadConversations(true);
     }, featureOn("conv_sse") ? 30000 : 8000);
   }
+  const MSG_CACHE_MAX = 8;
+  function cacheActiveMessages() {
+    if (!ws.messagesConvId) return;
+    ws.msgCache.delete(ws.messagesConvId);
+    ws.msgCache.set(ws.messagesConvId, {
+      messages: ws.messages.slice(),
+      cursor: ws.msgCursor,
+      hasMore: ws.msgHasMore,
+    });
+    while (ws.msgCache.size > MSG_CACHE_MAX) {
+      ws.msgCache.delete(ws.msgCache.keys().next().value);
+    }
+  }
+  function restoreCachedMessages(id) {
+    const entry = ws.msgCache.get(id);
+    if (!entry) return false;
+    // Re-insert to keep the most recently used conversation at the end.
+    ws.msgCache.delete(id);
+    ws.msgCache.set(id, entry);
+    ws.messages = entry.messages.slice();
+    ws.messagesConvId = id;
+    ws.msgCursor = entry.cursor || "";
+    ws.msgHasMore = !!entry.hasMore;
+    ws.msgOlderLoading = false;
+    return true;
+  }
   async function openConversation(id, silent) {
     let conv = ws.convs.find((c) => c.id === id) || ws.activeConv;
     ws.activeConv = conv || { id, title: "", kind: "group", members: [] };
@@ -2350,7 +2379,12 @@
     closeChatTasks();
     renderChatHeader();
     renderSideConvs();
-    await loadMessages(id, silent);
+    const cached = restoreCachedMessages(id);
+    if (cached) {
+      renderMessages();
+      W.chatMessages.scrollTop = W.chatMessages.scrollHeight;
+    }
+    await loadMessages(id, cached || silent);
     startPoll();
     const newest = ws.messages.length ? ws.messages[ws.messages.length - 1].id : "";
     try { await studio("POST", "/conversations/" + encodeURIComponent(id) + "/read", newest ? { message_id: newest } : {}); } catch (_) {}
@@ -2400,6 +2434,7 @@
         ws.msgHasMore = !!res.has_more;
         ws.msgCursor = res.next_cursor || "";
         ws.msgOlderLoading = false;
+        cacheActiveMessages();
         renderMessages();
         W.chatMessages.scrollTop = W.chatMessages.scrollHeight;
         return;
@@ -2418,6 +2453,7 @@
         }
       });
       if (changed) {
+        cacheActiveMessages();
         renderMessages();
         if (!wasBottom) W.chatMessages.scrollTop = prevTop;
       }
@@ -2467,6 +2503,7 @@
     } finally {
       ws.msgOlderLoading = false;
       if (ws.activeConv && ws.activeConv.id === id) {
+        cacheActiveMessages();
         renderMessages();
         requestAnimationFrame(() => { el.scrollTop = prevTop + (el.scrollHeight - prevHeight); });
       }
