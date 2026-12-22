@@ -1,0 +1,14 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "xingyu-knowledge",
+  "version": "1.0.0",
+  "description": "XINGYU knowledge base skill and remote MCP server for portable Agent Plugins clients.",
+  "author": {
+    "name": "XINGYU",
+    "url": "https://zhangwansen.click"
+  },
+  "homepage": "https://zhangwansen.click",
+  "repository": "https://github.com/zhangqiang8vipp/xingyu",
+  "license": "MIT",
+  "keywords": ["xingyu", "knowledge", "mcp", "rag", "文档", "知识库"]
+}
