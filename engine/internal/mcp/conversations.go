@@ -25,7 +25,7 @@ func (s *Server) resolveConversationRoom(ctx context.Context, pc *domain.Princip
 	}
 	var resolved string
 	err = s.appPool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
-		return tx.QueryRow(ctx, `SELECT COALESCE(room, id::text) FROM agent_conversations WHERE tenant_id=$1 AND id=$2`, pc.TenantID, id).Scan(&resolved)
+		return tx.QueryRow(ctx, `SELECT COALESCE(room, id::text) FROM agent_conversations WHERE tenant_id=$1 AND id=$2 AND deleted_at IS NULL`, pc.TenantID, id).Scan(&resolved)
 	})
 	if err != nil {
 		return "", uuid.Nil, domain.NewError(404, domain.ErrNotFound, "conversation not found", nil)
@@ -55,7 +55,7 @@ func (s *Server) handleConversationList(ctx context.Context, pc *domain.Principa
 			SELECT c.id, c.kind, COALESCE(c.room, c.id::text), c.title, COALESCE(c.project_id::text,''), c.updated_at,
 			       (SELECT COUNT(*) FROM agent_room_messages m WHERE m.tenant_id=c.tenant_id AND m.conversation_id=c.id) AS msg_count
 			FROM agent_conversations c
-			WHERE c.tenant_id=$1
+			WHERE c.tenant_id=$1 AND c.deleted_at IS NULL
 			  AND ($2 = '' OR EXISTS (
 			      SELECT 1 FROM agent_conversation_members mem
 			      WHERE mem.conversation_id=c.id AND mem.left_at IS NULL

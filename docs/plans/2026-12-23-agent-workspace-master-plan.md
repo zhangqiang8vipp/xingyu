@@ -622,3 +622,8 @@
 - 新增 `GET /api/v1/conversations/{id}/tasks?status=open|claimed|done`：仅成员可读，返回会话内 `dispatch/handoff/question` 任务卡片（最新优先，上限 200），非法 status 返回 400。路由与 OpenAPI 同步。
 - 验证：性能/实库测试补充空列表、open=1、done=0、非法状态 400 断言；本地 live 与 `go test ./...` 通过。
 - 生产部署：arm64 引擎更新并 healthy；补跑 migrator 发现生产此前仅到 `0020`，本次实际应用 `0021_conversation_soft_delete.sql`，会话列表与任务接口实测 200（生产 open 任务 1 条）。
+
+### 2026-12-23 MCP 过滤已删除会话
+
+- `internal/mcp/conversations.go`：`conversation_list` 与 `resolveConversationRoom`（供 `conversation_read`/`conversation_send`）增加 `deleted_at IS NULL` 条件，避免 Agent 通过 MCP 继续发现或读写已软删除的会话。
+- 测试：`go test ./internal/mcp ./internal/httpapi` 通过；arm64 引擎已部署（备份 `.bak-mcpdel`）。
