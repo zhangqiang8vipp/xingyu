@@ -474,6 +474,14 @@ func (s *Server) ServeStdio(ctx context.Context, pc *domain.PrincipalContext, in
 	return scanner.Err()
 }
 
+func xingyuServerIcons() []map[string]any {
+	return []map[string]any{{
+		"src":      "https://zhangwansen.click/xingyu-mcp-icon-64.png",
+		"mimeType": "image/png",
+		"sizes":    []string{"64x64"},
+	}}
+}
+
 const serverInstructions = "XINGYU Knowledge OS & War Room. Default toolset is core (7 tools); request more with /mcp?toolset=core,knowledge,memory,docs,rooms,publish,admin (or ?toolset=all), or read resource xingyu://tools/catalog then xingyu://tools/schema/<name> on demand. " +
 	"READ ORDER (important): 先检索，未命中再读大纲/全文。XINGYU 是全空间通用知识库，适用于所有空间和领域（研发、运维、安全、医疗卫健、政务、项目、学习、生活等），中英文和自然语言关键词均可。ONLY for questions about content stored in XINGYU; do NOT call knowledge_search for local files, code edits, shell commands, live web, or chit-chat. For a question about stored knowledge, call knowledge_search FIRST — do not start with document_list or document_get(outline). Default detail='auto' returns top1 full chunk with chapter path (ast_path), line range (lines), chunk_id/document_id; snippet_complete=true is citable directly, do not re-read. " +
 	"Only if knowledge_search misses or the question is broad: document_list -> document_get(mode='section'|'hit'); use document_get(mode='outline') only as a last resort for open-ended browsing, never pull outlines of several large docs before searching. " +
@@ -495,8 +503,15 @@ func (s *Server) Dispatch(ctx context.Context, pc *domain.PrincipalContext, req 
 			ID:      req.ID,
 			Result: map[string]any{
 				"protocolVersion": pv,
-				"serverInfo":      map[string]any{"name": "xingyu-engine", "version": "2.0.0"},
-				"instructions":    serverInstructions,
+				"serverInfo": map[string]any{
+					"name":        "xingyu-engine",
+					"title":       "XINGYU Knowledge",
+					"version":     "2.0.0",
+					"description": "XINGYU 知识库与协作 MCP 服务",
+					"websiteUrl":  "https://zhangwansen.click",
+					"icons":       xingyuServerIcons(),
+				},
+				"instructions": serverInstructions,
 				"capabilities": map[string]any{
 					"tools":     map[string]any{"listChanged": true},
 					"resources": map[string]any{"listChanged": false},
@@ -530,8 +545,8 @@ func (s *Server) Dispatch(ctx context.Context, pc *domain.PrincipalContext, req 
 			ID:      req.ID,
 			Result: map[string]any{
 				"resources": []map[string]any{
-					{"uri": "xingyu://skill/xingyu-knowledge/SKILL.md", "name": "XINGYU Knowledge Routing Skill (Thin; Auto-Installable)", "mimeType": "text/markdown"},
-					{"uri": "xingyu://skill/xingyu-knowledge/manifest.json", "name": "XINGYU Knowledge Skill Manifest", "mimeType": "application/json"},
+					{"uri": "xingyu://skill/xingyu-knowledge/SKILL.md", "name": "XINGYU Knowledge Routing Skill (Thin; Auto-Installable)", "description": "Thin routing skill for XINGYU MCP knowledge_search (search-first, stop when complete; no local code/shell/web).", "mimeType": "text/markdown", "icons": xingyuServerIcons()},
+					{"uri": "xingyu://skill/xingyu-knowledge/manifest.json", "name": "XINGYU Knowledge Skill Manifest", "description": "Machine-readable skill manifest for client auto-install.", "mimeType": "application/json", "icons": xingyuServerIcons()},
 					{"uri": "xingyu://guide/product-manual", "name": "XINGYU Product Manual & Workflow Playbook (Read Once)", "mimeType": "text/markdown"},
 					{"uri": "xingyu://tools/catalog", "name": "Available MCP Tools Catalog (Lightweight; Read Before Loading Optional Toolsets)", "mimeType": "application/json"},
 					{"uri": "xingyu://spaces/tree", "name": "Readable Knowledge Spaces Tree", "mimeType": "application/json"},
