@@ -1094,6 +1094,22 @@ func (r *Router) postConversationMessage(w http.ResponseWriter, req *http.Reques
 		domain.WriteError(w, pc.RequestID, err)
 		return
 	}
+	// Fan out a lightweight tenant-scoped event so Agent Desk clients can replace polling
+	// with incremental refresh. The payload is intentionally small: clients re-fetch the
+	// message page on receipt, keeping message bodies and unread counts on the REST path.
+	if r.svc.SSE != nil {
+		r.svc.SSE.Broadcast(pc.TenantID, "conversation.message", map[string]any{
+			"conversation_id": created.ConversationID.String(),
+			"room":            created.Room,
+			"message_id":      created.ID.String(),
+			"kind":            created.Kind,
+			"from_agent":      created.From,
+			"to_agent":        created.To,
+			"to_agents":       created.ToAgents,
+			"broadcast":       created.Broadcast,
+			"at":              created.At,
+		})
+	}
 	domain.WriteJSON(w, http.StatusCreated, map[string]any{"data": created, "id": created.ID, "at": created.At})
 }
 

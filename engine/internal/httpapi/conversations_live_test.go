@@ -19,6 +19,7 @@ import (
 	"github.com/xingyu/engine/internal/db"
 	"github.com/xingyu/engine/internal/doc"
 	"github.com/xingyu/engine/internal/domain"
+	"github.com/xingyu/engine/internal/events"
 	"github.com/xingyu/engine/internal/space"
 )
 
@@ -134,7 +135,8 @@ func TestConversationLoopLive(t *testing.T) {
 	}
 	spaceSvc := space.NewService(appPool, authSvc, 8)
 	docSvc := doc.NewService(appPool, authSvc, catalog)
-	router := NewRouter(Services{AppPool: appPool, AdminPool: adminPool, Auth: authSvc, Space: spaceSvc, Doc: docSvc})
+	sseHub := events.NewSSEHub()
+	router := NewRouter(Services{AppPool: appPool, AdminPool: adminPool, Auth: authSvc, Space: spaceSvc, Doc: docSvc, SSE: sseHub})
 	srv := httptest.NewServer(router)
 	defer srv.Close()
 
@@ -187,9 +189,24 @@ func TestConversationLoopLive(t *testing.T) {
 	}
 
 	// 4. @mention routes only to mentioned agent.
+	sseCh, unsubSSE := sseHub.Subscribe(tenantID)
+	defer unsubSSE()
 	code, msg := liveJSON(t, srv, "POST", "/api/v1/conversations/"+groupID+"/messages", token, map[string]any{"body": "@agy 检查构建"})
 	if code != 201 {
 		t.Fatalf("post mention message = %d %v", code, msg)
+	}
+	select {
+	case raw := <-sseCh:
+		var ev map[string]any
+		if err := json.Unmarshal(raw, &ev); err != nil || ev["event"] != "conversation.message" {
+			t.Fatalf("unexpected SSE event: %s (err=%v)", string(raw), err)
+		}
+		evData, _ := ev["data"].(map[string]any)
+		if evData["conversation_id"] != groupID || evData["message_id"] != msg["id"] {
+			t.Fatalf("SSE event payload mismatch: %v", evData)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("expected conversation.message SSE event after posting")
 	}
 	md, _ := msg["data"].(map[string]any)
 	if md["kind"] != "chat" {

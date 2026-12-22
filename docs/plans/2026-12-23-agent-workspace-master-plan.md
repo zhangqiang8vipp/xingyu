@@ -540,3 +540,9 @@
 - 工具面：core 8 → 10，总工具 30 → 32（`compact_test.go` 同步校验 core 必含三个 `conversation_*` 工具、角色 profile 权限与 catalog 计数）；`prompts_resources.go` 与 `docs/guides/agent-integration-v1.md` 已同步。
 - 验证：`go test ./...` 全绿（含 MCP 工具面治理与权限测试）。
 - 已部署生产（提交 `186d5e1`）：交叉编译 Linux arm64 引擎替换 `/opt/xingyu/xingyu-engine`（旧版备份 `xingyu-engine.bak-mcpconv`），用 `docker compose --env-file .env.prod -f docker-compose.oracle.yml build/up -d engine` 重建重启，`xingyu-engine` healthy；生产 `/mcp?toolset=all` 实测列出 `conversation_list, conversation_read, conversation_send`。
+
+### 2026-12-23 会话消息 SSE 实时事件（Phase 1）
+
+- `POST /api/v1/conversations/{id}/messages` 成功写入后，通过租户级 SSEHub 广播 `conversation.message` 事件（字段：`conversation_id`、`room`、`message_id`、`kind`、`from_agent`、`to_agent`、`to_agents`、`broadcast`、`at`），载荷保持轻量，消息正文与未读仍走 REST 增量拉取。
+- 复用既有 `GET /api/v1/events/stream`（PAT 鉴权、25s 心跳、租户隔离）；桌面端/Web 现有 4s 轮询可平替为事件触发刷新。
+- 测试：`TestConversationLoopLive` 扩展断言——订阅 SSEHub 后发消息可收到 `conversation.message` 且 `conversation_id`/`message_id` 匹配；本地真实 PG 实跑通过，`go test ./internal/httpapi/... ./internal/mcp/...` 全绿。
