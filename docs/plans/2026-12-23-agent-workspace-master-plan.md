@@ -669,3 +669,9 @@
 - 本地 PG 实测：并发写入 P50 35.8 / P95 101.0 / P99 114.3ms（100/100 成功）；写负载下并发读取 P50 22.6 / P95 90.1 / P99 132.0ms（54 次全部 200）；SSE 100/100 事件在 512ms 窗口内送达。报告见 `docs/performance/2026-12-23-conversation-stress.md`。
 - 加固：`events.SSEHub.Subscribe` 每订阅者缓冲由 32 提升至 128，降低突发广播丢事件概率；`go test ./...` 全绿。
 - 部署：arm64 引擎重建并强制重建容器（备份 `.bak-ssebuf`），生产会话列表接口 200。
+
+### 2026-12-23 迁移回滚演练（Phase 4）
+
+- 在本地临时库 `xingyu_drill` 完成「pg_dump 备份 → pg_restore 恢复 → 按 0021 回滚说明删索引/列并清理 schema_migrations → `xingyu-engine migrate` 再迁移」全流程演练：恢复后 21 条迁移记录，回滚后 `0021` 记录与 `deleted_at` 列消失，再迁移输出 `applied migration 0021_conversation_soft_delete.sql` 且列与活跃索引恢复。演练后已清理临时库与备份文件。
+- 新增 `docs/runbooks/2026-12-23-migration-rollback-drill.md`，记录演练步骤、生产发布前检查清单与 schema 回滚顺序/风险。
+- 只读核对生产 `schema_migrations` 最新三条为 `0021`、`0020`、`0019`；本轮不改生产。
