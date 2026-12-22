@@ -2045,7 +2045,169 @@
       void submitDelete();
     }
   });
+  /* ---- command palette: Ctrl/Cmd + K ---- */
+  const cmdkEl = document.getElementById("cmdk");
+  const cmdkInput = document.getElementById("cmdkInput");
+  const cmdkList = document.getElementById("cmdkList");
+  const cmdkState = { open: false, items: [], active: 0 };
+  function cmdkActions() {
+    const actions = [
+      {
+        kind: "action", label: "刷新账号与项目", sub: "重新拉取房间列表与会话概览", keywords: "refresh reload 刷新 同步",
+        run: () => { closeCmdk(); toast("正在刷新账号与项目"); void loadAccount(); },
+      },
+      {
+        kind: "action", label: ui.sideProjectsCollapsed ? "展开侧边栏项目列表" : "折叠侧边栏项目列表", sub: "切换侧边栏项目树显示", keywords: "sidebar fold collapse 折叠 展开 侧边栏",
+        run: () => {
+          closeCmdk();
+          ui.sideProjectsCollapsed = !ui.sideProjectsCollapsed;
+          try { localStorage.setItem("xy.sideProjectsCollapsed", ui.sideProjectsCollapsed ? "1" : "0"); } catch (_) {}
+          renderSideProjects();
+        },
+      },
+      {
+        kind: "action", label: "打开指挥台", sub: "在浏览器中打开星屿作战室", keywords: "cockpit war room 指挥台 作战室",
+        run: () => { closeCmdk(); void call(() => invoke("open_cockpit")); },
+      },
+    ];
+    return actions;
+  }
+  function cmdkCandidates() {
+    const rooms = ((acct && acct.ok && acct.rooms) || []).map((r) => ({
+      kind: "project",
+      label: r.room || "",
+      sub: [r.local_path || "", r.workspace_name ? `知识空间 ${r.space_count || 0}` : ""].filter(Boolean).join("  ·  "),
+      keywords: `${r.room || ""} ${r.local_path || ""} ${r.workspace_name || ""}`,
+      run: () => { closeCmdk(); openSessionWorkspace(r); },
+    }));
+    return [...rooms, ...cmdkActions()];
+  }
+  function cmdkFiltered() {
+    const q = String(cmdkInput ? cmdkInput.value : "").trim().toLowerCase();
+    const tokens = q ? q.split(/\s+/).filter(Boolean) : [];
+    const all = cmdkCandidates();
+    const matched = tokens.length
+      ? all.filter((it) => tokens.every((t) => `${it.label} ${it.sub} ${it.keywords || ""}`.toLowerCase().includes(t)))
+      : all.slice(0, 12);
+    return matched.slice(0, 40);
+  }
+  function renderCmdk() {
+    if (!cmdkList) return;
+    cmdkState.items = cmdkFiltered();
+    if (cmdkState.active >= cmdkState.items.length) cmdkState.active = Math.max(0, cmdkState.items.length - 1);
+    cmdkList.textContent = "";
+    if (!cmdkState.items.length) {
+      const empty = document.createElement("div");
+      empty.className = "cmdk-empty";
+      empty.textContent = "没有匹配的项目或操作";
+      cmdkList.appendChild(empty);
+      return;
+    }
+    let lastKind = "";
+    cmdkState.items.forEach((it, idx) => {
+      if (it.kind !== lastKind) {
+        lastKind = it.kind;
+        const group = document.createElement("div");
+        group.className = "cmdk-group";
+        group.textContent = it.kind === "project" ? "项目" : "操作";
+        cmdkList.appendChild(group);
+      }
+      const row = document.createElement("button");
+      row.type = "button";
+      row.className = "cmdk-item" + (idx === cmdkState.active ? " is-active" : "");
+      row.setAttribute("role", "option");
+      row.setAttribute("aria-selected", idx === cmdkState.active ? "true" : "false");
+      const badge = document.createElement("span");
+      badge.className = "cmdk-badge";
+      badge.textContent = it.kind === "project" ? "项目" : "操作";
+      const main = document.createElement("span");
+      main.className = "cmdk-item-main";
+      const title = document.createElement("span");
+      title.className = "cmdk-item-title";
+      title.textContent = it.label;
+      const sub = document.createElement("span");
+      sub.className = "cmdk-item-sub";
+      sub.textContent = it.sub || "";
+      main.append(title, sub);
+      const enter = document.createElement("span");
+      enter.className = "cmdk-item-enter";
+      enter.textContent = "↵";
+      row.append(badge, main, enter);
+      row.addEventListener("mouseenter", () => {
+        if (cmdkState.active === idx) return;
+        cmdkState.active = idx;
+        cmdkList.querySelectorAll(".cmdk-item").forEach((n, i) => n.classList.toggle("is-active", i === idx));
+      });
+      row.addEventListener("click", () => it.run && it.run());
+      cmdkList.appendChild(row);
+    });
+  }
+  function openCmdk() {
+    if (!cmdkEl || cmdkState.open) return;
+    cmdkState.open = true;
+    cmdkState.active = 0;
+    cmdkEl.hidden = false;
+    if (cmdkInput) {
+      cmdkInput.value = "";
+      requestAnimationFrame(() => cmdkInput.focus());
+    }
+    renderCmdk();
+  }
+  function closeCmdk() {
+    if (!cmdkEl || !cmdkState.open) return;
+    cmdkState.open = false;
+    cmdkEl.hidden = true;
+  }
+  if (cmdkInput) {
+    cmdkInput.addEventListener("input", () => {
+      cmdkState.active = 0;
+      renderCmdk();
+    });
+    cmdkInput.addEventListener("keydown", (e) => {
+      if (e.key === "ArrowDown") {
+        e.preventDefault();
+        if (!cmdkState.items.length) return;
+        cmdkState.active = (cmdkState.active + 1) % cmdkState.items.length;
+        renderCmdk();
+        const active = cmdkList.querySelector(".cmdk-item.is-active");
+        if (active) active.scrollIntoView({ block: "nearest" });
+      } else if (e.key === "ArrowUp") {
+        e.preventDefault();
+        if (!cmdkState.items.length) return;
+        cmdkState.active = (cmdkState.active - 1 + cmdkState.items.length) % cmdkState.items.length;
+        renderCmdk();
+        const active = cmdkList.querySelector(".cmdk-item.is-active");
+        if (active) active.scrollIntoView({ block: "nearest" });
+      } else if (e.key === "Enter") {
+        e.preventDefault();
+        const it = cmdkState.items[cmdkState.active];
+        if (it && it.run) it.run();
+      } else if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        closeCmdk();
+      }
+    });
+  }
+  if (cmdkEl) {
+    cmdkEl.addEventListener("mousedown", (e) => {
+      if (e.target === cmdkEl) closeCmdk();
+    });
+  }
+  const btnCmdk = document.getElementById("btnCmdk");
+  if (btnCmdk) btnCmdk.addEventListener("click", () => openCmdk());
   window.addEventListener("keydown", (e) => {
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+      e.preventDefault();
+      if (cmdkState.open) closeCmdk();
+      else openCmdk();
+      return;
+    }
+    if (e.key === "Escape" && cmdkState.open) {
+      e.preventDefault();
+      closeCmdk();
+      return;
+    }
     if (e.key === "Escape" && ui.sessionDelete) {
       e.preventDefault();
       closeSessionDeleteConfirm();

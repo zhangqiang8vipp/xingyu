@@ -44,6 +44,10 @@
         </nav>
 
         <div class="side-foot">
+          <button id="btnCmdk" class="side-cmdk-btn" type="button" title="快速打开项目或操作 (Ctrl+K)">
+            <span>快速打开</span>
+            <kbd>Ctrl K</kbd>
+          </button>
           <button id="btnCockpit" class="side-cta" type="button">
             <span>打开指挥台</span>
             <svg viewBox="0 0 24 24"><path d="M7 17L17 7M9 7h8v8" /></svg>
@@ -247,6 +251,19 @@
             <button id="dmNext" class="mini strong danger" type="button"></button>
           </div>
         </div>
+      </div>
+    </div>
+
+    <!-- 快速打开：Ctrl/Cmd + K -->
+    <div id="cmdk" class="cmdk" hidden>
+      <div class="cmdk-panel" role="dialog" aria-modal="true" aria-label="快速打开">
+        <div class="cmdk-top">
+          <span class="cmdk-mark">⌘</span>
+          <input id="cmdkInput" class="cmdk-input" type="text" autocomplete="off" spellcheck="false" placeholder="搜索项目，或输入操作…" />
+          <kbd class="cmdk-key">ESC</kbd>
+        </div>
+        <div id="cmdkList" class="cmdk-list" role="listbox"></div>
+        <div class="cmdk-foot"><span>↑ ↓ 选择</span><span>Enter 打开</span><span>Ctrl K 唤起</span></div>
       </div>
     </div>
 

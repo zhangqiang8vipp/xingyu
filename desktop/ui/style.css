@@ -923,3 +923,29 @@ body { font-size: 13px; }
   .ssh-btn.is-danger { color: #fff; }
   .ssh-chip.is-active { color: var(--paper); }
 }
+
+/* ---- command palette (Ctrl/Cmd + K) ---- */
+.cmdk { position: fixed; inset: 0; z-index: 620; display: grid; place-items: start center; padding: 13vh 24px 24px; background: color-mix(in srgb, var(--ink) 24%, transparent); backdrop-filter: blur(3px); }
+.cmdk[hidden] { display: none; }
+.cmdk-panel { width: min(560px, 100%); max-height: min(60vh, 520px); display: flex; flex-direction: column; overflow: hidden; background: var(--panel); border: 1px solid var(--line); border-radius: 14px; box-shadow: 0 24px 70px rgba(0,0,0,.20); }
+.cmdk-top { display: flex; align-items: center; gap: 8px; padding: 10px 12px; border-bottom: 1px solid var(--line); }
+.cmdk-mark { flex: none; width: 24px; height: 24px; display: grid; place-items: center; border-radius: 7px; background: var(--chip); color: var(--ink3); font-size: 12px; font-weight: 700; }
+.cmdk-input { flex: 1; min-width: 0; height: 30px; border: 0; outline: 0; background: transparent; color: var(--ink); font: inherit; font-size: 13px; }
+.cmdk-input::placeholder { color: var(--ink3); }
+.cmdk-key { flex: none; padding: 2px 6px; border: 1px solid var(--line); border-radius: 5px; color: var(--ink3); font-size: 9px; font-weight: 600; letter-spacing: .04em; }
+.cmdk-list { flex: 1; overflow-y: auto; padding: 6px; scrollbar-width: thin; }
+.cmdk-group { padding: 7px 8px 4px; color: var(--ink3); font-size: 9.5px; font-weight: 650; letter-spacing: .05em; text-transform: uppercase; }
+.cmdk-item { display: flex; align-items: center; gap: 10px; width: 100%; padding: 8px 9px; border: 1px solid transparent; border-radius: 8px; background: transparent; color: var(--ink); text-align: left; font: inherit; cursor: pointer; }
+.cmdk-item:hover, .cmdk-item.is-active { background: var(--tint); border-color: var(--line); }
+.cmdk-item.is-active { background: var(--panel); box-shadow: 0 1px 3px rgba(0,0,0,.05); }
+.cmdk-badge { flex: none; min-width: 38px; height: 22px; padding: 0 7px; display: inline-grid; place-items: center; border-radius: 6px; background: var(--chip); color: var(--ink2); font-size: 9.5px; font-weight: 600; }
+.cmdk-item-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.cmdk-item-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; font-weight: 600; }
+.cmdk-item-sub { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink3); font-size: 10px; }
+.cmdk-item-enter { flex: none; color: var(--ink3); font-size: 10px; opacity: 0; }
+.cmdk-item.is-active .cmdk-item-enter { opacity: 1; }
+.cmdk-empty { padding: 26px 12px; text-align: center; color: var(--ink3); font-size: 11.5px; }
+.cmdk-foot { display: flex; gap: 14px; padding: 8px 12px; border-top: 1px solid var(--line); background: color-mix(in srgb, var(--chip) 35%, var(--panel)); color: var(--ink3); font-size: 9.5px; }
+.side-cmdk-btn { display: flex; align-items: center; justify-content: space-between; width: 100%; height: 34px; padding: 0 10px; border: 1px solid var(--line); border-radius: 9px; background: var(--panel); color: var(--ink2); font: inherit; font-size: 11px; font-weight: 550; cursor: pointer; transition: background .14s ease, color .14s ease; }
+.side-cmdk-btn:hover { background: var(--tint); color: var(--ink); }
+.side-cmdk-btn kbd { padding: 2px 6px; border: 1px solid var(--line); border-radius: 5px; background: var(--chip); color: var(--ink3); font: inherit; font-size: 9px; font-weight: 600; }
