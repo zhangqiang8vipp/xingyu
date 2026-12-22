@@ -16,9 +16,12 @@ import {
   postMessage,
   recipientList,
   removeMember,
+  searchAllMessages,
+  searchConversationMessages,
   type AgentProfile,
   type ChatMessage,
   type Conversation,
+  type SearchHit,
 } from "./api";
 import "./chat.css";
 
@@ -69,6 +72,23 @@ function renderBody(body: string) {
       ? <span key={i} className="xm-mention">{part}</span>
       : <span key={i}>{part}</span>,
   );
+}
+
+function Snippet({ text, q }: { text: string; q: string }) {
+  const raw = text.replace(/\s+/g, " ").slice(0, 220);
+  if (!q) return <>{raw}</>;
+  const lower = raw.toLowerCase();
+  const needle = q.toLowerCase();
+  const parts: import("react").ReactNode[] = [];
+  let from = 0, at = lower.indexOf(needle, from), k = 0;
+  while (at >= 0 && needle.length > 0) {
+    if (at > from) parts.push(<span key={k++}>{raw.slice(from, at)}</span>);
+    parts.push(<mark key={k++}>{raw.slice(at, at + needle.length)}</mark>);
+    from = at + needle.length;
+    at = lower.indexOf(needle, from);
+  }
+  if (from < raw.length) parts.push(<span key={k++}>{raw.slice(from)}</span>);
+  return <>{parts}</>;
 }
 
 function agentMembers(c: Conversation | undefined) {
@@ -122,6 +142,12 @@ export default function AgentChat({ demo, locale }: StudioProps) {
   const [newTitle, setNewTitle] = useState("");
   const [newPicked, setNewPicked] = useState<string[]>([]);
   const [newBusy, setNewBusy] = useState(false);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [searchScope, setSearchScope] = useState<"conv" | "all">("conv");
+  const [searchHits, setSearchHits] = useState<SearchHit[]>([]);
+  const [searchLoading, setSearchLoading] = useState(false);
+  const [searchErr, setSearchErr] = useState("");
   const demoMore = useRef<Record<string, ChatMessage[]>>({});
   const listRef = useRef<HTMLDivElement | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
@@ -208,6 +234,32 @@ export default function AgentChat({ demo, locale }: StudioProps) {
     return () => clearInterval(timer);
   }, [demo, refreshConversations]);
 
+  useEffect(() => {
+    if (!searchOpen || demo || !searchQuery.trim() || (searchScope === "conv" && !activeId)) {
+      setSearchHits([]);
+      setSearchLoading(false);
+      setSearchErr("");
+      return;
+    }
+    const q = searchQuery.trim();
+    let alive = true;
+    setSearchLoading(true);
+    setSearchErr("");
+    const timer = setTimeout(() => {
+      (async () => {
+        try {
+          const res = searchScope === "all" ? await searchAllMessages(q, 30) : await searchConversationMessages(activeId, q, 30);
+          if (alive) setSearchHits(res.data);
+        } catch (e) {
+          if (alive) { setSearchHits([]); setSearchErr(errText(e)); }
+        } finally {
+          if (alive) setSearchLoading(false);
+        }
+      })();
+    }, 260);
+    return () => { alive = false; clearTimeout(timer); };
+  }, [searchOpen, searchQuery, searchScope, activeId, demo]);
+
   const loadOlderConversations = useCallback(async () => {
     if (!convHasMore || convMoreLoading || !convCursor) return;
     setConvMoreLoading(true);
@@ -235,6 +287,8 @@ export default function AgentChat({ demo, locale }: StudioProps) {
   const selectConversation = useCallback(async (id: string) => {
     activeIdRef.current = id;
     setActiveId(id);
+    setSearchOpen(false);
+    setSearchQuery("");
     setError("");
     setMentionOpen(false);
     stickBottomRef.current = true;
@@ -563,6 +617,12 @@ export default function AgentChat({ demo, locale }: StudioProps) {
           </div>
           <div className="xm-main-actions">
             <button
+              className={"xm-digest-btn" + (searchOpen ? " is-on" : "")}
+              disabled={demo}
+              title={t("搜索消息（本会话或全局）", "Search messages (this chat or all)")}
+              onClick={() => { setSearchOpen(v => !v); }}
+            >{searchOpen ? t("关闭搜索", "Close search") : t("搜索", "Search")}</button>
+            <button
               className="xm-digest-btn"
               disabled={digesting || messages.length === 0 || demo}
               title={t("把这场会话沉淀为可检索、可追溯、可脱敏发布的知识文档", "Turn this conversation into a searchable, traceable, redactable knowledge document")}
@@ -593,7 +653,49 @@ export default function AgentChat({ demo, locale }: StudioProps) {
           <a href={"/studio?view=library&doc=" + encodeURIComponent(activeId)}>{t("去知识库发布", "Open in knowledge")}</a>
         </div>}
 
-        <div className="xm-msgs" ref={listRef} onScroll={e => {
+        {searchOpen && <>
+          <div className="xm-msg-search">
+            <div className="xm-msg-search-input">
+              <Icon name="search" size={15} />
+              <input
+                autoFocus
+                value={searchQuery}
+                onChange={e => setSearchQuery(e.target.value)}
+                onKeyDown={e => { if (e.key === "Escape") { setSearchOpen(false); setSearchQuery(""); } }}
+                placeholder={searchScope === "all"
+                  ? t("搜索全部会话消息…", "Search all conversations…")
+                  : t("搜索本会话消息…", "Search this conversation…")}
+              />
+            </div>
+            <button className="xm-scope-btn" onClick={() => setSearchScope(s => s === "conv" ? "all" : "conv")}>
+              {searchScope === "all" ? t("全局", "All chats") : t("本会话", "This chat")}
+            </button>
+            <button className="xm-ghost" onClick={() => { setSearchOpen(false); setSearchQuery(""); }}>{t("关闭", "Close")}</button>
+          </div>
+          <div className="xm-msg-search-results">
+            {!searchQuery.trim() && <div className="xm-empty-thread"><p>{t("输入关键词搜索消息正文，已撤回消息会自动忽略。", "Type a keyword to search message text. Retracted messages are ignored.")}</p></div>}
+            {searchQuery.trim() && searchLoading && <div className="xm-empty-thread"><p>{t("搜索中…", "Searching…")}</p></div>}
+            {searchErr && <div className="xm-err" role="alert">{searchErr}</div>}
+            {!searchLoading && !searchErr && searchQuery.trim() && searchHits.length === 0 && <div className="xm-empty-thread"><p>{t("没有匹配的消息", "No matching messages")}</p></div>}
+            {!searchLoading && searchHits.length > 0 && <>
+              <div className="xm-search-count">{t("找到 " + searchHits.length + " 条", searchHits.length + " matches")}{searchScope === "all" ? t("（全局）", " (all chats)") : t("（本会话）", " (this chat)")}</div>
+              {searchHits.map((hit, i) => {
+                const m = hit.message;
+                const who = m.from_agent === "human" ? t("我", "Me") : m.from_agent || "agent";
+                const cid = hit.conversation_id || activeId;
+                return <button key={m.id || i} className="xm-search-hit" onClick={() => {
+                  setSearchOpen(false);
+                  setSearchQuery("");
+                  if (cid && cid !== activeId) void selectConversation(cid);
+                }}>
+                  <span className="xm-search-meta">{who} · {clock(m.at)} · {hit.conversation_title || (cid === activeId ? (active.title || kindLabel(active.kind, t)) : kindLabel(hit.conversation_kind || "", t))}{msgKindLabel(m.kind, t) ? " · " + msgKindLabel(m.kind, t) : ""}</span>
+                  <span className="xm-search-snippet"><Snippet text={m.body} q={searchQuery.trim()} /></span>
+                </button>;
+              })}
+            </>}
+          </div>
+        </>}
+        <div className="xm-msgs" style={searchOpen ? { display: "none" } : undefined} ref={listRef} onScroll={e => {
           const el = e.currentTarget;
           stickBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
         }}>

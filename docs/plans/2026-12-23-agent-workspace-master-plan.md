@@ -562,3 +562,10 @@
 - 修复从知识库视图点击左栏会话不切回 Agent 台的问题（先切视图再打开会话）。
 - 修复「新建对话」弹窗不支持 Esc 关闭、标题输入框继承胶囊圆角的问题。
 - 已通过 `node --check`、桌面 `cargo build --release --offline` 重建并重启实测：本会话搜索「桌面端」命中 1 条且高亮，切全局后命中带「单聊 · agy」来源并正常返回。
+
+### 2026-12-23 Web 作战室接入消息搜索（Phase 2）
+
+- `site/features/islands/chat/api.ts` 新增 `searchConversationMessages` / `searchAllMessages`，统一归一化会话内（平铺消息）与全局（带 `message` 与会话信息）两种返回结构。
+- `site/features/islands/chat/index.tsx` 会话头部新增「搜索」按钮：搜索栏支持「本会话 / 全局」切换，260ms 防抖，Esc/关闭退出；结果展示发送者、时间、会话名、消息类型与命中词高亮，点击结果可切换到对应会话并收起搜索；演示模式禁用。
+- `chat.css` 追加搜索栏、结果卡片、高亮与激活按钮样式，沿用 Studio ORCA token，支持暗色主题。
+- 校验：`npm run typecheck`、`npm run build` 均通过；`wrangler deploy --config wrangler.production.jsonc` 已发布至 `zhangwansen.click`（Version ID `1ecc2790-1094-4384-9017-82022afd0297`）。

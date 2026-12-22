@@ -125,6 +125,41 @@ export async function removeMember(id: string, memberId: string, memberType: "ag
     { method: "DELETE" },
   );
 }
+export type SearchHit = {
+  message: ChatMessage;
+  conversation_id?: string;
+  conversation_title?: string;
+  conversation_kind?: string;
+};
+export type SearchResult = { data: SearchHit[]; q: string; has_more: boolean; next_cursor: string };
+
+type RawSearchRow = ChatMessage & { message?: ChatMessage; conversation_title?: string; conversation_kind?: string };
+
+function normHits(res: { data?: RawSearchRow[]; q?: string; has_more?: boolean; next_cursor?: string }, fallbackConvId?: string): SearchResult {
+  const data = (res.data ?? []).map((row): SearchHit => {
+    const msg = row.message ?? row;
+    return {
+      message: msg,
+      conversation_id: row.conversation_id || msg.conversation_id || fallbackConvId,
+      conversation_title: row.conversation_title,
+      conversation_kind: row.conversation_kind,
+    };
+  });
+  return { data, q: res.q ?? "", has_more: Boolean(res.has_more), next_cursor: res.next_cursor ?? "" };
+}
+
+export async function searchConversationMessages(id: string, q: string, limit = 30): Promise<SearchResult> {
+  const qs = new URLSearchParams({ q, limit: String(limit) });
+  const res = await request<{ data?: RawSearchRow[]; q?: string; has_more?: boolean; next_cursor?: string }>("/api/v1/conversations/" + encodeURIComponent(id) + "/messages/search?" + qs.toString());
+  return normHits(res, id);
+}
+
+export async function searchAllMessages(q: string, limit = 30): Promise<SearchResult> {
+  const qs = new URLSearchParams({ q, limit: String(limit) });
+  const res = await request<{ data?: RawSearchRow[]; q?: string; has_more?: boolean; next_cursor?: string }>("/api/v1/conversations/messages/search?" + qs.toString());
+  return normHits(res);
+}
+
 export type DigestResult = {
   document_id: string;
   space_id: string;
