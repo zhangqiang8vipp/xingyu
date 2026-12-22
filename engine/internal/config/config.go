@@ -37,6 +37,10 @@ type Config struct {
 
 	DoclingURL string
 
+	// FeatureFlags lists enabled feature flags (XINGYU_FEATURES, CSV).
+	// Defaults to all conversation workbench features; set "none" to disable all.
+	FeatureFlags []string
+
 	// Rate limits (requests per minute)
 	RateLimitPublicRPM   int
 	RateLimitMCPReadRPM  int
@@ -82,6 +86,8 @@ func Load() Config {
 		LLMModel:   os.Getenv("LLM_MODEL"),
 
 		DoclingURL: strings.TrimRight(os.Getenv("DOCLING_URL"), "/"),
+
+		FeatureFlags: splitCSV(envOr("XINGYU_FEATURES", "conv_tasks,conv_search,conv_sse,conv_rename,conv_delete,conv_mention_guard")),
 
 		RateLimitPublicRPM:   envInt("RATE_LIMIT_PUBLIC_RPM", 300),
 		RateLimitMCPReadRPM:  envInt("RATE_LIMIT_MCP_READ_RPM", 240),

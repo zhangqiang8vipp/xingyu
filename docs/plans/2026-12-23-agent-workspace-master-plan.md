@@ -654,3 +654,11 @@
 - 新增 `conversation_task`（rooms 扩展工具集，writer）：`action=list` 按会话列出 dispatch/handoff/question 任务卡，支持 `status` 与 `for_agent` 过滤（收件人含该 agent、被 @ 或广播）；`claim`/`complete`/`retry` 按 `message_id` 行锁推进 open→claimed→done→open，冲突返回 409，并广播 `conversation.task` SSE。
 - 更新 MCP 工具面测试与产品手册（总计 33 个工具，core 仍为 10 个；`rooms` 增加 `conversation_task`）。
 - 验证：`go test ./...` 全绿；arm64 引擎重建部署（备份 `.bak-mcptask`），生产 MCP `tools/list?toolset=rooms` 返回 `conversation_task`，对现有会话只读 list 正确返回 open 任务 `01a29f24-0a25-72f9-9ea8-250233c0d769`。
+
+### 2026-12-23 服务端 Feature Flag 与灰度快照（Phase 0 / Phase 4）
+
+- 引擎 `config.Config` 新增 `FeatureFlags`（`XINGYU_FEATURES` CSV，默认六个开关全开，`none` 可全关）；`cmd/xingyu-engine` 将开关快照注入 `httpapi.Services.Features`。
+- 新增 `httpapi/features.go`：`featureOn`/`requireFeature` 统一判定，关闭时返回 `404 NOT_FOUND (feature disabled: <name>)`；门禁覆盖既有六项：`conv_tasks`（任务列表与认领/完成/重试）、`conv_search`、`conv_sse`（事件流，客户端仍有轮询兜底）、`conv_rename`、`conv_delete`、`conv_mention_guard`（关闭时跳过 @ 提及成员过滤）。
+- 新增认证接口 `GET /api/v1/features` 返回当前生效快照，供双端隐藏不可用入口；OpenAPI 同步。
+- 测试：新增 `features_test.go` 与 `config_test.go`，覆盖默认全开、关闭门禁 404、快照接口与 env 解析；`go test ./...` 全绿。
+- 部署：arm64 引擎重建并强制重建容器（备份 `.bak-flags`），生产 `/api/v1/features` 实测六项均为 `true`。

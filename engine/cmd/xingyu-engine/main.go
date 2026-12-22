@@ -410,6 +410,11 @@ func buildApp(ctx context.Context, cfg config.Config) (*application, func(), err
 	mcpSrv.SetPublicBaseURL(cfg.PublicBaseURL)
 	mcpSrv.SetLLM(cfg.LLMBaseURL, cfg.LLMAPIKey, cfg.LLMModel)
 
+	features := make(map[string]bool, len(cfg.FeatureFlags))
+	for _, name := range cfg.FeatureFlags {
+		features[name] = true
+	}
+
 	router := httpapi.NewRouter(httpapi.Services{
 		AppPool:            appPool,
 		AdminPool:          adminPool,
@@ -439,6 +444,7 @@ func buildApp(ctx context.Context, cfg config.Config) (*application, func(), err
 		CORSAllowedOrigins: cfg.CORSAllowedOrigins,
 		PublicRPM:          cfg.RateLimitPublicRPM,
 		MCPRPM:             cfg.RateLimitMCPReadRPM,
+		Features:           features,
 	})
 
 	cleanup := func() {

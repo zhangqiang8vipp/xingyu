@@ -68,6 +68,9 @@ type Services struct {
 	CORSAllowedOrigins []string
 	PublicRPM          int
 	MCPRPM             int
+	// Features is the enabled feature-flag snapshot. Nil keeps every feature on
+	// for backward compatibility (tests and legacy callers).
+	Features map[string]bool
 }
 
 type Router struct {
@@ -412,6 +415,7 @@ func (r *Router) registerRoutes() {
 	r.mux.HandleFunc("GET /api/v1/war-room/rooms", r.withAuth(r.roomList))
 	r.mux.HandleFunc("POST /api/v1/war-room/read", r.withAuth(r.roomMarkRead))
 	r.mux.HandleFunc("GET /api/v1/agents", r.withAuth(r.listAgents))
+	r.mux.HandleFunc("GET /api/v1/features", r.withAuth(r.listFeatures))
 	r.mux.HandleFunc("GET /api/v1/conversations", r.withAuth(r.listConversations))
 	r.mux.HandleFunc("POST /api/v1/conversations", r.withAuth(r.createConversation))
 	r.mux.HandleFunc("GET /api/v1/conversations/{id}", r.withAuth(r.getConversation))

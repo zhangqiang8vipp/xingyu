@@ -146,6 +146,9 @@ func (r *Router) registerExtendedRoutes() {
 	// ============================================================
 	if r.svc.SSE != nil {
 		r.mux.HandleFunc("GET /api/v1/events/stream", r.withAuth(func(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
+			if !r.requireFeature(w, pc, FeatureConvSSE) {
+				return
+			}
 			flusher, ok := w.(http.Flusher)
 			if !ok {
 				domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusInternalServerError, domain.ErrInternal, "SSE unsupported", nil))
