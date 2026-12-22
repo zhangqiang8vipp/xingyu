@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -222,6 +223,9 @@ func (s *Service) WriteAndFinalize(ctx context.Context, pc *domain.PrincipalCont
 	if err != nil {
 		return nil, domain.WrapError(http.StatusNotFound, domain.ErrNotFound, "blob session not found", err)
 	}
+	if rec.UploadedBy != pc.ActorID && !pc.HasScope("admin") {
+		return nil, domain.NewError(http.StatusForbidden, domain.ErrForbiddenACL, "blob session belongs to another uploader", nil)
+	}
 	if rec.LifecycleState != "pending" {
 		return nil, domain.NewError(http.StatusConflict, domain.ErrConflict, "blob is not in pending state", nil)
 	}
@@ -284,6 +288,50 @@ func (s *Service) OpenBlob(ctx context.Context, tenantID, blobID uuid.UUID) (*Bl
 		return nil, nil, domain.WrapError(http.StatusInternalServerError, domain.ErrInternal, "open blob object failed", err)
 	}
 	return &rec, rc, nil
+}
+
+// BlobAccessInfo returns a finalized blob's uploader plus the live documents that reference it.
+type BlobAccessInfo struct {
+	UploadedBy uuid.UUID
+	DocSpaces  []uuid.UUID
+}
+
+// BlobAccess loads ownership and referencing-document spaces for authorization checks.
+func (s *Service) BlobAccess(ctx context.Context, tenantID, blobID uuid.UUID) (*BlobAccessInfo, error) {
+	info := &BlobAccessInfo{}
+	err := s.pool.WithTenantTx(ctx, tenantID, func(tx pgx.Tx) error {
+		if err := tx.QueryRow(ctx, `
+			SELECT uploaded_by FROM blobs
+			WHERE id = $1 AND lifecycle_state = 'finalized' AND deleted_at IS NULL
+		`, blobID).Scan(&info.UploadedBy); err != nil {
+			return err
+		}
+		rows, err := tx.Query(ctx, `
+			SELECT DISTINCT d.space_id
+			FROM blob_refs br
+			JOIN documents d ON d.id = br.document_id
+			WHERE br.blob_id = $1 AND d.deleted_at IS NULL AND d.lifecycle_status != 'withdrawn'
+		`, blobID)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var spaceID uuid.UUID
+			if err := rows.Scan(&spaceID); err != nil {
+				return err
+			}
+			info.DocSpaces = append(info.DocSpaces, spaceID)
+		}
+		return rows.Err()
+	})
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, domain.NewError(http.StatusNotFound, domain.ErrNotFound, "blob not found", nil)
+		}
+		return nil, err
+	}
+	return info, nil
 }
 
 // CleanupOrphans deletes stale pending blobs (>24h) and unreferenced orphan_marked blobs.

@@ -3,6 +3,7 @@ package httpapi
 import (
 	"archive/zip"
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -696,13 +697,17 @@ func (r *Router) registerRoutes() {
 		pc, authErr := r.authenticate(req)
 		var authOpenErr error
 		if authErr == nil {
-			rec, rc, openErr := r.svc.Blob.OpenBlob(req.Context(), pc.TenantID, id)
-			if openErr == nil {
-				defer rc.Close()
-				r.writeBlobResponse(w, rec, rc, false)
-				return
+			if err := r.authorizeBlobRead(req.Context(), pc, id); err == nil {
+				rec, rc, openErr := r.svc.Blob.OpenBlob(req.Context(), pc.TenantID, id)
+				if openErr == nil {
+					defer rc.Close()
+					r.writeBlobResponse(w, rec, rc, false)
+					return
+				}
+				authOpenErr = openErr
+			} else {
+				authOpenErr = err
 			}
-			authOpenErr = openErr
 		}
 		if r.svc.Pub != nil {
 			if !r.pubLimiter.Allow(req.RemoteAddr) {
@@ -887,6 +892,26 @@ func (r *Router) registerRoutes() {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		_, _ = w.Write([]byte(r.svc.Pub.RenderLLMsTxt(site, posts)))
 	})
+}
+
+// authorizeBlobRead allows access to a blob's uploader, tenant admins, or members who can view a referencing document.
+func (r *Router) authorizeBlobRead(ctx context.Context, pc *domain.PrincipalContext, id uuid.UUID) error {
+	if pc == nil {
+		return domain.NewError(http.StatusUnauthorized, domain.ErrUnauthorized, "unauthenticated", nil)
+	}
+	info, err := r.svc.Blob.BlobAccess(ctx, pc.TenantID, id)
+	if err != nil {
+		return err
+	}
+	if info.UploadedBy == pc.ActorID || pc.HasScope("admin") {
+		return nil
+	}
+	for _, spaceID := range info.DocSpaces {
+		if _, err := r.svc.Auth.AuthorizeSpace(ctx, pc, spaceID, "viewer"); err == nil {
+			return nil
+		}
+	}
+	return domain.NewError(http.StatusNotFound, domain.ErrNotFound, "blob not found", nil)
 }
 
 func (r *Router) writeBlobResponse(w http.ResponseWriter, rec *storage.BlobRecord, rc io.ReadCloser, publicCache bool) {

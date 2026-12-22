@@ -724,3 +724,11 @@
 - `site/features/islands/chat/index.tsx` 新增 `mobileThread` 视图状态：窄屏选中会话进入消息线程，标题栏提供返回会话列表按钮；桌面布局不受影响。
 - `chat.css` 新增 ≤640px 断点：列表/线程单列切换、全高 `100dvh` 布局、输入框 16px 防 iOS 缩放、操作按钮换行与紧凑内边距、引用标签限宽。
 - 验证：`npm run typecheck` / `npm run build` 通过并部署（Version ID `520989fb-e510-4680-acdb-0ed7d0f16a19`）。
+
+### 2026-12-23 附件访问安全加固（Phase 4 加固）
+
+- `storage.Service.WriteAndFinalize` 增加上传者校验：非 `uploaded_by` 且非 admin 将无法抢占/完成他人在同租户内的 pending 上传会话，返回 403 `FORBIDDEN_ACL`。
+- 新增 `storage.Service.BlobAccess`：返回 blob 上传者及仍在生效、引用该 blob 的文档所属空间列表。
+- `GET /api/v1/blobs/{id}` 已认证读取改为经 `authorizeBlobRead` 鉴权：仅上传者本人、admin，或对某个引用该 blob 的活跃文档所在空间具备 `viewer` 权限的成员可读；其他同租户用户统一返回 404，不再仅凭租户隔离即可枚举读取；公开发布快照的匿名读取路径保持原有白名单与撤回即时失效逻辑。
+- 新增 live 测试 `TestBlobAccessHardeningLive` 覆盖：同租户跨用户 finalize 被拒、未引用 blob 仅上传者可读、跨租户/匿名拒绝、空间 `viewer` 授权后引用 blob 可读、引用文档撤回后读者权限即时失效而上传者仍可读。
+- 验证：`go test ./...` 全绿；live 测试通过；已交叉编译 arm64 并部署生产 `xingyu-engine`（备份 `.bak-blobacl`，容器 healthy，六个 feature flag 全 true）。
