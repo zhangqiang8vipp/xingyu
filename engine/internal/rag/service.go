@@ -249,29 +249,12 @@ func (s *Service) Search(ctx context.Context, pc *domain.PrincipalContext, req S
 		return &SearchResponse{Hits: []SearchHit{}, StrategyUsed: StrategyBM25Only, TotalMS: time.Since(start).Milliseconds()}, nil
 	}
 
-	// Auto space routing: when the caller did not pin spaces and the query explicitly names a
-	// readable space (by name or distinctive slug token), search only that space. This prevents
-	// cross-space false positives (e.g. "xingyu 部署 端口" hitting a 卫健委 manual). If the scoped
-	// search returns nothing we transparently fall back to searching every readable space.
-	searchSpaces := readableSpaces
-	var autoScoped []uuid.UUID
-	if len(req.SpaceIDs) == 0 {
-		if scoped := s.autoScopeSpaces(ctx, pc.TenantID, readableSpaces, q); len(scoped) > 0 {
-			searchSpaces = scoped
-			autoScoped = scoped
-		}
-	}
-
-	// Stop the embedding before phrase cleaning would leave an empty token list: pass the raw query
-	// to the embedder (semantic), filtered tokens to BM25.
-	qTokens := QueryTokensForSearch(q)
 	tierFilter := normalizeTierFilter(req.Tier)
 	strategy := StrategyBM25Only
 
-	// Run query embedding concurrently with the BM25 scan: embedding is an external API call
-	// while BM25 is a local ParadeDB index scan, so overlapping them removes BM25 from the
-	// critical path. The embedding goroutine uses a detached context so that if we stop waiting
-	// (see embedBudgetFast) it still finishes and warms the cache for the next query.
+	// Kick off query embedding FIRST (detached context) so the external API call overlaps both
+	// the space-routing metadata lookup and the local BM25 scan. If we stop waiting for it (see
+	// embedBudgetFast) the goroutine keeps running and warms the cache for the next query.
 	type embedOutcome struct {
 		vec []float32
 		ok  bool
@@ -291,6 +274,22 @@ func (s *Service) Search(ctx context.Context, pc *domain.PrincipalContext, req S
 			embedCh <- embedOutcome{vec: vec, ok: len(vec) > 0, ms: time.Since(t0).Milliseconds()}
 		}()
 	}
+
+	// Auto space routing: when the caller did not pin spaces and the query explicitly names a
+	// readable space (by name or distinctive slug token), search only that space. This prevents
+	// cross-space false positives (e.g. "xingyu 部署 端口" hitting a 卫健委 manual). If the scoped
+	// search returns nothing we transparently fall back to searching every readable space.
+	searchSpaces := readableSpaces
+	var autoScoped []uuid.UUID
+	if len(req.SpaceIDs) == 0 {
+		if scoped := s.autoScopeSpaces(ctx, pc.TenantID, readableSpaces, q); len(scoped) > 0 {
+			searchSpaces = scoped
+			autoScoped = scoped
+		}
+	}
+
+	// BM25 query tokens: filler phrases stripped, domain synonyms expanded.
+	qTokens := BM25QueryTokens(q)
 
 	bm25Start := time.Now()
 	bm25Hits, bm25Err := s.fetchBM25Candidates(ctx, pc.TenantID, searchSpaces, qTokens, tierFilter, searchCandidateLimit)

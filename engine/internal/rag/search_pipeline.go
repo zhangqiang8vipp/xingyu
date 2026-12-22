@@ -34,7 +34,7 @@ const (
 	// answering BM25-only; the embedding keeps running in the background and warms the cache.
 	// When BM25 found nothing (semantic-only query) we wait longer because the vector branch is
 	// needed for recall.
-	embedBudgetFast        = 250 * time.Millisecond
+	embedBudgetFast        = 150 * time.Millisecond
 	embedBudgetRecallNeed  = 2500 * time.Millisecond
 	embedBackgroundTimeout = 20 * time.Second
 )
@@ -61,6 +61,12 @@ func newSearchCaches(s *Service) {
 	s.spaceMetaCache = make(map[uuid.UUID]spaceMetaCacheEntry)
 }
 
+// normalizeEmbedCacheKey canonicalizes whitespace/case so "Xingyu  部署" and "xingyu 部署"
+// share one cached query embedding.
+func normalizeEmbedCacheKey(q string) string {
+	return strings.ToLower(strings.Join(strings.Fields(q), " "))
+}
+
 // embedQueryCached embeds a single query with an in-memory cache so repeated queries do not hit
 // the embedding API again. When the cache is full, expired entries are dropped first and then
 // the oldest quarter is evicted (LRU-ish by timestamp).
@@ -68,7 +74,7 @@ func (s *Service) embedQueryCached(ctx context.Context, q string) ([]float32, bo
 	if s.embedder == nil || !s.embedder.Enabled() {
 		return nil, false
 	}
-	key := s.embedder.SpaceID() + "|" + s.embedder.ModelID() + "|" + q
+	key := s.embedder.SpaceID() + "|" + s.embedder.ModelID() + "|" + normalizeEmbedCacheKey(q)
 	now := time.Now()
 
 	s.embedCacheMu.Lock()
@@ -188,6 +194,96 @@ func QueryTokensForSearch(q string) string {
 	return cleaned
 }
 
+// querySynonymGroups maps domain vocabulary across Chinese/English and common alternative
+// wordings. If any term of a group is mentioned in the query, the remaining terms are appended
+// to the BM25 query (and to the lexical coverage guard) so "报警推送怎么配" also finds docs that
+// only say "告警通知"/"alarm notify". Groups are symmetric; keep them precise — generic words
+// like "问题/方法" or overly broad English tokens ("key", "image") must not appear here.
+var querySynonymGroups = [][]string{
+	{"告警", "报警", "预警", "alarm", "alert"},
+	{"推送", "通知", "notify", "notification"},
+	{"部署", "上线", "发布", "deploy", "release"},
+	{"端口", "port"},
+	{"证书", "cert", "certificate"},
+	{"网关", "gateway"},
+	{"登录", "登陆", "login"},
+	{"录像", "回放", "rtsp", "playback"},
+	{"数据库", "postgres", "postgresql", "paradedb"},
+	{"索引", "index"},
+	{"缓存", "cache"},
+	{"配置", "config", "configuration"},
+	{"加密", "解密", "encrypt", "decrypt"},
+	{"权限", "鉴权", "acl", "permission"},
+	{"报错", "错误", "error"},
+	{"密钥", "私钥", "privatekey"},
+	{"日志", "log", "logs"},
+	{"重启", "restart"},
+	{"升级", "upgrade"},
+}
+
+func isCJKTerm(s string) bool {
+	for _, r := range s {
+		if unicode.Is(unicode.Han, r) {
+			return true
+		}
+	}
+	return false
+}
+
+// expansionTerms returns the synonym tokens triggered by the query (never including tokens that
+// are already present in the cleaned query). CJK triggers match as substrings; Latin triggers
+// must match a whole query token so "port" doesn't fire on "report"/"support".
+func expansionTerms(query string) []string {
+	cleaned := stripQueryFillers(query)
+	lower := strings.ToLower(cleaned)
+	if lower == "" {
+		return nil
+	}
+	have := make(map[string]bool)
+	for _, t := range strings.Fields(TokenizeForSearch(lower)) {
+		have[t] = true
+	}
+	seen := make(map[string]bool)
+	var out []string
+	for _, group := range querySynonymGroups {
+		matched := false
+		for _, term := range group {
+			if isCJKTerm(term) {
+				if strings.Contains(lower, term) {
+					matched = true
+					break
+				}
+			} else if have[term] {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			continue
+		}
+		for _, term := range group {
+			for _, tok := range strings.Fields(TokenizeForSearch(term)) {
+				if len([]rune(tok)) < 2 || have[tok] || seen[tok] || trailingGenericTerms[tok] {
+					continue
+				}
+				seen[tok] = true
+				out = append(out, tok)
+			}
+		}
+	}
+	return out
+}
+
+// BM25QueryTokens returns the stopword-cleaned BM25 tokens plus synonym expansions.
+func BM25QueryTokens(q string) string {
+	base := QueryTokensForSearch(q)
+	exp := expansionTerms(q)
+	if len(exp) == 0 {
+		return base
+	}
+	return base + " " + strings.Join(exp, " ")
+}
+
 // trailingGenericTerms are bigrams/trigrams left over from colloquial phrasing that carry no
 // retrieval signal even after phrase stripping (e.g. "出来" from "调不出来").
 var trailingGenericTerms = map[string]bool{
@@ -202,8 +298,8 @@ var trailingGenericTerms = map[string]bool{
 // --- heading / lexical scoring ---------------------------------------------------------------
 
 // headingTerms extracts unique multi-rune core query tokens (bigrams/trigrams/latin words) used
-// for the title/ast_path boost and lexical precision guard. Single CJK unigrams and filler
-// bigrams are skipped to avoid noisy matches.
+// for the title/ast_path boost. Single CJK unigrams and filler bigrams are skipped to avoid
+// noisy matches.
 func headingTerms(query string) []string {
 	seen := make(map[string]bool)
 	var terms []string
@@ -217,18 +313,37 @@ func headingTerms(query string) []string {
 	return terms
 }
 
-// lexicalMatchCounts counts how many core query terms appear in the hit's heading (title+ast_path)
-// and in its full text (title+ast_path+snippet).
-func lexicalMatchCounts(h SearchHit, terms []string) (headMatched, contentMatched int) {
-	if len(terms) == 0 {
+// coreTerms is headingTerms plus synonym expansions: the set used by the lexical precision guard
+// so a candidate that only matches a synonym ("报警" for query "告警") is not treated as noise.
+func coreTerms(query string) []string {
+	terms := headingTerms(query)
+	seen := make(map[string]bool, len(terms))
+	for _, t := range terms {
+		seen[t] = true
+	}
+	for _, t := range expansionTerms(query) {
+		if !seen[t] {
+			seen[t] = true
+			terms = append(terms, t)
+		}
+	}
+	return terms
+}
+
+// lexicalMatchCounts counts how many original query terms appear in the hit's heading
+// (title+ast_path) and how many core (original + synonyms) terms appear in its full text.
+func lexicalMatchCounts(h SearchHit, headTerms, lexTerms []string) (headMatched, contentMatched int) {
+	if len(lexTerms) == 0 {
 		return 0, 0
 	}
 	head := strings.ToLower(h.Title + " " + h.ASTPath)
 	body := strings.ToLower(head + " " + h.Snippet)
-	for _, t := range terms {
+	for _, t := range headTerms {
 		if strings.Contains(head, t) {
 			headMatched++
 		}
+	}
+	for _, t := range lexTerms {
 		if strings.Contains(body, t) {
 			contentMatched++
 		}
@@ -237,10 +352,12 @@ func lexicalMatchCounts(h SearchHit, terms []string) (headMatched, contentMatche
 }
 
 // candidateScore combines RRF ranks with a heading boost and a lexical precision guard.
-//   - heading boost: up to +20% when query terms appear in title/ast_path (e.g. heading "边缘模拟告警接口")
+//   - heading boost: up to +20% when original query terms appear in title/ast_path
+//     (e.g. heading "边缘模拟告警接口")
 //   - lexical guard: a BM25-only candidate (not present in vector results) that contains none of
-//     the core query terms in its text is demoted — it only matched leftover unigrams/fillers.
-func candidateScore(rBM25, rVec, headMatched, contentMatched, nTerms int) float64 {
+//     the core query terms (incl. synonyms) in its text is demoted — it only matched leftover
+//     unigrams/fillers.
+func candidateScore(rBM25, rVec, headMatched, contentMatched, nHeadTerms, nCoreTerms int) float64 {
 	score := 0.0
 	if rBM25 > 0 {
 		score += 1.0 / (searchFusionK + float64(rBM25))
@@ -248,14 +365,12 @@ func candidateScore(rBM25, rVec, headMatched, contentMatched, nTerms int) float6
 	if rVec > 0 {
 		score += 1.0 / (searchFusionK + float64(rVec))
 	}
-	if nTerms > 0 {
-		if headMatched > 0 {
-			coverage := float64(headMatched) / float64(nTerms)
-			score *= 1.0 + searchHeadingBoost*coverage
-		}
-		if rBM25 > 0 && rVec == 0 && contentMatched == 0 && nTerms >= 2 {
-			score *= lexicalNoOverlapPenalty
-		}
+	if nHeadTerms > 0 && headMatched > 0 {
+		coverage := float64(headMatched) / float64(nHeadTerms)
+		score *= 1.0 + searchHeadingBoost*coverage
+	}
+	if rBM25 > 0 && rVec == 0 && contentMatched == 0 && nCoreTerms >= 2 {
+		score *= lexicalNoOverlapPenalty
 	}
 	return score
 }
@@ -395,11 +510,12 @@ func fuseHybridHits(bm25Hits, vecHits []SearchHit, query string, topK int) []Sea
 	}
 
 	terms := headingTerms(query)
+	lexTerms := coreTerms(query)
 	cands := make([]*fusedCandidate, 0, len(order))
 	for _, id := range order {
 		f := byID[id]
-		headMatched, contentMatched := lexicalMatchCounts(f.hit, terms)
-		f.score = candidateScore(f.rBM25, f.rVec, headMatched, contentMatched, len(terms))
+		headMatched, contentMatched := lexicalMatchCounts(f.hit, terms, lexTerms)
+		f.score = candidateScore(f.rBM25, f.rVec, headMatched, contentMatched, len(terms), len(lexTerms))
 		f.hit.Score = f.score
 		cands = append(cands, f)
 	}
@@ -450,11 +566,12 @@ func rankBM25Hits(hits []SearchHit, query string, topK int) []SearchHit {
 		return out
 	}
 	terms := headingTerms(query)
+	lexTerms := coreTerms(query)
 	cands := make([]fusedCandidate, len(hits))
 	for i := range hits {
 		h := hits[i]
-		headMatched, contentMatched := lexicalMatchCounts(h, terms)
-		sc := candidateScore(i+1, 0, headMatched, contentMatched, len(terms))
+		headMatched, contentMatched := lexicalMatchCounts(h, terms, lexTerms)
+		sc := candidateScore(i+1, 0, headMatched, contentMatched, len(terms), len(lexTerms))
 		h.Score = sc
 		cands[i] = fusedCandidate{hit: h, score: sc, rBM25: i + 1}
 	}

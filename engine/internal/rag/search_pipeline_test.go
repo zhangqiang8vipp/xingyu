@@ -215,6 +215,55 @@ func TestFuseHybridHitsPenalizesBM25OnlyNoise(t *testing.T) {
 	}
 }
 
+func TestSynonymExpansion(t *testing.T) {
+	// CJK trigger -> synonyms appended for BM25.
+	toks := " " + BM25QueryTokens("报警推送怎么配置") + " "
+	for _, want := range []string{"告警", "通知", "config"} {
+		if !strings.Contains(toks, " "+want+" ") {
+			t.Fatalf("expected synonym %q in BM25 tokens: %s", want, toks)
+		}
+	}
+	for _, bad := range []string{"怎么"} {
+		if strings.Contains(toks, " "+bad+" ") {
+			t.Fatalf("filler %q leaked into BM25 tokens: %s", bad, toks)
+		}
+	}
+	// Latin trigger must match a whole query token: "report"/"deployment" must NOT fire "deploy".
+	noTrigger := " " + BM25QueryTokens("report deployment") + " "
+	for _, bad := range []string{"部署", "上线", "deploy"} {
+		if strings.Contains(noTrigger, " "+bad+" ") {
+			t.Fatalf("latin trigger %q falsely fired: %s", bad, noTrigger)
+		}
+	}
+	// coreTerms (used by the coverage guard) includes synonyms; headingTerms does not.
+	core := coreTerms("报警")
+	hasSyn := false
+	for _, term := range core {
+		if term == "告警" {
+			hasSyn = true
+		}
+	}
+	if !hasSyn {
+		t.Fatalf("coreTerms must include synonym 告警, got %v", core)
+	}
+	for _, term := range headingTerms("报警") {
+		if term == "告警" || term == "alarm" {
+			t.Fatalf("headingTerms must stay original-only, got %q", term)
+		}
+	}
+	// Synonym match in body must satisfy the precision guard (not treated as noise).
+	spID := uuid.New()
+	synDoc := SearchHit{ChunkID: uuid.New(), SpaceID: spID, Title: "运维手册", ASTPath: "告警", Snippet: "报警接口调用说明"}
+	noiseDoc := SearchHit{ChunkID: uuid.New(), SpaceID: spID, Title: "杂项", ASTPath: "其他", Snippet: "无关内容"}
+	hm, cm := lexicalMatchCounts(synDoc, headingTerms("告警 发送"), coreTerms("告警 发送"))
+	if hm == 0 || cm == 0 {
+		t.Fatalf("synonym-matched doc should match head/content terms: hm=%d cm=%d", hm, cm)
+	}
+	if _, cm := lexicalMatchCounts(noiseDoc, headingTerms("告警 发送"), coreTerms("告警 发送")); cm != 0 {
+		t.Fatalf("noise doc must have zero core-term overlap, got %d", cm)
+	}
+}
+
 func TestAutoScopeSpacesNameAndSlug(t *testing.T) {
 	now := time.Now()
 	spWS := uuid.New()
