@@ -616,3 +616,9 @@
 - 新增 `engine/internal/httpapi/conversations_perf_live_test.go`（`XINGYU_LIVE_DB_TEST=1` 启用）：单会话 10,000 条消息、n=40 端到端 HTTP 采样，覆盖会话列表/未读、最新 80 条、深页 keyset `before`、已读后列表。
 - 本地 PostgreSQL 基线：会话列表 P95 14.3ms、最新消息 P95 15.5ms、深页消息 P95 14.3ms、已读后列表 P95 13.8ms，P99 均 ≤16.1ms，远低于计划阈值（列表 300ms / 未读 500ms）。报告见 `docs/performance/2026-12-23-conversation-baseline.md`。
 - 复现：`$env:XINGYU_LIVE_DB_TEST="1"; go test ./internal/httpapi -run TestConversationPerfLive -count=1 -v`（配合本地 DATABASE_*_URL）。全量 `go test ./...` 通过。
+
+### 2026-12-23 任务列表接口（Phase 2）
+
+- 新增 `GET /api/v1/conversations/{id}/tasks?status=open|claimed|done`：仅成员可读，返回会话内 `dispatch/handoff/question` 任务卡片（最新优先，上限 200），非法 status 返回 400。路由与 OpenAPI 同步。
+- 验证：性能/实库测试补充空列表、open=1、done=0、非法状态 400 断言；本地 live 与 `go test ./...` 通过。
+- 生产部署：arm64 引擎更新并 healthy；补跑 migrator 发现生产此前仅到 `0020`，本次实际应用 `0021_conversation_soft_delete.sql`，会话列表与任务接口实测 200（生产 open 任务 1 条）。

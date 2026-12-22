@@ -57,6 +57,7 @@ func OpenAPISpec(baseURL string) map[string]any {
 			"/api/v1/conversations/{id}/messages/{messageID}/complete": p("post", "Mark a task card done", "agents", true),
 			"/api/v1/conversations/{id}/messages/{messageID}/retry":    p("post", "Reopen a claimed/done task card as open", "agents", true),
 			"/api/v1/conversations/messages/search":                    p("get", "Search message bodies across the caller's conversations", "agents", true),
+			"/api/v1/conversations/{id}/tasks":                         p("get", "List task cards in a conversation (status=open|claimed|done)", "agents", true),
 			"/api/v1/conversations/{id}/read":                          p("post", "Advance read cursor", "agents", true),
 			"/api/v1/conversations/{id}/digest":                        p("post", "Sediment conversation into a searchable, redacted knowledge document", "agents", true),
 			"/api/v1/conversations/{id}/members":                       p("post", "Add conversation members", "agents", true),

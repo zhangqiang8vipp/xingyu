@@ -1318,6 +1318,54 @@ func (r *Router) postConversationMessage(w http.ResponseWriter, req *http.Reques
 // conversationTaskKinds are the message kinds that participate in the claim → done → retry lifecycle.
 var conversationTaskKinds = map[string]bool{"dispatch": true, "handoff": true, "question": true}
 
+// listConversationTasks returns task cards (dispatch/handoff/question) in a conversation.
+// Optional ?status=open|claimed|done filters by task state; newest first, max 200.
+func (r *Router) listConversationTasks(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
+	w.Header().Set("Cache-Control", "no-store")
+	if !r.tenantReadOK(w, pc, "knowledge:read") {
+		return
+	}
+	status := strings.TrimSpace(req.URL.Query().Get("status"))
+	if status != "" && status != "open" && status != "claimed" && status != "done" {
+		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid status (open|claimed|done)", nil))
+		return
+	}
+	tasks := make([]conversationMessage, 0)
+	err := r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
+		c, err := r.requireConversationMember(req, tx, pc, req.PathValue("id"))
+		if err != nil {
+			return err
+		}
+		where := "tenant_id = $1 AND conversation_id = $2 AND kind IN ('dispatch','handoff','question') AND COALESCE((metadata->>'retracted')::boolean, FALSE) = FALSE"
+		args := []any{pc.TenantID, c.ID}
+		if status != "" {
+			where += " AND status = $3"
+			args = append(args, status)
+		}
+		rows, err := tx.Query(req.Context(), fmt.Sprintf(`
+			SELECT %s FROM agent_room_messages
+			WHERE %s ORDER BY created_at DESC, id DESC LIMIT 200
+		`, conversationMessageCols, where), args...)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			m, err := scanConversationMessage(rows)
+			if err != nil {
+				return err
+			}
+			tasks = append(tasks, m)
+		}
+		return rows.Err()
+	})
+	if err != nil {
+		domain.WriteError(w, pc.RequestID, err)
+		return
+	}
+	domain.WriteJSON(w, http.StatusOK, map[string]any{"data": tasks, "tasks": tasks})
+}
+
 // conversationTaskAction implements POST .../messages/{messageID}/{claim|complete|retry}.
 // Transitions are row-locked so concurrent claims cannot both succeed.
 func (r *Router) conversationTaskAction(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext, action string) {

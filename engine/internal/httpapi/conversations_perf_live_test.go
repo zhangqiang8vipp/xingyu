@@ -131,6 +131,25 @@ func TestConversationPerfLive(t *testing.T) {
 		t.Fatalf("pick mid id: %v", err)
 	}
 
+	if c, tb := liveJSON(t, srv, "GET", fmt.Sprintf("/api/v1/conversations/%s/tasks", convID), token, nil); c != 200 || len(tb["tasks"].([]any)) != 0 {
+		t.Fatalf("empty tasks = %d %v", c, tb)
+	}
+	if err := adminPool.WithTenantTx(ctx, tenantID, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `UPDATE agent_room_messages SET kind='dispatch' WHERE id=(SELECT id FROM agent_room_messages WHERE tenant_id=$1 AND conversation_id=$2 ORDER BY created_at DESC, id DESC LIMIT 1)`, tenantID, convID)
+		return err
+	}); err != nil {
+		t.Fatalf("mark task: %v", err)
+	}
+	if c, tb := liveJSON(t, srv, "GET", fmt.Sprintf("/api/v1/conversations/%s/tasks?status=open", convID), token, nil); c != 200 || len(tb["tasks"].([]any)) != 1 {
+		t.Fatalf("open tasks = %d %v", c, tb)
+	}
+	if c, tb := liveJSON(t, srv, "GET", fmt.Sprintf("/api/v1/conversations/%s/tasks?status=done", convID), token, nil); c != 200 || len(tb["tasks"].([]any)) != 0 {
+		t.Fatalf("done tasks = %d %v", c, tb)
+	}
+	if c, _ := liveJSON(t, srv, "GET", fmt.Sprintf("/api/v1/conversations/%s/tasks?status=bogus", convID), token, nil); c != 400 {
+		t.Fatalf("invalid status tasks = %d", c)
+	}
+
 	bench := func(name, path string, iters int) []float64 {
 		// warmup
 		if c, _ := liveJSON(t, srv, "GET", path, token, nil); c != 200 {
