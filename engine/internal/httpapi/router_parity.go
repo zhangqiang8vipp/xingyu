@@ -943,6 +943,11 @@ func (r *Router) registerParityRoutes() {
 			return
 		}
 		email := strings.ToLower(strings.TrimSpace(in.Email))
+		if !r.authLimiter.Allow("register:" + email) {
+			w.Header().Set("Retry-After", "60")
+			domain.WriteError(w, "", domain.NewError(http.StatusTooManyRequests, domain.ErrRateLimited, "注册请求过于频繁，请稍后再试", nil))
+			return
+		}
 		if email == "" || len(in.Password) < 8 {
 			domain.WriteError(w, "", domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "请输入有效邮箱且密码不少于 8 位", nil))
 			return
@@ -965,6 +970,7 @@ func (r *Router) registerParityRoutes() {
 			Path:     "/",
 			HttpOnly: true,
 			SameSite: http.SameSiteLaxMode,
+			Secure:   strings.HasPrefix(r.svc.PublicBaseURL, "https://"),
 			MaxAge:   86400 * 7,
 		})
 		domain.WriteJSON(w, http.StatusCreated, loginRes)
@@ -981,6 +987,11 @@ func (r *Router) registerParityRoutes() {
 			domain.WriteError(w, "", domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "email required", nil))
 			return
 		}
+		if !r.resetLimiter.Allow("forgot:" + email) {
+			w.Header().Set("Retry-After", "60")
+			domain.WriteError(w, "", domain.NewError(http.StatusTooManyRequests, domain.ErrRateLimited, "请求过于频繁，请稍后再试", nil))
+			return
+		}
 		domain.WriteJSON(w, http.StatusOK, map[string]any{"status": "manual_recovery"})
 	})
 
@@ -991,6 +1002,11 @@ func (r *Router) registerParityRoutes() {
 		}
 		if err := json.NewDecoder(req.Body).Decode(&in); err != nil || len(in.NewPassword) < 8 {
 			domain.WriteError(w, "", domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "新密码不少于 8 位", nil))
+			return
+		}
+		if !r.resetLimiter.Allow("reset:" + req.RemoteAddr) {
+			w.Header().Set("Retry-After", "60")
+			domain.WriteError(w, "", domain.NewError(http.StatusTooManyRequests, domain.ErrRateLimited, "重置码校验过于频繁，请稍后再试", nil))
 			return
 		}
 		if err := r.svc.Auth.ResetPassword(req.Context(), strings.TrimSpace(in.Token), in.NewPassword); err != nil {

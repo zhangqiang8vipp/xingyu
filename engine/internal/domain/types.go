@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"time"
@@ -79,8 +80,8 @@ func WrapError(status int, code, msg string, cause error) *AppError {
 
 // WriteError writes the standard JSON error envelope.
 func WriteError(w http.ResponseWriter, reqID string, err error) {
-	ae, ok := err.(*AppError)
-	if !ok {
+	var ae *AppError
+	if !errors.As(err, &ae) {
 		ae = &AppError{
 			HTTPStatus: http.StatusInternalServerError,
 			Code:       ErrInternal,
@@ -102,21 +103,21 @@ func WriteJSON(w http.ResponseWriter, status int, v any) {
 
 // PrincipalContext holds the authenticated actor, optional delegator, tenant and effective bounds.
 type PrincipalContext struct {
-	TenantID         uuid.UUID
-	ActorID          uuid.UUID
-	ActorType        string // user | agent | service
-	OnBehalfOfID     *uuid.UUID
-	DelegationID     *uuid.UUID
-	DelegationEpoch  int64
-	PrincipalEpoch   int64
-	Scopes           map[string]bool
-	ToolProfiles     []string
-	AllowedSpaceIDs  []uuid.UUID // nil = unrestricted within ACL
-	RequireApproval  map[string]bool
-	AuthMethod       string // session | pat | oauth | bootstrap
-	RequestID        string
-	TraceID          string
-	IPAddress        string
+	TenantID        uuid.UUID
+	ActorID         uuid.UUID
+	ActorType       string // user | agent | service
+	OnBehalfOfID    *uuid.UUID
+	DelegationID    *uuid.UUID
+	DelegationEpoch int64
+	PrincipalEpoch  int64
+	Scopes          map[string]bool
+	ToolProfiles    []string
+	AllowedSpaceIDs []uuid.UUID // nil = unrestricted within ACL
+	RequireApproval map[string]bool
+	AuthMethod      string // session | pat | oauth | bootstrap
+	RequestID       string
+	TraceID         string
+	IPAddress       string
 }
 
 func (p *PrincipalContext) EffectiveUserID() uuid.UUID {

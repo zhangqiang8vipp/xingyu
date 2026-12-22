@@ -743,20 +743,11 @@ func (c *ChatService) AnswerPublicSite(
 		}
 	}
 
-	// 1. 划选片段
-	if strings.TrimSpace(selectionText) != "" {
-		title := strings.TrimSpace(focusTitle)
-		slug := focusSlug
-		docID := uuid.Nil
-		if currentDoc != nil {
-			if title == "" {
-				title = currentDoc.Title
-			}
-			docID = currentDoc.DocumentID
-		}
-		if title == "" {
-			title = "@" + siteHandle + " 划选内容"
-		}
+	// 1. 划选片段（仅当 focusSlug 命中已发布公开文章时才接受，避免匿名请求凭空注入引用文本）
+	if currentDoc != nil && strings.TrimSpace(selectionText) != "" {
+		title := currentDoc.Title
+		slug := currentDoc.Slug
+		docID := currentDoc.DocumentID
 		appendCit(ChatCitation{
 			DocumentID:  docID,
 			Slug:        slug,

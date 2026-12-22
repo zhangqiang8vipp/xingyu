@@ -12,7 +12,7 @@ export default async function LoginRedirectPage({ searchParams }: { searchParams
     : "login";
   next.set("mode", mode);
   const returnTo = typeof query.return_to === "string" ? query.return_to : "";
-  if (returnTo.startsWith("/") && !returnTo.startsWith("//") && !returnTo.startsWith("/login")) {
+  if (returnTo.startsWith("/") && !returnTo.startsWith("//") && !returnTo.includes("\\") && !/[\u0000-\u001f]/.test(returnTo) && !returnTo.startsWith("/login")) {
     next.set("return_to", returnTo);
   }
   const token = typeof query.token === "string" ? query.token : "";

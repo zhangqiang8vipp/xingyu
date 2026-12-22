@@ -54,7 +54,7 @@ export default function Account({ language, initial, unavailable }: { language: 
       } else {
         const target = new URL(location.href);
         const returnTo = target.searchParams.get("return_to") || "";
-        if (returnTo.startsWith("/") && !returnTo.startsWith("//") && !returnTo.startsWith("/login")) {
+        if (returnTo.startsWith("/") && !returnTo.startsWith("//") && !returnTo.includes("\\") && !/[\u0000-\u001f]/.test(returnTo) && !returnTo.startsWith("/login")) {
           location.replace(returnTo);
           return;
         }

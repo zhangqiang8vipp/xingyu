@@ -31,6 +31,12 @@ func (r *Router) registerExtendedRoutes() {
 			domain.WriteError(w, "", domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid JSON", nil))
 			return
 		}
+		loginKey := "login:" + strings.ToLower(strings.TrimSpace(in.Email))
+		if !r.authLimiter.Allow(loginKey) {
+			w.Header().Set("Retry-After", "60")
+			domain.WriteError(w, "", domain.NewError(http.StatusTooManyRequests, domain.ErrRateLimited, "登录尝试过于频繁，请稍后再试", nil))
+			return
+		}
 		res, err := r.svc.Auth.LoginPassword(req.Context(), in.Email, in.Password, req.UserAgent(), req.RemoteAddr)
 		if err != nil {
 			domain.WriteError(w, "", err)
@@ -54,7 +60,15 @@ func (r *Router) registerExtendedRoutes() {
 		if hdr := strings.TrimSpace(req.Header.Get("Authorization")); strings.HasPrefix(strings.ToLower(hdr), "bearer xy_sess_") {
 			_ = r.svc.Auth.LogoutSession(req.Context(), strings.TrimSpace(hdr[7:]))
 		}
-		http.SetCookie(w, &http.Cookie{Name: "xingyu_session", Value: "", Path: "/", MaxAge: -1, HttpOnly: true})
+		http.SetCookie(w, &http.Cookie{
+			Name:     "xingyu_session",
+			Value:    "",
+			Path:     "/",
+			MaxAge:   -1,
+			HttpOnly: true,
+			Secure:   strings.HasPrefix(r.svc.PublicBaseURL, "https://"),
+			SameSite: http.SameSiteLaxMode,
+		})
 		domain.WriteJSON(w, http.StatusOK, map[string]any{"status": "logged_out"})
 	}))
 	r.mux.HandleFunc("GET /api/v1/pats", r.withAuth(func(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
@@ -791,8 +805,9 @@ func (r *Router) registerExtendedRoutes() {
 			flusher.Flush()
 		}))
 		r.mux.HandleFunc("POST /public/v1/sites/{handle}/ask", func(w http.ResponseWriter, req *http.Request) {
-			if !r.pubLimiter.Allow(req.RemoteAddr) {
-				w.WriteHeader(http.StatusTooManyRequests)
+			if !r.pubLimiter.Allow(req.RemoteAddr) || !r.askLimiter.Allow("ask:"+req.RemoteAddr) {
+				w.Header().Set("Retry-After", "60")
+				domain.WriteError(w, "", domain.NewError(http.StatusTooManyRequests, domain.ErrRateLimited, "公共问答请求过于频繁，请稍后再试", nil))
 				return
 			}
 			if r.svc.Pub == nil {
@@ -810,6 +825,10 @@ func (r *Router) registerExtendedRoutes() {
 			}
 			if err := json.NewDecoder(io.LimitReader(req.Body, 128<<10)).Decode(&in); err != nil {
 				domain.WriteError(w, "", domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid JSON", nil))
+				return
+			}
+			if len([]rune(strings.TrimSpace(in.Question))) > 1000 {
+				domain.WriteError(w, "", domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "question too long (max 1000 chars)", nil))
 				return
 			}
 			site, posts, err := r.svc.Pub.ListPublicPosts(req.Context(), handle, 50)
@@ -840,8 +859,8 @@ func (r *Router) registerExtendedRoutes() {
 				docs,
 				in.Question,
 				in.FocusSlug,
-				in.FocusTitle,
-				in.FocusContent,
+				"",
+				"",
 				in.SelectionText,
 				in.FocusOnly,
 			)

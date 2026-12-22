@@ -78,6 +78,9 @@ async function handleDirectEngineProxy(request: Request, url: URL, env: Env, ctx
     return Response.json({ error: "engine_unconfigured" }, { status: 503, headers: { "Cache-Control": "no-store" } });
   }
   const targetPath = url.pathname.slice("/api/engine".length) || "/";
+  if (targetPath === "/metrics" || targetPath === "/metrics/") {
+    return new Response("404 page not found\n", { status: 404, headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" } });
+  }
   const targetUrl = `${origin}${targetPath}${url.search}`;
   const method = request.method.toUpperCase();
   const isCacheablePublicGet =
@@ -395,7 +398,7 @@ async function handleWorkerFetch(request: Request, env: Env, ctx: ExecutionConte
       const mode = ["login", "register", "forgot-password", "reset-password"].includes(rawMode) ? rawMode : "login";
       next.set("mode", mode);
       const returnTo = url.searchParams.get("return_to") ?? "";
-      if (returnTo.startsWith("/") && !returnTo.startsWith("//") && !returnTo.startsWith("/login")) {
+      if (returnTo.startsWith("/") && !returnTo.startsWith("//") && !returnTo.includes("\\") && !/[\u0000-\u001f]/.test(returnTo) && !returnTo.startsWith("/login")) {
         next.set("return_to", returnTo);
       }
       const token = url.searchParams.get("token");

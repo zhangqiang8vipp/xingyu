@@ -183,6 +183,11 @@ func (s *Service) LogoutSession(ctx context.Context, sessionToken string) error 
 
 // ResetPassword 原子消费一次性重置码并注销账户旧会话。
 func (s *Service) ResetPassword(ctx context.Context, token, password string) error {
+	token = strings.TrimSpace(token)
+	// Admin-issued reset tokens must be long random strings; reject trivially guessable 6-digit codes.
+	if len(token) < 16 {
+		return domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "重置码无效或已过期", nil)
+	}
 	tx, err := s.adminPool.Begin(ctx)
 	if err != nil {
 		return err

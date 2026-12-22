@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"strings"
 	"time"
@@ -68,11 +69,14 @@ type Services struct {
 }
 
 type Router struct {
-	svc        Services
-	metrics    *Metrics
-	pubLimiter *security.RateLimiter
-	mcpLimiter *security.RateLimiter
-	mux        *http.ServeMux
+	svc          Services
+	metrics      *Metrics
+	pubLimiter   *security.RateLimiter
+	mcpLimiter   *security.RateLimiter
+	authLimiter  *security.RateLimiter
+	resetLimiter *security.RateLimiter
+	askLimiter   *security.RateLimiter
+	mux          *http.ServeMux
 }
 
 func NewRouter(svc Services) *Router {
@@ -92,17 +96,35 @@ func NewRouter(svc Services) *Router {
 		svc.WSHub = collab.NewWSHub()
 	}
 	r := &Router{
-		svc:        svc,
-		metrics:    NewMetrics(),
-		pubLimiter: security.NewRateLimiter(svc.PublicRPM),
-		mcpLimiter: security.NewRateLimiter(svc.MCPRPM),
-		mux:        http.NewServeMux(),
+		svc:          svc,
+		metrics:      NewMetrics(),
+		pubLimiter:   security.NewRateLimiter(svc.PublicRPM),
+		mcpLimiter:   security.NewRateLimiter(svc.MCPRPM),
+		authLimiter:  security.NewRateLimiter(10),
+		resetLimiter: security.NewRateLimiter(10),
+		askLimiter:   security.NewRateLimiter(10),
+		mux:          http.NewServeMux(),
 	}
 	r.registerRoutes()
 	r.registerExtendedRoutes()
 	r.registerParityRoutes()
 	r.registerE2EERoutes()
 	return r
+}
+
+func isInternalMetricsRequest(req *http.Request) bool {
+	if req.Header.Get("X-Forwarded-For") != "" || req.Header.Get("CF-Connecting-IP") != "" || req.Header.Get("X-Real-IP") != "" {
+		return false
+	}
+	host := req.RemoteAddr
+	if h, _, err := net.SplitHostPort(req.RemoteAddr); err == nil {
+		host = h
+	}
+	// Only allow loopback scrapes. Requests proxied by Caddy/cloudflared/Next arrive from
+	// private bridge IPs; trusting those would re-expose /metrics behind a proxy that does
+	// not forward client IP headers.
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }
 
 func (r *Router) ServeHTTP(w http.ResponseWriter, req *http.Request) {
@@ -191,6 +213,13 @@ func (r *Router) registerRoutes() {
 		domain.WriteJSON(w, http.StatusOK, rep)
 	})
 	r.mux.HandleFunc("GET /metrics", func(w http.ResponseWriter, req *http.Request) {
+		// Metrics are for internal scraping only. Any request that arrived through a reverse
+		// proxy/CDN (X-Forwarded-For / CF-Connecting-IP / X-Real-IP) or from a non-private peer
+		// is hidden as 404 so anonymous internet callers cannot enumerate runtime internals.
+		if !isInternalMetricsRequest(req) {
+			http.NotFound(w, req)
+			return
+		}
 		w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
 		_, _ = w.Write([]byte(r.metrics.RenderPrometheus(r.svc.AppPool)))
 	})
