@@ -643,3 +643,8 @@
 - `site/features/islands/chat/api.ts`：新增 `listConversationTasks` 调用 `GET /conversations/{id}/tasks`。
 - `index.tsx`：会话头部新增「任务」按钮与任务面板，与搜索互斥、切换会话自动关闭；支持 全部/待认领/处理中/已完成 筛选，展示收件人/时间/类型/正文/状态，可直接认领、完成、重试并在筛选下同步更新。
 - 验证：`npm run typecheck`、`npm run build` 通过；`wrangler deploy` 成功，Version ID `bc4eba64-c6db-40d1-825c-d30fc67068f5`。
+
+### 2026-12-23 Phase 0 设计约束与灰度约定
+
+- 新增 `docs/design/2026-12-23-orca-design-constraints.md`：固化桌面端与 Web 端 ORCA token 对照表、双端组件清单约束与 feature flag 灰度/回滚约定。
+- 明确了按钮/输入/列表/气泡/徽标/任务卡片/弹层/Toast/空状态的双端对应类名与尺寸规范，后续 Phase 3 页面改动以此为评审基线。
