@@ -131,6 +131,35 @@ func (s *Server) getPrompt(id json.RawMessage, name string, args map[string]stri
 	}
 }
 
+const xingyuSkillMarkdown = `---
+name: xingyu-knowledge
+description: 当问题涉及 XINGYU 知识库、项目文档、手册、章节、台账、规范、历史决策，或用户提到查知识库 / XINGYU 时使用；本地代码、终端命令、本地文件、实时网络、闲聊不要使用。
+---
+
+# XINGYU Knowledge Routing (Thin Skill)
+
+## 触发边界
+- 使用：问题涉及 XINGYU 中已沉淀的资料（手册、文档、章节、台账、规范、项目记录、历史决策、配置说明），或用户明确要求查 XINGYU / 知识库。
+- 不使用：改本地代码、执行终端命令、部署、读本地文件、查实时网络、闲聊、计算、普通概念解释。
+- 不确定时最多试一次 knowledge_search，未命中就停，不要反复换关键词。
+
+## 最短路径
+1. 已知 XINGYU 已连接时，优先直接调用 mcp__XINGYU__knowledge_search（实际工具名以当前工具列表为准）；句柄未加载时只用精确名搜一次，再用 execute_defer_tool，禁止用 XINGYU / 告警 / webhook 等泛词多轮 tool_search。
+2. 已知 space_id 就带上；不知道就不带（搜索全部可读空间），不要为了拿 space_id 先扫目录。
+3. 默认 detail='auto'：Top1 返回完整片段、章节路径 ast_path、行号 lines、space_id、document_id/chunk_id 和 snippet_complete。
+4. 若 hits[0].snippet_complete=true，直接回答并标注标题 + ast_path + lines，不再调用 document_get。
+5. 只有 Top1 被截断时，才用 document_get(mode='hit', chunk_id, before=0, after=0) 或提高 max_snippet_chars。
+6. 只有未命中或问题太宽泛时，才回退 document_list / document_get(mode='section')；不要先拉 3 篇大纲再逐段读。
+7. 多个独立问题并行发起 knowledge_search；结果够用就停，不做多余验证轮。
+8. 本地资料只按已知路径直接 Read，禁止全目录递归 grep；本地只作可选补充，不放在主路径。
+
+## 输出
+- 引用格式：文档标题 + 章节路径 ast_path + 行号 lines。
+- 不猜未命中的内容；没搜到就明确说没搜到。
+`
+
+const xingyuSkillManifest = `{"name":"xingyu-knowledge","version":"1.0.0","description":"Thin routing skill for XINGYU MCP knowledge_search (search-first, stop when complete; no local code/shell/web).","entrypoint":"SKILL.md","skill_uri":"xingyu://skill/xingyu-knowledge/SKILL.md","playbook_uri":"xingyu://guide/product-manual","triggers":["XINGYU","知识库","文档","手册","章节","台账","规范","历史决策","项目记录"],"non_triggers":["local code","shell","deployment","local files","live web","chit-chat"]}`
+
 const productManualMarkdown = "# XINGYU Playbook (Compact)\n\n## 0. Toolsets & Merges\n- Default `tools/list` = 7 core, with `knowledge_search` first: `knowledge_search`, `space_list`, `document_get`, `document_patch`, `document_create`, `room_read`, `room_post`.\n- Optional toolsets: `knowledge` (`document_list`, `context_pack`, `knowledge_health`, `knowledge_check_contradictions`), `memory`, `docs` (`document_update`, `document_propose`, `proposal_review`, `conflict_resolve`, `document_archive`, `relation_create`), `rooms` (`room_rewind`, `room_lease`), `publish` (`publication_preview`, `publication_apply`), `admin` (`space_manage`, `space_members`, `access_manage`, `page_get`, `page_update`, `attachment_list`).\n- Load with `/mcp?toolset=core,knowledge` (or `all`; legacy `?profile=war-room`) or stdio `-toolset`; no reload: read `xingyu://tools/catalog`, then `xingyu://tools/schema/<name>`.\n- Merges: history/relations -> `document_get(mode='history'|'relations')`; proposals/conflicts -> `knowledge_health(view='proposals'|'conflicts')`; space create/update/invite -> `space_manage(action=...)`; ACL grant/revoke -> `access_manage(action=...)`; publish/retract -> `publication_apply(action=...)`; URL ingest -> `document_create(source_url=...)`. `document_update` is only for full rewrites.\n\n## 1. Read & Edit (Search-First, Token-First)\n- START HERE for any factual question in any space/domain (全空间通用知识库: 文档/章节/段落/台账/手册/接口/配置/参数/日志/告警/记录/纪要/代码说明/检索片段 etc.; 中英文均可): call `knowledge_search(query, space_id?, top_k<=5)` FIRST. Do not start with `document_list` or `document_get(outline)`.\n- Default `detail='auto'` returns top1 full chunk + brief rows for the rest. Each hit carries `ast_path` (chapter path), `lines` (line range), `snippet`, `chunk_id`, `document_id`. `snippet_complete=true` is citable directly — do not re-read.\n- Only if the top chunk is truncated: `document_get(mode='hit', chunk_id, before=0, after=0)` or raise `max_snippet_chars` (<=4000). Use `detail='brief'` only for a candidate list before reading; `detail='compact'` returns full chunks for every hit; `full` adds timings. Use `min_score_ratio` (e.g. 0.6) to trim low-relevance tail. `context_pack` bundles search + memories + relations.\n- Fallback only when `knowledge_search` misses or question is broad: `space_list` (read descriptions) -> `document_list` -> `document_get(mode='section'|'hit')`. `document_get` defaults to outline; use outline only for open-ended browsing, never outline several large docs before searching. Hit context: `mode='hit', before=6, after=6, max_chars=1500`.\n- Edit: `document_patch` (`replace_text/replace_lines/replace_section/insert_after_heading/append`). Create: `document_create` (or `source_url` to ingest a web page; `encrypt=true` for E2EE).\n- Truth: `knowledge_check_contradictions(statement)` before decisions; `knowledge_health(view=...)` for proposals/conflicts/stale/drifted/misses.\n- Publish: `publication_preview` first, then `publication_apply(action='publish', auto_redact=true)` or `action='retract'`.\n\n## 2. War Room & Relay\n- Stream multi-agent work in real time: post kickoff (`room_post(kind='status')` + per-agent `kind='handoff'`) before launching, and each result (`kind='result'`, `reply_to_id=...`) immediately when it finishes; never batch silently.\n- Roster: `room_read(room)` before dispatch; never dispatch to an agent absent from `online_relays[].agents`. If >=2 PCs online, confirm `target_node`; stale Git needs `confirm_stale=true`. Reuse sessions with `native_session_id`/`auto_attach=true`; use `compact=true` for chatter.\n- Decision needed: show `[NEED_DECISION]` options to user, reply with `room_post(kind='dispatch', reply_to_id=<id>, session=<same>, to_agent=<same>)`.\n- Rewind: `room_rewind(action='rewind_to'|'retract_one'|'restore', mode='full'|'messages_and_docs'|'messages')`; or supersede a card via `supersedes_id`.\n\n## 3. Knowledge Flywheel\n- Record decisions with `room_post(kind='decision', git_commit, rejected_alternatives)`.\n- Tier 1 main space: authoritative docs only. Tier 2 auto-log: `raw-YYYY-MM-DD-<agent>` -> `daily` -> `weekly` -> `monthly`; never dump raw logs in Tier 1.\n- Scheduled curation uses deterministic `xingyu.py daily` or a user-chosen model; never hardcode model names."
 
 func (s *Server) readDynamicResource(ctx context.Context, pc *domain.PrincipalContext, id json.RawMessage, uri string) (RPCResponse, bool) {
@@ -204,6 +233,24 @@ func (s *Server) readDynamicResource(ctx context.Context, pc *domain.PrincipalCo
 		return RPCResponse{JSONRPC: "2.0", ID: id, Error: &RPCError{Code: -32002, Message: "tool not found: " + name}}, true
 	}
 	switch uri {
+	case "xingyu://skill/xingyu-knowledge/SKILL.md":
+		return RPCResponse{
+			JSONRPC: "2.0",
+			ID:      id,
+			Result: map[string]any{
+				"contents": []map[string]any{{"uri": uri, "mimeType": "text/markdown", "text": xingyuSkillMarkdown}},
+			},
+		}, true
+
+	case "xingyu://skill/xingyu-knowledge/manifest.json":
+		return RPCResponse{
+			JSONRPC: "2.0",
+			ID:      id,
+			Result: map[string]any{
+				"contents": []map[string]any{{"uri": uri, "mimeType": "application/json", "text": xingyuSkillManifest}},
+			},
+		}, true
+
 	case "xingyu://guide/product-manual":
 		return RPCResponse{
 			JSONRPC: "2.0",

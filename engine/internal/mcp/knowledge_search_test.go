@@ -209,6 +209,27 @@ func TestKnowledgeSearchDiscoveryPriority(t *testing.T) {
 	if !strings.Contains(manualText, "Search-First") || !strings.Contains(manualText, "Do not start with `document_list`") {
 		t.Fatalf("product manual must put search before outline: %s", manualText[:200])
 	}
+	resList := srv.Dispatch(bg, pc, RPCRequest{JSONRPC: "2.0", ID: []byte("4"), Method: "resources/list"})
+	resources := resList.Result.(map[string]any)["resources"].([]map[string]any)
+	foundSkill, foundManifest := false, false
+	for _, r := range resources {
+		switch r["uri"] {
+		case "xingyu://skill/xingyu-knowledge/SKILL.md":
+			foundSkill = true
+		case "xingyu://skill/xingyu-knowledge/manifest.json":
+			foundManifest = true
+		}
+	}
+	if !foundSkill || !foundManifest {
+		t.Fatalf("resources/list must expose MCP skill + manifest for auto-install: %+v", resources)
+	}
+	skill := srv.Dispatch(bg, pc, RPCRequest{JSONRPC: "2.0", ID: []byte("5"), Method: "resources/read", Params: []byte(`{"uri":"xingyu://skill/xingyu-knowledge/SKILL.md"}`)})
+	skillText := skill.Result.(map[string]any)["contents"].([]map[string]any)[0]["text"].(string)
+	for _, phrase := range []string{"触发边界", "mcp__XINGYU__knowledge_search", "snippet_complete=true", "不要使用", "不要先拉 3 篇大纲"} {
+		if !strings.Contains(skillText, phrase) {
+			t.Fatalf("skill resource missing %q", phrase)
+		}
+	}
 }
 
 func TestKnowledgeSearchAndDocumentGetSchemasExposeTokenSavingParams(t *testing.T) {
