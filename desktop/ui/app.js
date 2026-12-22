@@ -2012,8 +2012,19 @@
           const inner = p.data && typeof p.data === "object" ? p.data : {};
           const name = inner.event || (p.event !== "message" ? p.event : "") || "";
           const d = inner.event ? (inner.data || {}) : (p.data || {});
-          if (name !== "conversation.message" && name !== "conversation.task" && name !== "conversation.updated" && name !== "war_room.message" && name !== "war_room.people") return;
+          if (name !== "conversation.message" && name !== "conversation.task" && name !== "conversation.updated" && name !== "conversation.deleted" && name !== "war_room.message" && name !== "war_room.people") return;
           if (ws.view !== "chat") return;
+          if (name === "conversation.deleted") {
+            if (ws.activeConv && d.conversation_id === ws.activeConv.id) {
+              ws.activeConv = null;
+              stopPoll();
+              closeChatSearch();
+              W.chatThread.hidden = true;
+              W.chatEmpty.hidden = false;
+            }
+            void loadConversations(true);
+            return;
+          }
           if (name === "conversation.updated" && ws.activeConv && d.conversation_id === ws.activeConv.id && d.title) {
             ws.activeConv.title = d.title;
             renderChatHeader();
@@ -2130,7 +2141,7 @@
       b.innerHTML =
         '<span class="side-conv-top"><b>' + escHtml(convTitle(c)) + '</b><span class="kind">' + escHtml(convKindLabel(c.kind)) + "</span>" +
         (unread > 0 ? '<span class="unread">' + (unread > 99 ? "99+" : unread) + "</span>" : "") +
-        '<button type="button" class="side-conv-ren" title="重命名">✎</button></span>' +
+        '<button type="button" class="side-conv-ren" title="重命名">✎</button><button type="button" class="side-conv-del" title="删除会话">×</button></span>' +
         (preview ? "<small>" + escHtml(String(preview).replace(/\s+/g, " ").slice(0, 60)) + "</small>" : "<small>" + escHtml(fmtTime(c.updated_at || c.last_at)) + "</small>");
       b.addEventListener("click", () => {
         void (async () => {
@@ -2146,8 +2157,32 @@
         e.stopPropagation();
         startRenameSideConv(c, b);
       });
+      const delBtn = b.querySelector(".side-conv-del");
+      if (delBtn) delBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        void deleteSideConv(c);
+      });
       W.sideConversations.appendChild(b);
     });
+  }
+  async function deleteSideConv(c) {
+    if (!window.confirm("删除会话「" + convTitle(c) + "」？删除后不再显示在列表中。")) return;
+    try {
+      await studio("DELETE", "/conversations/" + c.id);
+    } catch (e) {
+      window.alert("删除失败：" + wsErr(e));
+      return;
+    }
+    if (ws.activeConv && ws.activeConv.id === c.id) {
+      ws.activeConv = null;
+      stopPoll();
+      closeChatSearch();
+      W.chatThread.hidden = true;
+      W.chatEmpty.hidden = false;
+    }
+    ws.convs = ws.convs.filter((x) => x.id !== c.id);
+    renderSideConvs();
+    void loadConversations(true);
   }
   function startRenameSideConv(c, row) {
     const titleEl = row.querySelector(".side-conv-top b");

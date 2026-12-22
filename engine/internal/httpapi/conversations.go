@@ -349,7 +349,7 @@ func (r *Router) loadConversations(req *http.Request, tx pgx.Tx, tenantID uuid.U
 			  AND COALESCE((metadata->>'retracted')::boolean, FALSE) = FALSE
 			ORDER BY created_at DESC, id DESC LIMIT 1
 		) lm ON TRUE
-		WHERE c.tenant_id = $1 %s
+		WHERE c.tenant_id = $1 AND c.deleted_at IS NULL %s
 	`, conversationSelectCols, extraWhere)
 	rows, err := tx.Query(req.Context(), query, allArgs...)
 	if err != nil {
@@ -660,7 +660,7 @@ func (r *Router) requireConversationMember(req *http.Request, tx pgx.Tx, pc *dom
 		JOIN agent_conversation_members m
 		  ON m.conversation_id = c.id AND m.tenant_id = c.tenant_id
 		 AND m.member_type = 'human' AND m.member_id = $3 AND m.left_at IS NULL
-		WHERE c.tenant_id = $1 AND c.id = $2
+		WHERE c.tenant_id = $1 AND c.id = $2 AND c.deleted_at IS NULL
 	`, pc.TenantID, id, pc.EffectiveUserID().String()).Scan(&c.ID, &c.Kind, &c.Room, &c.Title)
 	if err == pgx.ErrNoRows {
 		return nil, domain.NewError(http.StatusNotFound, domain.ErrNotFound, "conversation not found", nil)
@@ -988,7 +988,7 @@ func (r *Router) searchAllConversationMessages(w http.ResponseWriter, req *http.
 			       COALESCE((m.metadata->>'retracted')::boolean, FALSE),
 			       COALESCE(c.title, ''), c.kind
 			FROM agent_room_messages m
-			JOIN agent_conversations c ON c.id = m.conversation_id AND c.tenant_id = m.tenant_id
+			JOIN agent_conversations c ON c.id = m.conversation_id AND c.tenant_id = m.tenant_id AND c.deleted_at IS NULL
 			JOIN agent_conversation_members mem
 			  ON mem.conversation_id = c.id AND mem.tenant_id = c.tenant_id
 			 AND mem.member_type = 'human' AND mem.member_id = $%d AND mem.left_at IS NULL
@@ -1665,6 +1665,48 @@ func (r *Router) renameConversation(w http.ResponseWriter, req *http.Request, pc
 		})
 	}
 	domain.WriteJSON(w, http.StatusOK, map[string]any{"data": map[string]any{"id": convID.String(), "title": title}})
+}
+
+func (r *Router) deleteConversation(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
+	w.Header().Set("Cache-Control", "no-store")
+	if !r.tenantReadOK(w, pc, "knowledge:read") {
+		return
+	}
+	if !pc.HasProfile("writer") {
+		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusForbidden, domain.ErrScopeInsufficient, "writer profile required", nil))
+		return
+	}
+	var convID uuid.UUID
+	err := r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
+		c, err := r.requireConversationMember(req, tx, pc, req.PathValue("id"))
+		if err != nil {
+			return err
+		}
+		convID = c.ID
+		var createdBy *uuid.UUID
+		if err := tx.QueryRow(req.Context(), `
+			SELECT created_by FROM agent_conversations WHERE tenant_id = $1 AND id = $2
+		`, pc.TenantID, c.ID).Scan(&createdBy); err != nil {
+			return err
+		}
+		if createdBy != nil && *createdBy != pc.EffectiveUserID() {
+			return domain.NewError(http.StatusForbidden, domain.ErrScopeInsufficient, "only conversation creator can delete", nil)
+		}
+		_, err = tx.Exec(req.Context(), `
+			UPDATE agent_conversations
+			SET deleted_at = NOW(), metadata = metadata || jsonb_build_object('deleted_by', $3::text)
+			WHERE tenant_id = $1 AND id = $2
+		`, pc.TenantID, c.ID, pc.EffectiveUserID().String())
+		return err
+	})
+	if err != nil {
+		domain.WriteError(w, pc.RequestID, err)
+		return
+	}
+	if r.svc.SSE != nil {
+		r.svc.SSE.Broadcast(pc.TenantID, "conversation.deleted", map[string]any{"conversation_id": convID.String()})
+	}
+	domain.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "deleted": convID.String()})
 }
 
 // sortStrings is intentionally tiny; kept for future deterministic member ordering in tests.

@@ -92,6 +92,10 @@ export async function renameConversation(id: string, title: string): Promise<{ i
   return res.data;
 }
 
+export async function deleteConversation(id: string): Promise<void> {
+  await request("/api/v1/conversations/" + encodeURIComponent(id), { method: "DELETE" });
+}
+
 export async function listMessages(
   id: string,
   opts: { before?: string; after?: string; limit?: number } = {},

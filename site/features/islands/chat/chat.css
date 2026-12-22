@@ -63,7 +63,7 @@ html[data-theme="dark"] .xm-chat {
 .xm-conv-list { flex: 1; overflow-y: auto; padding: 2px 8px 10px; display: flex; flex-direction: column; gap: 2px; }
 .xm-conv {
   display: flex; align-items: center; gap: 10px; width: 100%;
-  padding: 9px 10px; border: 0; border-radius: 10px; background: transparent; text-align: left;
+  padding: 9px 10px; border: 0; border-radius: 10px; background: transparent; text-align: left; cursor: pointer;
   transition: background .12s;
 }
 .xm-conv:hover { background: color-mix(in srgb, var(--xm-text) 5%, transparent); }
@@ -261,3 +261,6 @@ html[data-theme="dark"] .xm-err { color: #fca5a5; }
 .xm-task-actions button:disabled { opacity: .55; cursor: default; }
 .xm-ren-input { flex: 1; min-width: 0; height: 22px; padding: 0 6px; border: 1px solid var(--xm-line); border-radius: 6px; background: var(--xm-panel); color: var(--xm-text); font-size: 12px; outline: none; }
 .xm-ren-input:focus { border-color: color-mix(in srgb, var(--xm-accent) 50%, var(--xm-line)); }
+.xm-conv-del { flex: none; width: 20px; height: 20px; border: 0; border-radius: 6px; background: transparent; color: var(--xm-muted); cursor: pointer; font-size: 15px; line-height: 1; opacity: 0; }
+.xm-conv:hover .xm-conv-del, .xm-conv:focus-within .xm-conv-del { opacity: 1; }
+.xm-conv-del:hover { color: #b4362b; background: color-mix(in srgb, #b4362b 10%, transparent); }

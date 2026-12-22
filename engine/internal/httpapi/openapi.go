@@ -50,7 +50,7 @@ func OpenAPISpec(baseURL string) map[string]any {
 			"/api/v1/documents":                   p("post", "Create document", "documents", true),
 			"/api/v1/agents":                      p("get", "List agent roster (profiles + relay online + history)", "agents", true),
 			"/api/v1/conversations":               map[string]any{"get": p("get", "List DM/group/room conversations (cursor paginated)", "agents", true)["get"], "post": p("post", "Create conversation", "agents", true)["post"]},
-			"/api/v1/conversations/{id}":          map[string]any{"get": p("get", "Get conversation with members", "agents", true)["get"], "patch": p("patch", "Rename conversation (title)", "agents", true)["patch"]},
+			"/api/v1/conversations/{id}":          map[string]any{"get": p("get", "Get conversation with members", "agents", true)["get"], "patch": p("patch", "Rename conversation (title)", "agents", true)["patch"], "delete": p("delete", "Soft-delete conversation (creator only)", "agents", true)["delete"]},
 			"/api/v1/conversations/{id}/messages": map[string]any{"get": p("get", "List messages (before/after cursor)", "agents", true)["get"], "post": p("post", "Send message (@handle target or broadcast)", "agents", true)["post"]},
 			"/api/v1/conversations/{id}/messages/search":               p("get", "Search message bodies within a conversation (q, before, limit)", "agents", true),
 			"/api/v1/conversations/{id}/messages/{messageID}/claim":    p("post", "Claim an open task card (dispatch/handoff/question)", "agents", true),

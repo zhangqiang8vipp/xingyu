@@ -6,6 +6,7 @@ import type { StudioProps } from "../studio-kit";
 import {
   addMember,
   createConversation,
+  deleteConversation,
   digestConversation,
   getConversation,
   isBroadcast,
@@ -208,6 +209,23 @@ export default function AgentChat({ demo, locale }: StudioProps) {
     }
   };
 
+  const removeConversation = async (c: Conversation) => {
+    const title = c.title || kindLabel(c.kind, t);
+    if (!window.confirm(t(`删除会话「${title}」？删除后不再显示在列表中。`, `Delete conversation "${title}"? It will be hidden from the list.`))) return;
+    if (demo) {
+      setConversations(prev => prev.filter(x => x.id !== c.id));
+      if (activeId === c.id) { setActiveId(""); setMessages([]); }
+      return;
+    }
+    try {
+      await deleteConversation(c.id);
+      setConversations(prev => prev.filter(x => x.id !== c.id));
+      if (activeId === c.id) { setActiveId(""); setMessages([]); }
+    } catch (e) {
+      window.alert(errText(e));
+    }
+  };
+
   useEffect(() => {
     if (demo) {
       const demoConvs: Conversation[] = [
@@ -394,7 +412,15 @@ export default function AgentChat({ demo, locale }: StudioProps) {
       try {
         const parsed = JSON.parse(String(ev.data || "")) as { event?: string; data?: { conversation_id?: string } };
         const name = parsed?.event || "";
-        if (name !== "conversation.message" && name !== "conversation.task" && name !== "conversation.updated" && name !== "war_room.message" && name !== "war_room.people") return;
+        if (name !== "conversation.message" && name !== "conversation.task" && name !== "conversation.updated" && name !== "conversation.deleted" && name !== "war_room.message" && name !== "war_room.people") return;
+        if (name === "conversation.deleted") {
+          if (parsed.data?.conversation_id && parsed.data.conversation_id === activeIdRef.current) {
+            setActiveId("");
+            setMessages([]);
+          }
+          refreshRef.current();
+          return;
+        }
         refreshRef.current();
         if (name === "conversation.updated") return;
         const id = activeIdRef.current;
@@ -650,7 +676,7 @@ export default function AgentChat({ demo, locale }: StudioProps) {
         {filtered.map(c => {
           const title = c.title || kindLabel(c.kind, t);
           const ag = agentMembers(c)[0] || title;
-          return <button key={c.id} role="listitem" className={"xm-conv" + (c.id === activeId ? " is-active" : "")} onClick={() => { if (renamingId !== c.id) void selectConversation(c.id); }}>
+          return <div key={c.id} role="listitem" tabIndex={0} className={"xm-conv" + (c.id === activeId ? " is-active" : "")} onClick={() => { if (renamingId !== c.id) void selectConversation(c.id); }}>
             <Avatar name={ag} size={36} online={c.kind === "dm" ? agentByHandle.get(ag.toLowerCase())?.online : undefined} />
             <span className="xm-conv-body">
               {renamingId === c.id ? <span className="xm-conv-top" onClick={e => e.stopPropagation()}>
@@ -669,7 +695,8 @@ export default function AgentChat({ demo, locale }: StudioProps) {
                 {c.unread > 0 && <i className="xm-unread">{c.unread > 99 ? "99+" : c.unread}</i>}
               </span>
             </span>
-          </button>;
+            <button type="button" className="xm-conv-del" title={t("删除会话", "Delete conversation")} onClick={e => { e.stopPropagation(); void removeConversation(c); }}>×</button>
+          </div>;
         })}
         {convHasMore && <button className="xm-more" onClick={() => void loadOlderConversations()} disabled={convMoreLoading}>{convMoreLoading ? t("加载中…", "Loading…") : t("加载更多会话", "Load more")}</button>}
       </div>

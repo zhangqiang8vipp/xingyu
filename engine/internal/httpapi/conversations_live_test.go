@@ -424,6 +424,8 @@ func TestConversationLoopLive(t *testing.T) {
 	if code != 429 {
 		t.Fatalf("rate-limit exceeded should return 429, got %d", code)
 	}
+	router.convPostLimiter = security.NewRateLimiter(120)
+
 	// 12. Persisted routing columns.
 	if err := adminPool.WithTenantTx(ctx, tenantID, func(tx pgx.Tx) error {
 		var toAgent string
@@ -440,11 +442,47 @@ func TestConversationLoopLive(t *testing.T) {
 			return err
 		}
 		if cnt != 6 {
-			t.Fatalf("expected 4 conversation messages, got %d", cnt)
+			t.Fatalf("expected conversation messages, got %d", cnt)
 		}
 		return nil
 	}); err != nil {
 		t.Fatal(err)
+	}
+
+	// 13. Soft delete: conversation disappears from lists/search and rejects further access.
+	code, _ = liveJSON(t, srv, "DELETE", "/api/v1/conversations/"+groupID, token, nil)
+	if code != 200 {
+		t.Fatalf("delete conversation should succeed, got %d", code)
+	}
+	code, _ = liveJSON(t, srv, "GET", "/api/v1/conversations/"+groupID, token, nil)
+	if code != 404 {
+		t.Fatalf("deleted conversation GET should be 404, got %d", code)
+	}
+	code, _ = liveJSON(t, srv, "POST", "/api/v1/conversations/"+groupID+"/messages", token, map[string]any{"body": "after delete"})
+	if code != 404 {
+		t.Fatalf("post to deleted conversation should be 404, got %d", code)
+	}
+	code, listResp := liveJSON(t, srv, "GET", "/api/v1/conversations?limit=50", token, nil)
+	if code != 200 {
+		t.Fatalf("list conversations failed: %d", code)
+	}
+	if items, _ := listResp["data"].([]any); items != nil {
+		for _, it := range items {
+			if m, _ := it.(map[string]any); m != nil && m["id"] == groupID {
+				t.Fatalf("deleted conversation still listed: %v", m)
+			}
+		}
+	}
+	code, gsr = liveJSON(t, srv, "GET", "/api/v1/conversations/messages/search?q="+url.QueryEscape("构建"), token, nil)
+	if code != 200 {
+		t.Fatalf("search after delete failed: %d", code)
+	}
+	if items, _ := gsr["data"].([]any); len(items) != 0 {
+		t.Fatalf("search should not return deleted conversation messages, got %d", len(items))
+	}
+	code, _ = liveJSON(t, srv, "DELETE", "/api/v1/conversations/"+groupID, token, nil)
+	if code != 404 {
+		t.Fatalf("second delete should be 404, got %d", code)
 	}
 }
 

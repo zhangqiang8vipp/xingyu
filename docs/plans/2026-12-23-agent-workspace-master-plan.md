@@ -595,3 +595,12 @@
 - 桌面端：侧栏会话行支持点击 ✎ 行内重命名（Enter 保存、Esc 取消，失焦保存）；SSE 收到 `conversation.updated` 时同步当前会话标题并刷新列表。
 - Web 作战室：`renameConversation` API；会话列表标题支持双击行内重命名；SSE 响应 `conversation.updated` 刷新列表。
 - 部署：arm64 引擎更新（备份 `.bak-rename`）并健康；桌面 release 重建重启；站点 `npm run build` 通过并发布（Version ID `e57fc90e-8a08-4969-ae16-310fd14629b1`）。
+
+### 2026-12-23 会话删除（软删除，Phase 2 / Phase 3）
+
+- 迁移 `0021_conversation_soft_delete.sql`：`agent_conversations.deleted_at TIMESTAMPTZ` 与活跃索引 `idx_agent_conversations_active (tenant_id, updated_at DESC, id DESC) WHERE deleted_at IS NULL`，附回滚说明。
+- 引擎：新增 `DELETE /api/v1/conversations/{id}`（`deleteConversation`），要求 writer profile + 会话成员且为创建者（`created_by`，旧数据为 NULL 时放行）；更新 `deleted_at` 并写 `metadata.deleted_by`，广播 SSE `conversation.deleted`。列表、成员校验（从而所有消息/任务/成员/沉淀接口）和全局搜索均过滤 `deleted_at IS NULL`。
+- 测试：`TestConversationLoopLive` 追加软删除断言（DELETE 200、后续 GET/消息发送 404、列表不含、全局搜索不含、重复 DELETE 404）；本地 live 与 `go test ./...` 全绿。
+- 桌面端：会话行新增 × 删除按钮（带确认框），删除当前会话后清空工作区；SSE 收到 `conversation.deleted` 时若为当前会话则回到空状态并刷新列表。
+- Web 作战室：`deleteConversation` API，会话行悬停显示 × 删除按钮并确认；SSE 事件同步清理当前会话。
+- 部署：arm64 引擎与 migrator 更新（备份 `.bak-delete`），生产迁移日志 `migrations completed successfully`，`xingyu-engine` healthy；桌面 release 重建重启；站点发布 Version ID `9dbdd1ae-853e-4774-a753-d4da6e513d4a`。
