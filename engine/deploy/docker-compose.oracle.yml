@@ -15,6 +15,25 @@ services:
       timeout: 5s
       retries: 20
 
+  # Local CPU embedding sidecar (fastembed/ONNX, BAAI/bge-small-zh-v1.5, 512 dims).
+  # Keeping query embedding inside the compose network removes the external OpenAI round trip
+  # (typically 200-500ms per cold query) from the search critical path.
+  embedding:
+    build:
+      context: ./embedding
+      dockerfile: Dockerfile
+      args:
+        EMBEDDING_MODEL: ${LOCAL_EMBEDDING_MODEL:-BAAI/bge-small-zh-v1.5}
+    container_name: xingyu-embedding
+    restart: unless-stopped
+    environment:
+      EMBEDDING_MODEL: ${LOCAL_EMBEDDING_MODEL:-BAAI/bge-small-zh-v1.5}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/healthz', timeout=3)"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
   migrator:
     build:
       context: .
@@ -40,6 +59,8 @@ services:
     depends_on:
       migrator:
         condition: service_completed_successfully
+      embedding:
+        condition: service_healthy
     ports:
       # 80/443 are owned by the caddy service below (direct HTTPS with Let's Encrypt).
       # 18080 stays as direct-IP fallback / debugging endpoint (plain HTTP).
@@ -51,10 +72,10 @@ services:
       DATABASE_WORKER_URL: postgres://xingyu_worker:${WORKER_DB_PASSWORD}@paradedb:5432/${POSTGRES_DB:-xingyu}?sslmode=disable
       DATABASE_MIGRATOR_URL: postgres://${POSTGRES_USER:-xingyu_migrator}:${POSTGRES_PASSWORD}@paradedb:5432/${POSTGRES_DB:-xingyu}?sslmode=disable
       BLOB_STORAGE_DIR: /data/blobs
-      EMBEDDING_BASE_URL: ${EMBEDDING_BASE_URL:-}
-      EMBEDDING_API_KEY: ${EMBEDDING_API_KEY:-}
-      EMBEDDING_MODEL: ${EMBEDDING_MODEL:-text-embedding-3-small}
-      EMBEDDING_DIM: ${EMBEDDING_DIM:-1536}
+      EMBEDDING_BASE_URL: ${LOCAL_EMBEDDING_BASE_URL:-http://embedding:8080/v1}
+      EMBEDDING_API_KEY: ${LOCAL_EMBEDDING_API_KEY:-local}
+      EMBEDDING_MODEL: ${LOCAL_EMBEDDING_MODEL:-BAAI/bge-small-zh-v1.5}
+      EMBEDDING_DIM: ${LOCAL_EMBEDDING_DIM:-512}
       LLM_BASE_URL: ${LLM_BASE_URL:-}
       LLM_API_KEY: ${LLM_API_KEY:-}
       LLM_MODEL: ${LLM_MODEL:-gpt-4o-mini}

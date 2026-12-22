@@ -133,7 +133,13 @@ func (s *Service) embedQueryCached(ctx context.Context, q string) ([]float32, bo
 		return nil, false
 	}
 
-	vecs, err := s.embedder.Embed(ctx, []string{q})
+	var vecs [][]float32
+	var err error
+	if qe, ok := s.embedder.(QueryEmbedder); ok {
+		vecs, err = qe.EmbedQuery(ctx, []string{q})
+	} else {
+		vecs, err = s.embedder.Embed(ctx, []string{q})
+	}
 	if err != nil || len(vecs) != 1 || len(vecs[0]) == 0 {
 		finish(nil)
 		return nil, false

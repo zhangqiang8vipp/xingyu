@@ -21,6 +21,13 @@ type EmbeddingAdapter interface {
 	Embed(ctx context.Context, inputs []string) ([][]float32, error)
 }
 
+// QueryEmbedder is an optional adapter capability for asymmetric retrieval models (e.g. BGE
+// v1.5) whose queries need an instruction prefix while passages stay raw. Embedders that do not
+// implement it (and OpenAI-compatible APIs that ignore the role header) keep using Embed.
+type QueryEmbedder interface {
+	EmbedQuery(ctx context.Context, inputs []string) ([][]float32, error)
+}
+
 // OpenAICompatEmbedder calls any OpenAI-compatible /embeddings endpoint using a pooled HTTP transport.
 type OpenAICompatEmbedder struct {
 	baseURL string
@@ -53,6 +60,16 @@ func (e *OpenAICompatEmbedder) SpaceID() string { return e.space }
 func (e *OpenAICompatEmbedder) Dimension() int  { return e.dim }
 
 func (e *OpenAICompatEmbedder) Embed(ctx context.Context, inputs []string) ([][]float32, error) {
+	return e.embed(ctx, inputs, "")
+}
+
+// EmbedQuery marks the request as a retrieval query so asymmetric local embedders can apply
+// their query instruction prefix. Generic OpenAI-compatible providers ignore the extra header.
+func (e *OpenAICompatEmbedder) EmbedQuery(ctx context.Context, inputs []string) ([][]float32, error) {
+	return e.embed(ctx, inputs, "query")
+}
+
+func (e *OpenAICompatEmbedder) embed(ctx context.Context, inputs []string, role string) ([][]float32, error) {
 	if !e.Enabled() || len(inputs) == 0 {
 		return nil, nil
 	}
@@ -69,6 +86,9 @@ func (e *OpenAICompatEmbedder) Embed(ctx context.Context, inputs []string) ([][]
 		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
+	if role != "" {
+		req.Header.Set("X-Xingyu-Embedding-Role", role)
+	}
 	if e.apiKey != "" {
 		req.Header.Set("Authorization", "Bearer "+e.apiKey)
 	}
