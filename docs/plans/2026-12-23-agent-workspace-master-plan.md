@@ -581,3 +581,9 @@
 - 桌面端：Rust 新增 `studio_sse_start` 命令，后台线程订阅 `/api/v1/events/stream?access_token=...`，解析 SSE 事件并通过 Tauri 事件 `studio-sse` 转发；重连采用代数（generation）防重复订阅；前端监听 `conversation.message` / `conversation.task` / `war_room.*`，命中当前会话时增量刷新消息并刷新会话列表；4 秒轮询降级为 30 秒兜底。
 - Web 作战室：聊天岛新增 EventSource 订阅 `/api/engine/api/v1/events/stream`，收到会话事件后立即增量拉取并刷新会话列表；4 秒轮询改为 30 秒兜底（会话列表保持 15 秒兜底）。
 - 校验：桌面 `node --check`、`cargo build --release --offline` 通过并重启，空闲 8 秒仍保持 1 条长连接（SSE）；站点 `npm run typecheck`、`npm run build` 通过，已 `wrangler deploy` 发布（Version ID `c178adcc-f704-4e2a-9ce5-1e1da2f6d7d1`）。
+
+### 2026-12-23 会话发送频率限制（Phase 4 安全加固）
+
+- 引擎 `Router` 新增 `convPostLimiter`（`security.RateLimiter`，120 次/分钟，按 tenant+actor 令牌桶）；`POST /api/v1/conversations/{id}/messages` 超限返回 `429 RATE_LIMITED`「发送过于频繁，请稍后再试」（在 writer 校验后、解析正文前拦截）。
+- 测试：`TestConversationLoopLive` 追加限流断言（把限流器重置为 2 RPM，两次发送成功、第三次 429）；本地真实 PG 通过，`go test ./...` 全绿。
+- 生产：交叉编译 arm64 引擎替换 `/opt/xingyu/xingyu-engine`（备份 `.bak-ratelimit`）并重建 `xingyu-engine` 容器，健康检查通过。

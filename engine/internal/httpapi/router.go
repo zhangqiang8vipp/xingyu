@@ -71,15 +71,16 @@ type Services struct {
 }
 
 type Router struct {
-	svc          Services
-	metrics      *Metrics
-	pubLimiter   *security.RateLimiter
-	mcpLimiter   *security.RateLimiter
-	authLimiter  *security.RateLimiter
-	resetLimiter *security.RateLimiter
-	askLimiter   *security.RateLimiter
-	oauthLimiter *security.RateLimiter
-	mux          *http.ServeMux
+	svc             Services
+	metrics         *Metrics
+	pubLimiter      *security.RateLimiter
+	mcpLimiter      *security.RateLimiter
+	authLimiter     *security.RateLimiter
+	resetLimiter    *security.RateLimiter
+	askLimiter      *security.RateLimiter
+	oauthLimiter    *security.RateLimiter
+	convPostLimiter *security.RateLimiter
+	mux             *http.ServeMux
 }
 
 func NewRouter(svc Services) *Router {
@@ -99,15 +100,16 @@ func NewRouter(svc Services) *Router {
 		svc.WSHub = collab.NewWSHub()
 	}
 	r := &Router{
-		svc:          svc,
-		metrics:      NewMetrics(),
-		pubLimiter:   security.NewRateLimiter(svc.PublicRPM),
-		mcpLimiter:   security.NewRateLimiter(svc.MCPRPM),
-		authLimiter:  security.NewRateLimiter(10),
-		resetLimiter: security.NewRateLimiter(10),
-		askLimiter:   security.NewRateLimiter(10),
-		oauthLimiter: security.NewRateLimiter(60),
-		mux:          http.NewServeMux(),
+		svc:             svc,
+		metrics:         NewMetrics(),
+		pubLimiter:      security.NewRateLimiter(svc.PublicRPM),
+		mcpLimiter:      security.NewRateLimiter(svc.MCPRPM),
+		authLimiter:     security.NewRateLimiter(10),
+		resetLimiter:    security.NewRateLimiter(10),
+		askLimiter:      security.NewRateLimiter(10),
+		oauthLimiter:    security.NewRateLimiter(60),
+		convPostLimiter: security.NewRateLimiter(120),
+		mux:             http.NewServeMux(),
 	}
 	r.registerRoutes()
 	r.registerExtendedRoutes()

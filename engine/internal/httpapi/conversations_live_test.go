@@ -21,6 +21,7 @@ import (
 	"github.com/xingyu/engine/internal/doc"
 	"github.com/xingyu/engine/internal/domain"
 	"github.com/xingyu/engine/internal/events"
+	"github.com/xingyu/engine/internal/security"
 	"github.com/xingyu/engine/internal/space"
 )
 
@@ -390,6 +391,18 @@ func TestConversationLoopLive(t *testing.T) {
 		t.Fatalf("cross-tenant task claim should be 404, got %d", code)
 	}
 
+	// 12. Post rate limit returns 429 once budget is exhausted.
+	router.convPostLimiter = security.NewRateLimiter(2)
+	for i := 0; i < 2; i++ {
+		code, _ = liveJSON(t, srv, "POST", "/api/v1/conversations/"+groupID+"/messages", token, map[string]any{"body": "rate-limit probe"})
+		if code != 201 {
+			t.Fatalf("rate-limit probe %d should succeed, got %d", i, code)
+		}
+	}
+	code, _ = liveJSON(t, srv, "POST", "/api/v1/conversations/"+groupID+"/messages", token, map[string]any{"body": "rate-limit exceeded"})
+	if code != 429 {
+		t.Fatalf("rate-limit exceeded should return 429, got %d", code)
+	}
 	// 12. Persisted routing columns.
 	if err := adminPool.WithTenantTx(ctx, tenantID, func(tx pgx.Tx) error {
 		var toAgent string
@@ -405,7 +418,7 @@ func TestConversationLoopLive(t *testing.T) {
 		if err := tx.QueryRow(ctx, `SELECT COUNT(*) FROM agent_room_messages WHERE room = $1 AND conversation_id = $2`, groupRoom, groupID).Scan(&cnt); err != nil {
 			return err
 		}
-		if cnt != 4 {
+		if cnt != 6 {
 			t.Fatalf("expected 4 conversation messages, got %d", cnt)
 		}
 		return nil

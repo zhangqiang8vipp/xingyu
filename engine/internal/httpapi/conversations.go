@@ -1175,6 +1175,10 @@ func (r *Router) postConversationMessage(w http.ResponseWriter, req *http.Reques
 		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusForbidden, domain.ErrScopeInsufficient, "writer profile required", nil))
 		return
 	}
+	if r.convPostLimiter != nil && !r.convPostLimiter.Allow(pc.TenantID.String()+":"+pc.ActorID.String()) {
+		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusTooManyRequests, domain.ErrRateLimited, "发送过于频繁，请稍后再试", nil))
+		return
+	}
 	var in postConversationMessageRequest
 	if err := json.NewDecoder(io.LimitReader(req.Body, 256*1024)).Decode(&in); err != nil {
 		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid JSON", nil))
@@ -1415,7 +1419,7 @@ func (r *Router) conversationTaskAction(w http.ResponseWriter, req *http.Request
 		return err
 	})
 	if err != nil {
-domain.WriteError(w, pc.RequestID, err)
+		domain.WriteError(w, pc.RequestID, err)
 		return
 	}
 	if r.svc.SSE != nil {
