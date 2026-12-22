@@ -150,6 +150,10 @@ func (r *Router) registerParityRoutes() {
 			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "resource does not match this MCP server", nil))
 			return
 		}
+		if len(in.Scopes) == 2 && ((in.Scopes[0] == "mcp:read" && in.Scopes[1] == "mcp:write") || (in.Scopes[0] == "mcp:write" && in.Scopes[1] == "mcp:read")) {
+			// Older consent page sent mcp:read mcp:write as a synthetic default; let the server pick defaults allowed by the client.
+			in.Scopes = nil
+		}
 		scopes, err := auth.NormalizeOAuthScopes(in.Scopes, client.AllowedScopes)
 		if err != nil {
 			domain.WriteError(w, pc.RequestID, oauthToAppError(err))

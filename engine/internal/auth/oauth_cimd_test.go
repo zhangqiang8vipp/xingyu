@@ -42,6 +42,10 @@ func TestNormalizeOAuthScopesAndProfiles(t *testing.T) {
 	if _, err := NormalizeOAuthScopes([]string{"knowledge:write"}, []string{"knowledge:read"}); err == nil {
 		t.Fatal("client allowlist was not enforced")
 	}
+	defaulted, err := NormalizeOAuthScopes(nil, []string{"knowledge:read"})
+	if err != nil || !slices.Equal(defaulted, []string{"knowledge:read"}) {
+		t.Fatalf("default scopes should be filtered by client allowlist: got %v err=%v", defaulted, err)
+	}
 
 	readerProfiles := OAuthProfilesForScopes([]string{"knowledge:read"})
 	if !slices.Equal(readerProfiles, []string{"reader"}) {

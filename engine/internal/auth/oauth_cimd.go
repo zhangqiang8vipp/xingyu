@@ -85,7 +85,14 @@ func NormalizeOAuthScopes(requested, allowed []string) ([]string, error) {
 		}
 	}
 	if len(requested) == 0 {
-		requested = defaultOAuthScopes
+		for _, s := range defaultOAuthScopes {
+			if allowedSet[s] {
+				requested = append(requested, s)
+			}
+		}
+		if len(requested) == 0 {
+			return nil, newOAuthError(http.StatusBadRequest, "invalid_scope", "no default scope is allowed for this client")
+		}
 	}
 	seen := map[string]bool{}
 	out := make([]string, 0, len(requested))

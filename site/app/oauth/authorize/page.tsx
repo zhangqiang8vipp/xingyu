@@ -11,7 +11,7 @@ function AuthorizeContent() {
 
   const clientId = params.get("client_id") || "";
   const redirectUri = params.get("redirect_uri") || "";
-  const scope = params.get("scope") || "knowledge:read knowledge:write";
+  const scope = params.get("scope") || "";
   const state = params.get("state") || "";
   const codeChallenge = params.get("code_challenge") || "";
   const codeChallengeMethod = params.get("code_challenge_method") || "S256";
@@ -167,7 +167,7 @@ function AuthorizeContent() {
                 </div>
                 <div>
                   <span style={{ color: "var(--faint)" }}>申请权限：</span>
-                  <code>{scope}</code>
+                  <code>{scope || "服务端按客户端允许范围授予默认权限"}</code>
                 </div>
                 {redirectUri && (
                   <div>
