@@ -192,7 +192,7 @@ func TestKnowledgeSearchDiscoveryPriority(t *testing.T) {
 	if !strings.Contains(ks.Title, "通用") {
 		t.Fatalf("knowledge_search should be described as a general-purpose foundation, got title %q", ks.Title)
 	}
-	for _, kw := range []string{"通用", "全空间", "知识库", "文档", "章节", "台账", "接口", "手册", "检索片段", "行号", "先检索"} {
+	for _, kw := range []string{"通用", "全空间", "知识库", "文档", "章节", "台账", "接口", "手册", "检索片段", "行号", "先检索", "local files"} {
 		if !strings.Contains(ks.Description, kw) {
 			t.Fatalf("knowledge_search description missing discovery keyword %q: %s", kw, ks.Description)
 		}
