@@ -415,6 +415,7 @@ func (r *Router) registerRoutes() {
 	r.mux.HandleFunc("GET /api/v1/conversations", r.withAuth(r.listConversations))
 	r.mux.HandleFunc("POST /api/v1/conversations", r.withAuth(r.createConversation))
 	r.mux.HandleFunc("GET /api/v1/conversations/{id}", r.withAuth(r.getConversation))
+	r.mux.HandleFunc("PATCH /api/v1/conversations/{id}", r.withAuth(r.renameConversation))
 	r.mux.HandleFunc("GET /api/v1/conversations/{id}/messages", r.withAuth(r.listConversationMessages))
 	r.mux.HandleFunc("GET /api/v1/conversations/{id}/messages/search", r.withAuth(r.searchConversationMessages))
 	r.mux.HandleFunc("GET /api/v1/conversations/messages/search", r.withAuth(r.searchAllConversationMessages))

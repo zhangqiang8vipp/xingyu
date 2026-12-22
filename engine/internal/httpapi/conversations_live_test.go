@@ -391,6 +391,27 @@ func TestConversationLoopLive(t *testing.T) {
 		t.Fatalf("cross-tenant task claim should be 404, got %d", code)
 	}
 
+	// 11b. Rename conversation (title validation, cross-tenant isolation).
+	code, renamed := liveJSON(t, srv, "PATCH", "/api/v1/conversations/"+groupID, token, map[string]any{"title": "  重命名验收群  "})
+	if code != 200 {
+		t.Fatalf("rename should succeed, got %d", code)
+	}
+	if d, _ := renamed["data"].(map[string]any); d == nil || d["title"] != "重命名验收群" {
+		t.Fatalf("rename response mismatch: %v", renamed)
+	}
+	code, _ = liveJSON(t, srv, "PATCH", "/api/v1/conversations/"+groupID, token, map[string]any{"title": "   "})
+	if code != 400 {
+		t.Fatalf("empty title should be 400, got %d", code)
+	}
+	code, _ = liveJSON(t, srv, "PATCH", "/api/v1/conversations/"+groupID, token, map[string]any{"title": strings.Repeat("长", 81)})
+	if code != 400 {
+		t.Fatalf("long title should be 400, got %d", code)
+	}
+	code, _ = liveJSON(t, srv, "PATCH", "/api/v1/conversations/"+groupID, otherToken, map[string]any{"title": "intrusion"})
+	if code != 404 {
+		t.Fatalf("cross-tenant rename should be 404, got %d", code)
+	}
+
 	// 12. Post rate limit returns 429 once budget is exhausted.
 	router.convPostLimiter = security.NewRateLimiter(2)
 	for i := 0; i < 2; i++ {

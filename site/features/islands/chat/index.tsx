@@ -16,6 +16,7 @@ import {
   postMessage,
   recipientList,
   removeMember,
+  renameConversation,
   searchAllMessages,
   searchConversationMessages,
   taskAction,
@@ -134,6 +135,8 @@ export default function AgentChat({ demo, locale }: StudioProps) {
   const [input, setInput] = useState("");
   const [sending, setSending] = useState(false);
   const [taskBusy, setTaskBusy] = useState("");
+  const [renamingId, setRenamingId] = useState("");
+  const [renameDraft, setRenameDraft] = useState("");
   const [digesting, setDigesting] = useState(false);
   const [digestNote, setDigestNote] = useState("");
   const [error, setError] = useState("");
@@ -187,6 +190,23 @@ export default function AgentChat({ demo, locale }: StudioProps) {
     }
   }, [demo]);
   refreshRef.current = () => { void refreshConversations(); };
+
+  const commitRename = async (id: string, raw: string) => {
+    const next = raw.trim();
+    setRenamingId("");
+    const conv = conversations.find(c => c.id === id);
+    if (!next || next === (conv?.title || "")) return;
+    if (demo) {
+      setConversations(prev => prev.map(c => (c.id === id ? { ...c, title: next } : c)));
+      return;
+    }
+    try {
+      const res = await renameConversation(id, next);
+      setConversations(prev => prev.map(c => (c.id === id ? { ...c, title: res.title || next } : c)));
+    } catch (e) {
+      window.alert(errText(e));
+    }
+  };
 
   useEffect(() => {
     if (demo) {
@@ -374,8 +394,9 @@ export default function AgentChat({ demo, locale }: StudioProps) {
       try {
         const parsed = JSON.parse(String(ev.data || "")) as { event?: string; data?: { conversation_id?: string } };
         const name = parsed?.event || "";
-        if (name !== "conversation.message" && name !== "conversation.task" && name !== "war_room.message" && name !== "war_room.people") return;
+        if (name !== "conversation.message" && name !== "conversation.task" && name !== "conversation.updated" && name !== "war_room.message" && name !== "war_room.people") return;
         refreshRef.current();
+        if (name === "conversation.updated") return;
         const id = activeIdRef.current;
         if (!id) return;
         if (!parsed.data?.conversation_id || parsed.data.conversation_id === id) void syncLatest(id);
@@ -629,13 +650,20 @@ export default function AgentChat({ demo, locale }: StudioProps) {
         {filtered.map(c => {
           const title = c.title || kindLabel(c.kind, t);
           const ag = agentMembers(c)[0] || title;
-          return <button key={c.id} role="listitem" className={"xm-conv" + (c.id === activeId ? " is-active" : "")} onClick={() => void selectConversation(c.id)}>
+          return <button key={c.id} role="listitem" className={"xm-conv" + (c.id === activeId ? " is-active" : "")} onClick={() => { if (renamingId !== c.id) void selectConversation(c.id); }}>
             <Avatar name={ag} size={36} online={c.kind === "dm" ? agentByHandle.get(ag.toLowerCase())?.online : undefined} />
             <span className="xm-conv-body">
-              <span className="xm-conv-top">
-                <strong className="xm-line-1">{title}</strong>
+              {renamingId === c.id ? <span className="xm-conv-top" onClick={e => e.stopPropagation()}>
+                <input className="xm-ren-input" autoFocus value={renameDraft} maxLength={80} onChange={e => setRenameDraft(e.target.value)}
+                  onBlur={() => void commitRename(c.id, renameDraft)}
+                  onKeyDown={e => {
+                    if (e.key === "Enter") { e.preventDefault(); e.currentTarget.blur(); }
+                    else if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); setRenameDraft(""); setRenamingId(""); }
+                  }} />
+              </span> : <span className="xm-conv-top">
+                <strong className="xm-line-1" title={t("双击重命名", "Double-click to rename")} onDoubleClick={e => { e.stopPropagation(); setRenamingId(c.id); setRenameDraft(c.title || title); }}>{title}</strong>
                 <time>{clock(c.last_at || c.updated_at)}</time>
-              </span>
+              </span>}
               <span className="xm-conv-bottom">
                 <span className="xm-line-1 xm-preview">{convPreview(c)}</span>
                 {c.unread > 0 && <i className="xm-unread">{c.unread > 99 ? "99+" : c.unread}</i>}

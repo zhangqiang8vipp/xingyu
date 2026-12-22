@@ -2012,8 +2012,12 @@
           const inner = p.data && typeof p.data === "object" ? p.data : {};
           const name = inner.event || (p.event !== "message" ? p.event : "") || "";
           const d = inner.event ? (inner.data || {}) : (p.data || {});
-          if (name !== "conversation.message" && name !== "conversation.task" && name !== "war_room.message" && name !== "war_room.people") return;
+          if (name !== "conversation.message" && name !== "conversation.task" && name !== "conversation.updated" && name !== "war_room.message" && name !== "war_room.people") return;
           if (ws.view !== "chat") return;
+          if (name === "conversation.updated" && ws.activeConv && d.conversation_id === ws.activeConv.id && d.title) {
+            ws.activeConv.title = d.title;
+            renderChatHeader();
+          }
           void loadConversations(true);
           if (ws.activeConv && d.conversation_id === ws.activeConv.id) {
             void loadMessages(ws.activeConv.id, true);
@@ -2117,14 +2121,16 @@
       return;
     }
     ws.convs.forEach((c) => {
-      const b = document.createElement("button");
-      b.type = "button";
+      const b = document.createElement("div");
+      b.setAttribute("role", "button");
+      b.tabIndex = 0;
       b.className = "side-conv" + (ws.activeConv && ws.activeConv.id === c.id ? " is-active" : "");
       const unread = Number(c.unread || 0);
       const preview = c.last_message || "";
       b.innerHTML =
         '<span class="side-conv-top"><b>' + escHtml(convTitle(c)) + '</b><span class="kind">' + escHtml(convKindLabel(c.kind)) + "</span>" +
-        (unread > 0 ? '<span class="unread">' + (unread > 99 ? "99+" : unread) + "</span>" : "") + "</span>" +
+        (unread > 0 ? '<span class="unread">' + (unread > 99 ? "99+" : unread) + "</span>" : "") +
+        '<button type="button" class="side-conv-ren" title="重命名">✎</button></span>' +
         (preview ? "<small>" + escHtml(String(preview).replace(/\s+/g, " ").slice(0, 60)) + "</small>" : "<small>" + escHtml(fmtTime(c.updated_at || c.last_at)) + "</small>");
       b.addEventListener("click", () => {
         void (async () => {
@@ -2135,8 +2141,52 @@
           await openConversation(c.id);
         })();
       });
+      const renBtn = b.querySelector(".side-conv-ren");
+      if (renBtn) renBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        startRenameSideConv(c, b);
+      });
       W.sideConversations.appendChild(b);
     });
+  }
+  function startRenameSideConv(c, row) {
+    const titleEl = row.querySelector(".side-conv-top b");
+    if (!titleEl) return;
+    const inp = document.createElement("input");
+    inp.className = "side-conv-ren-input";
+    inp.value = c.title || convTitle(c);
+    inp.maxLength = 80;
+    titleEl.replaceWith(inp);
+    inp.focus();
+    inp.select();
+    let done = false;
+    const finish = async (save) => {
+      if (done) return;
+      done = true;
+      const next = inp.value.trim();
+      if (!save || !next || next === (c.title || "")) {
+        renderSideConvs();
+        return;
+      }
+      try {
+        const res = await studio("PATCH", "/conversations/" + c.id, { title: next });
+        c.title = (res.data && res.data.title) || next;
+        if (ws.activeConv && ws.activeConv.id === c.id) {
+          ws.activeConv.title = c.title;
+          renderChatHeader();
+        }
+      } catch (e) {
+        window.alert("重命名失败：" + wsErr(e));
+      }
+      renderSideConvs();
+      void loadConversations(true);
+    };
+    inp.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") { e.preventDefault(); void finish(true); }
+      else if (e.key === "Escape") { e.preventDefault(); void finish(false); }
+    });
+    inp.addEventListener("blur", () => { void finish(true); });
+    inp.addEventListener("click", (e) => e.stopPropagation());
   }
 
   /* ---- thread ---- */

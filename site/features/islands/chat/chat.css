@@ -259,3 +259,5 @@ html[data-theme="dark"] .xm-err { color: #fca5a5; }
 .xm-task-actions button { height: 22px; padding: 0 9px; border-radius: 7px; border: 1px solid var(--xm-line); background: var(--xm-panel); color: var(--xm-text); font-size: 11px; cursor: pointer; }
 .xm-task-actions button:hover:not(:disabled) { border-color: color-mix(in srgb, var(--xm-accent) 45%, var(--xm-line)); background: color-mix(in srgb, var(--xm-accent) 10%, var(--xm-panel)); }
 .xm-task-actions button:disabled { opacity: .55; cursor: default; }
+.xm-ren-input { flex: 1; min-width: 0; height: 22px; padding: 0 6px; border: 1px solid var(--xm-line); border-radius: 6px; background: var(--xm-panel); color: var(--xm-text); font-size: 12px; outline: none; }
+.xm-ren-input:focus { border-color: color-mix(in srgb, var(--xm-accent) 50%, var(--xm-line)); }

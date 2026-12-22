@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -1613,6 +1614,57 @@ func (r *Router) removeConversationMember(w http.ResponseWriter, req *http.Reque
 		return
 	}
 	domain.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "removed": memberID})
+}
+
+func (r *Router) renameConversation(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
+	w.Header().Set("Cache-Control", "no-store")
+	if !r.tenantReadOK(w, pc, "knowledge:read") {
+		return
+	}
+	if !pc.HasProfile("writer") {
+		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusForbidden, domain.ErrScopeInsufficient, "writer profile required", nil))
+		return
+	}
+	var in struct {
+		Title string `json:"title"`
+	}
+	if err := json.NewDecoder(io.LimitReader(req.Body, 16*1024)).Decode(&in); err != nil {
+		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid JSON", nil))
+		return
+	}
+	title := strings.TrimSpace(in.Title)
+	if title == "" {
+		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "title is required", nil))
+		return
+	}
+	if utf8.RuneCountInString(title) > 80 {
+		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "title too long", nil))
+		return
+	}
+	var convID uuid.UUID
+	err := r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
+		c, err := r.requireConversationMember(req, tx, pc, req.PathValue("id"))
+		if err != nil {
+			return err
+		}
+		convID = c.ID
+		_, err = tx.Exec(req.Context(), `
+			UPDATE agent_conversations SET title = $3
+			WHERE tenant_id = $1 AND id = $2
+		`, pc.TenantID, c.ID, title)
+		return err
+	})
+	if err != nil {
+		domain.WriteError(w, pc.RequestID, err)
+		return
+	}
+	if r.svc.SSE != nil {
+		r.svc.SSE.Broadcast(pc.TenantID, "conversation.updated", map[string]any{
+			"conversation_id": convID.String(),
+			"title":           title,
+		})
+	}
+	domain.WriteJSON(w, http.StatusOK, map[string]any{"data": map[string]any{"id": convID.String(), "title": title}})
 }
 
 // sortStrings is intentionally tiny; kept for future deterministic member ordering in tests.

@@ -587,3 +587,11 @@
 - 引擎 `Router` 新增 `convPostLimiter`（`security.RateLimiter`，120 次/分钟，按 tenant+actor 令牌桶）；`POST /api/v1/conversations/{id}/messages` 超限返回 `429 RATE_LIMITED`「发送过于频繁，请稍后再试」（在 writer 校验后、解析正文前拦截）。
 - 测试：`TestConversationLoopLive` 追加限流断言（把限流器重置为 2 RPM，两次发送成功、第三次 429）；本地真实 PG 通过，`go test ./...` 全绿。
 - 生产：交叉编译 arm64 引擎替换 `/opt/xingyu/xingyu-engine`（备份 `.bak-ratelimit`）并重建 `xingyu-engine` 容器，健康检查通过。
+
+### 2026-12-23 会话重命名（Phase 2 / Phase 3）
+
+- 引擎：新增 `PATCH /api/v1/conversations/{id}`（`renameConversation`），要求 writer profile 且为会话成员；标题 trim 后非空、最多 80 个字符；更新 `agent_conversations.title`（不改变会话排序）并广播 SSE `conversation.updated`（`conversation_id`、`title`）。`router.go`、`openapi.go` 同步。
+- 测试：`TestConversationLoopLive` 追加重命名断言（200 且标题去除首尾空格、空标题 400、超长 400、跨租户 404）；本地 live 与 `go test ./...` 全绿。
+- 桌面端：侧栏会话行支持点击 ✎ 行内重命名（Enter 保存、Esc 取消，失焦保存）；SSE 收到 `conversation.updated` 时同步当前会话标题并刷新列表。
+- Web 作战室：`renameConversation` API；会话列表标题支持双击行内重命名；SSE 响应 `conversation.updated` 刷新列表。
+- 部署：arm64 引擎更新（备份 `.bak-rename`）并健康；桌面 release 重建重启；站点 `npm run build` 通过并发布（Version ID `e57fc90e-8a08-4969-ae16-310fd14629b1`）。

@@ -84,6 +84,14 @@ export async function getConversation(id: string): Promise<Conversation> {
   return res.data;
 }
 
+export async function renameConversation(id: string, title: string): Promise<{ id: string; title: string }> {
+  const res = await request<{ data: { id: string; title: string } }>(
+    "/api/v1/conversations/" + encodeURIComponent(id),
+    { method: "PATCH", body: JSON.stringify({ title }) },
+  );
+  return res.data;
+}
+
 export async function listMessages(
   id: string,
   opts: { before?: string; after?: string; limit?: number } = {},
