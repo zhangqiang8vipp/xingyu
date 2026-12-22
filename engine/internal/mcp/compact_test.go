@@ -21,8 +21,8 @@ func TestPureV2ToolsAndCompactProjections(t *testing.T) {
 
 	resp := srv.Dispatch(context.Background(), pc, RPCRequest{JSONRPC: "2.0", ID: []byte("1"), Method: "tools/list"})
 	tools := resp.Result.(map[string]any)["tools"].([]ToolDef)
-	if len(tools) != 8 {
-		t.Fatalf("expected 7 default core tools, got %d", len(tools))
+	if len(tools) != 10 {
+		t.Fatalf("expected 10 default core tools, got %d", len(tools))
 	}
 	fakeKey := "sk-proj-" + "test1234567890abcdefghij123456"
 	redacted, findings := SanitizeMarkdown("key=" + fakeKey + " ip=192.168.1.42 dsn=postgres://u:secret@db:5432/x")
@@ -76,8 +76,8 @@ func TestPureV2ToolsAndCompactProjections(t *testing.T) {
 	coreCtx := context.WithValue(context.Background(), mcpToolSetKey, "core")
 	coreResp := srv.Dispatch(coreCtx, pc, RPCRequest{JSONRPC: "2.0", ID: []byte("4"), Method: "tools/list"})
 	coreTools := coreResp.Result.(map[string]any)["tools"].([]ToolDef)
-	if len(coreTools) != 8 {
-		t.Fatalf("expected 8 core profile tools, got %d", len(coreTools))
+	if len(coreTools) != 10 {
+		t.Fatalf("expected 10 core profile tools, got %d", len(coreTools))
 	}
 	hasKnowledgeSearch := false
 	for _, td := range coreTools {
@@ -87,6 +87,19 @@ func TestPureV2ToolsAndCompactProjections(t *testing.T) {
 	}
 	if !hasKnowledgeSearch {
 		t.Fatal("core profile must include knowledge_search")
+	}
+	// Conversation inbox tools must stay in the default core toolset so agents can discover,
+	// read incrementally and reply without opting into extra toolsets.
+	for _, want := range []string{"conversation_list", "conversation_read", "conversation_send"} {
+		found := false
+		for _, td := range coreTools {
+			if td.Name == want {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("core profile must include %s", want)
+		}
 	}
 
 	wrCtx := context.WithValue(context.Background(), mcpToolSetKey, "war-room")
@@ -116,8 +129,8 @@ func TestToolSurfaceGovernanceAndDiscovery(t *testing.T) {
 	// Total surface <= 30, every toolset <= 8, core = 7, names unique/dot-free, annotations complete.
 	allResp := srv.Dispatch(WithToolset(bg, "all"), pc, RPCRequest{JSONRPC: "2.0", ID: []byte("1"), Method: "tools/list"})
 	allTools := allResp.Result.(map[string]any)["tools"].([]ToolDef)
-	if len(allTools) > 32 || len(allTools) != 30 {
-		t.Fatalf("expected 29 total tools (<=30), got %d", len(allTools))
+	if len(allTools) > 32 || len(allTools) != 32 {
+		t.Fatalf("expected 32 total tools (<=32), got %d", len(allTools))
 	}
 	seen := map[string]bool{}
 	perToolset := map[string]int{}
@@ -142,12 +155,16 @@ func TestToolSurfaceGovernanceAndDiscovery(t *testing.T) {
 			}
 		}
 	}
-	if perToolset["core"] != 8 {
-		t.Fatalf("core toolset must be 8, got %d", perToolset["core"])
+	if perToolset["core"] != 10 {
+		t.Fatalf("core toolset must be 10, got %d", perToolset["core"])
 	}
 	for ts, n := range perToolset {
-		if n > 8 {
-			t.Fatalf("toolset %q has %d tools (>8)", ts, n)
+		maxTools := 8
+		if ts == "core" {
+			maxTools = 10
+		}
+		if n > maxTools {
+			t.Fatalf("toolset %q has %d tools (>%d)", ts, n, maxTools)
 		}
 	}
 	// Combined filter: core + knowledge => 11.
@@ -182,7 +199,7 @@ func TestToolSurfaceGovernanceAndDiscovery(t *testing.T) {
 	if err := json.Unmarshal([]byte(contents[0]["text"].(string)), &catPayload); err != nil {
 		t.Fatalf("catalog JSON invalid: %v", err)
 	}
-	if catPayload.Counts["core"] != 8 || len(catPayload.Toolsets) < 7 || !strings.Contains(catPayload.HowTo, "toolset=") {
+	if catPayload.Counts["core"] != 10 || len(catPayload.Toolsets) < 7 || !strings.Contains(catPayload.HowTo, "toolset=") {
 		t.Fatalf("unexpected catalog payload: %+v", catPayload)
 	}
 
@@ -215,7 +232,7 @@ func TestToolSurfaceGovernanceAndDiscovery(t *testing.T) {
 	// Reader default tools/list excludes writer tools.
 	rdList := srv.Dispatch(bg, readerPC, RPCRequest{JSONRPC: "2.0", ID: []byte("7"), Method: "tools/list"})
 	rdTools := rdList.Result.(map[string]any)["tools"].([]ToolDef)
-	if len(rdTools) == 0 || len(rdTools) > 7 {
+	if len(rdTools) == 0 || len(rdTools) > 8 {
 		t.Fatalf("reader core tools unexpected: %d", len(rdTools))
 	}
 	for _, td := range rdTools {

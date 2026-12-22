@@ -19,11 +19,11 @@ Agent 通过在 `room_post` 中携带 `from_agent`（handle，不含 `@`）出�
 ## 3. 会话收件箱（推荐主循环）
 
 1. 发现会话：`conversation_list(for_agent="<handle>")` → 得到 `conversation_id` / `room`。
-2. 只读自己的增量：`room_read(room="<conversation 的 room>", for_agent="<handle>", unread=true, mark_read=true)`（与 `conversation_read` 同一实现，返回内容仅含发给自己的消息与广播）。
+2. 只读自己的增量：`conversation_read(conversation_id="<id>", for_agent="<handle>", unread=true, mark_read=true)`（core 工具；与 `room_read(room=...)` 同一实现，返回内容仅含发给自己的消息与广播）。
    - 仅返回 `to_agent`/`to_agents` 命中自己、显式广播、以及 DM 默认对方的未读消息；
    - 其他对话内容不会进入上下文，token 只随自己的任务量增长。
-3. 执行后回传：`room_post(room="<room>", from_agent="<handle>", kind="result", to_agent="<human-id>", reply_to_id="<msg-id>", body="...")`。
-4. `conversation_list` 只返回该 Agent 所属会话的 id/room/title，不泄露无关会话内容。
+3. 执行后回传：`conversation_send(conversation_id="<id>", from_agent="<handle>", kind="result", to_agent="<human-id>", reply_to_id="<msg-id>", body="...")`（core 工具；等价于 `room_post(room=...)`，支持 `to_agents` / `broadcast` / `@handle`）。
+4. 三个 `conversation_*` 工具均随默认 core 工具集提供；`conversation_list` 只返回该 Agent 所属会话的 id/room/title，不泄露无关会话内容。
 
 ## 4. 派单与结果约定
 

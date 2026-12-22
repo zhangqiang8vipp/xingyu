@@ -533,3 +533,9 @@
 - 桌面端统一入口：`desktop/src-tauri/src/main.rs` 新增 `open_studio_view(view)`（白名单 chat/rooms/library/publish，复用配置中的站点基址）；桌面侧边栏新增「Agent 台」「知识库」快捷入口，Ctrl+K 命令面板新增对应动作；`cargo check` 通过、`node --check app.js` 通过。
 - 已提交推送 `61f91b5` 并部署生产：engine 重启健康，`/api/v1/conversations/.../digest` 未鉴权 401、`/openapi.json` 已含 digest 路由；站点发布版本 `9ba1d35b-9e27-4db9-a106-76e9483e2a60`，`/studio?view=chat` 200。
 - 待继续：V5 多租户/模板市场/更多 CLI 适配；桌面端新二进制需重新打包替换本机常驻进程；V2 压测与全链路耗时看板仍未完成。
+
+### 2026-12-23 MCP 会话收件箱工具补全（Phase 1 / Phase 2）
+
+- 将已有 `handleConversationRead` / `handleConversationSend` 正式注册为 MCP core 工具 `conversation_read`、`conversation_send`：按 `conversation_id`（或 `room`）解析会话，分别薄封装 `room_read` / `room_post`，继承 `for_agent` 收件人过滤、未读游标、`mark_read`、多收件人/广播与任务卡片 kind 语义；Agent 无需切出 core 工具集即可完成「发现 → 增量读取 → 回传结果」闭环。
+- 工具面：core 8 → 10，总工具 30 → 32（`compact_test.go` 同步校验 core 必含三个 `conversation_*` 工具、角色 profile 权限与 catalog 计数）；`prompts_resources.go` 与 `docs/guides/agent-integration-v1.md` 已同步。
+- 验证：`go test ./...` 全绿（含 MCP 工具面治理与权限测试）。

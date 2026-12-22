@@ -49,7 +49,7 @@ var mcpWarRoomToolSet = map[string]bool{
 }
 
 // toolAllowedByToolset decides which tools are visible in tools/list.
-// Empty filter defaults to the 7-tool core set. Filter accepts comma-separated
+// Empty filter defaults to the 10-tool core set. Filter accepts comma-separated
 // toolsets (core,knowledge,...), "all"/"*", or the legacy "war-room" preset.
 // Profiles/PAT scopes remain the actual authorization boundary.
 func toolAllowedByToolset(t ToolDef, filter string) bool {
@@ -253,6 +253,8 @@ func registerCoreTools() []ToolDef {
 
 		// Conversation inbox (Agent Desk): discover conversations and read/send through room semantics.
 		{Name: "conversation_list", Profile: "reader", Toolset: "core", Description: "List DM/group/room conversations for an agent (for_agent = your handle). Use it to discover which conversation and room key to read, instead of scanning unrelated rooms.", InputSchema: obj(map[string]any{"for_agent": str, "limit": num})},
+		{Name: "conversation_read", Profile: "reader", Toolset: "core", Description: "Read messages in one Agent Desk conversation (conversation_id or room) through the room inbox semantics. Use for_agent to receive only messages addressed to you plus broadcasts, unread=true + reader to resume from your cursor, mark_read=true to advance it; pass before for older pages.", InputSchema: obj(map[string]any{"conversation_id": str, "room": str, "for_agent": str, "kind": str, "only_open": boolT, "unread": boolT, "after": str, "before": str, "mark_read": boolT, "limit": num, "compact": boolT, "full": boolT, "max_body_chars": num})},
+		{Name: "conversation_send", Profile: "writer", Toolset: "core", Description: "Send a message in an Agent Desk conversation (conversation_id or room) using room_post addressing: @handle mentions in body, to_agent/to_agents for explicit recipients, broadcast=true for all, DM defaults to the peer. Use kind dispatch/result/handoff for task cards.", InputSchema: obj(map[string]any{"conversation_id": str, "room": str, "from_agent": str, "to_agent": str, "to_agents": strArr, "broadcast": boolT, "kind": enum("handoff", "decision", "question", "status", "review", "dispatch", "result"), "body": str, "reply_to_id": str, "document_id": str, "session": str, "model": str, "git_commit": str}, "body")},
 
 		// Knowledge (4): opt in with ?toolset=knowledge (or profile=core,knowledge).
 		{Name: "document_list", Title: "文档目录（检索未命中时兜底）", Profile: "reader", Toolset: "knowledge", Description: "Fallback directory browsing. Use only when knowledge_search misses or the query is too broad; do not start here for a specific section question. Returns compact title/summary/slug; then use document_get(mode='hit'|'section') only for chosen docs.", InputSchema: obj(map[string]any{"space_id": str, "limit": num})},
@@ -485,7 +487,7 @@ func xingyuServerIcons() []map[string]any {
 	}}
 }
 
-const serverInstructions = "XINGYU Knowledge OS & War Room. Default toolset is core (7 tools); request more with /mcp?toolset=core,knowledge,memory,docs,rooms,publish,admin (or ?toolset=all), or read resource xingyu://tools/catalog then xingyu://tools/schema/<name> on demand. " +
+const serverInstructions = "XINGYU Knowledge OS & War Room. Default toolset is core (10 tools); request more with /mcp?toolset=core,knowledge,memory,docs,rooms,publish,admin (or ?toolset=all), or read resource xingyu://tools/catalog then xingyu://tools/schema/<name> on demand. " +
 	"READ ORDER (important): 先检索，未命中再读大纲/全文。XINGYU 是全空间通用知识库，适用于所有空间和领域（研发、运维、安全、医疗卫健、政务、项目、学习、生活等），中英文和自然语言关键词均可。ONLY for questions about content stored in XINGYU; do NOT call knowledge_search for local files, code edits, shell commands, live web, or chit-chat. For a question about stored knowledge, call knowledge_search FIRST — do not start with document_list or document_get(outline). Default detail='auto' returns top1 full chunk with chapter path (ast_path), line range (lines), chunk_id/document_id; snippet_complete=true is citable directly, do not re-read. " +
 	"Only if knowledge_search misses or the question is broad: document_list -> document_get(mode='section'|'hit'); use document_get(mode='outline') only as a last resort for open-ended browsing, never pull outlines of several large docs before searching. " +
 	"Other tools: space_list finds space_id/descriptions; document_patch edits; document_create(source_url=...) ingests web pages. War Room: room_read first; room_post kickoff and each agent result; never batch silently. Skill: resource xingyu://skill/xingyu-knowledge/SKILL.md (thin routing rules; auto-installable by clients that support MCP skill resources). Playbook: resource xingyu://guide/product-manual."
@@ -1300,6 +1302,12 @@ func (s *Server) callTool(ctx context.Context, pc *domain.PrincipalContext, name
 
 	case "conversation_list":
 		return s.handleConversationList(ctx, pc, raw)
+
+	case "conversation_read":
+		return s.handleConversationRead(ctx, pc, raw)
+
+	case "conversation_send":
+		return s.handleConversationSend(ctx, pc, raw)
 
 	case "room_post":
 		return s.handleRoomPost(ctx, pc, raw)
