@@ -1,6 +1,9 @@
 package httpapi
 
 import (
+	"encoding/json"
+	"fmt"
+	"io"
 	"net/http"
 	"strings"
 	"time"
@@ -12,16 +15,16 @@ import (
 
 // 工作台只读取渲染时间线所需的元数据，不暴露原生会话 ID，亦不认领或压缩任务。
 type roomEvent struct {
-	ID        uuid.UUID `json:"id"`
-	Room      string    `json:"room"`
-	Kind      string    `json:"kind"`
-	Status    string    `json:"status"`
-	From      string    `json:"from_agent"`
-	To        string    `json:"to_agent,omitempty"`
-	Body      string    `json:"body"`
-	Node      string    `json:"target_node,omitempty"`
-	ClaimedBy string    `json:"claimed_by_node,omitempty"`
-	At        time.Time `json:"at"`
+	ID           uuid.UUID `json:"id"`
+	Room         string    `json:"room"`
+	Kind         string    `json:"kind"`
+	Status       string    `json:"status"`
+	From         string    `json:"from_agent"`
+	To           string    `json:"to_agent,omitempty"`
+	Body         string    `json:"body"`
+	Node         string    `json:"target_node,omitempty"`
+	ClaimedBy    string    `json:"claimed_by_node,omitempty"`
+	At           time.Time `json:"at"`
 	Session      *string   `json:"session,omitempty"`
 	Title        *string   `json:"session_title,omitempty"`
 	Model        *string   `json:"model,omitempty"`
@@ -35,7 +38,12 @@ type roomEvent struct {
 	RewindEvent  bool      `json:"rewind_event,omitempty"`
 }
 
+func roomUserReaderKey(pc *domain.PrincipalContext) string {
+	return "user:" + pc.EffectiveUserID().String()
+}
+
 // roomActivity 汇总已离线项目和在线项目的近期动态。读路径与 MCP 的单房间领取操作分离。
+// 支持 before=<message id> 向更早消息游标分页，并返回当前用户每个房间的阅读游标与未读数。
 func (r *Router) roomActivity(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
 	w.Header().Set("Cache-Control", "no-store")
 	if pc.TenantID == uuid.Nil || !pc.HasScope("knowledge:read") || pc.AllowedSpaceIDs != nil {
@@ -43,24 +51,59 @@ func (r *Router) roomActivity(w http.ResponseWriter, req *http.Request, pc *doma
 		return
 	}
 	room := strings.TrimSpace(req.URL.Query().Get("room"))
+	before := strings.TrimSpace(req.URL.Query().Get("before"))
+	limit := 50
+	if raw := strings.TrimSpace(req.URL.Query().Get("limit")); raw != "" {
+		var n int
+		if _, err := fmt.Sscanf(raw, "%d", &n); err == nil && n > 0 {
+			if n > 100 {
+				n = 100
+			}
+			limit = n
+		}
+	}
 	rooms := make([]string, 0)
 	messages := make([]roomEvent, 0)
+	readState := map[string]map[string]any{}
+	unread := map[string]int{}
+	unreadDirected := map[string]int{}
+	hasMore := false
+	nextCursor := ""
 	err := r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
 		if err := tx.QueryRow(req.Context(), `
 			SELECT ARRAY(SELECT DISTINCT room FROM agent_room_messages WHERE tenant_id = $1 ORDER BY room)
 		`, pc.TenantID).Scan(&rooms); err != nil {
 			return err
 		}
-		rows, err := tx.Query(req.Context(), `
+		where := []string{
+			"tenant_id = $1",
+			"($2 = '' OR room = $2)",
+			"metadata->>'compacted' IS DISTINCT FROM 'true'",
+		}
+		params := []any{pc.TenantID, room}
+		if before != "" {
+			parsed, err := uuid.Parse(before)
+			if err != nil {
+				return domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid before cursor", nil)
+			}
+			var cursorAt time.Time
+			var cursorID uuid.UUID
+			if err := tx.QueryRow(req.Context(), `SELECT created_at, id FROM agent_room_messages WHERE tenant_id=$1 AND id=$2`, pc.TenantID, parsed).Scan(&cursorAt, &cursorID); err != nil {
+				return domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "before cursor message not found", nil)
+			}
+			where = append(where, "(created_at, id) < ($3, $4)")
+			params = append(params, cursorAt, cursorID)
+		}
+		params = append(params, limit+1)
+		rows, err := tx.Query(req.Context(), fmt.Sprintf(`
 			SELECT id, room, kind, status, from_agent, to_agent, body, target_node, claimed_by_node, created_at,
 				metadata->>'session', metadata->>'session_title', metadata->>'model', metadata->>'effort', metadata->>'reply_to_id', metadata->>'git_commit',
 				metadata->>'snapshot_sha', COALESCE((metadata->>'retracted')::boolean, FALSE), metadata->>'retract_batch_id', metadata->>'retract_mode',
 				COALESCE((metadata->>'rewind_event')::boolean, FALSE)
 			FROM agent_room_messages
-			WHERE tenant_id = $1 AND ($2 = '' OR room = $2)
-			  AND metadata->>'compacted' IS DISTINCT FROM 'true'
-			ORDER BY created_at DESC, id DESC LIMIT 50
-		`, pc.TenantID, room)
+			WHERE %s
+			ORDER BY created_at DESC, id DESC LIMIT $%d
+		`, strings.Join(where, " AND "), len(params)), params...)
 		if err != nil {
 			return err
 		}
@@ -74,7 +117,69 @@ func (r *Router) roomActivity(w http.ResponseWriter, req *http.Request, pc *doma
 			}
 			messages = append(messages, msg)
 		}
-		return rows.Err()
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		if len(messages) > limit {
+			hasMore = true
+			messages = messages[:limit]
+		}
+		if len(messages) > 0 {
+			nextCursor = messages[len(messages)-1].ID.String()
+		}
+
+		reader := roomUserReaderKey(pc)
+		rsRows, err := tx.Query(req.Context(), `
+			SELECT room, last_read_at, last_read_id FROM agent_room_read_state
+			WHERE tenant_id = $1 AND reader = $2 AND ($3 = '' OR room = $3)
+		`, pc.TenantID, reader, room)
+		if err != nil {
+			return err
+		}
+		for rsRows.Next() {
+			var rm string
+			var at time.Time
+			var id *uuid.UUID
+			if rsRows.Scan(&rm, &at, &id) == nil {
+				entry := map[string]any{"last_read_at": at.Format(time.RFC3339)}
+				if id != nil {
+					entry["last_read_id"] = id.String()
+				}
+				readState[rm] = entry
+			}
+		}
+		rsRows.Close()
+
+		var displayName, handle string
+		_ = tx.QueryRow(req.Context(), `SELECT display_name, COALESCE(handle, '') FROM principals WHERE id = $1`, pc.EffectiveUserID()).Scan(&displayName, &handle)
+		uRows, err := tx.Query(req.Context(), `
+			SELECT m.room, COUNT(*) AS cnt,
+			       COUNT(*) FILTER (
+			         WHERE m.assignee_principal_id = $2
+			            OR (m.to_agent <> '' AND (LOWER(m.to_agent) = LOWER($3) OR LOWER(m.to_agent) = LOWER($4) OR LOWER(m.to_agent) = LOWER('@' || $4)))
+			       ) AS directed
+			FROM agent_room_messages m
+			LEFT JOIN agent_room_read_state rs
+			  ON rs.tenant_id = m.tenant_id AND rs.room = m.room AND rs.reader = $5
+			WHERE m.tenant_id = $1
+			  AND COALESCE((m.metadata->>'compacted')::boolean, FALSE) = FALSE
+			  AND COALESCE((m.metadata->>'retracted')::boolean, FALSE) = FALSE
+			  AND ($6 = '' OR m.room = $6)
+			  AND (rs.last_read_at IS NULL OR (m.created_at, m.id) > (rs.last_read_at, rs.last_read_id))
+			GROUP BY m.room
+		`, pc.TenantID, pc.EffectiveUserID(), displayName, handle, reader, room)
+		if err == nil {
+			for uRows.Next() {
+				var rm string
+				var cnt, directed int
+				if uRows.Scan(&rm, &cnt, &directed) == nil {
+					unread[rm] = cnt
+					unreadDirected[rm] = directed
+				}
+			}
+			uRows.Close()
+		}
+		return nil
 	})
 	if err != nil {
 		domain.WriteError(w, pc.RequestID, err)
@@ -82,5 +187,71 @@ func (r *Router) roomActivity(w http.ResponseWriter, req *http.Request, pc *doma
 	}
 	domain.WriteJSON(w, http.StatusOK, map[string]any{
 		"rooms": rooms, "messages": messages, "can_post": pc.HasProfile("writer"),
+		"has_more": hasMore, "next_cursor": nextCursor,
+		"read_state": readState, "unread": unread, "unread_directed": unreadDirected,
 	})
+}
+
+// roomMarkRead 把当前用户在某个房间的阅读游标推进到指定消息（缺省为最新一条可见消息）。
+func (r *Router) roomMarkRead(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
+	w.Header().Set("Cache-Control", "no-store")
+	if pc.TenantID == uuid.Nil || !pc.HasScope("knowledge:read") {
+		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusForbidden, domain.ErrScopeInsufficient, "knowledge:read scope required", nil))
+		return
+	}
+	var in struct {
+		Room      string `json:"room"`
+		MessageID string `json:"message_id"`
+	}
+	if err := json.NewDecoder(io.LimitReader(req.Body, 16*1024)).Decode(&in); err != nil {
+		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid JSON", nil))
+		return
+	}
+	room := strings.TrimSpace(in.Room)
+	if room == "" {
+		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "room is required", nil))
+		return
+	}
+	reader := roomUserReaderKey(pc)
+	var readAt time.Time
+	var readID uuid.UUID
+	err := r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
+		if strings.TrimSpace(in.MessageID) != "" {
+			parsed, err := uuid.Parse(strings.TrimSpace(in.MessageID))
+			if err != nil {
+				return domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid message_id", nil)
+			}
+			if err := tx.QueryRow(req.Context(), `SELECT created_at, id FROM agent_room_messages WHERE tenant_id=$1 AND room=$2 AND id=$3`, pc.TenantID, room, parsed).Scan(&readAt, &readID); err != nil {
+				return domain.NewError(http.StatusNotFound, domain.ErrNotFound, "message not found in room", nil)
+			}
+		} else {
+			if err := tx.QueryRow(req.Context(), `
+				SELECT created_at, id FROM agent_room_messages
+				WHERE tenant_id=$1 AND room=$2
+				  AND COALESCE((metadata->>'compacted')::boolean, FALSE) = FALSE
+				  AND COALESCE((metadata->>'retracted')::boolean, FALSE) = FALSE
+				ORDER BY created_at DESC, id DESC LIMIT 1
+			`, pc.TenantID, room).Scan(&readAt, &readID); err != nil {
+				return nil
+			}
+		}
+		_, err := tx.Exec(req.Context(), `
+			INSERT INTO agent_room_read_state (tenant_id, room, reader, last_read_at, last_read_id)
+			VALUES ($1, $2, $3, $4, $5)
+			ON CONFLICT (tenant_id, room, reader) DO UPDATE
+			SET last_read_at = EXCLUDED.last_read_at, last_read_id = EXCLUDED.last_read_id, updated_at = NOW()
+			WHERE EXCLUDED.last_read_at >= agent_room_read_state.last_read_at
+		`, pc.TenantID, room, reader, readAt, readID)
+		return err
+	})
+	if err != nil {
+		domain.WriteError(w, pc.RequestID, err)
+		return
+	}
+	res := map[string]any{"ok": true, "room": room, "reader": reader}
+	if readID != uuid.Nil {
+		res["last_read_at"] = readAt.Format(time.RFC3339)
+		res["last_read_id"] = readID.String()
+	}
+	domain.WriteJSON(w, http.StatusOK, res)
 }

@@ -198,7 +198,16 @@ export type Overview = {
   };
 };
 
-type Activity = { rooms: string[]; messages: Message[]; can_post: boolean };
+type Activity = {
+  rooms: string[];
+  messages: Message[];
+  can_post: boolean;
+  has_more?: boolean;
+  next_cursor?: string;
+  read_state?: Record<string, { last_read_at?: string; last_read_id?: string }>;
+  unread?: Record<string, number>;
+  unread_directed?: Record<string, number>;
+};
 export type Snapshot = Activity &
   Overview & {
     room: string;
@@ -483,6 +492,23 @@ async function readRoom(room: string, signal: AbortSignal): Promise<Snapshot> {
   };
   ROOM_SNAPSHOT_CACHE.set(room, snap);
   return snap;
+}
+
+/** 游标加载更早的作战室消息（before=当前最旧消息 id）。 */
+export async function fetchOlderActivity(room: string, before: string, limit = 50): Promise<Activity> {
+  const params = new URLSearchParams();
+  if (room) params.set("room", room);
+  if (before) params.set("before", before);
+  params.set("limit", String(limit));
+  return request<Activity>("/api/v1/war-room/activity?" + params.toString());
+}
+
+/** 推进当前用户在该房间的阅读游标（缺省推进到最新一条）。 */
+export async function markRoomRead(room: string, messageId?: string) {
+  return request<{ ok: boolean; room: string; last_read_at?: string; last_read_id?: string }>("/api/v1/war-room/read", {
+    method: "POST",
+    body: JSON.stringify({ room, message_id: messageId || "" }),
+  });
 }
 
 /** 前台可见时定时刷新并接入 SSE 实时事件流；切换房间或离开后丢弃旧读请求。 */

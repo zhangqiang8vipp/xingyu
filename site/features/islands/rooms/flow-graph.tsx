@@ -74,7 +74,7 @@ export default function FlowGraph({
   const relays = data.online_relays.filter(n => !room || n.rooms.includes(room));
   const roomOptions = [
     { value: "", label: t("全部项目", "All projects") },
-    ...rooms.map(r => ({ value: r, label: `#${r}` })),
+    ...rooms.map(r => ({ value: r, label: `#${r}${(data.unread?.[r] ?? 0) > 0 ? ` · ${data.unread?.[r]} 未读` : ""}` })),
   ];
   const tenantOptions = tenants.map(item => ({ value: item.id, label: item.name }));
   const currentTenant = tenants.find(item => item.current)?.id ?? tenants[0]?.id ?? "";

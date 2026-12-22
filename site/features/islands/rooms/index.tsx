@@ -6,8 +6,10 @@ import {
   claimRoomMessage,
   distillDecisionToMemory,
   fetchMyTenants,
+  fetchOlderActivity,
   inviteRoomMember,
   leaseResource,
+  markRoomRead,
   postMessage,
   rewindRoom,
   switchTenant,
@@ -255,7 +257,62 @@ export default function Rooms(props: StudioProps) {
   }, []);
 
   const snapshot = demo ? demoState : liveState.data;
-  const data = useMemo(() => snapshot && ({ ...snapshot, messages: conversationTurns(snapshot.messages) }), [snapshot]);
+  const [olderMessages, setOlderMessages] = useState<Record<string, Message[]>>({});
+  const [olderCursors, setOlderCursors] = useState<Record<string, string>>({});
+  const [olderHasMore, setOlderHasMore] = useState<Record<string, boolean>>({});
+  const [olderBusy, setOlderBusy] = useState(false);
+  const markedReadRef = useRef<Record<string, string>>({});
+  const data = useMemo(() => {
+    if (!snapshot) return snapshot;
+    const extra = room ? olderMessages[room] : undefined;
+    let merged = snapshot.messages;
+    if (extra && extra.length) {
+      const byId = new Map<string, Message>();
+      for (const msg of [...snapshot.messages, ...extra]) byId.set(msg.id, msg);
+      merged = [...byId.values()].sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
+    }
+    const hasMore = room && olderHasMore[room] !== undefined ? olderHasMore[room] : snapshot.has_more;
+    return { ...snapshot, messages: conversationTurns(merged), has_more: hasMore };
+  }, [snapshot, room, olderMessages, olderHasMore]);
+  const latestMessageId = snapshot?.messages?.[0]?.id;
+  useEffect(() => {
+    if (demo || !room || !latestMessageId) return;
+    if (markedReadRef.current[room] === latestMessageId) return;
+    markedReadRef.current[room] = latestMessageId;
+    void markRoomRead(room, latestMessageId)
+      .then(() => {
+        setLiveState(prev =>
+          prev.data && prev.data.room === room
+            ? {
+                ...prev,
+                data: {
+                  ...prev.data,
+                  unread: { ...(prev.data.unread ?? {}), [room]: 0 },
+                  unread_directed: { ...(prev.data.unread_directed ?? {}), [room]: 0 },
+                },
+              }
+            : prev,
+        );
+      })
+      .catch(() => {});
+  }, [demo, room, latestMessageId]);
+  const loadOlderMessages = useCallback(async () => {
+    if (!room || !data || olderBusy) return;
+    const sorted = [...data.messages].sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
+    const before = olderCursors[room] || data.next_cursor || sorted[0]?.id || "";
+    if (!before) return;
+    setOlderBusy(true);
+    try {
+      const res = await fetchOlderActivity(room, before);
+      setOlderMessages(prev => ({ ...prev, [room]: [...(prev[room] ?? []), ...(res.messages ?? [])] }));
+      setOlderCursors(prev => ({ ...prev, [room]: res.next_cursor || "" }));
+      setOlderHasMore(prev => ({ ...prev, [room]: Boolean(res.has_more) }));
+    } catch {
+      /* keep current page on transient failure */
+    } finally {
+      setOlderBusy(false);
+    }
+  }, [room, data, olderBusy, olderCursors]);
   const rooms = demo ? demoState.rooms : liveState.rooms;
   const deleteProject = useMemo(() => {
     const map = data?.room_projects;
@@ -1327,6 +1384,18 @@ export default function Rooms(props: StudioProps) {
                 let lastFeedSess = "";
                 return (
                   <div className="rm-thread">
+                    {data.has_more && (
+                      <div style={{ display: "flex", justifyContent: "center", padding: "8px 0 4px" }}>
+                        <button
+                          type="button"
+                          className="rm-text-btn"
+                          disabled={olderBusy}
+                          onClick={() => void loadOlderMessages()}
+                        >
+                          {olderBusy ? t("加载更早消息中…", "Loading older messages…") : t("加载更早的消息", "Load older messages")}
+                        </button>
+                      </div>
+                    )}
                     {timelineNodes.map(node => {
                       const nodeMsg = node.type === "msg" ? node.msg : node.items[0];
                       const sessKey = nodeMsg ? `${nodeMsg.room}::${nodeMsg.session || "default"}` : "";
