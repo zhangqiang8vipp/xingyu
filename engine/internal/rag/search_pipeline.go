@@ -306,6 +306,7 @@ func QueryTokensForSearch(q string) string {
 // like "问题/方法" or overly broad English tokens ("key", "image") must not appear here.
 var querySynonymGroups = [][]string{
 	{"告警", "报警", "预警", "alarm", "alert"},
+	{"发送", "发布", "触发", "send", "publish", "trigger"},
 	{"推送", "通知", "notify", "notification"},
 	{"部署", "上线", "发布", "deploy", "release"},
 	{"端口", "port"},
@@ -471,7 +472,11 @@ func lexicalMatchCounts(h SearchHit, headTerms, lexTerms []string) (headMatched,
 //   - lexical guard: a BM25-only candidate (not present in vector results) that contains none of
 //     the core query terms (incl. synonyms) in its text is demoted — it only matched leftover
 //     unigrams/fillers.
-func candidateScore(rBM25, rVec, headMatched, contentMatched, nHeadTerms, nCoreTerms int) float64 {
+//   - concept completeness: when a multi-concept query has a candidate matching every concept
+//     (exact term or proximity-verified domain synonym, e.g. 发送告警 -> 通道发布告警成功), that
+//     candidate gets a strong boost so a high-frequency partial match (e.g. a screenshot list that
+//     only repeats 卫健委/告警) cannot beat the chunk that actually answers all parts of the query.
+func candidateScore(rBM25, rVec, headMatched, contentMatched, nHeadTerms, nCoreTerms, conceptMatched, conceptCount int) float64 {
 	score := 0.0
 	if rBM25 > 0 {
 		score += 1.0 / (searchFusionK + float64(rBM25))
@@ -483,10 +488,253 @@ func candidateScore(rBM25, rVec, headMatched, contentMatched, nHeadTerms, nCoreT
 		coverage := float64(headMatched) / float64(nHeadTerms)
 		score *= 1.0 + searchHeadingBoost*coverage
 	}
-	if rBM25 > 0 && rVec == 0 && contentMatched == 0 && nCoreTerms >= 2 {
-		score *= lexicalNoOverlapPenalty
+	if rBM25 > 0 && rVec == 0 {
+		if contentMatched == 0 && nCoreTerms >= 2 {
+			score *= lexicalNoOverlapPenalty
+		} else if conceptCount >= 2 && conceptMatched == 0 {
+			// A single synonym somewhere in the text (e.g. "发布" in a packaging guide) can
+			// satisfy the raw core-term guard; still demote BM25-only hits that cover none of
+			// the query concepts.
+			score *= lexicalNoOverlapPenalty
+		}
 	}
+	score *= conceptCoverageFactor(conceptMatched, conceptCount)
 	return score
+}
+
+// conceptCoverageFactor rewards candidates that cover every concept of a multi-concept query.
+// Partial matches keep a mild decay; a full match gets a 2.25x boost, which is enough to beat a
+// stronger RRF score from a candidate that misses one query concept (e.g. a vector-only hit).
+func conceptCoverageFactor(matched, total int) float64 {
+	if total < 2 {
+		return 1.0
+	}
+	if matched >= total {
+		return 2.25
+	}
+	// Partial coverage stays neutral: a small reward here perturbs near-tied
+	// hybrid scores and caused unrelated docs to flip ahead of the expected top1.
+	return 1.0
+}
+
+// queryConcept is one semantic unit of a query. Exact variants match anywhere in the hit text;
+// synonyms (domain vocabulary swaps such as 发送 -> 发布/触发) must appear near another concept's
+// variant so an unrelated "手册未发布 … 告警表" sentence does not count as "发送告警".
+type queryConcept struct {
+	exact    []string
+	synonyms []string
+}
+
+const conceptProximityWindowBytes = 24 // ~8 CJK characters in UTF-8
+
+// queryConcepts splits a cleaned query into semantic units:
+//   - synonym-group triggers in a field become concepts (e.g. "报警推送" -> alarm + push)
+//   - remaining non-filler segments become exact concepts (e.g. "卫健委")
+//
+// Synonyms are emitted only in the query language (CJK triggers -> CJK synonyms) so English code
+// identifiers like publish.do in an MQTT chunk do not accidentally satisfy a Chinese 发送 concept.
+func queryConcepts(query string) []queryConcept {
+	cleaned := strings.TrimSpace(stripQueryFillers(query))
+	fields := strings.Fields(cleaned)
+	if len(fields) == 0 {
+		return nil
+	}
+	var out []queryConcept
+	seen := make(map[string]bool)
+	add := func(c queryConcept) {
+		c.exact = uniqueStrings(c.exact)
+		c.synonyms = uniqueStrings(c.synonyms)
+		if len(c.exact) == 0 && len(c.synonyms) == 0 {
+			return
+		}
+		key := strings.Join(c.exact, "|") + "#" + strings.Join(c.synonyms, "|")
+		if seen[key] {
+			return
+		}
+		seen[key] = true
+		out = append(out, c)
+	}
+	for _, field := range fields {
+		lower := strings.ToLower(field)
+		fieldHasCJK := isCJKTerm(lower)
+		matchedGroups := make([]int, 0, 2)
+		for gi, group := range querySynonymGroups {
+			for _, term := range group {
+				lt := strings.ToLower(term)
+				if isCJKTerm(lt) {
+					if strings.Contains(lower, lt) {
+						matchedGroups = append(matchedGroups, gi)
+						break
+					}
+				} else if containsLatinToken(lower, lt) {
+					matchedGroups = append(matchedGroups, gi)
+					break
+				}
+			}
+		}
+		if len(matchedGroups) == 0 {
+			if len([]rune(lower)) >= 2 && !trailingGenericTerms[lower] {
+				add(queryConcept{exact: []string{lower}})
+			}
+			continue
+		}
+		residual := lower
+		for _, gi := range matchedGroups {
+			group := querySynonymGroups[gi]
+			var c queryConcept
+			for _, term := range group {
+				lt := strings.ToLower(term)
+				if isCJKTerm(lt) {
+					if strings.Contains(lower, lt) {
+						c.exact = append(c.exact, lt)
+					} else if fieldHasCJK {
+						c.synonyms = append(c.synonyms, lt)
+					}
+				} else if containsLatinToken(lower, lt) {
+					c.exact = append(c.exact, lt)
+				} else if !fieldHasCJK {
+					c.synonyms = append(c.synonyms, lt)
+				}
+			}
+			add(c)
+			for _, term := range group {
+				lt := strings.ToLower(term)
+				if isCJKTerm(lt) {
+					residual = strings.ReplaceAll(residual, lt, " ")
+				} else {
+					residual = replaceLatinToken(residual, lt, " ")
+				}
+			}
+		}
+		for _, seg := range strings.FieldsFunc(residual, func(r rune) bool {
+			return !unicode.IsLetter(r) && !unicode.IsDigit(r)
+		}) {
+			if len([]rune(seg)) >= 2 && !trailingGenericTerms[seg] {
+				add(queryConcept{exact: []string{seg}})
+			}
+		}
+	}
+	return out
+}
+
+func uniqueStrings(in []string) []string {
+	seen := make(map[string]bool, len(in))
+	out := make([]string, 0, len(in))
+	for _, s := range in {
+		if s == "" || seen[s] {
+			continue
+		}
+		seen[s] = true
+		out = append(out, s)
+	}
+	return out
+}
+
+func containsLatinToken(text, token string) bool {
+	if token == "" {
+		return false
+	}
+	for _, part := range strings.FieldsFunc(text, func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r) && r != '_' && r != '-'
+	}) {
+		if part == token {
+			return true
+		}
+	}
+	return false
+}
+
+func replaceLatinToken(text, token, repl string) string {
+	fields := strings.FieldsFunc(text, func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r) && r != '_' && r != '-'
+	})
+	out := make([]string, 0, len(fields))
+	for _, f := range fields {
+		if f == token {
+			continue
+		}
+		out = append(out, f)
+	}
+	return strings.Join(out, " ")
+}
+
+func conceptMatched(text string, c queryConcept, others []string) bool {
+	if containsAnyString(text, c.exact) {
+		return true
+	}
+	if len(c.synonyms) == 0 {
+		return false
+	}
+	if len(others) == 0 {
+		return containsAnyString(text, c.synonyms)
+	}
+	return containsNearAny(text, c.synonyms, others, conceptProximityWindowBytes)
+}
+
+func containsAnyString(text string, needles []string) bool {
+	for _, n := range needles {
+		if n != "" && strings.Contains(text, n) {
+			return true
+		}
+	}
+	return false
+}
+
+func containsNearAny(text string, needles, others []string, window int) bool {
+	for _, n := range needles {
+		if n == "" {
+			continue
+		}
+		start := 0
+		for {
+			idx := strings.Index(text[start:], n)
+			if idx < 0 {
+				break
+			}
+			pos := start + idx
+			lo := pos - window
+			if lo < 0 {
+				lo = 0
+			}
+			hi := pos + len(n) + window
+			if hi > len(text) {
+				hi = len(text)
+			}
+			windowText := text[lo:hi]
+			for _, o := range others {
+				if o != "" && o != n && strings.Contains(windowText, o) {
+					return true
+				}
+			}
+			start = pos + 1
+		}
+	}
+	return false
+}
+
+func conceptMatchCount(h SearchHit, concepts []queryConcept) int {
+	if len(concepts) == 0 {
+		return 0
+	}
+	text := strings.ToLower(h.Title + " " + h.ASTPath + " " + h.Snippet)
+	variants := make([][]string, len(concepts))
+	for i, c := range concepts {
+		variants[i] = append(append([]string(nil), c.exact...), c.synonyms...)
+	}
+	matched := 0
+	for i, c := range concepts {
+		var others []string
+		for j := range concepts {
+			if j == i {
+				continue
+			}
+			others = append(others, variants[j]...)
+		}
+		if conceptMatched(text, c, others) {
+			matched++
+		}
+	}
+	return matched
 }
 
 const tierFilterSQL = `
@@ -634,11 +882,13 @@ func fuseHybridHits(bm25Hits, vecHits []SearchHit, query string, topK int) []Sea
 
 	terms := headingTerms(query)
 	lexTerms := coreTerms(query)
+	concepts := queryConcepts(query)
 	cands := make([]*fusedCandidate, 0, len(order))
 	for _, id := range order {
 		f := byID[id]
 		headMatched, contentMatched := lexicalMatchCounts(f.hit, terms, lexTerms)
-		f.score = candidateScore(f.rBM25, f.rVec, headMatched, contentMatched, len(terms), len(lexTerms))
+		conceptMatched := conceptMatchCount(f.hit, concepts)
+		f.score = candidateScore(f.rBM25, f.rVec, headMatched, contentMatched, len(terms), len(lexTerms), conceptMatched, len(concepts))
 		f.hit.Score = f.score
 		cands = append(cands, f)
 	}
@@ -690,11 +940,13 @@ func rankBM25Hits(hits []SearchHit, query string, topK int) []SearchHit {
 	}
 	terms := headingTerms(query)
 	lexTerms := coreTerms(query)
+	concepts := queryConcepts(query)
 	cands := make([]fusedCandidate, len(hits))
 	for i := range hits {
 		h := hits[i]
 		headMatched, contentMatched := lexicalMatchCounts(h, terms, lexTerms)
-		sc := candidateScore(i+1, 0, headMatched, contentMatched, len(terms), len(lexTerms))
+		conceptMatched := conceptMatchCount(h, concepts)
+		sc := candidateScore(i+1, 0, headMatched, contentMatched, len(terms), len(lexTerms), conceptMatched, len(concepts))
 		h.Score = sc
 		cands[i] = fusedCandidate{hit: h, score: sc, rBM25: i + 1}
 	}

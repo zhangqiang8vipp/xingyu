@@ -216,6 +216,54 @@ func TestFuseHybridHitsPenalizesBM25OnlyNoise(t *testing.T) {
 	}
 }
 
+func TestFuseHybridHitsFullConceptCoverageBeatsPartialLexicalFrequency(t *testing.T) {
+	query := "卫健委 告警 发送"
+	concepts := queryConcepts(query)
+	if len(concepts) != 3 {
+		t.Fatalf("expected 3 query concepts (卫健委/告警/发送), got %d: %+v", len(concepts), concepts)
+	}
+	if got := conceptCoverageFactor(2, 3); got != 1.0 {
+		t.Fatalf("partial coverage must stay neutral to avoid flipping near-tied hits, got %v", got)
+	}
+
+	spID := uuid.New()
+	wrong := SearchHit{
+		ChunkID: uuid.New(), SpaceID: spID,
+		Title: "卫健委平台交接原稿汇编（2026-12-21）", ASTPath: "23.3 13 张截图",
+		Snippet: "01 告警事件列表 10 条；07 中心告警详情弹窗；11 中心告警弹窗；12 边缘告警弹窗",
+	}
+	// Contains both 告警 and 发布, but in unrelated clauses far apart: must NOT count as 发送告警.
+	incidental := SearchHit{
+		ChunkID: uuid.New(), SpaceID: spID,
+		Title: "卫健委平台交接原稿汇编（2026-12-21）", ASTPath: "5. 当时遗留（现状见台账六）",
+		Snippet: "P1：两张告警表膨胀；首页 countToOrgVo 全表 group by 慢；24 个 504 节点待确认；京西离线；NVR-240 硬盘；证书未重签。P3：手册未发布；reports 中间 docx 待清理。",
+	}
+	filler := SearchHit{ChunkID: uuid.New(), SpaceID: spID, Title: "卫健委平台交接原稿汇编", ASTPath: "7. 对接人", Snippet: "告警表联系人"}
+	answer := SearchHit{
+		ChunkID: uuid.New(), SpaceID: spID,
+		Title: "丰台卫健委视频安防综合治理平台运维与交接手册（综合版）", ASTPath: "六、通用原理与排障 > 5. 边缘模拟告警接口（验证全链路）",
+		Snippet: "在边缘 16084 调 channelAlarm.do；通道发布告警成功；验完立刻 remove",
+	}
+
+	if got := conceptMatchCount(incidental, concepts); got != 2 {
+		t.Fatalf("incidental mention (发布 far from 告警) must cover only 2/3 concepts, got %d", got)
+	}
+	if got := conceptMatchCount(answer, concepts); got != 3 {
+		t.Fatalf("answer chunk (发布告警 adjacent) must cover all 3 concepts, got %d", got)
+	}
+
+	// BM25 ranks incidental #1 and answer #4; the vector branch ranks the screenshot list #1.
+	bm25 := []SearchHit{incidental, wrong, filler, answer}
+	vec := []SearchHit{wrong}
+	got := fuseHybridHits(bm25, vec, query, 4)
+	if len(got) != 4 {
+		t.Fatalf("expected 4 hits, got %d", len(got))
+	}
+	if got[0].ChunkID != answer.ChunkID {
+		t.Fatalf("full-concept answer must outrank partial screenshot list, got first=%s (%s)", got[0].ChunkID, got[0].ASTPath)
+	}
+}
+
 func TestSynonymExpansion(t *testing.T) {
 	// Primary BM25 tokens stay precise: synonyms must NOT be appended here, otherwise the OR
 	// query picks up extra low-signal terms that reshuffle the top results.
