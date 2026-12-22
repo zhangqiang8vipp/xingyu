@@ -443,3 +443,56 @@ func TestTruncateRerankDoc(t *testing.T) {
 		t.Fatalf("short doc should not change, got %q", got)
 	}
 }
+
+func TestSearchResultCacheKeyAndInvalidation(t *testing.T) {
+	s := &Service{}
+	newSearchCaches(s)
+	tenant := uuid.New()
+	sp1, sp2 := uuid.New(), uuid.New()
+	resp := &SearchResponse{
+		Hits:             []SearchHit{{ChunkID: uuid.New(), Title: "a"}},
+		StrategyUsed:     StrategyBM25Only,
+		AutoScopedSpaces: []uuid.UUID{sp1},
+	}
+	k1 := s.searchResultCacheKey(tenant, []uuid.UUID{sp1, sp2}, "canonical", 5, false, "卫健委 告警")
+	k2 := s.searchResultCacheKey(tenant, []uuid.UUID{sp2, sp1}, "canonical ", 5, false, " 卫健委   告警 ")
+	if k1 != k2 {
+		t.Fatalf("cache key should normalize space order/query/tier: %q vs %q", k1, k2)
+	}
+	s.putSearchResultCache(k1, resp)
+	got, ok := s.getSearchResultCache(k1)
+	if !ok || len(got.Hits) != 1 {
+		t.Fatalf("expected cache hit, ok=%v", ok)
+	}
+	got.Hits[0].Title = "mutated"
+	got.AutoScopedSpaces[0] = uuid.Nil
+	again, _ := s.getSearchResultCache(k1)
+	if again.Hits[0].Title != "a" || again.AutoScopedSpaces[0] != sp1 {
+		t.Fatalf("cached response must be returned as a defensive clone")
+	}
+	s.bumpSearchCacheGeneration(tenant)
+	k3 := s.searchResultCacheKey(tenant, []uuid.UUID{sp1, sp2}, "canonical", 5, false, "卫健委 告警")
+	if k3 == k1 {
+		t.Fatalf("generation bump must change cache key")
+	}
+	if _, ok := s.getSearchResultCache(k3); ok {
+		t.Fatalf("new generation key must miss after invalidation bump")
+	}
+}
+
+func TestLightweightRerankNearTieUsesLexicalProximity(t *testing.T) {
+	docID, spID := uuid.New(), uuid.New()
+	noise := SearchHit{ChunkID: uuid.New(), DocumentID: docID, SpaceID: spID, Title: "杂项记录", ASTPath: "附录", Snippet: "无关内容", Score: 1.00}
+	best := SearchHit{ChunkID: uuid.New(), DocumentID: docID, SpaceID: spID, Title: "卫健委接口手册", ASTPath: "六、通用原理与排障 > 5. 边缘模拟告警接口", Snippet: "卫健委 告警 发送", Score: 0.98}
+	got := lightweightRerank("卫健委 告警 发送", []SearchHit{noise, best})
+	if got[0].ChunkID != best.ChunkID {
+		t.Fatalf("near-tie group should promote exact heading/phrase match, got %s", got[0].Title)
+	}
+	// Clear leader must never be reordered by the tie-band reranker.
+	leader := noise
+	leader.Score = 2.0
+	got2 := lightweightRerank("卫健委 告警 发送", []SearchHit{leader, best})
+	if got2[0].ChunkID != leader.ChunkID {
+		t.Fatalf("non-near-tie leader must keep rank 1")
+	}
+}

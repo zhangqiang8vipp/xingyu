@@ -183,7 +183,7 @@ func (s *Server) handleKnowledgeSearch(ctx context.Context, pc *domain.Principal
 
 	hint := searchDetailHint(detail)
 	if anyTruncated {
-		hint += " snippet_truncated=true → raise max_snippet_chars (<=4000) or document_get(mode='hit', chunk_id, before=0, after=0)."
+		hint += " Truncated: raise max_snippet_chars (<=4000) or document_get(mode='hit', chunk_id, before=0, after=0)."
 	}
 
 	out := map[string]any{
@@ -205,6 +205,9 @@ func (s *Server) handleKnowledgeSearch(ctx context.Context, pc *domain.Principal
 	if detail == "full" {
 		out["strategy_used"] = res.StrategyUsed
 		out["total_ms"] = res.TotalMS
+		if res.CacheHit {
+			out["cache_hit"] = true
+		}
 		out["timings"] = map[string]any{
 			"embed_ms":  res.EmbedMS,
 			"bm25_ms":   res.BM25MS,
@@ -220,13 +223,13 @@ func (s *Server) handleKnowledgeSearch(ctx context.Context, pc *domain.Principal
 func searchDetailHint(detail string) string {
 	switch detail {
 	case "brief":
-		return "Directory rows only: document_get(mode='hit', chunk_id, before=0, after=0) for a full chunk."
+		return "Directory rows; read chunk via document_get(mode='hit', chunk_id, before=0, after=0)."
 	case "auto":
-		return "Top1=full chunk (cite if snippet_complete=true); rest=brief rows — document_get(mode='hit', chunk_id, before=0, after=0) for rows you need."
+		return "Top1 full (cite if snippet_complete); rest brief; read rows via document_get(mode='hit', chunk_id, before=0, after=0)."
 	case "full":
-		return "Full view incl. diagnostics; cite snippet when snippet_complete=true."
+		return "Full incl. timings; cite if snippet_complete."
 	default:
-		return "snippet_complete=true → cite snippet directly; need context → document_get(mode='hit', chunk_id, before=6, after=6)."
+		return "snippet_complete=true → cite; context → document_get(mode='hit', chunk_id, before=6, after=6)."
 	}
 }
 

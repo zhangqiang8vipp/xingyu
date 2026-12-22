@@ -57,6 +57,7 @@ type SearchResponse struct {
 	Hits         []SearchHit       `json:"hits"`
 	StrategyUsed RetrievalStrategy `json:"strategy_used"`
 	TotalMS      int64             `json:"total_ms"`
+	CacheHit     bool              `json:"cache_hit,omitempty"`
 	// Per-stage timings for observability (milliseconds). EmbedMS is the time the critical path
 	// actually waited for the query embedding (0 on cache hit, capped at the wait budget).
 	BM25MS   int64 `json:"bm25_ms,omitempty"`
@@ -87,6 +88,10 @@ type Service struct {
 	candCountCache map[string]candCountCacheEntry
 	spaceMetaMu    sync.Mutex
 	spaceMetaCache map[uuid.UUID]spaceMetaCacheEntry
+
+	searchCacheMu  sync.Mutex
+	searchCache    map[string]searchCacheEntry
+	searchCacheGen map[uuid.UUID]uint64
 }
 
 func (s *Service) SetReranker(r Reranker) {
@@ -107,6 +112,8 @@ func NewService(appPool, workerPool *db.Pool, authSvc *auth.Service, catalog *co
 
 // IndexDocument indexes or purges chunks for a document with monotonic version watermark & SHA-256 embedding reuse.
 func (s *Service) IndexDocument(ctx context.Context, tenantID, docID uuid.UUID) error {
+	// Any document (re)index invalidates cached search results for this tenant.
+	s.bumpSearchCacheGeneration(tenantID)
 	var workspaceID, spaceID, headVerID uuid.UUID
 	var headVer int
 	var slug, title, md, lifecycle string
@@ -253,6 +260,25 @@ func (s *Service) Search(ctx context.Context, pc *domain.PrincipalContext, req S
 
 	tierFilter := normalizeTierFilter(req.Tier)
 	strategy := StrategyBM25Only
+
+	// Short-lived per-tenant result cache for repeated identical queries. Only plaintext searches
+	// (no E2EE key/unlock session) are cached; key includes tenant, sorted readable spaces,
+	// query, tier, topK and cache generation (bumped on every IndexDocument).
+	cacheEligible := strings.TrimSpace(req.E2EEPrivateKey) == ""
+	if cacheEligible {
+		if _, ok := s.GetMCPUnlock(pc.TenantID, pc.EffectiveUserID()); ok {
+			cacheEligible = false
+		}
+	}
+	cacheKey := ""
+	if cacheEligible {
+		cacheKey = s.searchResultCacheKey(pc.TenantID, readableSpaces, req.Tier, topK, req.ExpandParent, q)
+		if cached, ok := s.getSearchResultCache(cacheKey); ok {
+			cached.TotalMS = time.Since(start).Milliseconds()
+			cached.CacheHit = true
+			return cached, nil
+		}
+	}
 
 	// Kick off query embedding FIRST (detached context) so the external API call overlaps both
 	// the space-routing metadata lookup and the local BM25 scan. If we stop waiting for it (see
@@ -466,15 +492,20 @@ func (s *Service) Search(ctx context.Context, pc *domain.PrincipalContext, req S
 	}
 
 	var rerankMS int64
+	if len(hits) > 1 {
+		rStart := time.Now()
+		hits = lightweightRerank(q, hits)
+		rerankMS = time.Since(rStart).Milliseconds()
+	}
 	if s.reranker != nil && s.reranker.Enabled() && len(hits) > 1 {
 		rStart := time.Now()
 		if reranked, err := s.reranker.Rerank(ctx, q, hits, topK); err == nil && len(reranked) > 0 {
 			hits = reranked
 		}
-		rerankMS = time.Since(rStart).Milliseconds()
+		rerankMS += time.Since(rStart).Milliseconds()
 	}
 
-	return &SearchResponse{
+	resp := &SearchResponse{
 		Hits:             hits,
 		StrategyUsed:     strategy,
 		TotalMS:          time.Since(start).Milliseconds(),
@@ -483,7 +514,11 @@ func (s *Service) Search(ctx context.Context, pc *domain.PrincipalContext, req S
 		VecMS:            vecMS,
 		RerankMS:         rerankMS,
 		AutoScopedSpaces: autoScoped,
-	}, nil
+	}
+	if cacheKey != "" && ctx.Err() == nil {
+		s.putSearchResultCache(cacheKey, resp)
+	}
+	return resp, nil
 }
 
 func escapeLike(s string) string {

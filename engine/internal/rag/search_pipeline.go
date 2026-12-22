@@ -31,6 +31,12 @@ const (
 	spaceMetaCacheTTL = 60 * time.Second
 	spaceMetaCacheMax = 4096
 
+	// Full search-response cache: only serves repeated identical plaintext queries within a very
+	// short window, and every IndexDocument bumps the tenant generation to invalidate it.
+	searchResultCacheTTL = 5 * time.Second
+	searchResultCacheMax = 512
+	localRerankTieBand   = 0.05
+
 	// Query embedding is an external API call (measured ~210-320ms from the Oracle VPS, worst
 	// ~1s) while BM25 is a local index scan (~10-20ms). When BM25 already produced enough
 	// candidates we wait this long for the embedding before answering BM25-only; the embedding
@@ -64,12 +70,98 @@ type spaceMetaCacheEntry struct {
 	at   time.Time
 }
 
+type searchCacheEntry struct {
+	resp *SearchResponse
+	at   time.Time
+}
+
 func newSearchCaches(s *Service) {
 	s.embedCache = make(map[string]embedCacheEntry)
 	s.embedInflight = make(map[string]*embedInflightCall)
 	s.embedSem = make(chan struct{}, embedMaxConcurrent)
 	s.candCountCache = make(map[string]candCountCacheEntry)
 	s.spaceMetaCache = make(map[uuid.UUID]spaceMetaCacheEntry)
+	s.searchCache = make(map[string]searchCacheEntry)
+	s.searchCacheGen = make(map[uuid.UUID]uint64)
+}
+
+func cloneSearchResponse(in *SearchResponse) *SearchResponse {
+	if in == nil {
+		return nil
+	}
+	out := *in
+	out.Hits = append([]SearchHit(nil), in.Hits...)
+	out.AutoScopedSpaces = append([]uuid.UUID(nil), in.AutoScopedSpaces...)
+	return &out
+}
+
+func (s *Service) bumpSearchCacheGeneration(tenantID uuid.UUID) {
+	s.searchCacheMu.Lock()
+	if s.searchCacheGen == nil {
+		s.searchCacheGen = make(map[uuid.UUID]uint64)
+	}
+	s.searchCacheGen[tenantID]++
+	s.searchCacheMu.Unlock()
+}
+
+func (s *Service) searchResultCacheKey(tenantID uuid.UUID, readableSpaces []uuid.UUID, tier string, topK int, expandParent bool, q string) string {
+	ids := make([]string, len(readableSpaces))
+	for i, id := range readableSpaces {
+		ids[i] = id.String()
+	}
+	sort.Strings(ids)
+	s.searchCacheMu.Lock()
+	gen := s.searchCacheGen[tenantID]
+	s.searchCacheMu.Unlock()
+	return fmt.Sprintf("%s|g%d|%s|%s|%d|%t|%s", tenantID, gen, strings.Join(ids, ","), normalizeTierFilter(tier), topK, expandParent, normalizeEmbedCacheKey(q))
+}
+
+func (s *Service) getSearchResultCache(key string) (*SearchResponse, bool) {
+	now := time.Now()
+	s.searchCacheMu.Lock()
+	defer s.searchCacheMu.Unlock()
+	e, ok := s.searchCache[key]
+	if !ok || now.Sub(e.at) >= searchResultCacheTTL || e.resp == nil {
+		if ok {
+			delete(s.searchCache, key)
+		}
+		return nil, false
+	}
+	return cloneSearchResponse(e.resp), true
+}
+
+func (s *Service) putSearchResultCache(key string, resp *SearchResponse) {
+	if key == "" || resp == nil {
+		return
+	}
+	now := time.Now()
+	s.searchCacheMu.Lock()
+	if s.searchCache == nil {
+		s.searchCache = make(map[string]searchCacheEntry)
+	}
+	if len(s.searchCache) >= searchResultCacheMax {
+		for k, e := range s.searchCache {
+			if now.Sub(e.at) >= searchResultCacheTTL {
+				delete(s.searchCache, k)
+			}
+		}
+		if len(s.searchCache) >= searchResultCacheMax {
+			type kv struct {
+				k  string
+				at time.Time
+			}
+			all := make([]kv, 0, len(s.searchCache))
+			for k, e := range s.searchCache {
+				all = append(all, kv{k, e.at})
+			}
+			sort.Slice(all, func(i, j int) bool { return all[i].at.Before(all[j].at) })
+			for i := 0; i < len(all)/4; i++ {
+				delete(s.searchCache, all[i].k)
+			}
+		}
+	}
+	s.searchCache[key] = searchCacheEntry{resp: cloneSearchResponse(resp), at: now}
+	s.searchCacheMu.Unlock()
 }
 
 // normalizeEmbedCacheKey canonicalizes whitespace/case so "Xingyu  部署" and "xingyu 部署"
@@ -964,6 +1056,85 @@ func rankBM25Hits(hits []SearchHit, query string, topK int) []SearchHit {
 		out = append(out, cands[i].hit)
 	}
 	return out
+}
+
+// lightweightRerank is a zero-network local reranker: it only reorders near-tied candidates
+// (within 5% of their group leader) using exact heading phrase, term coverage and adjacent-term
+// proximity. Far-apart scores keep the fused order, so this improves ambiguous tie cases without
+// destabilising strong Top1 hits or adding an external model round-trip.
+func lightweightRerank(query string, hits []SearchHit) []SearchHit {
+	if len(hits) <= 1 || strings.TrimSpace(stripQueryFillers(query)) == "" {
+		return hits
+	}
+	out := append([]SearchHit(nil), hits...)
+	for i := 0; i < len(out)-1; {
+		if out[i].Score <= 0 {
+			break
+		}
+		floor := out[i].Score * (1 - localRerankTieBand)
+		j := i + 1
+		for j < len(out) && out[j].Score >= floor {
+			j++
+		}
+		if j-i > 1 {
+			sub := append([]SearchHit(nil), out[i:j]...)
+			sort.SliceStable(sub, func(a, b int) bool {
+				sa, sb := localRerankScore(query, sub[a]), localRerankScore(query, sub[b])
+				if sa != sb {
+					return sa > sb
+				}
+				return false
+			})
+			copy(out[i:j], sub)
+		}
+		i = j
+	}
+	return out
+}
+
+func localRerankScore(query string, h SearchHit) float64 {
+	cleaned := strings.ToLower(strings.Join(strings.Fields(stripQueryFillers(query)), " "))
+	if cleaned == "" {
+		return 0
+	}
+	compactQ := strings.ReplaceAll(cleaned, " ", "")
+	head := h.Title + " " + h.ASTPath
+	body := head + " " + h.Snippet
+	score := 0.0
+	if len([]rune(compactQ)) >= 3 {
+		if strings.Contains(compactSearchText(head), compactQ) {
+			score += 1.0
+		}
+		if strings.Contains(compactSearchText(h.Snippet), compactQ) {
+			score += 0.2
+		}
+	}
+	terms := headingTerms(query)
+	if len(terms) > 0 {
+		hm, cm := lexicalMatchCounts(h, terms, terms)
+		score += 0.35*float64(hm)/float64(len(terms)) + 0.25*float64(cm)/float64(len(terms))
+	}
+	if len(terms) >= 2 {
+		lowerBody := strings.ToLower(body)
+		adjacent := 0
+		for i := 0; i < len(terms)-1; i++ {
+			if containsNearAny(lowerBody, []string{terms[i]}, []string{terms[i+1]}, 64) {
+				adjacent++
+			}
+		}
+		score += 0.35 * float64(adjacent) / float64(len(terms)-1)
+	}
+	return score
+}
+
+func compactSearchText(s string) string {
+	var b strings.Builder
+	for _, r := range strings.ToLower(s) {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
 }
 
 // truncateBM25Hits keeps the top-K BM25-only hits in their original order.
