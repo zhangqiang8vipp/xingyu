@@ -1073,3 +1073,15 @@ body { font-size: 13px; }
 .chat-msg.is-search-hit .chat-bubble { outline:2px solid color-mix(in srgb, #f5c84b 70%, transparent); outline-offset:2px; }
 
 .nc-body .input { flex:none; border-radius:8px; }
+
+/* ---------- Task card lifecycle ---------- */
+.chat-bubble.is-task { border-left: 3px solid color-mix(in srgb, #3b82d6 55%, transparent); }
+.chat-msg.is-mine .chat-bubble.is-task { border-left-color: color-mix(in srgb, #f5c84b 70%, transparent); }
+.chat-task-foot { display: flex; align-items: center; gap: 7px; margin-top: 5px; flex-wrap: wrap; }
+.chat-task-status { display: inline-flex; align-items: center; height: 20px; padding: 0 8px; border-radius: 999px; font-size: 10.5px; font-weight: 600; border: 1px solid var(--line); color: var(--ink2); background: var(--paper); }
+.chat-task-foot.is-open .chat-task-status { color: #8a5a00; border-color: color-mix(in srgb, #d99a1e 45%, var(--line)); background: color-mix(in srgb, #d99a1e 12%, var(--paper)); }
+.chat-task-foot.is-claimed .chat-task-status { color: #1d5fa8; border-color: color-mix(in srgb, #3b82d6 45%, var(--line)); background: color-mix(in srgb, #3b82d6 12%, var(--paper)); }
+.chat-task-foot.is-done .chat-task-status { color: #1d7a4c; border-color: color-mix(in srgb, #2ea36a 45%, var(--line)); background: color-mix(in srgb, #2ea36a 12%, var(--paper)); }
+.chat-task-actions { display: inline-flex; gap: 5px; }
+.chat-task-actions button { height: 22px; padding: 0 9px; border-radius: 7px; border: 1px solid var(--line); background: var(--paper); color: var(--ink); font-size: 11px; cursor: pointer; }
+.chat-task-actions button:hover { border-color: color-mix(in srgb, var(--accent, #3b82d6) 45%, var(--line)); background: color-mix(in srgb, var(--accent, #3b82d6) 10%, var(--paper)); }

@@ -105,6 +105,16 @@ export async function postMessage(
   return res.data;
 }
 
+export type TaskAction = "claim" | "complete" | "retry";
+
+export async function taskAction(id: string, messageId: string, action: TaskAction): Promise<ChatMessage> {
+  const res = await request<{ data: ChatMessage; status: string }>(
+    "/api/v1/conversations/" + encodeURIComponent(id) + "/messages/" + encodeURIComponent(messageId) + "/" + action,
+    { method: "POST" },
+  );
+  return res.data;
+}
+
 export async function markRead(id: string, messageId?: string): Promise<void> {
   await request("/api/v1/conversations/" + encodeURIComponent(id) + "/read", {
     method: "POST",

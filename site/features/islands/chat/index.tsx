@@ -18,10 +18,12 @@ import {
   removeMember,
   searchAllMessages,
   searchConversationMessages,
+  taskAction,
   type AgentProfile,
   type ChatMessage,
   type Conversation,
   type SearchHit,
+  type TaskAction,
 } from "./api";
 import "./chat.css";
 
@@ -131,6 +133,7 @@ export default function AgentChat({ demo, locale }: StudioProps) {
   const [msgOlderLoading, setMsgOlderLoading] = useState(false);
   const [input, setInput] = useState("");
   const [sending, setSending] = useState(false);
+  const [taskBusy, setTaskBusy] = useState("");
   const [digesting, setDigesting] = useState(false);
   const [digestNote, setDigestNote] = useState("");
   const [error, setError] = useState("");
@@ -401,6 +404,26 @@ export default function AgentChat({ demo, locale }: StudioProps) {
       setSending(false);
     }
   }, [activeId, demo, input, refreshConversations, scrollToBottom, sending]);
+
+  const runTask = useCallback(async (messageId: string, action: TaskAction) => {
+    if (!activeId || taskBusy) return;
+    setTaskBusy(messageId + ":" + action);
+    setError("");
+    try {
+      if (demo) {
+        const nextStatus = action === "claim" ? "claimed" : action === "complete" ? "done" : "open";
+        setMessages(prev => prev.map(m => (m.id === messageId ? { ...m, status: nextStatus } : m)));
+      } else {
+        const updated = await taskAction(activeId, messageId, action);
+        setMessages(prev => prev.map(m => (m.id === messageId ? updated : m)));
+        void refreshConversations();
+      }
+    } catch (e) {
+      setError(errText(e));
+    } finally {
+      setTaskBusy("");
+    }
+  }, [activeId, demo, refreshConversations, taskBusy]);
 
   const mentionCandidates = useMemo(() => {
     const q = mentionQuery.toLowerCase();
@@ -709,6 +732,9 @@ export default function AgentChat({ demo, locale }: StudioProps) {
             const mine = m.from_agent === "human";
             const rec = recipientList(m);
             const kindText = msgKindLabel(m.kind, t);
+            const isTaskCard = m.kind === "dispatch" || m.kind === "handoff" || m.kind === "question" || m.kind === "result";
+            const taskStatus = (m.status || "open").toLowerCase();
+            const statusText = taskStatus === "done" ? t("已完成", "Done") : taskStatus === "claimed" ? t("处理中", "Claimed") : t("待认领", "Open");
             const prev = messages[idx - 1];
             const showDay = !prev || new Date(prev.at).toDateString() !== new Date(m.at).toDateString();
             return <div key={m.id}>
@@ -722,9 +748,17 @@ export default function AgentChat({ demo, locale }: StudioProps) {
                     {!mine && (isBroadcast(m) ? <span className="xm-route">{t("广播", "Broadcast")}</span> : rec.length > 0 && <span className="xm-route">→ {rec.join("、")}</span>)}
                     <time>{clock(m.at)}</time>
                   </div>
-                  <div className={"xm-bubble" + (m.kind === "dispatch" || m.kind === "result" ? " is-task" : "")}>
+                  <div className={"xm-bubble" + (isTaskCard ? " is-task" : "")}>
                     {renderBody(m.body)}
                   </div>
+                  {isTaskCard && <div className={"xm-task-foot is-" + taskStatus}>
+                    <span className="xm-task-status">{statusText}</span>
+                    {m.kind !== "result" && <div className="xm-task-actions">
+                      {taskStatus === "open" && <button disabled={Boolean(taskBusy)} onClick={() => void runTask(m.id, "claim")}>{t("认领", "Claim")}</button>}
+                      {taskStatus !== "done" && <button disabled={Boolean(taskBusy)} onClick={() => void runTask(m.id, "complete")}>{t("完成", "Complete")}</button>}
+                      {taskStatus !== "open" && <button disabled={Boolean(taskBusy)} onClick={() => void runTask(m.id, "retry")}>{t("重试", "Retry")}</button>}
+                    </div>}
+                  </div>}
                 </div>
               </div>
             </div>;

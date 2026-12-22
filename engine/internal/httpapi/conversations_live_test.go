@@ -242,6 +242,32 @@ func TestConversationLoopLive(t *testing.T) {
 	}
 	lastMsgID, _ := msg["id"].(string)
 
+	// 6b. Task card lifecycle: claim → complete → retry, with conflict guards.
+	code, task := liveJSON(t, srv, "POST", "/api/v1/conversations/"+groupID+"/messages/"+lastMsgID+"/claim", token, nil)
+	if code != 200 || task["status"] != "claimed" {
+		t.Fatalf("claim task = %d %v", code, task)
+	}
+	code, _ = liveJSON(t, srv, "POST", "/api/v1/conversations/"+groupID+"/messages/"+lastMsgID+"/claim", token, nil)
+	if code != 409 {
+		t.Fatalf("double claim should be 409, got %d", code)
+	}
+	code, task = liveJSON(t, srv, "POST", "/api/v1/conversations/"+groupID+"/messages/"+lastMsgID+"/complete", token, nil)
+	if code != 200 || task["status"] != "done" {
+		t.Fatalf("complete task = %d %v", code, task)
+	}
+	code, _ = liveJSON(t, srv, "POST", "/api/v1/conversations/"+groupID+"/messages/"+lastMsgID+"/retry", token, nil)
+	if code != 200 {
+		t.Fatalf("retry task = %d", code)
+	}
+	code, _ = liveJSON(t, srv, "POST", "/api/v1/conversations/"+groupID+"/messages/"+lastMsgID+"/retry", token, nil)
+	if code != 409 {
+		t.Fatalf("retry open task should be 409, got %d", code)
+	}
+	code, _ = liveJSON(t, srv, "POST", "/api/v1/conversations/"+groupID+"/messages/"+firstMsgID+"/claim", token, nil)
+	if code != 400 {
+		t.Fatalf("claim chat message should be 400, got %d", code)
+	}
+
 	// 7. Timeline pagination: newest first, before cursor reaches older page.
 	code, page1 := liveJSON(t, srv, "GET", "/api/v1/conversations/"+groupID+"/messages?limit=2", token, nil)
 	if code != 200 || page1["has_more"] != true {
@@ -358,6 +384,10 @@ func TestConversationLoopLive(t *testing.T) {
 	code, _ = liveJSON(t, srv, "POST", "/api/v1/conversations/"+groupID+"/messages", otherToken, map[string]any{"body": "intrusion"})
 	if code != 404 {
 		t.Fatalf("cross-tenant POST should be 404, got %d", code)
+	}
+	code, _ = liveJSON(t, srv, "POST", "/api/v1/conversations/"+groupID+"/messages/"+lastMsgID+"/claim", otherToken, nil)
+	if code != 404 {
+		t.Fatalf("cross-tenant task claim should be 404, got %d", code)
 	}
 
 	// 12. Persisted routing columns.

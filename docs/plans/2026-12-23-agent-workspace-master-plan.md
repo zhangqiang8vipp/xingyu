@@ -569,3 +569,9 @@
 - `site/features/islands/chat/index.tsx` 会话头部新增「搜索」按钮：搜索栏支持「本会话 / 全局」切换，260ms 防抖，Esc/关闭退出；结果展示发送者、时间、会话名、消息类型与命中词高亮，点击结果可切换到对应会话并收起搜索；演示模式禁用。
 - `chat.css` 追加搜索栏、结果卡片、高亮与激活按钮样式，沿用 Studio ORCA token，支持暗色主题。
 - 校验：`npm run typecheck`、`npm run build` 均通过；`wrangler deploy --config wrangler.production.jsonc` 已发布至 `zhangwansen.click`（Version ID `1ecc2790-1094-4384-9017-82022afd0297`）。
+### 2026-12-23 任务流卡片生命周期（Phase 2）
+
+- 引擎新增 `POST /api/v1/conversations/{id}/messages/{messageID}/claim|complete|retry`：仅对 `dispatch` / `handoff` / `question` 生效，事务内 `SELECT … FOR UPDATE` 校验状态机（open → claimed → done → open），冲突返回 409，非任务消息返回 400，非成员/跨租户返回 404；写入认领/完成/重试元数据与 `retry_count`，成功广播 SSE `conversation.task` 事件；OpenAPI 已同步。
+- 测试：`TestConversationLoopLive` 补充认领、重复认领 409、完成、重试、重复重试 409、普通聊天消息 400 与跨租户 404 断言；`go test ./...` 全绿。
+- 桌面端与 Web 作战室任务气泡新增状态徽标（待认领 / 处理中 / 已完成）与「认领 / 完成 / 重试」操作，操作后即时刷新消息。
+- 已部署：arm64 引擎重建上传（备份 `xingyu-engine.bak-tasks`），`xingyu-engine` healthy；生产 PAT 实测 `dispatch → claimed → done → open` 全链路成功。站点 `wrangler deploy` 发布（Version ID `2fa54d64-6f9e-405f-8068-9c9abc9afa09`），桌面 release 已重建并重启。

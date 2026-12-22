@@ -248,3 +248,14 @@ html[data-theme="dark"] .xm-err { color: #fca5a5; }
 .xm-search-meta { font-size: 10.5px; color: var(--xm-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .xm-search-snippet { font-size: 12.5px; line-height: 1.55; word-break: break-word; }
 .xm-search-snippet mark { background: color-mix(in srgb, #f5c84b 38%, transparent); color: inherit; border-radius: 3px; padding: 0 2px; }
+
+/* ---------- Task card lifecycle ---------- */
+.xm-task-foot { display: flex; align-items: center; gap: 8px; margin-top: 6px; flex-wrap: wrap; }
+.xm-task-status { display: inline-flex; align-items: center; height: 20px; padding: 0 8px; border-radius: 999px; font-size: 10.5px; font-weight: 600; border: 1px solid var(--xm-line); color: var(--xm-muted); background: var(--xm-panel); }
+.xm-task-foot.is-open .xm-task-status { color: #8a5a00; border-color: color-mix(in srgb, #d99a1e 45%, var(--xm-line)); background: color-mix(in srgb, #d99a1e 12%, var(--xm-panel)); }
+.xm-task-foot.is-claimed .xm-task-status { color: #1d5fa8; border-color: color-mix(in srgb, #3b82d6 45%, var(--xm-line)); background: color-mix(in srgb, #3b82d6 12%, var(--xm-panel)); }
+.xm-task-foot.is-done .xm-task-status { color: #1d7a4c; border-color: color-mix(in srgb, #2ea36a 45%, var(--xm-line)); background: color-mix(in srgb, #2ea36a 12%, var(--xm-panel)); }
+.xm-task-actions { display: inline-flex; gap: 6px; }
+.xm-task-actions button { height: 22px; padding: 0 9px; border-radius: 7px; border: 1px solid var(--xm-line); background: var(--xm-panel); color: var(--xm-text); font-size: 11px; cursor: pointer; }
+.xm-task-actions button:hover:not(:disabled) { border-color: color-mix(in srgb, var(--xm-accent) 45%, var(--xm-line)); background: color-mix(in srgb, var(--xm-accent) 10%, var(--xm-panel)); }
+.xm-task-actions button:disabled { opacity: .55; cursor: default; }

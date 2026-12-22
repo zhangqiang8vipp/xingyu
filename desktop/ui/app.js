@@ -2186,12 +2186,38 @@
       meta.className = "chat-msg-meta";
       meta.textContent = who + " → " + to + " · " + fmtTime(m.at || m.created_at) + (m.kind && m.kind !== "chat" ? " · " + m.kind : "");
       const bubble = document.createElement("div");
-      bubble.className = "chat-bubble";
+      const isTask = m.kind === "dispatch" || m.kind === "handoff" || m.kind === "question" || m.kind === "result";
+      bubble.className = "chat-bubble" + (isTask ? " is-task" : "");
       bubble.textContent = m.body || "";
       const wrap = document.createElement("div");
       wrap.className = "bubble-wrap";
       wrap.appendChild(meta);
       wrap.appendChild(bubble);
+      if (isTask) {
+        const status = String(m.status || "open").toLowerCase();
+        const foot = document.createElement("div");
+        foot.className = "chat-task-foot is-" + status;
+        const badge = document.createElement("span");
+        badge.className = "chat-task-status";
+        badge.textContent = status === "done" ? "已完成" : status === "claimed" ? "处理中" : "待认领";
+        foot.appendChild(badge);
+        if (m.kind !== "result") {
+          const actions = document.createElement("span");
+          actions.className = "chat-task-actions";
+          const addBtn = (label, action) => {
+            const b = document.createElement("button");
+            b.type = "button";
+            b.textContent = label;
+            b.addEventListener("click", () => { void doTaskAction(m.id, action); });
+            actions.appendChild(b);
+          };
+          if (status === "open") addBtn("认领", "claim");
+          if (status !== "done") addBtn("完成", "complete");
+          if (status !== "open") addBtn("重试", "retry");
+          foot.appendChild(actions);
+        }
+        wrap.appendChild(foot);
+      }
       if (!mine) {
         const av = document.createElement("span");
         av.className = "agent-avatar";
@@ -2201,6 +2227,17 @@
       row.appendChild(wrap);
       W.chatMessages.appendChild(row);
     });
+  }
+  async function doTaskAction(messageID, action) {
+    if (!ws.activeConv || !messageID) return;
+    const id = ws.activeConv.id;
+    try {
+      await studio("POST", "/conversations/" + encodeURIComponent(id) + "/messages/" + encodeURIComponent(messageID) + "/" + action, {});
+      await loadMessages(id, true);
+      await loadConversations(true);
+    } catch (e) {
+      showWsToast(wsErr(e));
+    }
   }
   /* ---- message search ---- */
   function escReg(s) { return String(s).replace(/[.*+?^${}()|[\]\\]/g, "\\$&"); }

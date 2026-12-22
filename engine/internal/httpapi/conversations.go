@@ -3,6 +3,7 @@ package httpapi
 import (
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -1307,6 +1308,140 @@ func (r *Router) postConversationMessage(w http.ResponseWriter, req *http.Reques
 		})
 	}
 	domain.WriteJSON(w, http.StatusCreated, map[string]any{"data": created, "id": created.ID, "at": created.At})
+}
+
+// conversationTaskKinds are the message kinds that participate in the claim → done → retry lifecycle.
+var conversationTaskKinds = map[string]bool{"dispatch": true, "handoff": true, "question": true}
+
+// conversationTaskAction implements POST .../messages/{messageID}/{claim|complete|retry}.
+// Transitions are row-locked so concurrent claims cannot both succeed.
+func (r *Router) conversationTaskAction(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext, action string) {
+	w.Header().Set("Cache-Control", "no-store")
+	if !r.tenantReadOK(w, pc, "knowledge:read") {
+		return
+	}
+	if !pc.HasProfile("writer") {
+		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusForbidden, domain.ErrScopeInsufficient, "writer profile required", nil))
+		return
+	}
+	msgID, err := uuid.Parse(strings.TrimSpace(req.PathValue("messageID")))
+	if err != nil {
+		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid message id", nil))
+		return
+	}
+	var updated conversationMessage
+	err = r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
+		c, err := r.requireConversationMember(req, tx, pc, req.PathValue("id"))
+		if err != nil {
+			return err
+		}
+		var kind, status string
+		var retracted bool
+		err = tx.QueryRow(req.Context(), `
+			SELECT kind, status, COALESCE((metadata->>'retracted')::boolean, FALSE)
+			FROM agent_room_messages
+			WHERE tenant_id = $1 AND conversation_id = $2 AND id = $3
+			FOR UPDATE
+		`, pc.TenantID, c.ID, msgID).Scan(&kind, &status, &retracted)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return domain.NewError(http.StatusNotFound, domain.ErrNotFound, "message not found", nil)
+		}
+		if err != nil {
+			return err
+		}
+		if retracted || !conversationTaskKinds[kind] {
+			return domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "message is not a task card", nil)
+		}
+		switch action {
+		case "claim":
+			if status == "claimed" {
+				return domain.NewError(http.StatusConflict, domain.ErrConflict, "task is already claimed", nil)
+			}
+			if status == "done" {
+				return domain.NewError(http.StatusConflict, domain.ErrConflict, "task is already done", nil)
+			}
+		case "complete":
+			if status == "done" {
+				return domain.NewError(http.StatusConflict, domain.ErrConflict, "task is already done", nil)
+			}
+		case "retry":
+			if status == "open" {
+				return domain.NewError(http.StatusConflict, domain.ErrConflict, "task is already open", nil)
+			}
+		default:
+			return domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "unsupported task action", nil)
+		}
+		displayName := ""
+		_ = tx.QueryRow(req.Context(), `SELECT display_name FROM principals WHERE id = $1`, pc.EffectiveUserID()).Scan(&displayName)
+		if displayName == "" {
+			displayName = pc.EffectiveUserID().String()
+		}
+		switch action {
+		case "claim":
+			_, err = tx.Exec(req.Context(), `
+				UPDATE agent_room_messages
+				SET status = 'claimed', updated_at = NOW(),
+				    metadata = COALESCE(metadata, '{}'::jsonb) || jsonb_build_object(
+				      'claimed_by_human', $2::text, 'claimed_by_name', $3::text, 'claimed_at', NOW()::text)
+				WHERE tenant_id = $1 AND id = $4
+			`, pc.TenantID, pc.EffectiveUserID().String(), displayName, msgID)
+		case "complete":
+			_, err = tx.Exec(req.Context(), `
+				UPDATE agent_room_messages
+				SET status = 'done', updated_at = NOW(),
+				    metadata = (COALESCE(metadata, '{}'::jsonb) - 'retry_at') || jsonb_build_object(
+				      'completed_by_human', $2::text, 'completed_by_name', $3::text, 'completed_at', NOW()::text)
+				WHERE tenant_id = $1 AND id = $4
+			`, pc.TenantID, pc.EffectiveUserID().String(), displayName, msgID)
+		case "retry":
+			_, err = tx.Exec(req.Context(), `
+				UPDATE agent_room_messages
+				SET status = 'open', updated_at = NOW(), claimed_by_node = '',
+				    metadata = ((COALESCE(metadata, '{}'::jsonb) - 'claimed_by_human' - 'claimed_by_name' - 'claimed_at'
+				      - 'completed_by_human' - 'completed_by_name' - 'completed_at')
+				      || jsonb_build_object('retry_count', COALESCE((metadata->>'retry_count')::int, 0) + 1, 'retried_at', NOW()::text))
+				WHERE tenant_id = $1 AND id = $2
+			`, pc.TenantID, msgID)
+		}
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Exec(req.Context(), `UPDATE agent_conversations SET updated_at = NOW() WHERE id = $1 AND tenant_id = $2`, c.ID, pc.TenantID); err != nil {
+			return err
+		}
+		updated, err = scanConversationMessage(tx.QueryRow(req.Context(), `
+			SELECT `+conversationMessageCols+` FROM agent_room_messages WHERE id = $1 AND tenant_id = $2
+		`, msgID, pc.TenantID))
+		return err
+	})
+	if err != nil {
+domain.WriteError(w, pc.RequestID, err)
+		return
+	}
+	if r.svc.SSE != nil {
+		r.svc.SSE.Broadcast(pc.TenantID, "conversation.task", map[string]any{
+			"conversation_id": updated.ConversationID.String(),
+			"room":            updated.Room,
+			"message_id":      updated.ID.String(),
+			"kind":            updated.Kind,
+			"status":          updated.Status,
+			"action":          action,
+			"at":              updated.At,
+		})
+	}
+	domain.WriteJSON(w, http.StatusOK, map[string]any{"data": updated, "status": updated.Status})
+}
+
+func (r *Router) claimConversationTask(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
+	r.conversationTaskAction(w, req, pc, "claim")
+}
+
+func (r *Router) completeConversationTask(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
+	r.conversationTaskAction(w, req, pc, "complete")
+}
+
+func (r *Router) retryConversationTask(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
+	r.conversationTaskAction(w, req, pc, "retry")
 }
 
 func (r *Router) conversationMarkRead(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
