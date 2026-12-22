@@ -320,6 +320,12 @@ def cmd_local_sessions(args: argparse.Namespace) -> int:
         req = {}
     paths = req.get("paths") if isinstance(req, dict) else []
     out: dict = {}
+    # One SQLite connection for all cached project summaries; only missing/stale
+    # projects fall through to a filesystem sync below.
+    try:
+        cached_batch = xy_sidx.cached_summaries([p for p in (paths or []) if isinstance(p, str)])
+    except Exception:
+        cached_batch = {}
     for p in (paths or []):
         if not isinstance(p, str) or not p.strip():
             continue
@@ -331,7 +337,9 @@ def cmd_local_sessions(args: argparse.Namespace) -> int:
             out[p] = {"count": 0, "agents": [], "sessions": []}
             continue
         try:
-            cached = xy_sidx.cached_summary(pp)
+            cached = cached_batch.get(p) or {}
+            if not cached.get("indexed_at"):
+                cached = xy_sidx.cached_summary(pp)
             if cached.get("indexed_at"):
                 out[p] = cached
             else:

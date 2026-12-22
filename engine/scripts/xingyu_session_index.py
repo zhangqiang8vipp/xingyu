@@ -67,6 +67,20 @@ def _connect() -> sqlite3.Connection:
 
 
 def _ensure_schema(con: sqlite3.Connection) -> None:
+    # Hot path: every CLI invocation opens a connection. Avoid re-running DDL
+    # scripts when the schema is already present and at the expected version.
+    try:
+        table_count = int(
+            con.execute(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN ('sessions','session_messages','sessions_fts','index_meta')"
+            ).fetchone()[0]
+        )
+        if table_count >= 4:
+            ver = con.execute("SELECT value FROM index_meta WHERE key='schema_version'").fetchone()
+            if ver and str(ver[0]) == str(SCHEMA_VERSION):
+                return
+    except sqlite3.Error:
+        pass
     con.executescript(
         """
         CREATE TABLE IF NOT EXISTS sessions (
@@ -272,6 +286,64 @@ def cached_summary(repo_dir: Path | str) -> dict:
         return _summary(con, key)
     finally:
         con.close()
+
+
+def cached_summaries(repo_dirs: list[str]) -> dict[str, dict]:
+    """Batch-read cached summaries for many project dirs with one SQLite connection.
+
+    Desktop refresh sends every matched project path at once; opening one SQLite
+    connection per project (and repeating schema checks) becomes the bottleneck
+    when an account has hundreds or thousands of rooms.
+    """
+    paths = [str(p) for p in (repo_dirs or []) if isinstance(p, str) and p.strip()]
+    if not paths:
+        return {}
+    mapping: dict[str, str] = {}
+    for p in paths:
+        mapping.setdefault(project_key(p), p)
+    agents_by_key: dict[str, list[dict]] = {k: [] for k in mapping}
+    counts_by_key: dict[str, int] = {k: 0 for k in mapping}
+    latest_by_key: dict[str, sqlite3.Row] = {}
+    indexed_by_key: dict[str, str] = {}
+    con = _connect()
+    try:
+        for r in con.execute(
+            "SELECT project_dir, agent, COUNT(*) AS c FROM sessions GROUP BY project_dir, agent ORDER BY project_dir ASC, c DESC, agent ASC"
+        ):
+            key = str(r["project_dir"] or "")
+            if key not in mapping:
+                continue
+            count = int(r["c"] or 0)
+            agents_by_key[key].append({"agent": str(r["agent"] or ""), "count": count})
+            counts_by_key[key] += count
+        for key in mapping:
+            if counts_by_key.get(key, 0) <= 0:
+                continue
+            row = con.execute(
+                f"SELECT {LIST_COLUMNS} FROM sessions WHERE project_dir=? ORDER BY updated_at DESC, id DESC LIMIT 1",
+                (key,),
+            ).fetchone()
+            if row is not None:
+                latest_by_key[key] = row
+        for r in con.execute("SELECT key, value FROM index_meta WHERE key LIKE 'project:%'"):
+            meta_key = str(r["key"] or "")
+            if meta_key.startswith("project:"):
+                project_key_name = meta_key[len("project:"):]
+                if project_key_name in mapping:
+                    indexed_by_key[project_key_name] = str(r["value"] or "")
+    finally:
+        con.close()
+    out: dict[str, dict] = {}
+    for key, p in mapping.items():
+        latest = latest_by_key.get(key)
+        out[p] = {
+            "count": counts_by_key.get(key, 0),
+            "agents": agents_by_key.get(key, []),
+            "sessions": [_brief_from_row(latest)] if latest is not None else [],
+            "indexed_at": indexed_by_key.get(key, ""),
+            "source": "sqlite-fts5",
+        }
+    return out
 
 
 def sync_project(repo_dir: Path | str, force: bool = False) -> dict:
