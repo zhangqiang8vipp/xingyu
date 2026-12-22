@@ -12,6 +12,8 @@ tauri-build = { version = "2", features = [] }
 tauri = { version = "2", features = ["tray-icon"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+ureq = { version = "2.12", features = ["json", "tls"] }
+rfd = "0.15"
 
 [profile.release]
 strip = true

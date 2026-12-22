@@ -1,0 +1,212 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 260" preserveAspectRatio="xMidYMid slice">
+  <defs>
+    <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#070d26"/>
+      <stop offset="0.38" stop-color="#1c2a62"/>
+      <stop offset="0.66" stop-color="#5b3f7f"/>
+      <stop offset="0.84" stop-color="#c8627a"/>
+      <stop offset="0.94" stop-color="#f6926a"/>
+      <stop offset="1" stop-color="#ffc582"/>
+    </linearGradient>
+    <radialGradient id="sunGlow" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#fff0c2" stop-opacity="0.95"/>
+      <stop offset="0.28" stop-color="#ffb46e" stop-opacity="0.6"/>
+      <stop offset="0.62" stop-color="#ff8a6a" stop-opacity="0.22"/>
+      <stop offset="1" stop-color="#ff8a6a" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="sea" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#34488a"/>
+      <stop offset="0.18" stop-color="#1a2a5e"/>
+      <stop offset="0.6" stop-color="#0c1536"/>
+      <stop offset="1" stop-color="#050a1d"/>
+    </linearGradient>
+    <linearGradient id="horizonGlow" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#ffb46e" stop-opacity="0"/>
+      <stop offset="0.26" stop-color="#ffb46e" stop-opacity="0.55"/>
+      <stop offset="0.5" stop-color="#ff8f8f" stop-opacity="0.16"/>
+      <stop offset="1" stop-color="#ffb46e" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="isle" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#243062"/>
+      <stop offset="0.55" stop-color="#131c44"/>
+      <stop offset="1" stop-color="#070c22"/>
+    </linearGradient>
+    <linearGradient id="isleBack" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#3a3f7e"/>
+      <stop offset="1" stop-color="#1a2252"/>
+    </linearGradient>
+    <linearGradient id="tower" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#ffe9c4"/>
+      <stop offset="0.55" stop-color="#e9c79b"/>
+      <stop offset="1" stop-color="#8d6f66"/>
+    </linearGradient>
+    <linearGradient id="beam" x1="1" y1="0.5" x2="0" y2="0.5">
+      <stop offset="0" stop-color="#fff2b8" stop-opacity="0.55"/>
+      <stop offset="1" stop-color="#fff2b8" stop-opacity="0"/>
+    </linearGradient>
+    <radialGradient id="lantern" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#fff6cf" stop-opacity="1"/>
+      <stop offset="0.4" stop-color="#ffd67e" stop-opacity="0.75"/>
+      <stop offset="1" stop-color="#ffb04a" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="vignette" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#04081a" stop-opacity="0.18"/>
+      <stop offset="0.45" stop-color="#04081a" stop-opacity="0"/>
+      <stop offset="1" stop-color="#04081a" stop-opacity="0.6"/>
+    </linearGradient>
+    <linearGradient id="shoot" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0"/>
+      <stop offset="0.7" stop-color="#ffffff" stop-opacity="0.75"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity="0"/>
+    </linearGradient>
+  </defs>
+
+  <!-- sky -->
+  <rect width="1200" height="150" fill="url(#sky)"/>
+
+  <!-- stars -->
+  <g fill="#ffffff">
+    <circle cx="64" cy="26" r="1.1" opacity="0.8"/><circle cx="128" cy="52" r="0.8" opacity="0.5"/>
+    <circle cx="176" cy="18" r="1.4" opacity="0.9"/><circle cx="236" cy="40" r="0.7" opacity="0.45"/>
+    <circle cx="292" cy="16" r="0.9" opacity="0.6"/><circle cx="352" cy="46" r="1.1" opacity="0.7"/>
+    <circle cx="412" cy="22" r="0.8" opacity="0.55"/><circle cx="470" cy="54" r="0.7" opacity="0.4"/>
+    <circle cx="522" cy="14" r="1.3" opacity="0.85"/><circle cx="586" cy="38" r="0.8" opacity="0.5"/>
+    <circle cx="640" cy="20" r="0.9" opacity="0.6"/><circle cx="704" cy="48" r="0.7" opacity="0.45"/>
+    <circle cx="762" cy="16" r="1.2" opacity="0.8"/><circle cx="820" cy="40" r="0.8" opacity="0.5"/>
+    <circle cx="884" cy="22" r="0.9" opacity="0.6"/><circle cx="948" cy="50" r="0.7" opacity="0.45"/>
+    <circle cx="1012" cy="18" r="1.4" opacity="0.9"/><circle cx="1074" cy="44" r="0.8" opacity="0.5"/>
+    <circle cx="1136" cy="22" r="1.1" opacity="0.75"/><circle cx="1168" cy="64" r="0.7" opacity="0.4"/>
+    <circle cx="44" cy="70" r="0.7" opacity="0.4"/><circle cx="398" cy="74" r="0.7" opacity="0.35"/>
+    <circle cx="700" cy="70" r="0.6" opacity="0.35"/><circle cx="1080" cy="78" r="0.7" opacity="0.35"/>
+  </g>
+  <!-- twinkle accents -->
+  <g stroke="#ffffff" stroke-linecap="round" opacity="0.65">
+    <path d="M176 11v14M169 18h14" stroke-width="0.8"/>
+    <path d="M1012 11v14M1005 18h14" stroke-width="0.8"/>
+    <path d="M522 8v12M516 14h12" stroke-width="0.7" opacity="0.7"/>
+  </g>
+  <!-- shooting star -->
+  <path d="M804 24 L756 46" stroke="url(#shoot)" stroke-width="1.6" stroke-linecap="round"/>
+  <circle cx="804" cy="24" r="1.6" fill="#ffffff" opacity="0.9"/>
+
+  <!-- sun & glow at horizon (left third) -->
+  <circle cx="300" cy="138" r="150" fill="url(#sunGlow)"/>
+  <circle cx="300" cy="134" r="24" fill="#ffe7b4"/>
+  <circle cx="300" cy="134" r="34" fill="#ffd28c" opacity="0.35"/>
+
+  <!-- thin warm clouds -->
+  <g fill="#ffb9a0" opacity="0.32">
+    <ellipse cx="150" cy="104" rx="92" ry="3.6"/>
+    <ellipse cx="228" cy="95" rx="56" ry="2.6" opacity="0.8"/>
+    <ellipse cx="452" cy="108" rx="110" ry="3.4"/>
+    <ellipse cx="520" cy="98" rx="60" ry="2.4" opacity="0.7"/>
+    <ellipse cx="1060" cy="102" rx="120" ry="3.2"/>
+  </g>
+  <g fill="#ffffff" opacity="0.16">
+    <ellipse cx="92" cy="84" rx="70" ry="2.4"/>
+    <ellipse cx="960" cy="82" rx="84" ry="2.4"/>
+  </g>
+
+  <!-- birds -->
+  <g stroke="#0d1533" stroke-width="1.6" fill="none" stroke-linecap="round" opacity="0.75">
+    <path d="M420 64 q5 -5 10 0 q5 -5 10 0"/>
+    <path d="M446 54 q4 -4 8 0 q4 -4 8 0"/>
+    <path d="M404 76 q3 -3 6 0 q3 -3 6 0"/>
+  </g>
+
+  <!-- distant islands -->
+  <path d="M0 142 L0 118 Q40 108 86 122 Q116 128 138 124 Q170 112 208 126 Q236 134 264 142 Z" fill="url(#isleBack)" opacity="0.85"/>
+  <path d="M988 142 Q1010 130 1036 132 Q1058 122 1084 134 Q1112 130 1140 142 Z" fill="url(#isleBack)" opacity="0.6"/>
+
+  <!-- sea -->
+  <rect y="140" width="1200" height="120" fill="url(#sea)"/>
+  <rect y="138" width="1200" height="14" fill="url(#horizonGlow)"/>
+
+  <!-- sun reflection -->
+  <g fill="#ffbe78">
+    <rect x="242" y="144" width="116" height="3.4" rx="1.7" opacity="0.6"/>
+    <rect x="258" y="151" width="84" height="3" rx="1.5" opacity="0.5"/>
+    <rect x="270" y="159" width="60" height="2.8" rx="1.4" opacity="0.42"/>
+    <rect x="280" y="168" width="40" height="2.6" rx="1.3" opacity="0.34"/>
+    <rect x="288" y="178" width="24" height="2.4" rx="1.2" opacity="0.26"/>
+    <rect x="293" y="189" width="14" height="2.2" rx="1.1" opacity="0.2"/>
+  </g>
+
+  <!-- wave lines -->
+  <g stroke="#a9c2ff" stroke-linecap="round" fill="none">
+    <path d="M18 160 q14 -3 28 0" stroke-width="1" opacity="0.14"/>
+    <path d="M96 178 q18 -3 36 0" stroke-width="1" opacity="0.1"/>
+    <path d="M410 166 q16 -3 32 0" stroke-width="1" opacity="0.12"/>
+    <path d="M470 186 q14 -3 28 0" stroke-width="1" opacity="0.1"/>
+    <path d="M560 162 q18 -3 36 0" stroke-width="1" opacity="0.12"/>
+    <path d="M620 200 q18 -3 36 0" stroke-width="1" opacity="0.1"/>
+    <path d="M664 172 q14 -3 28 0" stroke-width="1" opacity="0.12"/>
+    <path d="M150 214 q20 -3 40 0" stroke-width="1" opacity="0.08"/>
+    <path d="M420 226 q22 -3 44 0" stroke-width="1" opacity="0.08"/>
+    <path d="M980 190 q16 -3 32 0" stroke-width="1" opacity="0.1"/>
+    <path d="M1100 170 q14 -3 28 0" stroke-width="1" opacity="0.12"/>
+  </g>
+
+  <!-- main island (right third) with lighthouse -->
+  <g>
+    <!-- light beams -->
+    <polygon points="886,88 660,58 660,118" fill="url(#beam)" opacity="0.75"/>
+    <polygon points="918,88 1120,62 1120,116" fill="url(#beam)" opacity="0.55" transform="translate(0,0)"/>
+    <!-- island rock -->
+    <path d="M772 146 Q790 132 812 128 Q826 112 848 114 Q862 100 884 104 Q902 92 922 98 Q938 92 952 104 Q972 108 986 120 Q1010 120 1030 132 Q1054 134 1072 146 Z" fill="url(#isle)"/>
+    <path d="M760 146 Q776 138 794 140 Q806 132 822 134 Q840 128 858 132 Q880 126 902 130 Q930 124 956 130 Q986 126 1012 134 Q1036 136 1060 142 L1090 146 Z" fill="#0b1230" opacity="0.85"/>
+    <!-- rock reflection -->
+    <path d="M786 152 Q820 168 872 170 Q940 172 1004 160 Q1034 156 1056 148 Z" fill="#04081a" opacity="0.45"/>
+    <!-- grass tufts -->
+    <g fill="#1c4a52" opacity="0.9">
+      <path d="M812 128 q4 -10 10 -12 q-2 8 0 12 Z"/>
+      <path d="M834 116 q4 -12 11 -14 q-2 10 1 14 Z"/>
+    </g>
+    <!-- pines -->
+    <g fill="#122a3c">
+      <path d="M842 116 L850 92 L858 116 Z"/>
+      <path d="M846 116 L850 104 L854 116 Z" fill="#1c3a48"/>
+      <path d="M968 112 L976 90 L984 112 Z"/>
+      <path d="M1004 128 L1010 112 L1016 128 Z"/>
+    </g>
+    <!-- lighthouse -->
+    <g>
+      <ellipse cx="902" cy="86" rx="46" ry="46" fill="url(#lantern)" opacity="0.5"/>
+      <path d="M890 100 L896 66 L908 66 L914 100 Z" fill="url(#tower)"/>
+      <path d="M892 92 L912 92 L911 86 L893 86 Z" fill="#a5404c" opacity="0.85"/>
+      <path d="M894 78 L910 78 L909.4 73 L894.6 73 Z" fill="#a5404c" opacity="0.85"/>
+      <!-- gallery + lantern -->
+      <rect x="892" y="63" width="20" height="3.4" rx="1.2" fill="#2a2030"/>
+      <rect x="896" y="54" width="12" height="9.5" rx="1.6" fill="#ffe6a6"/>
+      <rect x="896" y="54" width="12" height="9.5" rx="1.6" fill="none" stroke="#2a2030" stroke-width="1.2"/>
+      <path d="M894 54 L902 45 L910 54 Z" fill="#3a2233"/>
+      <circle cx="902" cy="44" r="2" fill="#ffd88a"/>
+      <!-- door / windows -->
+      <rect x="899.4" y="93" width="5.2" height="7" rx="2.4" fill="#2a2030"/>
+      <rect x="899" y="70" width="6" height="4" rx="1" fill="#ffe2a0" opacity="0.85"/>
+    </g>
+    <!-- keeper's house -->
+    <g>
+      <rect x="928" y="112" width="26" height="16" rx="1.5" fill="#1a2450"/>
+      <path d="M924 113 L941 102 L958 113 Z" fill="#2c2a55"/>
+      <rect x="936" y="118" width="5" height="6" rx="1" fill="#ffd582"/>
+      <rect x="945" y="118" width="4" height="4" rx="0.8" fill="#ffd582" opacity="0.75"/>
+    </g>
+    <!-- little dock -->
+    <path d="M1040 146 L1068 142 L1072 146 L1042 150 Z" fill="#131c40"/>
+    <rect x="1056" y="140" width="1.4" height="10" fill="#131c40"/>
+    <rect x="1044" y="142" width="1.4" height="10" fill="#131c40"/>
+  </g>
+
+  <!-- small sailboat -->
+  <g transform="translate(742,178)">
+    <path d="M0 12 Q14 18 34 12 L29 6 L4 6 Z" fill="#0b1230"/>
+    <rect x="16" y="-24" width="1.6" height="30" fill="#0b1230"/>
+    <path d="M17.6 -22 Q30 -10 30 4 L17.6 4 Z" fill="#f4d3ad" opacity="0.9"/>
+    <path d="M16 -16 Q6 -6 7 4 L16 4 Z" fill="#d9a98f" opacity="0.75"/>
+    <ellipse cx="17" cy="18" rx="20" ry="1.6" fill="#ffb46e" opacity="0.18"/>
+  </g>
+
+  <!-- bottom vignette -->
+  <rect width="1200" height="260" fill="url(#vignette)"/>
+</svg>

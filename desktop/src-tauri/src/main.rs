@@ -57,6 +57,7 @@ struct CliDto {
 
 #[derive(Serialize)]
 struct StateDto {
+    hostname: String,
     running: bool,
     node_id: String,
     url: String,
@@ -73,6 +74,26 @@ struct StateDto {
     clis: Vec<CliDto>,
     uptime_secs: u64,
     relay_pid: Option<u32>,
+}
+
+#[derive(Serialize, Clone)]
+struct RoomDto {
+    room: String,
+    local_path: String,
+    source: String, // config | auto | ""
+    enabled: bool,
+    has_relay: bool,
+}
+
+#[derive(Serialize, Clone)]
+struct AccountDto {
+    ok: bool,
+    display_name: String,
+    handle: String,
+    role: String,
+    email: String,
+    rooms: Vec<RoomDto>,
+    error: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -500,6 +521,226 @@ fn pump_stream<R: std::io::Read + Send + 'static>(stream: R, tag: &'static str, 
     });
 }
 
+fn hostname() -> String {
+    std::env::var("COMPUTERNAME")
+        .or_else(|_| std::env::var("HOSTNAME"))
+        .unwrap_or_else(|_| "我的电脑".to_string())
+}
+
+fn api_base(cfg: &serde_json::Value) -> Option<String> {
+    let raw = cfg.get("url").and_then(|v| v.as_str()).unwrap_or("").trim();
+    if raw.is_empty() {
+        return None;
+    }
+    let b = raw.trim_end_matches('/');
+    let b = b.strip_suffix("/mcp").unwrap_or(b).trim_end_matches('/');
+    Some(format!("{b}/api/engine/api/v1"))
+}
+
+fn candidate_dirs(room: &str) -> Vec<PathBuf> {
+    let mut v = Vec::new();
+    v.push(PathBuf::from(r"D:\ai").join(room));
+    v.push(PathBuf::from(r"D:\projects").join(room));
+    if let Some(h) = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")) {
+        let h = PathBuf::from(h);
+        v.push(h.join("ai").join(room));
+        v.push(h.join("projects").join(room));
+        v.push(h.join("source").join("repos").join(room));
+        v.push(h.join(room));
+    }
+    v
+}
+
+fn detect_local_dir(room: &str) -> Option<String> {
+    if room.is_empty() || room.contains('/') || room.contains('\\') || room.contains("..") {
+        return None;
+    }
+    candidate_dirs(room)
+        .into_iter()
+        .find(|p| p.is_dir())
+        .map(|p| p.to_string_lossy().to_string())
+}
+
+fn http_get_json(url: &str, pat: &str) -> Result<serde_json::Value, String> {
+    let agent = ureq::AgentBuilder::new()
+        .timeout_connect(std::time::Duration::from_secs(6))
+        .timeout(std::time::Duration::from_secs(12))
+        .build();
+    match agent
+        .get(url)
+        .set("Authorization", &format!("Bearer {pat}"))
+        .set("Accept", "application/json")
+        .call()
+    {
+        Ok(resp) => resp
+            .into_json::<serde_json::Value>()
+            .map_err(|e| format!("响应不是合法 JSON：{e}")),
+        Err(ureq::Error::Status(401, _)) => Err("PAT 无效或已过期（401）".into()),
+        Err(ureq::Error::Status(403, _)) => Err("当前令牌无权访问该资源（403）".into()),
+        Err(ureq::Error::Status(code, _)) => Err(format!("服务端返回错误（HTTP {code}）")),
+        Err(ureq::Error::Transport(t)) => Err(format!("无法连接星屿服务：{t}")),
+    }
+}
+
+fn fetch_account_inner() -> AccountDto {
+    let mut out = AccountDto {
+        ok: false,
+        display_name: String::new(),
+        handle: String::new(),
+        role: String::new(),
+        email: String::new(),
+        rooms: Vec::new(),
+        error: None,
+    };
+    let cfg = read_config();
+    let pat = cfg.get("pat").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+    if pat.is_empty() {
+        out.error = Some("还没有连接账号".into());
+        return out;
+    }
+    let Some(base) = api_base(&cfg) else {
+        out.error = Some("服务地址为空".into());
+        return out;
+    };
+
+    match http_get_json(&format!("{base}/me"), &pat) {
+        Ok(me) => {
+            out.display_name = me
+                .get("display_name")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            out.handle = me.get("handle").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            out.role = me.get("role").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            out.email = me.get("email").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        }
+        Err(e) => {
+            out.error = Some(e);
+            return out;
+        }
+    }
+
+    let configured = config_projects(&cfg);
+    let configured_map: std::collections::HashMap<String, String> = configured
+        .iter()
+        .map(|p| (p.room.to_lowercase(), p.path.clone()))
+        .collect();
+
+    let mut rooms: Vec<String> = Vec::new();
+    let mut relay_nodes: std::collections::HashMap<String, Vec<String>> = std::collections::HashMap::new();
+
+    if let Ok(ov) = http_get_json(&format!("{base}/war-room/overview"), &pat) {
+        if let Some(arr) = ov.get("active_rooms").and_then(|v| v.as_array()) {
+            for r in arr {
+                if let Some(s) = r.as_str() {
+                    let s = s.trim().to_string();
+                    if !s.is_empty() {
+                        rooms.push(s);
+                    }
+                }
+            }
+        }
+        if let Some(relays) = ov.get("online_relays").and_then(|v| v.as_array()) {
+            for relay in relays {
+                let node = relay
+                    .get("node_id")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                if let Some(arr) = relay.get("rooms").and_then(|v| v.as_array()) {
+                    for r in arr {
+                        if let Some(s) = r.as_str() {
+                            let s = s.trim().to_string();
+                            if !s.is_empty() {
+                                relay_nodes.entry(s.clone()).or_default().push(node.clone());
+                                rooms.push(s);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    for p in &configured {
+        rooms.push(p.room.clone());
+    }
+
+    // 去重（不区分大小写），保留第一次出现的写法
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut unique: Vec<String> = Vec::new();
+    for r in rooms {
+        let k = r.to_lowercase();
+        if seen.insert(k) {
+            unique.push(r);
+        }
+    }
+
+    let mut list: Vec<RoomDto> = unique
+        .into_iter()
+        .map(|room| {
+            let key = room.to_lowercase();
+            let cfg_path = configured_map.get(&key).cloned().unwrap_or_default();
+            if !cfg_path.is_empty() {
+                RoomDto {
+                    has_relay: relay_nodes.contains_key(&room) || relay_nodes.contains_key(&key),
+                    room,
+                    local_path: cfg_path,
+                    source: "config".into(),
+                    enabled: true,
+                }
+            } else if let Some(auto) = detect_local_dir(&room) {
+                RoomDto {
+                    has_relay: relay_nodes.contains_key(&room) || relay_nodes.contains_key(&key),
+                    room,
+                    local_path: auto,
+                    source: "auto".into(),
+                    enabled: true,
+                }
+            } else {
+                RoomDto {
+                    has_relay: relay_nodes.contains_key(&room) || relay_nodes.contains_key(&key),
+                    room,
+                    local_path: String::new(),
+                    source: String::new(),
+                    enabled: false,
+                }
+            }
+        })
+        .collect();
+
+    list.sort_by(|a, b| {
+        let rank = |r: &RoomDto| if r.enabled { 0 } else if r.has_relay { 1 } else { 2 };
+        rank(a)
+            .cmp(&rank(b))
+            .then_with(|| a.room.to_lowercase().cmp(&b.room.to_lowercase()))
+    });
+
+    out.rooms = list;
+    out.ok = true;
+    out
+}
+
+#[tauri::command]
+fn fetch_account() -> AccountDto {
+    fetch_account_inner()
+}
+
+#[tauri::command]
+fn pick_folder(initial: Option<String>) -> Option<String> {
+    let mut d = rfd::FileDialog::new().set_title("选择项目在本机的目录");
+    if let Some(p) = initial {
+        let pb = PathBuf::from(&p);
+        if pb.is_dir() {
+            d = d.set_directory(&pb);
+        } else if let Some(parent) = pb.parent() {
+            if parent.is_dir() {
+                d = d.set_directory(parent);
+            }
+        }
+    }
+    d.pick_folder().map(|p| p.to_string_lossy().to_string())
+}
+
 // ---------------------------------------------------------------- commands
 
 #[tauri::command]
@@ -545,6 +786,7 @@ fn get_state(state: State<'_, AppState>) -> StateDto {
         String::new()
     };
     StateDto {
+        hostname: hostname(),
         running,
         node_id: cfg.get("node_id").and_then(|v| v.as_str()).unwrap_or("").to_string(),
         url: cfg
@@ -767,7 +1009,9 @@ fn main() {
             open_cockpit,
             open_config_dir,
             save_binding,
-            set_autostart
+            set_autostart,
+            fetch_account,
+            pick_folder
         ])
         .setup(move |app| {
             let handle = app.handle().clone();

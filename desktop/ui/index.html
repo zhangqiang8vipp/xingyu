@@ -7,155 +7,193 @@
     <link rel="stylesheet" href="./style.css" />
   </head>
   <body>
-    <div class="xn-backdrop" aria-hidden="true">
-      <i class="blob b1"></i>
-      <i class="blob b2"></i>
-      <i class="blob b3"></i>
-    </div>
-
-    <div class="xn-shell">
-      <aside class="xn-side">
-        <div class="xn-brand">
-          <img class="xn-logo" src="./logo.png" alt="" />
-          <div class="xn-brand-text">
-            <b>星屿节点</b>
-            <span>XINGYU NODE</span>
+    <div class="app">
+      <aside class="side">
+        <div class="brand">
+          <img class="brand-logo" src="./logo.png" alt="" />
+          <div class="brand-text">
+            <b class="serif">星屿 节点</b>
+            <span>本机常驻与节点设置</span>
           </div>
         </div>
 
-        <nav class="xn-nav" id="nav">
-          <a href="#secRuntime" data-target="secRuntime" class="is-active">
+        <nav class="nav" id="nav">
+          <a href="#secOverview" data-target="secOverview" class="is-active">
             <svg viewBox="0 0 24 24"><path d="M4 13h4l3 7 4-16 3 9h4" /></svg>
-            <span>概览</span>
+            <span>概览与连接</span>
           </a>
-          <a href="#secBinding" data-target="secBinding">
-            <svg viewBox="0 0 24 24"><path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7" /><path d="M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7" /></svg>
-            <span>绑定与项目</span>
+          <a href="#secProjects" data-target="secProjects">
+            <svg viewBox="0 0 24 24"><path d="M3.5 7.5a2 2 0 0 1 2-2h4l2 2.2h7a2 2 0 0 1 2 2v7.8a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z" /></svg>
+            <span>项目与目录</span>
           </a>
           <a href="#secClis" data-target="secClis">
             <svg viewBox="0 0 24 24"><path d="M4 17l6-5-6-5" /><path d="M12 19h8" /></svg>
-            <span>CLI 适配</span>
+            <span>本机 CLI</span>
           </a>
           <a href="#secLogs" data-target="secLogs">
-            <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3" /><path d="M7 9h4M7 13h7M7 17h5" /></svg>
-            <span>节点日志</span>
+            <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="4" /><path d="M7 9h4M7 13h7M7 17h5" /></svg>
+            <span>运行日志</span>
           </a>
         </nav>
 
-        <div class="xn-side-foot">
-          <label class="switch-row" title="开机自动启动星屿节点并最小化到托盘">
-            <span>开机自启</span>
-            <input id="chkAutostart" type="checkbox" />
-            <i class="switch"></i>
-          </label>
-          <button id="btnCockpit" class="xn-cta" type="button">
+        <div class="side-foot">
+          <button id="btnCockpit" class="side-cta" type="button">
             <span>打开指挥台</span>
             <svg viewBox="0 0 24 24"><path d="M7 17L17 7M9 7h8v8" /></svg>
           </button>
-          <div class="xn-side-links">
-            <button id="btnConfigDir" type="button">打开配置目录</button>
-            <span id="runnerText" class="xn-runner" title="">解析中…</span>
+          <div class="side-meta">
+            <i class="side-dot" id="sideDot"></i>
+            <span id="sideMetaText">改动即时保存</span>
           </div>
-          <div class="xn-ver">v<span id="verText">0.1.0</span> · Tauri 2</div>
+          <div class="side-ver">
+            v<span id="verText">0.1.0</span> · Tauri 2 ·
+            <button id="btnConfigDir" type="button">配置目录</button>
+          </div>
         </div>
       </aside>
 
-      <main class="xn-main" id="xnMain">
-        <!-- 概览 -->
-        <section id="secRuntime" class="hero" data-status="idle">
-          <div class="hero-noise" aria-hidden="true"></div>
-          <div class="hero-top">
-            <div class="hero-state">
-              <div class="orb" id="orb"><i></i></div>
-              <div class="hero-copy">
-                <span class="eyebrow">本机 RELAY 节点</span>
-                <h1 id="statusTitle">读取中…</h1>
-                <p id="statusSub">正在连接节点状态</p>
-              </div>
+      <main class="main" id="main">
+        <!-- ============ 01 概览与连接 ============ -->
+        <section id="secOverview" class="sec">
+          <header class="sec-head">
+            <div class="sec-title">
+              <div class="eyebrow">01 · 节点与连接</div>
+              <h1 class="serif">概览与连接</h1>
+              <p>管理本机节点、星屿账号与开机自启</p>
             </div>
-            <div class="hero-endpoint" title="星屿服务地址">
-              <span>ENDPOINT</span>
-              <code id="endpointText">zhangwansen.click</code>
-            </div>
-          </div>
-          <div class="hero-actions">
-            <button id="btnStart" class="btn is-primary" type="button">
-              <svg viewBox="0 0 24 24"><path d="M7 4.5v15l12-7.5z" fill="currentColor" stroke="none" /></svg>
-              启动节点
-            </button>
-            <button id="btnStop" class="btn" type="button">
-              <svg viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor" stroke="none" /></svg>
-              停止
-            </button>
-            <button id="btnRestart" class="btn" type="button">
+            <button id="btnRefresh" class="pill-btn" type="button">
               <svg viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2.3 6.3" /><path d="M20 5v6h-6" /></svg>
-              重启
+              刷新
             </button>
+          </header>
+
+          <div class="banner" id="banner">
+            <img class="banner-art" src="./hero.svg" alt="" />
+            <div class="capsule" id="capsule" data-status="off">
+              <i class="cap-dot"></i>
+              <b id="capName">这台电脑</b>
+              <i class="cap-sep"></i>
+              <span id="capState">读取中…</span>
+            </div>
+            <div class="banner-bar">
+              <div class="banner-actions">
+                <button id="btnStart" class="glass-btn is-solid" type="button">
+                  <svg viewBox="0 0 24 24"><path d="M7 4.5v15l12-7.5z" fill="currentColor" stroke="none" /></svg>
+                  启动节点
+                </button>
+                <button id="btnRestart" class="glass-btn" type="button">
+                  <svg viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2.3 6.3" /><path d="M20 5v6h-6" /></svg>
+                  重启
+                </button>
+                <button id="btnStop" class="glass-btn" type="button">
+                  <svg viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2.5" fill="currentColor" stroke="none" /></svg>
+                  停止
+                </button>
+              </div>
+              <span class="banner-pid" id="bannerPid"></span>
+            </div>
           </div>
           <div id="errBox" class="err" hidden></div>
+
+          <div class="group-label">账号与连接</div>
+          <div class="card rows">
+            <div class="row">
+              <div class="row-text">
+                <b>星屿账号</b>
+                <span id="acctDesc">用访问令牌（PAT）连接你的组织与项目，项目列表自动同步</span>
+              </div>
+              <div class="row-ctl" id="acctCtl"></div>
+            </div>
+            <div class="row" id="rowUrl">
+              <div class="row-text">
+                <b>服务地址</b>
+                <span>节点、项目与指挥台都来自这个星屿服务</span>
+              </div>
+              <div class="row-ctl">
+                <code class="chip" id="endpointChip">zhangwansen.click</code>
+                <button class="mini" id="btnEditUrl" type="button">更改</button>
+              </div>
+            </div>
+            <div class="row is-edit" id="rowUrlEdit" hidden>
+              <div class="row-ctl wide">
+                <input id="fUrl" class="input" type="text" placeholder="https://zhangwansen.click/mcp" autocomplete="off" />
+                <button class="mini strong" id="btnSaveUrl" type="button">保存</button>
+                <button class="mini" id="btnCancelUrl" type="button">取消</button>
+              </div>
+            </div>
+            <div class="row" id="rowName">
+              <div class="row-text">
+                <b>这台电脑的名字</b>
+                <span>其他成员在指挥台里看到的名字；默认使用主机名</span>
+              </div>
+              <div class="row-ctl">
+                <span class="chip" id="deviceChip">—</span>
+                <button class="mini" id="btnEditName" type="button">更改</button>
+              </div>
+            </div>
+            <div class="row is-edit" id="rowNameEdit" hidden>
+              <div class="row-ctl wide">
+                <input id="fNodeId" class="input" type="text" placeholder="" autocomplete="off" />
+                <button class="mini strong" id="btnSaveName" type="button">保存</button>
+                <button class="mini" id="btnCancelName" type="button">取消</button>
+              </div>
+            </div>
+            <div class="row">
+              <div class="row-text">
+                <b>开机自启</b>
+                <span>登录 Windows 后自动在托盘启动，不打扰使用</span>
+              </div>
+              <div class="row-ctl">
+                <label class="switch">
+                  <input id="chkAutostart" type="checkbox" />
+                  <i></i>
+                </label>
+              </div>
+            </div>
+          </div>
         </section>
 
-        <div class="xn-grid">
-          <!-- 绑定与项目 -->
-          <section id="secBinding" class="card">
-            <div class="card-head">
-              <div class="card-title">
-                <h2>绑定与项目</h2>
-                <p>写入 ~/.xingyu/config.json</p>
-              </div>
-            </div>
-            <div class="form">
-              <label class="field">
-                <span>这台电脑的名字</span>
-                <input id="fNodeId" type="text" placeholder="例如 家里台式机 / 公司笔记本" autocomplete="off" />
-              </label>
-              <label class="field">
-                <span>星屿服务地址（MCP）</span>
-                <input id="fUrl" type="text" placeholder="https://zhangwansen.click/mcp" autocomplete="off" />
-              </label>
-              <label class="field">
-                <span>访问令牌 PAT <em id="patState">未配置</em></span>
-                <input id="fPat" type="password" placeholder="粘贴 xy_pat_… 后保存；留空表示不修改" autocomplete="off" />
-              </label>
-              <div class="field">
-                <span>项目映射 <small>房间 → 本地目录</small></span>
-                <div id="projList" class="projects"></div>
-                <button id="btnAddProj" class="link" type="button">+ 添加项目映射</button>
-              </div>
-              <div class="form-foot">
-                <button id="btnSave" class="btn is-primary" type="button">保存绑定</button>
-                <span id="saveNote" class="save-note" role="status"></span>
-              </div>
-            </div>
-          </section>
+        <!-- ============ 02 项目与目录 ============ -->
+        <section id="secProjects" class="sec">
+          <div class="group-label">
+            02 · 项目与目录
+            <span id="roomSummary"></span>
+          </div>
+          <div class="card rows" id="projectsCard">
+            <div id="projList"></div>
+          </div>
+          <p class="sec-foot">
+            房间来自你的星屿账号；本机存在同名目录（如 <code>D:\ai\房间名</code>）时会自动勾选，开关或目录改动即时保存，重启节点后生效。
+          </p>
+        </section>
 
-          <!-- CLI -->
-          <section id="secClis" class="card">
-            <div class="card-head">
-              <div class="card-title">
-                <h2>本机 CLI 适配</h2>
-                <p id="cliSummary">探测中…</p>
-              </div>
-              <button id="btnProbe" class="ghost" type="button">重新探测</button>
-            </div>
+        <!-- ============ 03 本机 CLI ============ -->
+        <section id="secClis" class="sec">
+          <div class="group-label">
+            03 · 本机 CLI
+            <span id="cliSummary"></span>
+            <button class="mini" id="btnProbe" type="button">重新探测</button>
+          </div>
+          <div class="card">
             <ul id="cliList" class="clis"></ul>
-          </section>
-        </div>
+          </div>
+        </section>
 
-        <!-- 日志 -->
-        <section id="secLogs" class="card log-card">
-          <div class="card-head">
-            <div class="card-title">
-              <h2>节点日志</h2>
-              <p id="logHint">实时输出</p>
-            </div>
+        <!-- ============ 04 运行日志 ============ -->
+        <section id="secLogs" class="sec">
+          <div class="group-label">
+            04 · 运行日志
+            <span id="logHint"></span>
             <span class="live"><i></i>LIVE</span>
           </div>
-          <div id="logBox" class="log" role="log"></div>
+          <div class="card log-card">
+            <div id="logBox" class="log" role="log"></div>
+          </div>
         </section>
       </main>
     </div>
 
+    <div id="toast" class="toast" role="status"></div>
     <script src="./app.js"></script>
   </body>
 </html>
