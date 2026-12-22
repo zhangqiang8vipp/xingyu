@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -406,6 +407,40 @@ func TestConversationLoopLive(t *testing.T) {
 	if code != 400 {
 		t.Fatalf("empty patch should be 400, got %d", code)
 	}
+	// 10d. Message citations: references and sources round-trip through metadata.
+	code, cited := liveJSON(t, srv, "POST", "/api/v1/conversations/"+groupID+"/messages", token, map[string]any{
+		"body":       "cites design doc",
+		"references": []string{"doc-1", " doc-1 ", "https://example.com/spec"},
+		"sources":    []string{"vault/design.md#L10"},
+	})
+	if code != 201 {
+		t.Fatalf("post cited msg = %d %v", code, cited)
+	}
+	citedMsg, _ := cited["data"].(map[string]any)
+	refs, _ := citedMsg["references"].([]any)
+	srcs, _ := citedMsg["sources"].([]any)
+	if len(refs) != 2 || len(srcs) != 1 {
+		t.Fatalf("citation metadata not normalized/returned: %v", cited)
+	}
+	code, citedPage := liveJSON(t, srv, "GET", "/api/v1/conversations/"+groupID+"/messages?limit=1", token, nil)
+	pageMsgs, _ := citedPage["data"].([]any)
+	if code != 200 || len(pageMsgs) != 1 {
+		t.Fatalf("cited page = %d %v", code, citedPage)
+	}
+	lastCited, _ := pageMsgs[0].(map[string]any)
+	if lastCited["body"] != "cites design doc" || len(lastCited["sources"].([]any)) != 1 {
+		t.Fatalf("cited message not persisted: %v", lastCited)
+	}
+	tooMany := make([]string, 21)
+	for i := range tooMany {
+		tooMany[i] = "doc-" + strconv.Itoa(i)
+	}
+	code, _ = liveJSON(t, srv, "POST", "/api/v1/conversations/"+groupID+"/messages", token, map[string]any{
+		"body": "too many refs", "references": tooMany,
+	})
+	if code != 400 {
+		t.Fatalf("over-limit references = %d, want 400", code)
+	}
 	// 11. Cross-tenant isolation: other user gets 404.
 	code, _ = liveJSON(t, srv, "GET", "/api/v1/conversations/"+groupID, otherToken, nil)
 	if code != 404 {
@@ -470,7 +505,7 @@ func TestConversationLoopLive(t *testing.T) {
 		if err := tx.QueryRow(ctx, `SELECT COUNT(*) FROM agent_room_messages WHERE room = $1 AND conversation_id = $2`, groupRoom, groupID).Scan(&cnt); err != nil {
 			return err
 		}
-		if cnt != 8 {
+		if cnt != 9 {
 			t.Fatalf("expected conversation messages, got %d", cnt)
 		}
 		return nil

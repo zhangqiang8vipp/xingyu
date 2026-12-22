@@ -66,6 +66,27 @@ func resolveRoomRecipients(toAgent string, toAgents []string, broadcast bool) (s
 	return strings.Join(list, ","), list
 }
 
+// cleanEvidenceList trims, de-duplicates and bounds citations passed to room_post.
+func cleanEvidenceList(in []string) []string {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(in))
+	seen := map[string]bool{}
+	for _, raw := range in {
+		v := strings.TrimSpace(raw)
+		if v == "" || len([]rune(v)) > 300 || seen[v] {
+			continue
+		}
+		seen[v] = true
+		out = append(out, v)
+		if len(out) >= 20 {
+			break
+		}
+	}
+	return out
+}
+
 func (s *Server) handleRoomPost(ctx context.Context, pc *domain.PrincipalContext, raw json.RawMessage) (any, error) {
 	if !pc.HasProfile("writer") {
 		return nil, domain.NewError(http.StatusForbidden, domain.ErrScopeInsufficient, "writer profile required", nil)
@@ -98,6 +119,8 @@ func (s *Server) handleRoomPost(ctx context.Context, pc *domain.PrincipalContext
 		DocumentID           string         `json:"document_id"`
 		Body                 string         `json:"body"`
 		ReplyToID            string         `json:"reply_to_id"`
+		References           []string       `json:"references"`
+		Sources              []string       `json:"sources"`
 		Metadata             map[string]any `json:"metadata"`
 	}
 	if err := json.Unmarshal(raw, &in); err != nil {
@@ -176,6 +199,12 @@ func (s *Server) handleRoomPost(ctx context.Context, pc *domain.PrincipalContext
 	}
 	if len(in.RejectedAlternatives) > 0 {
 		meta["rejected_alternatives"] = in.RejectedAlternatives
+	}
+	if refs := cleanEvidenceList(in.References); len(refs) > 0 {
+		meta["references"] = refs
+	}
+	if srcs := cleanEvidenceList(in.Sources); len(srcs) > 0 {
+		meta["sources"] = srcs
 	}
 	metaJSON, _ := json.Marshal(meta)
 

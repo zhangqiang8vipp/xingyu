@@ -259,6 +259,8 @@ type conversationMessage struct {
 	ClaimedBy      string    `json:"claimed_by_node,omitempty"`
 	At             time.Time `json:"at"`
 	ReplyTo        *string   `json:"reply_to_id,omitempty"`
+	References     []string  `json:"references,omitempty"`
+	Sources        []string  `json:"sources,omitempty"`
 	Session        *string   `json:"session,omitempty"`
 	Title          *string   `json:"session_title,omitempty"`
 	Model          *string   `json:"model,omitempty"`
@@ -712,12 +714,15 @@ const conversationMessageCols = `
 	id, conversation_id, room, kind, status, from_agent, to_agent, to_agents, mentions, body,
 	target_node, claimed_by_node, created_at,
 	metadata->>'reply_to_id', metadata->>'session', metadata->>'session_title', metadata->>'model', metadata->>'effort',
-	COALESCE((metadata->>'retracted')::boolean, FALSE)`
+	COALESCE((metadata->>'retracted')::boolean, FALSE),
+	ARRAY(SELECT jsonb_array_elements_text(COALESCE(metadata->'references', '[]'::jsonb))),
+	ARRAY(SELECT jsonb_array_elements_text(COALESCE(metadata->'sources', '[]'::jsonb)))`
 
 func scanConversationMessage(row pgx.Row) (conversationMessage, error) {
 	var m conversationMessage
 	err := row.Scan(&m.ID, &m.ConversationID, &m.Room, &m.Kind, &m.Status, &m.From, &m.To, &m.ToAgents, &m.Mentions, &m.Body,
-		&m.TargetNode, &m.ClaimedBy, &m.At, &m.ReplyTo, &m.Session, &m.Title, &m.Model, &m.Effort, &m.Retracted)
+		&m.TargetNode, &m.ClaimedBy, &m.At, &m.ReplyTo, &m.Session, &m.Title, &m.Model, &m.Effort, &m.Retracted,
+		&m.References, &m.Sources)
 	if err == nil {
 		if m.To == "" && len(m.ToAgents) == 0 {
 			m.Broadcast = true
@@ -1064,6 +1069,8 @@ type postConversationMessageRequest struct {
 	Model      string   `json:"model"`
 	Effort     string   `json:"effort"`
 	TargetNode string   `json:"target_node"`
+	References []string `json:"references"`
+	Sources    []string `json:"sources"`
 }
 
 var conversationMessageKinds = map[string]bool{
@@ -1088,6 +1095,34 @@ func normalizeMentions(in []string) []string {
 		out = append(out, v)
 	}
 	return out
+}
+
+// normalizeEvidenceList trims, de-duplicates and bounds message references/sources
+// (document ids, knowledge chunk pointers, URLs) so metadata stays small and safe.
+func normalizeEvidenceList(field string, in []string) ([]string, error) {
+	if len(in) == 0 {
+		return nil, nil
+	}
+	out := make([]string, 0, len(in))
+	seen := map[string]bool{}
+	for _, raw := range in {
+		v := strings.TrimSpace(raw)
+		if v == "" {
+			continue
+		}
+		if len([]rune(v)) > 300 {
+			return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, field+" item too long (max 300 chars)", nil)
+		}
+		if seen[v] {
+			continue
+		}
+		seen[v] = true
+		out = append(out, v)
+		if len(out) > 20 {
+			return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, field+" supports at most 20 items", nil)
+		}
+	}
+	return out, nil
 }
 
 // extractMentions finds @handle tokens in body that match known agent handles.
@@ -1310,6 +1345,20 @@ func (r *Router) postConversationMessage(w http.ResponseWriter, req *http.Reques
 		}
 		if v := strings.TrimSpace(in.Effort); v != "" {
 			meta["effort"] = v
+		}
+		refs, err := normalizeEvidenceList("references", in.References)
+		if err != nil {
+			return err
+		}
+		sources, err := normalizeEvidenceList("sources", in.Sources)
+		if err != nil {
+			return err
+		}
+		if len(refs) > 0 {
+			meta["references"] = refs
+		}
+		if len(sources) > 0 {
+			meta["sources"] = sources
 		}
 		metaJSON, _ := json.Marshal(meta)
 		if toAgents == nil {

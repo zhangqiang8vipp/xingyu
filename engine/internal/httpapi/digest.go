@@ -148,8 +148,15 @@ func (r *Router) createConversationDigest(ctx context.Context, pc *domain.Princi
 
 	b.WriteString("## 对话时间线\n\n")
 	for _, m := range messages {
-		fmt.Fprintf(&b, "- `%s` **%s** → %s（%s）%s：%s\n",
-			shortID(m.ID.String()), m.At.Format("01-02 15:04"), recipientLabel(m), m.Kind, m.From, strings.ReplaceAll(strings.TrimSpace(m.Body), "\n", "\n  "))
+		evidence := ""
+		if len(m.References) > 0 {
+			evidence += " · 引用：" + strings.Join(m.References, "、")
+		}
+		if len(m.Sources) > 0 {
+			evidence += " · 来源：" + strings.Join(m.Sources, "、")
+		}
+		fmt.Fprintf(&b, "- `%s` **%s** → %s（%s）%s：%s%s\n",
+			shortID(m.ID.String()), m.At.Format("01-02 15:04"), recipientLabel(m), m.Kind, m.From, strings.ReplaceAll(strings.TrimSpace(m.Body), "\n", "\n  "), evidence)
 	}
 	b.WriteString("\n")
 

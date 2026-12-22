@@ -689,3 +689,11 @@
 - 双端 UI：桌面端会话头部新增「自动沉淀：开/关」按钮；Web 端新增同名按钮并调用 `setConversationAutoDigest`，均立即刷新当前会话状态并提示。
 - 测试：`TestConversationLoopLive` 扩展覆盖开关开启→`result` 消息自动返回 `digest.document_id`→关闭→`decision` 不再自动沉淀→空 PATCH 400；`go test ./...` 全绿。
 - 部署：arm64 引擎重建部署（备份 `.bak-autodigest`）且 healthy，生产会话 GET 返回 `auto_digest:false`；Web 发布 Version ID `7a5d8a2f-9f6e-493a-9dc4-4c0017a3ac82`；桌面 release 重建并重启。
+
+### 2026-12-23 消息引用与来源（Phase 2 知识上下文）
+
+- REST `POST /api/v1/conversations/{id}/messages` 新增可选 `references` / `sources` 字符串数组（文档 id、知识块指针、URL 等），写入消息 `metadata` 并在消息列表、会话沉淀与响应中回显；每项最长 300 字符、最多 20 项、自动去重，超限返回 400。
+- MCP `room_post` / `conversation_send` 同步接受 `references` / `sources`，写入同一 metadata 字段。
+- 会话沉淀（手动与 `auto_digest`）的时间线条目附带「引用：… · 来源：…」，方便从知识文档回溯原始引用。
+- 测试：`TestConversationLoopLive` 新增引用/来源归一化、持久化回读与超过 20 项返回 400 的断言；`go test ./...` 全绿。
+- 部署：arm64 引擎重建部署（备份 `.bak-cite`）并重启容器。
