@@ -13,3 +13,10 @@
         header_up X-Real-IP {remote_host}
     }
 }
+
+# Keep legacy plain-HTTP health checks / fallback working now that the engine no longer
+# publishes host port 80 directly (e.g. http://161.153.118.138.nip.io/healthz).
+# MCP clients should use https://{$MCP_DOMAIN}/mcp instead.
+http://161.153.118.138, http://161.153.118.138.nip.io {
+    reverse_proxy engine:8080
+}
