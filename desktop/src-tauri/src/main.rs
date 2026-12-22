@@ -32,6 +32,7 @@ struct Inner {
     clis_at: Option<Instant>,
     probing: bool,
     autostart: Option<bool>,
+    started: Option<Instant>,
 }
 
 #[derive(Clone)]
@@ -70,6 +71,8 @@ struct StateDto {
     runner: String,
     engine_ready: bool,
     clis: Vec<CliDto>,
+    uptime_secs: u64,
+    relay_pid: Option<u32>,
 }
 
 #[derive(Deserialize)]
@@ -386,7 +389,10 @@ fn probe_clis() -> Vec<CliDto> {
 // ---------------------------------------------------------------- relay process
 
 fn stop_relay_inner(inner: &Arc<Mutex<Inner>>) {
-    let taken = inner.lock().ok().and_then(|mut g| g.child.take());
+    let taken = inner.lock().ok().and_then(|mut g| {
+        g.started = None;
+        g.child.take()
+    });
     if let Some(mut child) = taken {
         let pid = child.id();
         #[cfg(windows)]
@@ -415,6 +421,7 @@ fn child_running(inner: &mut Inner) -> bool {
     }
     if let Some(s) = exited {
         inner.child = None;
+        inner.started = None;
         inner
             .logs
             .push_back(format!("{} [node] relay 已退出（{}）", clock(), s));
@@ -469,6 +476,7 @@ fn spawn_relay(state: &AppState) -> Result<(), String> {
         stderr = child.stderr.take();
         let pid = child.id();
         inner.child = Some(child);
+        inner.started = Some(Instant::now());
         inner.last_error = None;
         inner
             .logs
@@ -528,6 +536,8 @@ fn get_state(state: State<'_, AppState>) -> StateDto {
     let inner = state.0.lock().unwrap();
     let running = inner.child.is_some();
     let autostart = inner.autostart.unwrap_or(false);
+    let uptime_secs = inner.started.map(|t| t.elapsed().as_secs()).unwrap_or(0);
+    let relay_pid = inner.child.as_ref().map(|c| c.id());
     let pat = cfg.get("pat").and_then(|v| v.as_str()).unwrap_or("").to_string();
     let pat_tail = if pat.len() > 8 {
         format!("…{}", &pat[pat.len() - 4..])
@@ -553,6 +563,8 @@ fn get_state(state: State<'_, AppState>) -> StateDto {
         runner,
         engine_ready,
         clis: inner.clis.clone().unwrap_or_default(),
+        uptime_secs,
+        relay_pid,
     }
 }
 
@@ -740,6 +752,7 @@ fn main() {
         clis_at: None,
         probing: false,
         autostart: None,
+        started: None,
     })));
     let state_for_setup = state.clone();
 

@@ -7,98 +7,155 @@
     <link rel="stylesheet" href="./style.css" />
   </head>
   <body>
-    <div class="xn-app">
-      <header class="xn-top">
+    <div class="xn-backdrop" aria-hidden="true">
+      <i class="blob b1"></i>
+      <i class="blob b2"></i>
+      <i class="blob b3"></i>
+    </div>
+
+    <div class="xn-shell">
+      <aside class="xn-side">
         <div class="xn-brand">
           <img class="xn-logo" src="./logo.png" alt="" />
           <div class="xn-brand-text">
-            <strong>星屿节点</strong>
-            <span>Xingyu Node · 本机常驻客户端</span>
+            <b>星屿节点</b>
+            <span>XINGYU NODE</span>
           </div>
         </div>
-        <div class="xn-top-right">
-          <span id="statusPill" class="xn-pill is-idle"><i></i><b>读取中…</b></span>
-          <span class="xn-ver" id="verText">v0.1.0</span>
+
+        <nav class="xn-nav" id="nav">
+          <a href="#secRuntime" data-target="secRuntime" class="is-active">
+            <svg viewBox="0 0 24 24"><path d="M4 13h4l3 7 4-16 3 9h4" /></svg>
+            <span>概览</span>
+          </a>
+          <a href="#secBinding" data-target="secBinding">
+            <svg viewBox="0 0 24 24"><path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7" /><path d="M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7" /></svg>
+            <span>绑定与项目</span>
+          </a>
+          <a href="#secClis" data-target="secClis">
+            <svg viewBox="0 0 24 24"><path d="M4 17l6-5-6-5" /><path d="M12 19h8" /></svg>
+            <span>CLI 适配</span>
+          </a>
+          <a href="#secLogs" data-target="secLogs">
+            <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3" /><path d="M7 9h4M7 13h7M7 17h5" /></svg>
+            <span>节点日志</span>
+          </a>
+        </nav>
+
+        <div class="xn-side-foot">
+          <label class="switch-row" title="开机自动启动星屿节点并最小化到托盘">
+            <span>开机自启</span>
+            <input id="chkAutostart" type="checkbox" />
+            <i class="switch"></i>
+          </label>
+          <button id="btnCockpit" class="xn-cta" type="button">
+            <span>打开指挥台</span>
+            <svg viewBox="0 0 24 24"><path d="M7 17L17 7M9 7h8v8" /></svg>
+          </button>
+          <div class="xn-side-links">
+            <button id="btnConfigDir" type="button">打开配置目录</button>
+            <span id="runnerText" class="xn-runner" title="">解析中…</span>
+          </div>
+          <div class="xn-ver">v<span id="verText">0.1.0</span> · Tauri 2</div>
         </div>
-      </header>
+      </aside>
 
-      <main class="xn-main">
-        <section class="xn-col">
-          <article class="xn-card">
-            <div class="xn-card-head">
-              <h2>节点运行时</h2>
-              <span class="xn-hint" id="runnerText">—</span>
+      <main class="xn-main" id="xnMain">
+        <!-- 概览 -->
+        <section id="secRuntime" class="hero" data-status="idle">
+          <div class="hero-noise" aria-hidden="true"></div>
+          <div class="hero-top">
+            <div class="hero-state">
+              <div class="orb" id="orb"><i></i></div>
+              <div class="hero-copy">
+                <span class="eyebrow">本机 RELAY 节点</span>
+                <h1 id="statusTitle">读取中…</h1>
+                <p id="statusSub">正在连接节点状态</p>
+              </div>
             </div>
-            <div id="errBox" class="xn-err" hidden></div>
-            <div class="xn-actions">
-              <button id="btnStart" class="xn-btn is-primary" type="button">启动节点</button>
-              <button id="btnStop" class="xn-btn" type="button">停止</button>
-              <button id="btnRestart" class="xn-btn" type="button">重启</button>
+            <div class="hero-endpoint" title="星屿服务地址">
+              <span>ENDPOINT</span>
+              <code id="endpointText">zhangwansen.click</code>
             </div>
-            <p class="xn-note">
-              窗口关闭后节点继续在托盘常驻；退出请从托盘菜单选择「退出星屿节点」。
-            </p>
-          </article>
+          </div>
+          <div class="hero-actions">
+            <button id="btnStart" class="btn is-primary" type="button">
+              <svg viewBox="0 0 24 24"><path d="M7 4.5v15l12-7.5z" fill="currentColor" stroke="none" /></svg>
+              启动节点
+            </button>
+            <button id="btnStop" class="btn" type="button">
+              <svg viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor" stroke="none" /></svg>
+              停止
+            </button>
+            <button id="btnRestart" class="btn" type="button">
+              <svg viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2.3 6.3" /><path d="M20 5v6h-6" /></svg>
+              重启
+            </button>
+          </div>
+          <div id="errBox" class="err" hidden></div>
+        </section>
 
-          <article class="xn-card">
-            <div class="xn-card-head">
-              <h2>绑定与项目</h2>
-              <span class="xn-hint">保存到 ~/.xingyu/config.json</span>
+        <div class="xn-grid">
+          <!-- 绑定与项目 -->
+          <section id="secBinding" class="card">
+            <div class="card-head">
+              <div class="card-title">
+                <h2>绑定与项目</h2>
+                <p>写入 ~/.xingyu/config.json</p>
+              </div>
             </div>
-            <div class="xn-form">
-              <label class="xn-field">
+            <div class="form">
+              <label class="field">
                 <span>这台电脑的名字</span>
                 <input id="fNodeId" type="text" placeholder="例如 家里台式机 / 公司笔记本" autocomplete="off" />
               </label>
-              <label class="xn-field">
+              <label class="field">
                 <span>星屿服务地址（MCP）</span>
                 <input id="fUrl" type="text" placeholder="https://zhangwansen.click/mcp" autocomplete="off" />
               </label>
-              <label class="xn-field">
+              <label class="field">
                 <span>访问令牌 PAT <em id="patState">未配置</em></span>
                 <input id="fPat" type="password" placeholder="粘贴 xy_pat_… 后保存；留空表示不修改" autocomplete="off" />
               </label>
-              <div class="xn-field">
-                <span>项目映射（房间 → 本地目录）</span>
-                <div id="projList" class="xn-projects"></div>
-                <button id="btnAddProj" class="xn-link" type="button">+ 添加项目映射</button>
+              <div class="field">
+                <span>项目映射 <small>房间 → 本地目录</small></span>
+                <div id="projList" class="projects"></div>
+                <button id="btnAddProj" class="link" type="button">+ 添加项目映射</button>
               </div>
-              <div class="xn-actions">
-                <button id="btnSave" class="xn-btn is-primary" type="button">保存绑定</button>
-                <span id="saveNote" class="xn-saved" role="status"></span>
+              <div class="form-foot">
+                <button id="btnSave" class="btn is-primary" type="button">保存绑定</button>
+                <span id="saveNote" class="save-note" role="status"></span>
               </div>
             </div>
-          </article>
-        </section>
+          </section>
 
-        <section class="xn-col">
-          <article class="xn-card">
-            <div class="xn-card-head">
-              <h2>本机 CLI 适配</h2>
-              <button id="btnProbe" class="xn-link" type="button">重新探测</button>
+          <!-- CLI -->
+          <section id="secClis" class="card">
+            <div class="card-head">
+              <div class="card-title">
+                <h2>本机 CLI 适配</h2>
+                <p id="cliSummary">探测中…</p>
+              </div>
+              <button id="btnProbe" class="ghost" type="button">重新探测</button>
             </div>
-            <ul id="cliList" class="xn-clis"></ul>
-          </article>
+            <ul id="cliList" class="clis"></ul>
+          </section>
+        </div>
 
-          <article class="xn-card xn-log-card">
-            <div class="xn-card-head">
+        <!-- 日志 -->
+        <section id="secLogs" class="card log-card">
+          <div class="card-head">
+            <div class="card-title">
               <h2>节点日志</h2>
-              <span class="xn-hint" id="logHint">实时输出</span>
+              <p id="logHint">实时输出</p>
             </div>
-            <pre id="logBox" class="xn-log"></pre>
-          </article>
+            <span class="live"><i></i>LIVE</span>
+          </div>
+          <div id="logBox" class="log" role="log"></div>
         </section>
       </main>
-
-      <footer class="xn-foot">
-        <button id="btnCockpit" class="xn-btn is-primary" type="button">打开指挥台 ↗</button>
-        <button id="btnConfigDir" class="xn-btn" type="button">打开配置目录</button>
-        <label class="xn-check">
-          <input id="chkAutostart" type="checkbox" />
-          <span>开机自启（最小化到托盘）</span>
-        </label>
-      </footer>
     </div>
+
     <script src="./app.js"></script>
   </body>
 </html>

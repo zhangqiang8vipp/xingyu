@@ -12,10 +12,10 @@
       {
         "label": "main",
         "title": "星屿节点 · Xingyu Node",
-        "width": 980,
-        "height": 700,
-        "minWidth": 780,
-        "minHeight": 580,
+        "width": 1080,
+        "height": 800,
+        "minWidth": 840,
+        "minHeight": 620,
         "center": true,
         "resizable": true
       }
