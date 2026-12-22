@@ -65,10 +65,10 @@
     gemini: { color: "#4285F4", icon: "gemini" },
     grok: { color: "#8B5CF6", icon: "grok", mono: true },
     dsh: { color: "#4D6BFE", icon: "dsh" },
-    opencode: { color: "#F59E0B", icon: "opencode" },
+    opencode: { color: "#F59E0B", icon: "opencode", mono: true },
     qwen: { color: "#7C6CF6", icon: "qwen" },
-    kimi: { color: "#4B6BFB", icon: "kimi" },
-    hermes: { color: "#10B981", icon: "hermes" },
+    kimi: { color: "#1783FF", icon: "kimi" },
+    hermes: { color: "#10B981", icon: "hermes", mono: true },
   };
   function brandOf(name) {
     const k = String(name || "").toLowerCase();
