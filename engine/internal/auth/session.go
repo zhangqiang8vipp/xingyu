@@ -85,6 +85,7 @@ func buildUserPrincipalContext(tenantID, principalID uuid.UUID) *domain.Principa
 		ActorID:      principalID,
 		ActorType:    "user",
 		ToolProfiles: []string{"reader", "writer", "publisher", "admin"},
+		AuthMethod:   "session",
 		Scopes: map[string]bool{
 			"knowledge:read":      true,
 			"knowledge:write":     true,

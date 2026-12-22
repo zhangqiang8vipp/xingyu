@@ -4,7 +4,16 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/google/uuid"
 )
+
+func TestSessionPrincipalAuthMethod(t *testing.T) {
+	pc := buildUserPrincipalContext(uuid.New(), uuid.New())
+	if pc.AuthMethod != "session" {
+		t.Fatalf("session auth method = %q, want session", pc.AuthMethod)
+	}
+}
 
 func TestOAuthMetadataUsesMCPResource(t *testing.T) {
 	svc := NewOAuthService(nil, nil, "https://zhangwansen.click/", "https://mcp.zhangwansen.click/mcp/", true)
