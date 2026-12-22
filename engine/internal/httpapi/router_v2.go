@@ -71,6 +71,37 @@ func (r *Router) registerExtendedRoutes() {
 		})
 		domain.WriteJSON(w, http.StatusOK, map[string]any{"status": "logged_out"})
 	}))
+	r.mux.HandleFunc("GET /api/v1/auth/tenants", r.withAuth(func(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
+		list, err := r.svc.Auth.ListMyTenants(req.Context(), pc)
+		if err != nil {
+			domain.WriteError(w, pc.RequestID, err)
+			return
+		}
+		domain.WriteJSON(w, http.StatusOK, map[string]any{"tenants": list})
+	}))
+	r.mux.HandleFunc("POST /api/v1/auth/switch-tenant", r.withAuth(func(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
+		var in struct {
+			TenantID string `json:"tenant_id"`
+			Slug     string `json:"slug"`
+		}
+		if err := json.NewDecoder(io.LimitReader(req.Body, 16*1024)).Decode(&in); err != nil {
+			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid JSON", nil))
+			return
+		}
+		var token string
+		if c, cerr := req.Cookie("xingyu_session"); cerr == nil && c.Value != "" {
+			token = c.Value
+		}
+		if hdr := strings.TrimSpace(req.Header.Get("Authorization")); strings.HasPrefix(strings.ToLower(hdr), "bearer xy_sess_") {
+			token = strings.TrimSpace(hdr[7:])
+		}
+		tenant, err := r.svc.Auth.SwitchTenant(req.Context(), pc, token, in.TenantID, in.Slug)
+		if err != nil {
+			domain.WriteError(w, pc.RequestID, err)
+			return
+		}
+		domain.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "tenant": tenant})
+	}))
 	r.mux.HandleFunc("GET /api/v1/pats", r.withAuth(func(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
 		pats, err := r.svc.Auth.ListPATs(req.Context(), pc)
 		if err != nil {

@@ -1,0 +1,912 @@
+/* ============================================================================
+   Command Deck — XINGYU-native palette for the collaboration room.
+   Inherits --paper / --wash / --tone / --body / --faint / --sea / --rule / --hint
+   straight from .is-shell so light and dark match the rest of Studio exactly;
+   only status semantics (工作 = 品牌蓝 / 待确认 = 琥珀 / 在线 = 绿) and the
+   3-question deck layout live here. Scoped to .rm-single-screen.
+   ========================================================================== */
+
+/* 1. Status semantics + control tokens (colors inherit from .is-shell) */
+.rm-single-screen {
+  --xy-work: #1268db;
+  --xy-work-ink: #1168dc;
+  --xy-work-soft: color-mix(in srgb, #1268db 12%, transparent);
+  --xy-ask: #ea9318;
+  --xy-ask-ink: #b46909;
+  --xy-ask-soft: color-mix(in srgb, #ea9318 15%, transparent);
+  --xy-ok: #14a87e;
+  --xy-ok-ink: #0e8a66;
+  --xy-ok-soft: color-mix(in srgb, #14a87e 13%, transparent);
+  --xy-err: #dc2626;
+  --xy-chip-bg: var(--sea);
+  --xy-chip-fg: #ffffff;
+  --xy-seg-bg: var(--paper);
+  --xy-seg-fg: var(--tone);
+  --xy-key-bg: var(--sea);
+  --xy-key-fg: #ffffff;
+
+  font-size: 13px;
+  color: var(--tone);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+html[data-theme="dark"] .rm-single-screen {
+  --xy-work: #74b7ff;
+  --xy-work-ink: #8cc4ff;
+  --xy-work-soft: color-mix(in srgb, #74b7ff 16%, transparent);
+  --xy-ask: #fbbf24;
+  --xy-ask-ink: #fcd34d;
+  --xy-ask-soft: color-mix(in srgb, #fbbf24 14%, transparent);
+  --xy-ok: #5eead4;
+  --xy-ok-ink: #5eead4;
+  --xy-ok-soft: color-mix(in srgb, #14a87e 20%, transparent);
+  --xy-err: #f87171;
+  --xy-chip-bg: #172b46;
+  --xy-chip-fg: #8cc4ff;
+  --xy-seg-bg: #172b46;
+  --xy-seg-fg: #8cc4ff;
+  --xy-key-bg: #172b46;
+  --xy-key-fg: #8cc4ff;
+}
+
+/* 2. Shell & top chrome */
+.rm-single-screen .rm-shell {
+  border-radius: 12px;
+  border-color: var(--rule);
+  background: var(--paper);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.03), 0 12px 32px rgba(0, 0, 0, 0.05);
+}
+html[data-theme="dark"] .rm-single-screen .rm-shell {
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 14px 36px rgba(0, 0, 0, 0.36);
+}
+
+.rm-single-screen .rm-flowbar {
+  background: var(--paper);
+}
+.rm-single-screen .rm-flowbar-row {
+  height: 40px;
+  padding: 0 10px;
+  gap: 8px;
+}
+.rm-single-screen .rm-flowbar-left,
+.rm-single-screen .rm-flowbar-right {
+  gap: 5px;
+}
+.rm-single-screen .rm-endpoint-chain {
+  display: none;
+}
+.rm-single-screen .rm-pane-btn,
+.rm-single-screen .rm-graph-toggle {
+  height: 28px;
+  border-radius: 7px;
+  font-size: 11.5px;
+  color: var(--body);
+}
+.rm-single-screen .rm-pane-btn:hover,
+.rm-single-screen .rm-graph-toggle:hover {
+  background: var(--wash);
+  border-color: var(--rule);
+  color: var(--tone);
+}
+.rm-single-screen .rm-graph-toggle {
+  border-color: var(--rule);
+  background: transparent;
+}
+.rm-single-screen .rm-graph-toggle.is-open {
+  background: var(--hint);
+  border-color: var(--rule);
+  color: var(--tone);
+}
+.rm-single-screen .rm-stage-pills {
+  gap: 2px;
+  padding: 2px;
+  border-radius: 9px;
+  border-color: transparent;
+  background: var(--wash);
+}
+.rm-single-screen .rm-stage-pills button {
+  height: 24px;
+  padding: 0 10px;
+  border-radius: 6px;
+  color: var(--faint);
+  font-size: 11.5px;
+  font-weight: 560;
+}
+.rm-single-screen .rm-stage-pills button:hover {
+  background: transparent;
+  color: var(--tone);
+}
+.rm-single-screen .rm-stage-pills button.is-active {
+  background: var(--xy-seg-bg);
+  color: var(--xy-seg-fg);
+  font-weight: 620;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08), 0 0 0 1px var(--rule);
+}
+.rm-single-screen .rm-graph-stage {
+  border-top-color: var(--rule);
+  background: var(--paper);
+}
+.rm-single-screen .rm-svg-box {
+  stroke: var(--rule);
+}
+.rm-single-screen .rm-svg-box.is-selected {
+  fill: var(--hint);
+}
+.rm-single-screen .rm-svg-flow {
+  stroke: var(--faint);
+}
+
+/* 2.1 Web fullscreen ("网页全屏"): fills the browser viewport and hides studio chrome.
+   CSS overlay instead of the native Fullscreen API so portalled menus (SelectMenu →
+   .is-shell) stay inside the rendered tree. Toggle with button, F key, or Esc to exit. */
+.rm-single-screen.is-faux-full {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  width: 100vw;
+  height: 100vh;
+  height: 100dvh;
+  padding: 10px 12px 12px;
+  gap: 8px;
+  background: var(--wash);
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+.rm-single-screen .rm-pane-btn.is-fullscreen.is-on {
+  background: var(--hint);
+  border-color: var(--rule);
+  color: var(--tone);
+}
+
+/* 3. Command deck (three questions, one glance) */
+.rm-deck {
+  flex: none;
+  display: grid;
+  grid-template-columns: minmax(0, 1.05fr) minmax(0, 1.15fr) minmax(0, 1.1fr);
+  border-bottom: 1px solid var(--rule);
+  background: var(--paper);
+}
+.rm-deck-cell {
+  appearance: none;
+  border: 0;
+  border-right: 1px solid var(--rule);
+  border-radius: 0;
+  background: transparent;
+  text-align: left;
+  min-width: 0;
+  padding: 9px 14px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  transition: background-color 0.14s ease;
+}
+.rm-deck-cell:last-child {
+  border-right: 0;
+}
+.rm-deck-cell:hover {
+  background: var(--wash);
+}
+.rm-deck-cell:focus-visible {
+  outline: 2px solid var(--sea);
+  outline-offset: -2px;
+}
+.rm-deck-cell.is-ask {
+  background: color-mix(in srgb, var(--xy-ask) 6%, var(--paper));
+}
+.rm-deck-cell.is-ask:hover {
+  background: color-mix(in srgb, var(--xy-ask) 10%, var(--paper));
+}
+
+.rm-deck-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+.rm-deck-kicker {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--faint);
+  white-space: nowrap;
+}
+.rm-deck-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--faint);
+  flex: none;
+}
+.rm-deck-dot.is-ok {
+  background: var(--xy-ok);
+}
+.rm-deck-dot.is-work {
+  background: var(--xy-work);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--xy-work) 20%, transparent);
+  animation: rmDeckPulse 1.8s ease-in-out infinite;
+}
+.rm-deck-dot.is-ask {
+  background: var(--xy-ask);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--xy-ask) 20%, transparent);
+}
+@keyframes rmDeckPulse {
+  0%,
+  100% {
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--xy-work) 26%, transparent);
+  }
+  50% {
+    box-shadow: 0 0 0 5px color-mix(in srgb, var(--xy-work) 8%, transparent);
+  }
+}
+
+.rm-deck-nodes {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  overflow: hidden;
+}
+.rm-deck-node {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 6px;
+  border: 1px solid var(--rule);
+  background: var(--paper);
+  color: var(--body);
+  font-size: 10.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  flex: none;
+}
+.rm-deck-node .rm-deck-dot {
+  width: 5px;
+  height: 5px;
+  box-shadow: none;
+  animation: none;
+}
+.rm-deck-node.is-ask {
+  border-color: color-mix(in srgb, var(--xy-ask) 42%, var(--rule));
+  background: var(--xy-ask-soft);
+  color: var(--xy-ask-ink);
+}
+.rm-deck-node.is-more {
+  border-style: dashed;
+  background: transparent;
+  color: var(--faint);
+}
+
+.rm-deck-badge {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--faint);
+  white-space: nowrap;
+  flex: none;
+}
+.rm-deck-badge.is-ask {
+  padding: 1px 8px;
+  border-radius: 999px;
+  color: var(--xy-ask-ink);
+  background: var(--xy-ask-soft);
+}
+
+.rm-deck-main {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  color: var(--tone);
+  line-height: 1.25;
+}
+.rm-deck-main b {
+  font-size: 18px;
+  font-weight: 650;
+  letter-spacing: -0.02em;
+  line-height: 1.05;
+  font-variant-numeric: tabular-nums;
+}
+.rm-deck-main strong {
+  font-size: 12.5px;
+  font-weight: 620;
+  white-space: nowrap;
+  flex: none;
+}
+.rm-deck-main-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--body);
+}
+.rm-deck-main em {
+  margin-left: 2px;
+  font-style: normal;
+  font-size: 11px;
+  color: var(--faint);
+  white-space: nowrap;
+  flex: none;
+}
+.rm-deck-cell.is-ask .rm-deck-main-text {
+  color: var(--tone);
+  font-weight: 560;
+}
+
+.rm-deck-sub {
+  position: relative;
+  display: block;
+  min-width: 0;
+  padding-right: 68px;
+  font-size: 11px;
+  line-height: 1.3;
+  color: var(--faint);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.rm-deck-cell.is-clear .rm-deck-sub {
+  padding-right: 0;
+}
+.rm-deck-cta {
+  position: absolute;
+  right: 0;
+  top: 0;
+  font-weight: 620;
+  color: var(--xy-ask-ink);
+}
+
+/* 4. Left fleet rail */
+.rm-single-screen .rm-side {
+  border-right-color: var(--rule);
+  background: var(--wash);
+}
+.rm-single-screen .rm-side-head {
+  height: 36px;
+  padding: 0 8px;
+  border-bottom-color: transparent;
+}
+.rm-single-screen .rm-group-switch {
+  gap: 2px;
+  padding: 2px;
+  border-radius: 8px;
+  background: transparent;
+}
+.rm-single-screen .rm-group-switch button {
+  padding: 3px 8px;
+  border-radius: 6px;
+  color: var(--faint);
+  font-size: 11px;
+  font-weight: 560;
+}
+.rm-single-screen .rm-group-switch button[aria-pressed="true"] {
+  background: var(--paper);
+  color: var(--tone);
+  box-shadow: 0 0 0 1px var(--rule), 0 1px 2px rgba(0, 0, 0, 0.04);
+}
+.rm-single-screen .rm-host-header {
+  border-radius: 7px;
+  padding-inline: 6px;
+}
+.rm-single-screen .rm-host-header:hover {
+  background: color-mix(in srgb, var(--paper) 70%, transparent);
+}
+.rm-single-screen .rm-host-title {
+  font-weight: 600;
+  letter-spacing: -0.005em;
+}
+.rm-single-screen .rm-host-git {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 10px;
+  color: var(--faint);
+  background: transparent;
+  border: 0;
+  padding: 0;
+}
+.rm-single-screen .rm-side-item {
+  border-left: 0;
+  border-radius: 8px;
+  padding: 6px 8px;
+  transition: background-color 0.12s ease, box-shadow 0.12s ease;
+}
+.rm-single-screen .rm-side-item:hover {
+  background: color-mix(in srgb, var(--paper) 78%, var(--wash));
+}
+.rm-single-screen .rm-side-item.is-active {
+  background: var(--paper);
+  box-shadow: 0 0 0 1px var(--rule), 0 1px 2px rgba(0, 0, 0, 0.05);
+}
+.rm-single-screen .rm-side-row1 strong {
+  font-size: 12px;
+  font-weight: 600;
+}
+.rm-single-screen .rm-side-row2 {
+  font-size: 11px;
+  color: var(--faint);
+}
+.rm-single-screen .rm-side-scroll {
+  padding-inline: 6px;
+}
+.rm-single-screen .rm-side-views {
+  border-top-color: var(--rule);
+  background: transparent;
+  padding: 6px;
+  gap: 2px;
+}
+.rm-single-screen .rm-view-btn {
+  height: 27px;
+  border-radius: 6px;
+  padding: 0 8px;
+  color: var(--faint);
+  font-size: 11.5px;
+  font-weight: 520;
+}
+.rm-single-screen .rm-view-btn:hover {
+  background: color-mix(in srgb, var(--paper) 70%, transparent);
+  color: var(--tone);
+}
+.rm-single-screen .rm-view-btn.is-active {
+  background: var(--hint);
+  color: var(--sea);
+  font-weight: 620;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--sea) 20%, transparent);
+}
+
+/* Status badges & dots (XINGYU semantics: 蓝 = 执行中, 琥珀 = 待确认, 绿 = 在线/完成, 红 = 异常) */
+.rm-single-screen .rm-dot.is-ok,
+.rm-single-screen .rm-sonar[data-live="true"] {
+  background: var(--xy-ok);
+}
+.rm-single-screen .rm-dot.is-work {
+  background: var(--xy-work);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--xy-work) 20%, transparent);
+}
+.rm-single-screen .rm-dot.is-warn {
+  background: var(--xy-ask);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--xy-ask) 22%, transparent);
+}
+.rm-single-screen .rm-dot.is-err {
+  background: var(--xy-err);
+}
+
+html .rm-single-screen .rm-side-badge {
+  font-size: 10px;
+  font-weight: 620;
+  padding: 1px 6px;
+  letter-spacing: 0.01em;
+}
+html .rm-single-screen .rm-side-badge.is-warn {
+  color: var(--xy-ask-ink);
+  background: var(--xy-ask-soft);
+}
+html .rm-single-screen .rm-side-badge.is-work {
+  color: var(--xy-work-ink);
+  background: var(--xy-work-soft);
+}
+html .rm-single-screen .rm-side-badge.is-ok {
+  color: var(--xy-ok-ink);
+  background: var(--xy-ok-soft);
+}
+html .rm-single-screen .rm-side-badge.is-err {
+  color: var(--xy-err);
+  background: color-mix(in srgb, var(--xy-err) 12%, var(--paper));
+}
+html .rm-single-screen .rm-side-diff .is-add {
+  color: var(--xy-ok-ink);
+}
+html .rm-single-screen .rm-side-diff .is-del {
+  color: var(--xy-err);
+}
+
+/* 5. Center desk */
+.rm-single-screen .rm-desk {
+  background: var(--paper);
+}
+.rm-single-screen .rm-member-strip {
+  gap: 4px;
+  padding: 6px 12px;
+  background: var(--paper);
+  border-bottom-color: var(--rule);
+}
+.rm-single-screen .rm-member-chip {
+  height: 26px;
+  padding: 0 9px;
+  border-radius: 7px;
+  border-color: transparent;
+  background: transparent;
+  color: var(--faint);
+  font-size: 11.5px;
+  gap: 5px;
+  transition: background-color 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+}
+.rm-single-screen .rm-member-chip:hover {
+  background: var(--wash);
+  border-color: var(--rule);
+  color: var(--tone);
+}
+.rm-single-screen .rm-member-chip.is-active {
+  background: var(--xy-chip-bg);
+  border-color: var(--xy-chip-bg);
+  color: var(--xy-chip-fg);
+  font-weight: 600;
+}
+.rm-single-screen .rm-member-chip.is-active small {
+  color: inherit;
+  opacity: 0.62;
+}
+.rm-single-screen .rm-member-chip small {
+  font-size: 10px;
+  color: var(--faint);
+}
+.rm-single-screen .rm-member-chip em {
+  font-size: 9.5px;
+  padding: 1px 5px;
+}
+.rm-single-screen .rm-member-chip em.is-work {
+  color: var(--xy-work-ink);
+  background: var(--xy-work-soft);
+}
+.rm-single-screen .rm-member-chip em.is-warn {
+  color: var(--xy-ask-ink);
+  background: var(--xy-ask-soft);
+}
+.rm-single-screen .rm-member-chip em.is-err {
+  color: var(--xy-err);
+  background: color-mix(in srgb, var(--xy-err) 12%, var(--paper));
+}
+.rm-single-screen .rm-member-chip.is-active em {
+  background: color-mix(in srgb, var(--xy-chip-fg) 20%, transparent);
+  color: var(--xy-chip-fg);
+}
+.rm-single-screen .rm-member-fold-btn {
+  border-radius: 7px;
+  color: var(--faint);
+}
+.rm-single-screen .rm-member-fold-btn:hover {
+  background: var(--wash);
+  color: var(--tone);
+}
+
+.rm-single-screen .rm-desk-top {
+  height: 34px;
+  padding: 0 18px;
+  border-bottom-color: var(--rule);
+}
+.rm-single-screen .rm-desk-ident strong {
+  font-size: 12.5px;
+  font-weight: 620;
+}
+.rm-single-screen .rm-tele-line {
+  font-size: 11px;
+  color: var(--faint);
+}
+.rm-single-screen .rm-text-btn {
+  font-size: 11.5px;
+  color: var(--faint);
+  border-radius: 6px;
+  padding: 3px 7px;
+}
+.rm-single-screen .rm-text-btn:hover {
+  background: var(--wash);
+  color: var(--tone);
+}
+
+.rm-single-screen .rm-canvas {
+  padding: 18px 24px 26px;
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--faint) 34%, transparent) transparent;
+}
+.rm-single-screen .rm-canvas::-webkit-scrollbar {
+  width: 8px;
+}
+.rm-single-screen .rm-canvas::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--faint) 30%, transparent);
+  border-radius: 999px;
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}
+.rm-single-screen .rm-thread {
+  max-width: 800px;
+  gap: 20px;
+}
+.rm-single-screen .rm-turn-user-bubble {
+  border-radius: 12px;
+  background: var(--wash);
+  border-color: var(--rule);
+}
+.rm-single-screen .rm-ai-avatar {
+  width: 24px;
+  height: 24px;
+  border-color: var(--rule);
+  background: var(--paper);
+}
+.rm-single-screen .rm-who-btn {
+  font-size: 13px;
+  font-weight: 620;
+}
+.rm-single-screen .rm-act-btn {
+  height: 25px;
+  border-radius: 6px;
+  font-size: 11.5px;
+  color: var(--faint);
+}
+.rm-single-screen .rm-act-btn:hover {
+  background: var(--wash);
+  color: var(--tone);
+}
+.rm-single-screen .rm-session-divider em {
+  font-size: 10.5px;
+  color: var(--faint);
+}
+.rm-single-screen .rm-session-divider span {
+  background: var(--rule);
+}
+.rm-single-screen .rm-pending-jump {
+  border-radius: 9px;
+  border: 1px solid color-mix(in srgb, var(--xy-ask) 38%, var(--rule));
+  background: var(--xy-ask-soft);
+  color: var(--xy-ask-ink);
+  font-size: 12px;
+}
+html .rm-single-screen .rm-jump-btn {
+  color: var(--xy-ask-ink);
+  background: transparent;
+}
+
+html .rm-single-screen .rm-rec-tag {
+  margin-left: 6px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 620;
+  background: var(--xy-ok-soft);
+  color: var(--xy-ok-ink);
+}
+.rm-single-screen input[type="checkbox"] {
+  accent-color: var(--sea);
+}
+
+/* 6. Bottom slot: choice bar + prompt dock */
+.rm-single-screen .rm-choice-bar {
+  border-top-color: color-mix(in srgb, var(--xy-ask) 34%, var(--rule));
+  background: color-mix(in srgb, var(--xy-ask) 4%, var(--paper));
+  padding: 10px 16px 12px;
+}
+.rm-single-screen .rm-choice-row {
+  border-radius: 8px;
+  border-color: var(--rule);
+  background: var(--paper);
+  padding: 7px 10px;
+  transition: border-color 0.12s ease, background-color 0.12s ease;
+}
+.rm-single-screen .rm-choice-row:hover {
+  border-color: color-mix(in srgb, var(--sea) 40%, var(--rule));
+  background: var(--wash);
+}
+.rm-single-screen .rm-choice-row.is-selected {
+  border-color: var(--sea);
+  background: color-mix(in srgb, var(--sea) 6%, var(--paper));
+  box-shadow: 0 0 0 1px var(--sea);
+}
+.rm-single-screen .rm-choice-key {
+  border-radius: 5px;
+  background: var(--wash);
+  border-color: var(--rule);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  color: var(--faint);
+}
+.rm-single-screen .rm-choice-row.is-selected .rm-choice-key {
+  background: var(--xy-key-bg);
+  border-color: var(--xy-key-bg);
+  color: var(--xy-key-fg);
+}
+
+.rm-single-screen .rm-prompt-dock {
+  border-top-color: var(--rule);
+  background: var(--paper);
+  padding: 8px 16px 12px;
+}
+.rm-single-screen .rm-prompt-box {
+  border-radius: 12px;
+  border-color: var(--rule);
+  background: var(--wash);
+  padding: 10px 12px 9px;
+}
+.rm-single-screen .rm-prompt-box:focus-within {
+  background: var(--paper);
+  border-color: var(--sea);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--sea) 10%, transparent);
+}
+.rm-single-screen .rm-prompt-input {
+  font-size: 13px;
+}
+.rm-single-screen .rm-lip-tag {
+  border: 1px solid var(--rule);
+  background: var(--paper);
+  color: var(--body);
+  border-radius: 6px;
+  font-weight: 560;
+}
+.rm-single-screen .rm-lip-send {
+  height: 29px;
+  min-height: 29px;
+  border-radius: 8px;
+  font-size: 12px;
+  font-weight: 600;
+}
+/* Primary buttons inherit the site's blue --action style from studio.css */
+html .rm-single-screen .st-btn.st-primary:disabled {
+  opacity: 0.45;
+}
+
+/* 7. Right inspector */
+.rm-single-screen .rm-inspector {
+  border-left-color: var(--rule);
+  background: var(--wash);
+}
+.rm-single-screen .rm-insp-tabs {
+  height: 36px;
+  padding: 0 6px;
+  gap: 2px;
+  border-bottom-color: var(--rule);
+}
+.rm-single-screen .rm-insp-tabs button {
+  height: 27px;
+  border-radius: 6px;
+  color: var(--faint);
+  font-size: 11.5px;
+  font-weight: 560;
+}
+.rm-single-screen .rm-insp-tabs button:hover {
+  color: var(--tone);
+  background: color-mix(in srgb, var(--paper) 65%, transparent);
+}
+.rm-single-screen .rm-insp-tabs button[aria-selected="true"] {
+  background: var(--paper);
+  color: var(--tone);
+  font-weight: 620;
+  box-shadow: 0 0 0 1px var(--rule), 0 1px 2px rgba(0, 0, 0, 0.04);
+}
+.rm-single-screen .rm-insp-body {
+  padding: 10px;
+}
+.rm-single-screen .rm-file-row,
+.rm-single-screen .rm-lease-item {
+  border-radius: 8px;
+  border: 1px solid var(--rule);
+  background: var(--paper);
+  padding: 8px 9px;
+}
+.rm-single-screen .rm-meta-quiet {
+  font-size: 11px;
+  color: var(--faint);
+}
+.rm-single-screen .rm-side-label {
+  font-size: 10.5px;
+  font-weight: 620;
+  letter-spacing: 0.02em;
+  color: var(--faint);
+}
+.rm-single-screen .rm-file-dir {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 10.5px;
+  color: var(--faint);
+}
+.rm-single-screen .rm-file-base {
+  font-size: 12px;
+  font-weight: 600;
+}
+
+/* 8. Standby / empty states */
+.rm-single-screen .rm-standby-desk {
+  color: var(--body);
+}
+.rm-single-screen .rm-standby-desk strong {
+  font-size: 14px;
+  font-weight: 620;
+}
+.rm-single-screen .rm-standby-desk p {
+  font-size: 12.5px;
+  color: var(--faint);
+}
+
+/* 9. Motion respect */
+@media (prefers-reduced-motion: reduce) {
+  .rm-single-screen * {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+/* 10. Responsive: keep all three questions visible, drop secondary detail first */
+@media (max-width: 1180px) {
+  .rm-deck-cell {
+    padding: 8px 11px 9px;
+  }
+  .rm-deck-nodes {
+    display: none;
+  }
+  .rm-deck-sub {
+    padding-right: 0;
+  }
+  .rm-deck-cta {
+    display: none;
+  }
+}
+
+@media (max-width: 900px) {
+  .rm-deck {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  .rm-single-screen .rm-flowbar-row .rm-pane-btn.is-fullscreen {
+    display: inline-flex;
+    padding: 0 6px;
+    min-width: 28px;
+  }
+  .rm-single-screen .rm-flowbar-row .rm-pane-btn.is-fullscreen span {
+    display: none;
+  }
+  .rm-deck-cell {
+    padding: 7px 9px 8px;
+  }
+  .rm-deck-sub {
+    display: none;
+  }
+  .rm-deck-main {
+    gap: 4px;
+  }
+  .rm-deck-main b {
+    font-size: 15px;
+  }
+  .rm-deck-main em {
+    display: none;
+  }
+  .rm-deck-main-text {
+    font-size: 11.5px;
+  }
+  .rm-deck-badge {
+    font-size: 9.5px;
+  }
+}
+
+@media (max-width: 620px) {
+  .rm-deck-cell {
+    padding: 6px 8px 7px;
+    gap: 2px;
+  }
+  .rm-deck-kicker {
+    gap: 4px;
+    font-size: 10px;
+  }
+  .rm-deck-badge {
+    display: none;
+  }
+  .rm-deck-main {
+    gap: 4px;
+    min-width: 0;
+    overflow: hidden;
+  }
+  .rm-deck-main b {
+    font-size: 14px;
+  }
+  .rm-deck-main strong {
+    font-size: 11.5px;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .rm-deck-main-text {
+    display: none;
+  }
+}

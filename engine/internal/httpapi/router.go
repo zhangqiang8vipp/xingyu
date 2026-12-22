@@ -413,6 +413,62 @@ func (r *Router) registerRoutes() {
 		}
 		domain.WriteJSON(w, http.StatusOK, res)
 	}))
+	r.mux.HandleFunc("POST /api/v1/war-room/presence", r.withAuth(func(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
+		var in struct {
+			Room   string `json:"room"`
+			Status string `json:"status"`
+		}
+		if err := json.NewDecoder(req.Body).Decode(&in); err != nil {
+			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid JSON", nil))
+			return
+		}
+		res, err := r.svc.MCP.RecordRoomPresence(req.Context(), pc, in.Room, in.Status)
+		if err != nil {
+			domain.WriteError(w, pc.RequestID, err)
+			return
+		}
+		domain.WriteJSON(w, http.StatusOK, res)
+	}))
+	r.mux.HandleFunc("GET /api/v1/war-room/people", r.withAuth(func(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
+		res, err := r.svc.MCP.RoomPeople(req.Context(), pc, req.URL.Query().Get("room"))
+		if err != nil {
+			domain.WriteError(w, pc.RequestID, err)
+			return
+		}
+		domain.WriteJSON(w, http.StatusOK, res)
+	}))
+	r.mux.HandleFunc("POST /api/v1/war-room/invite", r.withAuth(func(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
+		var in struct {
+			Room  string `json:"room"`
+			Email string `json:"email"`
+			Role  string `json:"role"`
+		}
+		if err := json.NewDecoder(io.LimitReader(req.Body, 32*1024)).Decode(&in); err != nil {
+			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid JSON", nil))
+			return
+		}
+		res, err := r.svc.MCP.InviteRoomMember(req.Context(), pc, in.Room, in.Email, in.Role)
+		if err != nil {
+			domain.WriteError(w, pc.RequestID, err)
+			return
+		}
+		domain.WriteJSON(w, http.StatusOK, res)
+	}))
+	r.mux.HandleFunc("POST /api/v1/war-room/claim", r.withAuth(func(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
+		var in struct {
+			MessageID string `json:"message_id"`
+		}
+		if err := json.NewDecoder(io.LimitReader(req.Body, 16*1024)).Decode(&in); err != nil {
+			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid JSON", nil))
+			return
+		}
+		res, err := r.svc.MCP.ClaimRoomMessage(req.Context(), pc, in.MessageID)
+		if err != nil {
+			domain.WriteError(w, pc.RequestID, err)
+			return
+		}
+		domain.WriteJSON(w, http.StatusOK, res)
+	}))
 	r.mux.HandleFunc("GET /api/v1/spaces", r.withAuth(func(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
 		spaces, err := r.svc.Space.ListReadableSpaces(req.Context(), pc, nil, 50)
 		if err != nil {

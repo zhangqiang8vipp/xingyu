@@ -1,6 +1,6 @@
 import { Icon } from "../icons";
 import { SelectMenu } from "../ui-kit";
-import type { Snapshot, Translate } from "./api";
+import type { Snapshot, TenantSummary, Translate } from "./api";
 import { brandOf } from "./agent-icons";
 import type { AgentProfile } from "./protocol";
 
@@ -11,20 +11,26 @@ type Props = {
   fleet: AgentProfile[];
   room: string;
   rooms: string[];
+  tenants?: TenantSummary[];
   selectedAgent: string;
   stage?: StageMode;
   decisionCount?: number;
   expanded: boolean;
   leftCollapsed: boolean;
   rightCollapsed: boolean;
+  fullscreen: boolean;
+  peopleOpen: boolean;
   live: boolean;
   maxHeadByRoom: Record<string, number>;
   t: Translate;
   onChangeRoom: (next: string) => void;
+  onSwitchTenant?: (tenantId: string) => void;
   onSelectStage?: (next: StageMode) => void;
   onToggleExpand: () => void;
   onToggleLeft: () => void;
   onToggleRight: () => void;
+  onToggleFullscreen: () => void;
+  onTogglePeople: () => void;
   onSelectAgent: (agent: string) => void;
   onRefresh: () => void;
 };
@@ -39,20 +45,26 @@ export default function FlowGraph({
   fleet,
   room,
   rooms,
+  tenants = [],
   selectedAgent,
   stage = "timeline",
   decisionCount = 0,
   expanded,
   leftCollapsed,
   rightCollapsed,
+  fullscreen,
+  peopleOpen,
   live,
   maxHeadByRoom,
   t,
   onChangeRoom,
+  onSwitchTenant,
   onSelectStage,
   onToggleExpand,
   onToggleLeft,
   onToggleRight,
+  onToggleFullscreen,
+  onTogglePeople,
   onSelectAgent,
   onRefresh,
 }: Props) {
@@ -61,6 +73,8 @@ export default function FlowGraph({
     { value: "", label: t("全部项目", "All projects") },
     ...rooms.map(r => ({ value: r, label: `#${r}` })),
   ];
+  const tenantOptions = tenants.map(item => ({ value: item.id, label: item.name }));
+  const currentTenant = tenants.find(item => item.current)?.id ?? tenants[0]?.id ?? "";
 
   // Build SVG coordinates cleanly for up to 6 hosts -> up to 7 agents -> up to 5 outputs/locks
   const hosts = relays.slice(0, 6);
@@ -105,6 +119,16 @@ export default function FlowGraph({
           >
             <Icon name="menu" size={14} />
           </button>
+
+          {tenants.length > 1 && onSwitchTenant && (
+            <SelectMenu
+              ariaLabel={t("组织切换", "Organization switcher")}
+              variant="compact"
+              value={currentTenant}
+              options={tenantOptions}
+              onChange={onSwitchTenant}
+            />
+          )}
 
           <SelectMenu
             ariaLabel={t("项目切换", "Project switcher")}
@@ -182,6 +206,30 @@ export default function FlowGraph({
             <Icon name="stars" size={13} />
             <span>{expanded ? t("收起编排图", "Fold Graph") : t("展开编排图", "Flow Graph")}</span>
             <kbd>G</kbd>
+          </button>
+
+          <button
+            type="button"
+            className={fullscreen ? "rm-pane-btn is-text is-fullscreen is-on" : "rm-pane-btn is-text is-fullscreen"}
+            onClick={onToggleFullscreen}
+            aria-pressed={fullscreen}
+            aria-label={fullscreen ? t("退出全屏", "Exit fullscreen") : t("进入全屏", "Enter fullscreen")}
+            title={fullscreen ? t("退出全屏 (F / Esc)", "Exit fullscreen (F / Esc)") : t("全屏指挥台 (F)", "Fullscreen cockpit (F)")}
+          >
+            <Icon name={fullscreen ? "restore" : "expand"} size={13} />
+            <span>{fullscreen ? t("退出全屏", "Exit") : t("全屏", "Full")}</span>
+          </button>
+
+          <button
+            type="button"
+            className={peopleOpen ? "rm-pane-btn is-text is-people is-on" : "rm-pane-btn is-text is-people"}
+            onClick={onTogglePeople}
+            aria-pressed={peopleOpen}
+            aria-label={t("项目成员与邀请", "Project members")}
+            title={t("项目成员 · 邀请同事 · 给人派单", "Members · invite · assign to a teammate")}
+          >
+            <Icon name="users" size={13} />
+            <span>{t("成员", "People")}</span>
           </button>
 
           <button

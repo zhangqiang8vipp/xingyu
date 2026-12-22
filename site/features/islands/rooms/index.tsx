@@ -3,19 +3,28 @@ import { useRegisterAskContext } from "../global-ask/context-bus";
 import { studioUrl, type StudioProps } from "../studio-kit";
 import { AgentIcon } from "./agent-icons";
 import {
+  claimRoomMessage,
   distillDecisionToMemory,
+  fetchMyTenants,
+  inviteRoomMember,
   leaseResource,
+  postMessage,
   rewindRoom,
+  switchTenant,
   time,
   useRoom,
+  type HumanDispatch,
+  type HumanPresence,
   type Lease,
   type LiveAgentStream,
   type Message,
   type Post,
   type RewindMode,
   type Snapshot,
+  type TenantSummary,
 } from "./api";
 import ChoiceCard from "./choice-card";
+import CommandDeck from "./command-deck";
 import Composer, { type ConsoleTarget } from "./composer";
 import { demoRoomSnapshot } from "./demo";
 import ExecutionCard, { LiveStreamPanel } from "./execution-card";
@@ -27,8 +36,11 @@ import {
   type DiffFileStat,
 } from "./protocol";
 import RewindDialog, { type RewindDialogTarget } from "./rewind-dialog";
+import RoomPeoplePanel from "./room-people";
 import Topology from "./topology";
 import "./rooms.css";
+import "./command-deck.css";
+import "./room-people.css";
 
 function findLiveStreamForMsg(msg: Message, streams?: LiveAgentStream[]): LiveAgentStream | undefined {
   if (!streams?.length || msg.retracted) return undefined;
@@ -128,6 +140,44 @@ export default function Rooms(props: StudioProps) {
   const [graphExpanded, setGraphExpanded] = useState(false);
   const [leftCollapsed, setLeftCollapsed] = useState(false);
   const [showRail, setShowRail] = useState(false);
+  // Command cockpit fullscreen (CSS fixed overlay — keeps portals/menus inside the same DOM tree)
+  const [fullscreen, setFullscreen] = useState(false);
+  const [peopleOpen, setPeopleOpen] = useState(false);
+  const toggleFullscreen = useCallback(() => setFullscreen(v => !v), []);
+
+  // 一个账号可加入多个组织：顶部切换器只在账号属于多个组织/项目时出现。
+  const demoTenants = useMemo<TenantSummary[]>(
+    () => [
+      { id: "ten-xingyu-studio", slug: "xingyu", name: zh ? "星屿工作室" : "Xingyu Studio", tenant_type: "organization", role: "owner", current: true },
+      { id: "ten-xingyu-oss", slug: "xingyu-oss", name: zh ? "星屿 · 开源社区" : "Xingyu OSS", tenant_type: "organization", role: "member", current: false },
+    ],
+    [zh],
+  );
+  const [liveTenants, setLiveTenants] = useState<TenantSummary[]>([]);
+  const [demoTenantId, setDemoTenantId] = useState("ten-xingyu-studio");
+  const tenants = useMemo<TenantSummary[]>(() => {
+    if (!demo) return liveTenants;
+    return demoTenants.map(item => ({ ...item, current: item.id === demoTenantId }));
+  }, [demo, demoTenants, liveTenants, demoTenantId]);
+  useEffect(() => {
+    try {
+      window.sessionStorage.removeItem("xingyu-tenant-notice");
+    } catch {
+      /* ignore */
+    }
+  }, []);
+  useEffect(() => {
+    if (demo) return;
+    let alive = true;
+    void fetchMyTenants()
+      .then(res => {
+        if (alive) setLiveTenants(res.tenants ?? []);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [demo]);
   const [inspectorTab, setInspectorTab] = useState<"diff" | "locks" | "env">("diff");
   const canvasRef = useRef<HTMLDivElement>(null);
   const [feedAllFolded, setFeedAllFolded] = useState(false);
@@ -142,7 +192,13 @@ export default function Rooms(props: StudioProps) {
 
   const [consoleTarget, setConsoleTarget] = useState<ConsoleTarget>();
   const [copiedCmd, setCopiedCmd] = useState("");
-  const [notice, setNotice] = useState("");
+  const [notice, setNotice] = useState(() => {
+    try {
+      return window.sessionStorage.getItem("xingyu-tenant-notice") || "";
+    } catch {
+      return "";
+    }
+  });
   const [offline, setOffline] = useState(false);
 
   const [addingLease, setAddingLease] = useState(false);
@@ -328,6 +384,12 @@ export default function Rooms(props: StudioProps) {
       } else if (e.key === "g" || e.key === "G") {
         e.preventDefault();
         setGraphExpanded(v => !v);
+      } else if (e.key === "f" || e.key === "F") {
+        e.preventDefault();
+        setFullscreen(v => !v);
+      } else if (e.key === "Escape" && fullscreen) {
+        e.preventDefault();
+        setFullscreen(false);
       } else if ((e.key === "j" || e.key === "k") && fleet.length > 0) {
         e.preventDefault();
         const idx = Math.max(0, fleet.findIndex(f => f.agent === activeAgentName));
@@ -344,7 +406,7 @@ export default function Rooms(props: StudioProps) {
     }
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [activeAgentName, agentSteps.length, fleet, setStepCursor, stage, stepCursor]);
+  }, [activeAgentName, agentSteps.length, fleet, fullscreen, setStepCursor, stage, stepCursor]);
 
   // Session Swimlanes (collapsible accordion lanes)
   const lanes = useMemo(() => {
@@ -541,6 +603,95 @@ export default function Rooms(props: StudioProps) {
     );
     if (demo) applyDemoPost(targetRoom, decisionPost, wakeupPost);
     else refresh();
+  }
+
+  async function handleSwitchTenant(tenantId: string) {
+    const target = tenants.find(item => item.id === tenantId);
+    if (!target || target.current) return;
+    if (demo) {
+      setDemoTenantId(tenantId);
+      setNotice(zh ? `演示模式：已切换到「${target.name}」` : `Demo: switched to ${target.name}`);
+      return;
+    }
+    try {
+      await switchTenant(tenantId);
+      window.sessionStorage.setItem("xingyu-tenant-notice", zh ? `已切换到「${target.name}」` : `Switched to ${target.name}`);
+      window.location.reload();
+    } catch (err) {
+      setNotice(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  async function handleInvitePerson(email: string, role: "admin" | "editor" | "viewer") {
+    const targetRoom = room || rooms[0] || (demo ? "xingyu" : "main");
+    if (demo) {
+      const exists = (demoState.room_members ?? []).some(m => (m.email || "").toLowerCase() === email.toLowerCase());
+      if (exists) throw new Error(zh ? "这个邮箱已经在项目成员里了" : "That email is already a member");
+      const handle = email.split("@")[0];
+      const person: HumanPresence = {
+        id: `usr-${Date.now().toString(36)}`,
+        display_name: handle,
+        handle,
+        email,
+        role,
+        online: false,
+      };
+      setDemoState(prev => ({ ...prev, room_members: [...(prev.room_members ?? []), person] }));
+      return zh ? `已邀请 ${email} 加入项目 #${targetRoom}` : `Invited ${email} to #${targetRoom}`;
+    }
+    const person = await inviteRoomMember(targetRoom, email, role);
+    refresh();
+    return zh
+      ? `已邀请 ${person.display_name || email} 加入项目 #${targetRoom}`
+      : `Invited ${person.display_name || email} to #${targetRoom}`;
+  }
+
+  async function handleDispatchPerson(human: HumanPresence, body: string) {
+    const targetRoom = room || rooms[0] || (demo ? "xingyu" : "main");
+    if (demo) {
+      const id = `hdispatch-${Date.now().toString(36)}`;
+      const at = new Date().toISOString();
+      const dispatch: HumanDispatch = {
+        id,
+        room: targetRoom,
+        from_agent: "human",
+        to_agent: human.display_name,
+        body,
+        at,
+        assignee_id: human.id,
+        assignee_name: human.display_name,
+        status: "open",
+      };
+      setDemoState(prev => ({
+        ...prev,
+        pending_human_dispatches: [dispatch, ...(prev.pending_human_dispatches ?? [])],
+        messages: [
+          { id, room: targetRoom, from_agent: "human", to_agent: human.display_name, kind: "dispatch", status: "open", body, at },
+          ...prev.messages,
+        ],
+        updated: new Date(),
+      }));
+      return zh ? `已派给 ${human.display_name}（待接手）` : `Assigned to ${human.display_name}`;
+    }
+    const target = human.email || human.handle || human.id;
+    await postMessage({ kind: "dispatch", room: targetRoom, body, to_human: target });
+    refresh();
+    return zh ? `已派给 ${human.display_name}` : `Assigned to ${human.display_name}`;
+  }
+
+  async function handleClaimHumanTask(task: HumanDispatch) {
+    if (demo) {
+      setDemoState(prev => ({
+        ...prev,
+        pending_human_dispatches: (prev.pending_human_dispatches ?? []).filter(d => d.id !== task.id),
+        messages: prev.messages.map(m => (m.id === task.id ? { ...m, status: "claimed" } : m)),
+        updated: new Date(),
+      }));
+      return zh ? `你已接手 @${task.to_agent} 的派单` : `Claimed the task for ${task.to_agent}`;
+    }
+    const res = await claimRoomMessage(task.id);
+    refresh();
+    return zh ? `${res.claimed_by || "你"} 已接手` : `Claimed by ${res.claimed_by || "you"}`;
   }
 
   async function acquireLease(e: FormEvent) {
@@ -755,6 +906,20 @@ export default function Rooms(props: StudioProps) {
 
   const matchLiveStream = (msg: Message) => findLiveStreamForMsg(msg, data?.live_streams);
 
+  function reviewPendingQuestion() {
+    const q = data?.pending_decisions[0];
+    if (!q) {
+      setStage("decisions");
+      return;
+    }
+    const ag = (q.from_agent || "").toLowerCase();
+    setSelectedAgent(ag);
+    setSelectedNode("");
+    setFreePromptState({ agent: ag, value: false });
+    setStepCursorState({ agent: ag, value: -1 });
+    setStage("desk");
+  }
+
   // Chronological conversation thread for Desk: includes topic/prompt context + target agent's turns (oldest -> newest)
   const deskThreadMessages = useMemo(() => {
     if (!data || !activeAgentName) return [];
@@ -816,7 +981,7 @@ export default function Rooms(props: StudioProps) {
     .join(" ");
 
   return (
-    <div className="rm-single-screen">
+    <div className={fullscreen ? "rm-single-screen is-faux-full" : "rm-single-screen"}>
       {!demo && <LiveRooms room={room} onData={setLiveState} />}
 
       {/* Unified 100vh Single-Screen App Frame (Zero Outer Scroll!) */}
@@ -828,6 +993,7 @@ export default function Rooms(props: StudioProps) {
             fleet={fleet}
             room={room}
             rooms={rooms}
+            tenants={tenants}
             selectedAgent={activeAgentName}
             stage={stage}
             decisionCount={data.pending_decisions.length + data.recent_decisions.length}
@@ -841,15 +1007,52 @@ export default function Rooms(props: StudioProps) {
               setRoom(r);
               setStepCursor(-1);
             }}
+            onSwitchTenant={id => void handleSwitchTenant(id)}
             onSelectStage={s => setStage(s)}
             onToggleExpand={() => setGraphExpanded(v => !v)}
             onToggleLeft={() => setLeftCollapsed(v => !v)}
             onToggleRight={() => setShowRail(v => !v)}
+            fullscreen={fullscreen}
+            peopleOpen={peopleOpen}
+            onToggleFullscreen={toggleFullscreen}
+            onTogglePeople={() => setPeopleOpen(v => !v)}
             onSelectAgent={ag => {
               setSelectedAgent(ag);
               setStage("desk");
             }}
             onRefresh={refresh}
+          />
+        )}
+
+        {data && (
+            <CommandDeck
+              data={data}
+              fleet={fleet}
+              room={room}
+              stage={stage}
+              live={liveConnected}
+              t={t}
+              onFocusAgent={(ag, nodeId) => {
+                setSelectedAgent(ag.toLowerCase());
+                setSelectedNode(nodeId || "");
+                setStage("desk");
+              }}
+              onSelectStage={s => setStage(s)}
+              onReviewQuestion={reviewPendingQuestion}
+              onExpandFleet={() => setLeftCollapsed(false)}
+            />
+          )}
+
+        {data && peopleOpen && (
+          <RoomPeoplePanel
+            data={data}
+            room={room}
+            demo={demo}
+            t={t}
+            onClose={() => setPeopleOpen(false)}
+            onInvite={handleInvitePerson}
+            onDispatch={handleDispatchPerson}
+            onClaim={handleClaimHumanTask}
           />
         )}
 

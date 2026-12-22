@@ -103,9 +103,64 @@ export type Lease = {
   note: string;
 };
 
+/** 当前账号可进入的组织 / 租户列表（个人空间 + 被授权的组织项目）。 */
+export type TenantSummary = {
+  id: string;
+  slug: string;
+  name: string;
+  tenant_type?: string;
+  role?: string;
+  current?: boolean;
+};
+
+export async function fetchMyTenants() {
+  return request<{ tenants: TenantSummary[] }>("/api/v1/auth/tenants");
+}
+
+/** 把当前登录会话切到另一个所属组织；切换后当前账号的可见项目、成员与作战室随之变化。 */
+export async function switchTenant(tenantId: string) {
+  return request<{ ok: boolean; tenant: TenantSummary }>("/api/v1/auth/switch-tenant", {
+    method: "POST",
+    body: JSON.stringify({ tenant_id: tenantId }),
+  });
+}
+
+export type HumanPresence = {
+  id: string;
+  display_name: string;
+  handle?: string;
+  email?: string;
+  role?: string;
+  room?: string;
+  status?: string;
+  online?: boolean;
+  last_seen_at?: string;
+};
+
+export type RoomProject = {
+  id: string;
+  name: string;
+  slug: string;
+  owner_id?: string;
+  owner_name?: string;
+};
+
+export type HumanDispatch = {
+  id: string;
+  room: string;
+  from_agent: string;
+  to_agent: string;
+  body: string;
+  at: string;
+  assignee_id?: string;
+  assignee_name?: string;
+  status?: string;
+};
+
 export type Overview = {
   active_rooms?: string[];
   online_relays: Relay[];
+  online_humans?: HumanPresence[];
   pending_decisions: Question[];
   recent_decisions: DecisionSummary[];
   active_leases: Lease[];
@@ -126,7 +181,14 @@ export type Overview = {
 };
 
 type Activity = { rooms: string[]; messages: Message[]; can_post: boolean };
-export type Snapshot = Activity & Overview & { room: string; updated: Date };
+export type Snapshot = Activity &
+  Overview & {
+    room: string;
+    updated: Date;
+    room_project?: RoomProject | null;
+    room_members?: HumanPresence[];
+    pending_human_dispatches?: HumanDispatch[];
+  };
 
 let activityEndpointSupported: boolean | null = null;
 const ROOM_SNAPSHOT_CACHE = new Map<string, Snapshot>();
@@ -281,6 +343,7 @@ export function seedRoomOverview(raw: unknown) {
   const pending = Array.isArray(ov.pending_decisions) ? ov.pending_decisions : [];
   const recent = Array.isArray(ov.recent_decisions) ? ov.recent_decisions : [];
   const leases = Array.isArray(ov.active_leases) ? ov.active_leases : [];
+  const onlineHumans = Array.isArray(ov.online_humans) ? (ov.online_humans as HumanPresence[]) : [];
   const activeRooms = Array.isArray(ov.active_rooms) ? ov.active_rooms : [];
   const rooms = [...new Set([
     ...activeRooms,
@@ -301,6 +364,7 @@ export function seedRoomOverview(raw: unknown) {
   ROOM_SNAPSHOT_CACHE.set("", {
     active_rooms: activeRooms,
     online_relays: relays,
+    online_humans: onlineHumans,
     pending_decisions: pending,
     recent_decisions: recent,
     active_leases: leases,
@@ -322,7 +386,13 @@ async function readRoom(room: string, signal: AbortSignal): Promise<Snapshot> {
         .then(res => { activityEndpointSupported = true; return res; })
         .catch(() => { activityEndpointSupported = false; return null; });
 
-  const [overview, directActivity] = await Promise.all([overviewPromise, activityPromise]);
+  const peoplePromise = request<{
+    room_project?: RoomProject | null;
+    room_members?: HumanPresence[];
+    pending_human_dispatches?: HumanDispatch[];
+  }>("/api/v1/war-room/people" + query, { signal }).catch(() => null);
+
+  const [overview, directActivity, people] = await Promise.all([overviewPromise, activityPromise, peoplePromise]);
   const discoveredRooms = new Set([
     ...(overview.active_rooms ?? []),
     ...overview.online_relays.flatMap(node => node.rooms ?? []),
@@ -389,7 +459,10 @@ async function readRoom(room: string, signal: AbortSignal): Promise<Snapshot> {
     activity = { rooms: [...discoveredRooms], messages: fetched, can_post: true };
   }
 
-  const snap = enrichSnapshot(room, overview, activity, discoveredRooms);
+  const snap: Snapshot = {
+    ...enrichSnapshot(room, overview, activity, discoveredRooms),
+    ...(people ?? {}),
+  };
   ROOM_SNAPSHOT_CACHE.set(room, snap);
   return snap;
 }
@@ -433,7 +506,12 @@ export function useRoom(room: string) {
       }
     }
     void load(true);
-    const onVisible = () => { if (!document.hidden) void load(false); };
+    const beat = () => {
+      if (!document.hidden) void heartbeatPresence(room, "online").catch(() => {});
+    };
+    beat();
+    const presenceTimer = window.setInterval(beat, 20000);
+    const onVisible = () => { if (!document.hidden) { beat(); void load(false); } };
     document.addEventListener("visibilitychange", onVisible);
 
     const pruneTimer = window.setInterval(() => {
@@ -490,6 +568,7 @@ export function useRoom(room: string) {
       controller.abort();
       window.clearTimeout(timer);
       window.clearInterval(pruneTimer);
+      window.clearInterval(presenceTimer);
       document.removeEventListener("visibilitychange", onVisible);
       es.close();
     };
@@ -515,6 +594,7 @@ export type Post = {
   session_title?: string;
   target_node?: string;
   to_agent?: string;
+  to_human?: string;
   reply_to_id?: string;
   confirm_stale?: boolean;
   native_session_id?: string;
@@ -535,6 +615,41 @@ async function callMcpTool<T>(name: string, args: Record<string, unknown>): Prom
   });
   if (reply.error) throw new Error(reply.error.message);
   return JSON.parse(reply.result?.content?.[0]?.text || "{}") as T;
+}
+
+/** 人类成员在作战室内的在线心跳（页面可见时由 useRoom 定时调用）。 */
+export async function heartbeatPresence(room: string, status: "online" | "away" = "online") {
+  return request<{ ok: boolean }>("/api/v1/war-room/presence", {
+    method: "POST",
+    body: JSON.stringify({ room, status }),
+  });
+}
+
+/** 读取项目成员、在线同事与待同事接手的派单。 */
+export async function fetchRoomPeople(room: string) {
+  const query = room ? "?room=" + encodeURIComponent(room) : "";
+  return request<{
+    room_project?: RoomProject | null;
+    room_members?: HumanPresence[];
+    online_humans?: HumanPresence[];
+    pending_human_dispatches?: HumanDispatch[];
+  }>("/api/v1/war-room/people" + query);
+}
+
+/** 邀请已有星屿账号的同事加入当前房间绑定的组织项目。 */
+export async function inviteRoomMember(room: string, email: string, role: "admin" | "editor" | "viewer" = "editor") {
+  return request<HumanPresence>("/api/v1/war-room/invite", {
+    method: "POST",
+    body: JSON.stringify({ room, email, role }),
+  });
+}
+
+/** 同事接手一条指派给自己的派单。 */
+export async function claimRoomMessage(messageId: string) {
+  return request<{ ok: boolean; status: string; claimed_by?: string }>("/api/v1/war-room/claim", {
+    method: "POST",
+    body: JSON.stringify({ message_id: messageId }),
+  });
 }
 
 /** 复用 MCP 协作总线的 writer 鉴权、派单路由及多机防冲突校验。 */

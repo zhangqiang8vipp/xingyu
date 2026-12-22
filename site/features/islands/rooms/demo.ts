@@ -224,6 +224,18 @@ Completed magazine reader, draft preview, and master-detail knowledge explorer u
     rooms: ["xingyu", "docs-site"],
     can_post: true,
     updated: new Date(),
+    // 同一项目里的同事账号：项目成员 + 当前在线的人（人 + 智能体混合调度）
+    online_humans: [
+      { id: "usr-linyu", display_name: zh ? "林屿" : "Lin Yu", handle: "linyu", email: "linyu@xingyu.space", role: "owner", room, status: "online", online: true, last_seen_at: ago(0.2) },
+      { id: "usr-shen", display_name: zh ? "沈知远" : "Shen Zhiyuan", handle: "shenzy", email: "shenzy@xingyu.space", role: "editor", room, status: "online", online: true, last_seen_at: ago(0.6) },
+    ],
+    room_project: { id: "ws-xingyu", name: zh ? "星屿 · 主站点" : "Xingyu · Web", slug: room || "xingyu", owner_id: "usr-linyu", owner_name: zh ? "林屿" : "Lin Yu" },
+    room_members: [
+      { id: "usr-linyu", display_name: zh ? "林屿" : "Lin Yu", handle: "linyu", email: "linyu@xingyu.space", role: "owner", room, status: "online", online: true, last_seen_at: ago(0.2) },
+      { id: "usr-shen", display_name: zh ? "沈知远" : "Shen Zhiyuan", handle: "shenzy", email: "shenzy@xingyu.space", role: "editor", room, status: "online", online: true, last_seen_at: ago(0.6) },
+      { id: "usr-zhou", display_name: zh ? "周岚" : "Zhou Lan", handle: "zhoulan", email: "zhoulan@xingyu.space", role: "viewer", online: false },
+    ],
+    pending_human_dispatches: [],
     // Four connected endpoints ("四端在线协同": 公司主力机 + 随身 MacBook + 家里 Linux 工作站 + 云端沙箱)
     online_relays: [
       {

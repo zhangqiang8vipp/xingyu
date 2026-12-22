@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -56,6 +57,7 @@ func (s *Server) handleRoomPost(ctx context.Context, pc *domain.PrincipalContext
 		RejectedAlternatives []string       `json:"rejected_alternatives"`
 		FromAgent            string         `json:"from_agent"`
 		ToAgent              string         `json:"to_agent"`
+		ToHuman              string         `json:"to_human"` // optional: human account (email or handle) assigned via a dispatch
 		TargetNode           string         `json:"target_node"`
 		ConfirmStale         bool           `json:"confirm_stale"`
 		Kind                 string         `json:"kind"` // handoff | decision | question | status | review | dispatch | result
@@ -77,10 +79,11 @@ func (s *Server) handleRoomPost(ctx context.Context, pc *domain.PrincipalContext
 		fromAgent = "agent"
 	}
 	toAgent := strings.TrimSpace(strings.TrimPrefix(in.ToAgent, "@"))
+	humanTarget := strings.TrimSpace(strings.TrimPrefix(in.ToHuman, "@"))
 	kind := strings.ToLower(strings.TrimSpace(in.Kind))
 	if kind == "" {
-		if toAgent != "" {
-			kind = "handoff"
+		if toAgent != "" || humanTarget != "" {
+			kind = "dispatch"
 		} else {
 			kind = "status"
 		}
@@ -89,6 +92,9 @@ func (s *Server) handleRoomPost(ctx context.Context, pc *domain.PrincipalContext
 	case "handoff", "decision", "question", "status", "review", "dispatch", "result", "checkpoint":
 	default:
 		return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "kind must be handoff, decision, question, status, review, dispatch, result, or checkpoint", nil)
+	}
+	if err := s.authorizeRoom(ctx, pc, room); err != nil {
+		return nil, err
 	}
 
 	var docPtr *uuid.UUID
@@ -154,9 +160,36 @@ func (s *Server) handleRoomPost(ctx context.Context, pc *domain.PrincipalContext
 	var matchingNodes []string
 	var availableOnRoom []string
 	var candidates []relayCandidate
+	var assigneeID *uuid.UUID
+	var humanAssigneeName string
 	err := s.appPool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
+		// Human assignee: resolve the human account before the relay pre-flight checks.
+		if humanTarget != "" {
+			var pid uuid.UUID
+			var handle, display string
+			herr := tx.QueryRow(ctx, `
+				SELECT id, COALESCE(handle, ''), display_name
+				FROM principals
+				WHERE (LOWER(email) = LOWER($1) OR LOWER(handle) = LOWER($1))
+				  AND principal_type = 'user' AND status = 'active'
+				LIMIT 1
+			`, humanTarget).Scan(&pid, &handle, &display)
+			if errors.Is(herr, pgx.ErrNoRows) {
+				return domain.NewError(http.StatusNotFound, domain.ErrNotFound, "no human account matches "+humanTarget, nil)
+			}
+			if herr != nil {
+				return herr
+			}
+			assigneeID = &pid
+			humanAssigneeName = display
+			if handle != "" {
+				toAgent = handle
+			} else {
+				toAgent = display
+			}
+		}
 		// Pre-flight multi-PC safety checks for dispatch BEFORE inserting
-		if kind == "dispatch" {
+		if kind == "dispatch" && assigneeID == nil {
 			rows, qerr := tx.Query(ctx, `
 				SELECT node_id, rooms_meta FROM agent_relay_nodes
 				WHERE status = 'online'
@@ -270,10 +303,10 @@ func (s *Server) handleRoomPost(ctx context.Context, pc *domain.PrincipalContext
 			}
 		}
 		if err := tx.QueryRow(ctx, `
-			INSERT INTO agent_room_messages (tenant_id, room, from_agent, to_agent, target_node, kind, status, document_id, body, metadata, actor_id)
-			VALUES ($1, $2, $3, $4, $5, $6, 'open', $7, $8, $9::jsonb, $10)
+			INSERT INTO agent_room_messages (tenant_id, room, from_agent, to_agent, target_node, kind, status, document_id, body, metadata, actor_id, assignee_principal_id)
+			VALUES ($1, $2, $3, $4, $5, $6, 'open', $7, $8, $9::jsonb, $10, $11)
 			RETURNING id, created_at
-		`, pc.TenantID, room, fromAgent, toAgent, targetNode, kind, docPtr, body, string(metaJSON), pc.ActorID).Scan(&msgID, &createdAt); err != nil {
+		`, pc.TenantID, room, fromAgent, toAgent, targetNode, kind, docPtr, body, string(metaJSON), pc.ActorID, assigneeID).Scan(&msgID, &createdAt); err != nil {
 			return err
 		}
 		if supID, perr := uuid.Parse(strings.TrimSpace(in.SupersedesID)); perr == nil {
@@ -329,7 +362,11 @@ func (s *Server) handleRoomPost(ctx context.Context, pc *domain.PrincipalContext
 	if eff := strings.TrimSpace(in.Effort); eff != "" {
 		out["effort"] = eff
 	}
-	if kind == "dispatch" {
+	if assigneeID != nil {
+		out["assignee_type"] = "human"
+		out["assignee_id"] = *assigneeID
+		out["assignee_name"] = humanAssigneeName
+	} else if kind == "dispatch" {
 		if matchingNodes == nil {
 			matchingNodes = []string{}
 		}
@@ -984,8 +1021,39 @@ func (s *Server) WarRoomOverview(ctx context.Context, pc *domain.PrincipalContex
 	pendingDecisions := make([]map[string]any, 0)
 	activeLeases := make([]map[string]any, 0)
 	recentDecisions := make([]map[string]any, 0)
+	onlineHumans := make([]map[string]any, 0)
+	boundRooms := map[string]bool{}
+	allowedRooms := map[string]bool{}
 
 	err := s.appPool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
+		// Project membership: rooms bound to a workspace are only visible to its members.
+		if pc.ActorType == "user" {
+			if brows, berr := tx.Query(ctx, `
+				SELECT b.room,
+				       (w.owner_principal_id = $1 OR EXISTS (
+				          SELECT 1 FROM acl_grants g
+				          WHERE g.resource_type = 'workspace' AND g.resource_id = b.workspace_id
+				            AND g.subject_type = 'user' AND g.subject_id = $1
+				            AND g.effect = 'allow' AND g.grant_status = 'active' AND g.revoked_at IS NULL
+				            AND (g.expires_at IS NULL OR g.expires_at > NOW())
+				       ))
+				FROM agent_room_projects b JOIN workspaces w ON w.id = b.workspace_id
+			`, pc.EffectiveUserID()); berr == nil {
+				defer brows.Close()
+				for brows.Next() {
+					var rm string
+					var ok bool
+					if brows.Scan(&rm, &ok) == nil {
+						boundRooms[rm] = true
+						allowedRooms[rm] = ok
+					}
+				}
+				brows.Close()
+			}
+			if roomFilter != "" && boundRooms[roomFilter] && !allowedRooms[roomFilter] {
+				return domain.NewError(http.StatusForbidden, domain.ErrForbiddenACL, "not a member of this room's project", nil)
+			}
+		}
 		if rows, qerr := tx.Query(ctx, `
 			SELECT DISTINCT room
 			FROM agent_room_messages
@@ -1103,16 +1171,88 @@ func (s *Server) WarRoomOverview(ctx context.Context, pc *domain.PrincipalContex
 			}
 			rows.Close()
 		}
+		if rows, qerr := tx.Query(ctx, `
+			SELECT p.id, p.display_name, COALESCE(p.handle, ''), COALESCE(p.email, ''), pr.room, pr.status, pr.last_seen_at
+			FROM agent_room_presence pr
+			JOIN principals p ON p.id = pr.principal_id
+			WHERE pr.last_seen_at > NOW() - INTERVAL '45 seconds' AND p.status = 'active'
+			  AND ($1 = '' OR pr.room = $1)
+			ORDER BY pr.last_seen_at DESC
+			LIMIT 20
+		`, roomFilter); qerr == nil {
+			defer rows.Close()
+			for rows.Next() {
+				var id uuid.UUID
+				var name, handle, email, prRoom, prStatus string
+				var seen time.Time
+				if rows.Scan(&id, &name, &handle, &email, &prRoom, &prStatus, &seen) == nil {
+					onlineHumans = append(onlineHumans, map[string]any{
+						"id": id, "display_name": name, "handle": handle, "email": email,
+						"room": prRoom, "status": prStatus, "online": true,
+						"last_seen_at": seen.UTC().Format(time.RFC3339),
+					})
+				}
+			}
+			rows.Close()
+		}
 		return nil
 	})
 	if err != nil {
 		return nil, err
+	}
+	// Hide rooms bound to projects the caller cannot access.
+	canSee := func(rm string) bool { return !boundRooms[rm] || allowedRooms[rm] }
+	if len(boundRooms) > 0 {
+		rooms := activeRooms[:0]
+		for _, rm := range activeRooms {
+			if canSee(rm) {
+				rooms = append(rooms, rm)
+			}
+		}
+		activeRooms = rooms
+		relays := onlineRelays[:0]
+		for _, relay := range onlineRelays {
+			if rms, ok := relay["rooms"].([]string); ok {
+				vis := make([]string, 0, len(rms))
+				for _, rm := range rms {
+					if canSee(rm) {
+						vis = append(vis, rm)
+					}
+				}
+				if len(rms) > 0 && len(vis) == 0 {
+					continue
+				}
+				relay["rooms"] = vis
+			}
+			relays = append(relays, relay)
+		}
+		onlineRelays = relays
+		filterByRoom := func(items []map[string]any) []map[string]any {
+			kept := items[:0]
+			for _, it := range items {
+				if rm, _ := it["room"].(string); canSee(rm) {
+					kept = append(kept, it)
+				}
+			}
+			return kept
+		}
+		pendingDecisions = filterByRoom(pendingDecisions)
+		activeLeases = filterByRoom(activeLeases)
+		recentDecisions = filterByRoom(recentDecisions)
+		humans := onlineHumans[:0]
+		for _, h := range onlineHumans {
+			if rm, _ := h["room"].(string); canSee(rm) {
+				humans = append(humans, h)
+			}
+		}
+		onlineHumans = humans
 	}
 	health, _ := s.buildKnowledgeHealth(ctx, pc, 10)
 	return map[string]any{
 		"room_filter":       roomFilter,
 		"active_rooms":      activeRooms,
 		"online_relays":     onlineRelays,
+		"online_humans":     onlineHumans,
 		"pending_decisions": pendingDecisions,
 		"active_leases":     activeLeases,
 		"recent_decisions":  recentDecisions,
