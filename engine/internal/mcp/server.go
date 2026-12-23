@@ -233,7 +233,7 @@ func registerCoreTools() []ToolDef {
 		{Name: "knowledge_search", Title: "知识检索（全空间通用知识库）", Profile: "reader", Toolset: "core", Meta: map[string]any{"anthropic/alwaysLoad": true}, Description: "Use FIRST ONLY for questions about content stored in XINGYU spaces (manuals/docs/chapters/ledgers/records/decisions); do NOT call for local files, code edits, shell commands, live web, or chit-chat. 全空间通用知识库检索（不限行业/领域/单个空间）：查文档、章节、段落、台账、手册、接口、配置、参数、日志、告警、记录、纪要、代码说明、检索片段等；中英文及技术术语均可，覆盖研发、运维、安全、医疗卫健、政务、项目、学习、生活等各类知识。先检索，不要先扫目录或大纲；一次返回每条命中的 space_id、章节路径(ast_path)、片段(snippet)、行号(lines)、document_id/chunk_id，以及 elapsed_ms 服务端耗时。space_id 支持 uuid/slug/name 或数组，省略即搜索全部可读空间；detail=auto 默认 top1 完整块，snippet_complete=true 可直接引用、无需再读；仅截断时再 document_get(mode='hit')。top_k is 1..20 (default 5). max_snippet_chars is 200..4000 (default 1200).", InputSchema: obj(map[string]any{"query": str, "space_id": spaceRef, "tier": str, "top_k": num, "detail": enum("auto", "brief", "compact", "full"), "max_snippet_chars": num, "min_score_ratio": map[string]any{"type": "number"}, "private_key": str}, "query")},
 		{Name: "agent_bootstrap_get", Title: "读取 Agent 自举配置（个人 > 项目 > 组织 > 全局）", Profile: "reader", Toolset: "core", Meta: map[string]any{"anthropic/alwaysLoad": true}, Description: "Use to read the effective Agent bootstrap config for the current project/user: 合并 XINGYU 全局、组织、项目、个人四层的 MCP、规则、技能（优先级 个人 > 项目 > 组织 > 全局），返回可直接安装的 effective 与来源；资源入口 xingyu://bootstrap/current。", InputSchema: obj(map[string]any{"room": str, "agent": str, "project_space_id": str, "include_layers": boolT})},
 		{Name: "space_list", Title: "空间列表", Profile: "reader", Toolset: "core", Description: "List readable spaces. Use when choosing a space_id to scope knowledge_search across any workspace or domain. Returns id/name/slug/description; descriptions are trigger metadata. limit is 1..50 (default 50).", InputSchema: obj(map[string]any{"workspace_id": str, "limit": num})},
-		{Name: "document_get", Title: "读取文档（片段/章节/大纲）", Profile: "reader", Toolset: "core", Meta: map[string]any{"anthropic/alwaysLoad": true}, Description: "Fallback reader after knowledge_search. Use only when knowledge_search misses, or to expand a hit or read a known section. mode=hit (chunk_id/chunk_ids from search; before/after are 0..40, default 6; max_chars is 1..6000, default 1500), section (start_line..end_line), outline (broad browsing only), history (limit is 1..50, default 20), relations, full. Prefer hit/section; never outline several large docs before searching.", InputSchema: obj(map[string]any{"document_id": str, "chunk_id": str, "chunk_ids": strArr, "mode": enum("outline", "section", "hit", "history", "relations", "full"), "start_line": num, "end_line": num, "before": num, "after": num, "max_chars": num, "limit": num, "include_related": boolT, "private_key": str, "reveal_vaults": boolT})},
+		{Name: "document_get", Title: "读取文档（片段/章节/大纲）", Profile: "reader", Toolset: "core", Meta: map[string]any{"anthropic/alwaysLoad": true}, Description: "Fallback reader after knowledge_search. Use only when knowledge_search misses, or to expand a hit or read a known section. mode=hit (chunk_id/chunk_ids from search; before/after are 0..40, default 6; max_chars is 1..6000, default 1500; chunk_ids accepts at most 10 items, more is rejected with 400), section (start_line..end_line; optional max_chars 1..6000, omitted = unlimited, out-of-range is rejected with 400), outline (broad browsing only), history (limit is 1..50, default 20), relations, full. Prefer hit/section; never outline several large docs before searching.", InputSchema: obj(map[string]any{"document_id": str, "chunk_id": str, "chunk_ids": strArr, "mode": enum("outline", "section", "hit", "history", "relations", "full"), "start_line": num, "end_line": num, "before": num, "after": num, "max_chars": num, "limit": num, "include_related": boolT, "private_key": str, "reveal_vaults": boolT})},
 		{Name: "document_patch", Profile: "writer", Toolset: "core", Description: "Incremental edit; use for most changes (replace_text/replace_lines/replace_section/append/insert_after_heading). Use document_update only for full rewrites.", InputSchema: obj(map[string]any{
 			"document_id":    str,
 			"base_version":   num,
@@ -756,10 +756,21 @@ func (s *Server) callTool(ctx context.Context, pc *domain.PrincipalContext, name
 			if maxCharsErr != nil {
 				return nil, maxCharsErr
 			}
+			if len(in.ChunkIDs) > maxHitBatchChunks {
+				return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "chunk_ids must contain at most 10 items", nil)
+			}
 			if len(in.ChunkIDs) > 0 {
 				return s.readDocumentHits(ctx, pc, in.ChunkIDs, &before, &after, maxChars, in.PrivateKey, in.RevealVaults)
 			}
 			return s.readDocumentHit(ctx, pc, in.ChunkID, &before, &after, maxChars, in.PrivateKey, in.RevealVaults)
+		}
+		sectionMaxChars := 0
+		if mode == "section" {
+			validatedSectionMaxChars, sectionMaxErr := parseMCPRange("max_chars", in.MaxChars, 0, 1, maxHitMaxChars)
+			if sectionMaxErr != nil {
+				return nil, sectionMaxErr
+			}
+			sectionMaxChars = validatedSectionMaxChars
 		}
 		if mode == "history" {
 			limit, limitErr := parseMCPLimit(in.Limit, 20, 50)
@@ -798,10 +809,6 @@ func (s *Server) callTool(ctx context.Context, pc *domain.PrincipalContext, name
 			}
 			return out, nil
 		case "section":
-			sectionMaxChars := 0
-			if in.MaxChars != nil {
-				sectionMaxChars = *in.MaxChars
-			}
 			return compactDocSection(d, in.StartLine, in.EndLine, sectionMaxChars), nil
 		default:
 			return d, nil

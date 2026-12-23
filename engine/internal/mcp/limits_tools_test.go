@@ -628,3 +628,92 @@ func TestPublicGetArgumentValidation(t *testing.T) {
 		t.Error("public_get tool not listed")
 	}
 }
+
+// document_get(mode="hit") rejects more than 10 chunk_ids instead of silently truncating the
+// batch, and document_get(mode="section") validates an explicit max_chars strictly (1..6000,
+// omitted = unlimited) instead of passing 0/negative/oversized values straight to the slicer.
+func TestDocumentGetBatchAndSectionValidation(t *testing.T) {
+	srv := NewServer(nil, nil, nil, nil, nil, nil, nil, nil)
+	pc := &domain.PrincipalContext{
+		TenantID:     uuid.New(),
+		ActorID:      uuid.New(),
+		ToolProfiles: []string{"reader", "writer"},
+		Scopes:       map[string]bool{"knowledge:read": true},
+	}
+	call := func(args string) RPCResponse {
+		return srv.Dispatch(context.Background(), pc, RPCRequest{
+			JSONRPC: "2.0", ID: []byte("1"), Method: "tools/call",
+			Params: []byte(`{"name":"document_get","arguments":` + args + `}`),
+		})
+	}
+	ids := func(n int) string {
+		parts := make([]string, 0, n)
+		for i := 0; i < n; i++ {
+			parts = append(parts, `"`+uuid.NewString()+`"`)
+		}
+		return "[" + strings.Join(parts, ",") + "]"
+	}
+
+	eleven := ids(11)
+	for _, args := range []string{
+		`{"mode":"hit","chunk_ids":` + eleven + `}`,
+		`{"chunk_ids":` + eleven + `}`,
+		`{"mode":"hit","chunk_ids":` + eleven + `,"before":2,"after":2,"max_chars":500}`,
+	} {
+		r := call(args)
+		if r.Error == nil || !strings.Contains(r.Error.Message, "chunk_ids must contain at most 10 items") {
+			t.Errorf("document_get %s: got %+v, want chunk_ids must contain at most 10 items", args, r.Error)
+		}
+	}
+	if r := call(`{"mode":"hit","chunk_ids":` + eleven + `,"max_chars":0}`); r.Error == nil || !strings.Contains(r.Error.Message, "max_chars must be between 1 and 6000") {
+		t.Errorf("11 chunk_ids + bad max_chars: got %+v, want max_chars error first", r.Error)
+	}
+	// Exactly 10 items is accepted and reaches the batch reader (no DB in unit tests).
+	for _, args := range []string{
+		`{"mode":"hit","chunk_ids":` + ids(10) + `}`,
+		`{"chunk_ids":` + ids(10) + `,"max_chars":6000}`,
+	} {
+		if r := call(args); r.Error != nil || r.Result == nil {
+			t.Errorf("document_get %s: got %+v, want batch result", args, r)
+		}
+	}
+
+	// mode=section validates max_chars before resolving the document.
+	for _, args := range []string{
+		`{"mode":"section","max_chars":0}`,
+		`{"mode":"section","max_chars":-5}`,
+		`{"mode":"section","max_chars":6001}`,
+		`{"mode":"section","document_id":"` + uuid.NewString() + `","max_chars":6001}`,
+	} {
+		r := call(args)
+		if r.Error == nil || !strings.Contains(r.Error.Message, "max_chars must be between 1 and 6000") {
+			t.Errorf("document_get %s: got %+v, want max_chars must be between 1 and 6000", args, r.Error)
+		}
+	}
+	for _, args := range []string{
+		`{"mode":"section"}`,
+		`{"mode":"section","max_chars":1}`,
+		`{"mode":"section","max_chars":6000}`,
+		`{"mode":"section","start_line":2,"end_line":4,"max_chars":100}`,
+	} {
+		r := call(args)
+		if r.Error == nil || !strings.Contains(r.Error.Message, "document_id is required") {
+			t.Errorf("document_get %s: got %+v, want document_id is required after validation", args, r.Error)
+		}
+	}
+
+	for _, td := range srv.tools {
+		if td.Name == "document_get" {
+			for _, phrase := range []string{"chunk_ids accepts at most 10 items", "optional max_chars 1..6000, omitted = unlimited"} {
+				if !strings.Contains(td.Description, phrase) {
+					t.Errorf("document_get description missing %q", phrase)
+				}
+			}
+		}
+	}
+	for _, phrase := range []string{"chunk_ids accepts at most 10 items (more is rejected with 400)", "mode='section' accepts optional max_chars 1..6000, omitted = unlimited"} {
+		if !strings.Contains(productManualMarkdown, phrase) {
+			t.Errorf("product manual missing %q", phrase)
+		}
+	}
+}
