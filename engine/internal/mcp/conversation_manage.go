@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/google/uuid"
@@ -37,18 +38,19 @@ func (m conversationMemberSpec) key() string {
 func conversationManageTool() ToolDef {
 	return ToolDef{
 		Name:    "conversation_manage",
-		Title:   "管理会话（建群/建单聊、加人、移人、改标题、退群/转让群主/解散）",
+		Title:   "管理会话（建群/建单聊、加人、移人、改标题、改角色/禁言、退群/转让群主/解散）",
 		Profile: "writer",
 		Toolset: "rooms",
 		Description: "Use to create an Agent Desk group or DM and manage its members without the Web UI. " +
 			"action=create makes a group (kind=group, default) or a dm (kind=dm, exactly one other member in members[]) owned by the calling user and adds members[] (\"agent:<handle>\" or \"human:<uuid>\"; bare values are agent handles); an existing DM pair is reused instead of duplicated. " +
 			"action=add_members adds members[] to conversation_id (or room); action=remove_member removes member (\"agent:<handle>\" or \"human:<uuid>\"); action=rename sets title (<=80 chars, gated by conv_rename). " +
+			"action=update_member changes a human member's role (role: admin, member or readonly; ownership moves via transfer_owner only) and/or mute state (muted=true|false, or muted_until RFC3339 in the future which implies muted=true) on member (\"human:<uuid>\"; group only; owner/admin required; the owner cannot be changed, admins cannot manage other admins or grant admin, and you cannot change your own role or mute yourself). " +
 			"action=leave makes the calling user leave a group (the group owner must transfer ownership first); action=transfer_owner hands the group to another human member (member=\"human:<uuid>\", owner only; the previous owner becomes admin); action=dissolve soft-deletes a group for everyone (owner only, gated by conv_delete; memberships close and invites are revoked). " +
 			"Group owner/admin may add, remove and rename; for agents pass from_agent (its agent role counts too); non-members get conversation not found. Returns conversation_id, room and the active members.",
 		InputSchema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
-				"action":          map[string]any{"type": "string", "enum": []string{"create", "add_members", "remove_member", "rename", "leave", "transfer_owner", "dissolve"}},
+				"action":          map[string]any{"type": "string", "enum": []string{"create", "add_members", "remove_member", "rename", "update_member", "leave", "transfer_owner", "dissolve"}},
 				"kind":            map[string]any{"type": "string", "enum": []string{"group", "dm"}},
 				"title":           map[string]any{"type": "string"},
 				"conversation_id": map[string]any{"type": "string"},
@@ -56,6 +58,9 @@ func conversationManageTool() ToolDef {
 				"from_agent":      map[string]any{"type": "string"},
 				"members":         map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
 				"member":          map[string]any{"type": "string"},
+				"role":            map[string]any{"type": "string", "enum": []string{"admin", "member", "readonly"}},
+				"muted":           map[string]any{"type": "boolean"},
+				"muted_until":     map[string]any{"type": "string"},
 			},
 			"required": []string{"action"},
 		},
@@ -315,15 +320,19 @@ func (s *Server) handleConversationManage(ctx context.Context, pc *domain.Princi
 		FromAgent      string   `json:"from_agent"`
 		Members        []string `json:"members"`
 		Member         string   `json:"member"`
+		Role           *string  `json:"role"`
+		Muted          *bool    `json:"muted"`
+		MutedUntil     *string  `json:"muted_until"`
 	}
 	if err := json.Unmarshal(raw, &in); err != nil {
 		return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid arguments", nil)
 	}
+	const actionList = "action must be create, add_members, remove_member, rename, update_member, leave, transfer_owner or dissolve"
 	action := strings.ToLower(strings.TrimSpace(in.Action))
 	switch action {
-	case "create", "add_members", "remove_member", "rename", "leave", "transfer_owner", "dissolve":
+	case "create", "add_members", "remove_member", "rename", "update_member", "leave", "transfer_owner", "dissolve":
 	default:
-		return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "action must be create, add_members, remove_member, rename, leave, transfer_owner or dissolve", nil)
+		return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, actionList, nil)
 	}
 	if action == "rename" && !s.featureEnabled(ctx, pc, "conv_rename") {
 		return nil, domain.NewError(http.StatusNotFound, domain.ErrNotFound, "feature disabled: conv_rename", nil)
@@ -340,6 +349,11 @@ func (s *Server) handleConversationManage(ctx context.Context, pc *domain.Princi
 			return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "cannot transfer ownership to yourself", nil)
 		}
 	}
+	if action == "update_member" {
+		if _, err := parseUpdateMemberInput(pc, in.Member, in.Role, in.Muted, in.MutedUntil); err != nil {
+			return nil, err
+		}
+	}
 	if s.appPool == nil {
 		return nil, domain.NewError(http.StatusServiceUnavailable, domain.ErrInternal, "db unavailable", nil)
 	}
@@ -353,6 +367,8 @@ func (s *Server) handleConversationManage(ctx context.Context, pc *domain.Princi
 		return s.conversationManageRemoveMember(ctx, pc, in.ConversationID, in.Room, agent, in.Member)
 	case "rename":
 		return s.conversationManageRename(ctx, pc, in.ConversationID, in.Room, agent, in.Title)
+	case "update_member":
+		return s.conversationManageUpdateMember(ctx, pc, in.ConversationID, in.Room, agent, in.Member, in.Role, in.Muted, in.MutedUntil)
 	case "leave":
 		return s.conversationManageLeave(ctx, pc, in.ConversationID, in.Room)
 	case "transfer_owner":
@@ -360,7 +376,170 @@ func (s *Server) handleConversationManage(ctx context.Context, pc *domain.Princi
 	case "dissolve":
 		return s.conversationManageDissolve(ctx, pc, in.ConversationID, in.Room)
 	}
-	return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "action must be create, add_members, remove_member, rename, leave, transfer_owner or dissolve", nil)
+	return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, actionList, nil)
+}
+
+// conversationMemberUpdate is the validated form of an update_member request: which member,
+// an optional new role and an optional mute change (mirrors REST changeConversationMemberRole).
+type conversationMemberUpdate struct {
+	Member     conversationMemberSpec
+	HasRole    bool
+	Role       string
+	MuteChange bool
+	Muted      bool
+	MutedUntil *time.Time
+}
+
+// parseUpdateMemberInput validates update_member arguments without touching the database so
+// malformed calls fail with a deterministic 400 even when the DB is unavailable.
+func parseUpdateMemberInput(pc *domain.PrincipalContext, rawMember string, rawRole *string, muted *bool, rawUntil *string) (*conversationMemberUpdate, error) {
+	roleGiven := rawRole != nil && strings.TrimSpace(*rawRole) != ""
+	untilGiven := rawUntil != nil && strings.TrimSpace(*rawUntil) != ""
+	muteChange := muted != nil || untilGiven
+	if rawRole == nil && muted == nil && rawUntil == nil {
+		return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "role, muted, or muted_until is required", nil)
+	}
+	if !roleGiven && !muteChange {
+		return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "role, muted, or muted_until is required", nil)
+	}
+	spec, ok := parseConversationMemberSpec(rawMember)
+	if !ok || spec.Type != "human" {
+		return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "member is required (human:<uuid>)", nil)
+	}
+	u := &conversationMemberUpdate{Member: spec, HasRole: roleGiven, MuteChange: muteChange}
+	if roleGiven {
+		role := strings.ToLower(strings.TrimSpace(*rawRole))
+		switch role {
+		case "owner":
+			return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "use transfer_owner to change group ownership", nil)
+		case "admin", "member", "readonly":
+			u.Role = role
+		default:
+			return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "role must be admin, member, or readonly", nil)
+		}
+	}
+	if muted != nil {
+		u.Muted = *muted
+	}
+	if untilGiven {
+		t, err := time.Parse(time.RFC3339, strings.TrimSpace(*rawUntil))
+		if err != nil {
+			return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "muted_until must be RFC3339", nil)
+		}
+		if !t.After(time.Now()) {
+			return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "muted_until must be in the future", nil)
+		}
+		u.Muted = true
+		u.MutedUntil = &t
+	}
+	self := strings.EqualFold(spec.ID, pc.EffectiveUserID().String())
+	if u.MuteChange && self {
+		return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "cannot mute yourself", nil)
+	}
+	if u.HasRole && self {
+		return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "cannot change your own role", nil)
+	}
+	return u, nil
+}
+
+// conversationManageUpdateMember changes a human member's group role and/or mute state,
+// mirroring REST PATCH /conversations/{id}/members/{memberID}: group only, caller must be
+// owner/admin (human principal or from_agent role), the owner cannot be changed, admins
+// cannot manage admins or grant admin, and neither your own role nor your own mute can change.
+func (s *Server) conversationManageUpdateMember(ctx context.Context, pc *domain.PrincipalContext, rawConvID, room, agent, rawMember string, rawRole *string, muted *bool, rawUntil *string) (any, error) {
+	upd, err := parseUpdateMemberInput(pc, rawMember, rawRole, muted, rawUntil)
+	if err != nil {
+		return nil, err
+	}
+	convID, err := s.resolveManageTargetID(ctx, pc, rawConvID, room)
+	if err != nil {
+		return nil, err
+	}
+	var (
+		target   conversationManageTarget
+		targetID string
+		newRole  string
+		newMuted bool
+		newUntil *time.Time
+	)
+	err = s.appPool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
+		t, lerr := loadConversationManageTarget(ctx, tx, pc.TenantID, convID, pc.EffectiveUserID(), agent)
+		if lerr != nil {
+			return lerr
+		}
+		target = *t
+		if t.Kind != "group" {
+			return domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "roles and mute are only supported in group conversations", nil)
+		}
+		if conversationRoleRank(t.Role) < conversationRoleRank("admin") {
+			return domain.NewError(http.StatusForbidden, domain.ErrForbiddenACL, "only group owner or admin can change roles", nil)
+		}
+		var current string
+		var curMuted bool
+		var curUntil *time.Time
+		qerr := tx.QueryRow(ctx, `
+			SELECT member_id, COALESCE(NULLIF(role, ''), 'member'), muted, muted_until FROM agent_conversation_members
+			WHERE tenant_id = $1 AND conversation_id = $2 AND member_type = 'human' AND LOWER(member_id) = LOWER($3) AND left_at IS NULL
+			FOR UPDATE
+		`, pc.TenantID, convID, upd.Member.ID).Scan(&targetID, &current, &curMuted, &curUntil)
+		if errors.Is(qerr, pgx.ErrNoRows) {
+			return domain.NewError(http.StatusNotFound, domain.ErrNotFound, "member not found", nil)
+		}
+		if qerr != nil {
+			return qerr
+		}
+		current = strings.ToLower(strings.TrimSpace(current))
+		if current == "owner" {
+			return domain.NewError(http.StatusForbidden, domain.ErrForbiddenACL, "the group owner cannot be changed", nil)
+		}
+		if t.Role == "admin" && current == "admin" {
+			return domain.NewError(http.StatusForbidden, domain.ErrForbiddenACL, "only the group owner can manage admins", nil)
+		}
+		newRole = current
+		if upd.HasRole {
+			if t.Role == "admin" && upd.Role == "admin" {
+				return domain.NewError(http.StatusForbidden, domain.ErrForbiddenACL, "only the group owner can manage admin roles", nil)
+			}
+			newRole = upd.Role
+		}
+		newMuted, newUntil = curMuted, curUntil
+		if upd.MuteChange {
+			newMuted, newUntil = upd.Muted, upd.MutedUntil
+		}
+		if _, err := tx.Exec(ctx, `
+			UPDATE agent_conversation_members SET role = $4, muted = $5, muted_until = $6
+			WHERE tenant_id = $1 AND conversation_id = $2 AND member_type = 'human' AND LOWER(member_id) = LOWER($3) AND left_at IS NULL
+		`, pc.TenantID, convID, targetID, newRole, newMuted, newUntil); err != nil {
+			return err
+		}
+		if upd.HasRole && newRole != current {
+			recordMCPConversationEvent(ctx, tx, pc, convID, "member.role_changed", "human", targetID, map[string]any{"from": current, "to": newRole, "via": "mcp"})
+		}
+		if upd.MuteChange {
+			action := "member.unmuted"
+			detail := map[string]any{"via": "mcp"}
+			if newMuted {
+				action = "member.muted"
+				if newUntil != nil {
+					detail["muted_until"] = newUntil.UTC().Format(time.RFC3339)
+				}
+			}
+			recordMCPConversationEvent(ctx, tx, pc, convID, action, "human", targetID, detail)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	memberPayload := map[string]any{"member_type": "human", "member_id": targetID, "role": newRole, "muted": newMuted}
+	if newUntil != nil {
+		memberPayload["muted_until"] = newUntil.UTC().Format(time.RFC3339)
+	}
+	s.broadcastConversationEvent(ctx, pc, convID, "conversation.updated", map[string]any{
+		"conversation_id": convID.String(),
+		"member":          memberPayload,
+	})
+	return map[string]any{"conversation_id": convID.String(), "room": target.Room, "member": memberPayload, "via": "mcp"}, nil
 }
 
 // humanConversationMembershipRole returns the calling human's own active role in a conversation,

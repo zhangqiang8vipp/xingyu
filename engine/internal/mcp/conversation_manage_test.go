@@ -45,7 +45,7 @@ func TestConversationManageToolAdvertisedInRoomsToolset(t *testing.T) {
 	props, _ := manage.InputSchema["properties"].(map[string]any)
 	actionProp, _ := props["action"].(map[string]any)
 	enumVals, _ := actionProp["enum"].([]string)
-	if strings.Join(enumVals, ",") != "create,add_members,remove_member,rename,leave,transfer_owner,dissolve" {
+	if strings.Join(enumVals, ",") != "create,add_members,remove_member,rename,update_member,leave,transfer_owner,dissolve" {
 		t.Fatalf("conversation_manage action enum = %v", actionProp["enum"])
 	}
 	req, _ := manage.InputSchema["required"].([]string)
@@ -77,7 +77,7 @@ func TestConversationManageValidationWithoutDB(t *testing.T) {
 			Params: []byte(`{"name":"conversation_manage","arguments":` + args + `}`),
 		})
 	}
-	if r := call(`{}`); r.Error == nil || !strings.Contains(r.Error.Message, "action must be create, add_members, remove_member, rename, leave, transfer_owner or dissolve") {
+	if r := call(`{}`); r.Error == nil || !strings.Contains(r.Error.Message, "action must be create, add_members, remove_member, rename, update_member, leave, transfer_owner or dissolve") {
 		t.Fatalf("expected action validation error, got %+v", r.Error)
 	}
 	if r := call(`{"action":"explode"}`); r.Error == nil || !strings.Contains(r.Error.Message, "action must be") {
@@ -88,6 +88,7 @@ func TestConversationManageValidationWithoutDB(t *testing.T) {
 		`{"action":"add_members","conversation_id":"` + uuid.NewString() + `","members":["agy-app"]}`,
 		`{"action":"remove_member","conversation_id":"` + uuid.NewString() + `","member":"agent:agy-app"}`,
 		`{"action":"rename","conversation_id":"` + uuid.NewString() + `","title":"x"}`,
+		`{"action":"update_member","conversation_id":"` + uuid.NewString() + `","member":"human:` + uuid.NewString() + `","role":"admin"}`,
 		`{"action":"leave","conversation_id":"` + uuid.NewString() + `"}`,
 		`{"action":"transfer_owner","conversation_id":"` + uuid.NewString() + `","member":"human:` + uuid.NewString() + `"}`,
 		`{"action":"dissolve","conversation_id":"` + uuid.NewString() + `"}`,
@@ -106,6 +107,27 @@ func TestConversationManageValidationWithoutDB(t *testing.T) {
 	}
 	if r := call(`{"action":"transfer_owner","conversation_id":"` + uuid.NewString() + `","member":"human:` + self + `"}`); r.Error == nil || !strings.Contains(r.Error.Message, "cannot transfer ownership to yourself") {
 		t.Fatalf("expected self-transfer validation, got %+v", r.Error)
+	}
+	// update_member pre-DB validation (deterministic 400 before the db unavailable check).
+	conv := uuid.NewString()
+	other := uuid.NewString()
+	updateCases := []struct {
+		args string
+		want string
+	}{
+		{`{"action":"update_member","conversation_id":"` + conv + `","member":"human:` + other + `"}`, "role, muted, or muted_until is required"},
+		{`{"action":"update_member","conversation_id":"` + conv + `","member":"agent:agy-app","role":"admin"}`, "member is required (human:<uuid>)"},
+		{`{"action":"update_member","conversation_id":"` + conv + `","member":"human:` + other + `","role":"owner"}`, "use transfer_owner to change group ownership"},
+		{`{"action":"update_member","conversation_id":"` + conv + `","member":"human:` + other + `","role":"superuser"}`, "role must be admin, member, or readonly"},
+		{`{"action":"update_member","conversation_id":"` + conv + `","member":"human:` + other + `","muted_until":"not-a-time"}`, "muted_until must be RFC3339"},
+		{`{"action":"update_member","conversation_id":"` + conv + `","member":"human:` + other + `","muted_until":"2020-01-01T00:00:00Z"}`, "muted_until must be in the future"},
+		{`{"action":"update_member","conversation_id":"` + conv + `","member":"human:` + self + `","muted":true}`, "cannot mute yourself"},
+		{`{"action":"update_member","conversation_id":"` + conv + `","member":"human:` + self + `","role":"readonly"}`, "cannot change your own role"},
+	}
+	for _, tc := range updateCases {
+		if r := call(tc.args); r.Error == nil || !strings.Contains(r.Error.Message, tc.want) {
+			t.Fatalf("expected %q for %s, got %+v", tc.want, tc.args, r.Error)
+		}
 	}
 }
 
