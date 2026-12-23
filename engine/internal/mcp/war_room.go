@@ -275,6 +275,13 @@ func (s *Server) handleRoomPost(ctx context.Context, pc *domain.PrincipalContext
 				return nil
 			}
 		}
+		// Conversation send gates (archived group, readonly/muted member, muted-all, slow mode)
+		// mirror REST POST /conversations/{id}/messages and run after the idempotent replay.
+		if convID != uuid.Nil {
+			if gerr := enforceConversationPostGatesTx(ctx, tx, pc, convID, fromAgent); gerr != nil {
+				return gerr
+			}
+		}
 		// Human assignee: resolve the human account before the relay pre-flight checks.
 		if humanTarget != "" {
 			var pid uuid.UUID
