@@ -6,6 +6,13 @@ import type { StudioProps } from "../studio-kit";
 import {
   addMember,
   createConversation,
+  createInvite,
+  listInvites,
+  revokeInvite,
+  previewInvite,
+  joinInvite,
+  listJoinRequests,
+  decideJoinRequest,
   deleteConversation,
   digestConversation,
   getConversation,
@@ -38,6 +45,9 @@ import {
   type ChatMessage,
   type Conversation,
   type FeatureFlags,
+  type GroupInvite,
+  type InvitePreview,
+  type JoinRequest,
   type SearchHit,
   type TaskAction,
 } from "./api";
@@ -200,6 +210,17 @@ export default function AgentChat({ demo, locale }: StudioProps) {
   const [tasksLoading, setTasksLoading] = useState(false);
   const [tasksErr, setTasksErr] = useState("");
   const [features, setFeatures] = useState<FeatureFlags>(DEFAULT_FEATURES);
+  const [invitesOpen, setInvitesOpen] = useState(false);
+  const [invites, setInvites] = useState<GroupInvite[]>([]);
+  const [joinRequests, setJoinRequests] = useState<JoinRequest[]>([]);
+  const [inviteApproval, setInviteApproval] = useState(false);
+  const [inviteMaxUses, setInviteMaxUses] = useState("");
+  const [inviteBusy, setInviteBusy] = useState(false);
+  const [inviteNote, setInviteNote] = useState("");
+  const [inviteErr, setInviteErr] = useState("");
+  const [invitePreview, setInvitePreview] = useState<InvitePreview | null>(null);
+  const [inviteToken, setInviteToken] = useState("");
+  const [inviteJoinBusy, setInviteJoinBusy] = useState(false);
   const demoMore = useRef<Record<string, ChatMessage[]>>({});
   const listRef = useRef<HTMLDivElement | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
@@ -232,7 +253,14 @@ export default function AgentChat({ demo, locale }: StudioProps) {
   }, [activeId, messages, msgCursor, msgHasMore, putMsgCache]);
 
   const active = useMemo(() => conversations.find(c => c.id === activeId), [conversations, activeId]);
-  useEffect(() => { setAnnounceOpen(false); setAnnounceDraft(""); }, [activeId]);
+  useEffect(() => { setAnnounceOpen(false); setAnnounceDraft(""); setInvitesOpen(false); setInviteNote(""); setInviteErr(""); }, [activeId]);
+  useEffect(() => {
+    if (demo || typeof window === "undefined") return;
+    const tok = new URLSearchParams(window.location.search).get("invite") || "";
+    if (!tok) return;
+    setInviteToken(tok);
+    void previewInvite(tok).then(setInvitePreview).catch(e => { setInviteToken(""); setError(errText(e)); });
+  }, [demo]);
   const activeAgents = useMemo(() => agentMembers(active), [active]);
   const activeMembers = active?.members ?? [];
   const activeHumans = activeMembers.filter(m => m.member_type === "human");
@@ -958,6 +986,107 @@ export default function AgentChat({ demo, locale }: StudioProps) {
     }
   }
 
+  async function loadInvites(convId: string) {
+    try {
+      const [ivs, reqs] = await Promise.all([listInvites(convId), listJoinRequests(convId)]);
+      setInvites(ivs);
+      setJoinRequests(reqs);
+    } catch (e) {
+      setInviteErr(errText(e));
+    }
+  }
+
+  async function toggleInvites() {
+    if (!active || demo) return;
+    const next = !invitesOpen;
+    setInvitesOpen(next);
+    setInviteErr("");
+    setInviteNote("");
+    if (next) await loadInvites(active.id);
+  }
+
+  async function onCreateInvite() {
+    if (!active || demo || inviteBusy) return;
+    setInviteBusy(true);
+    setInviteErr("");
+    setInviteNote("");
+    try {
+      const maxUses = parseInt(inviteMaxUses, 10) || 0;
+      const inv = await createInvite(active.id, { requires_approval: inviteApproval, max_uses: maxUses });
+      await loadInvites(active.id);
+      const url = window.location.origin + inv.join_path;
+      setInviteNote(t("已生成邀请链接：" + url, "Invite link created: " + url));
+    } catch (e) {
+      setInviteErr(errText(e));
+    } finally {
+      setInviteBusy(false);
+    }
+  }
+
+  async function onCopyInvite(token: string) {
+    const url = window.location.origin + "/studio?view=chat&invite=" + token;
+    try {
+      await navigator.clipboard.writeText(url);
+      setInviteNote(t("已复制邀请链接。", "Invite link copied."));
+    } catch {
+      setInviteNote(url);
+    }
+  }
+
+  async function onRevokeInvite(inviteId: string) {
+    if (!active || demo) return;
+    if (!window.confirm(t("撤销这条邀请链接？撤销后其他人无法再通过它加入。", "Revoke this invite link?"))) return;
+    setInviteErr("");
+    try {
+      await revokeInvite(active.id, inviteId);
+      await loadInvites(active.id);
+      setInviteNote(t("已撤销邀请链接。", "Invite link revoked."));
+    } catch (e) {
+      setInviteErr(errText(e));
+    }
+  }
+
+  async function onDecideJoinRequest(requestId: string, approve: boolean) {
+    if (!active || demo) return;
+    setInviteErr("");
+    try {
+      await decideJoinRequest(active.id, requestId, approve);
+      await loadInvites(active.id);
+      if (approve) await refreshConversations();
+      setInviteNote(approve ? t("已同意入群申请。", "Join request approved.") : t("已拒绝入群申请。", "Join request rejected."));
+    } catch (e) {
+      setInviteErr(errText(e));
+    }
+  }
+
+  async function onJoinViaInvite() {
+    if (!inviteToken || inviteJoinBusy) return;
+    setInviteJoinBusy(true);
+    setError("");
+    try {
+      const res = await joinInvite(inviteToken);
+      const cid = res.conversation_id || "";
+      if (res.pending) {
+        setDigestNote(t("已提交入群申请，等待群主或管理员审批。", "Join request submitted. Waiting for approval."));
+      } else if (cid) {
+        await refreshConversations();
+        setActiveId(cid);
+        setDigestNote(t("已通过邀请加入群聊。", "Joined the group via invite."));
+      }
+      setInvitePreview(null);
+      setInviteToken("");
+      if (typeof window !== "undefined") {
+        const u = new URL(window.location.href);
+        u.searchParams.delete("invite");
+        window.history.replaceState({}, "", u.toString());
+      }
+    } catch (e) {
+      setError(errText(e));
+    } finally {
+      setInviteJoinBusy(false);
+    }
+  }
+
   async function retractMessage(messageId: string) {
     if (!active || demo) return;
     if (!window.confirm(t("撤回这条消息？撤回后仅显示「此消息已撤回」。", "Retract this message? It will only show as retracted."))) return;
@@ -1038,6 +1167,23 @@ export default function AgentChat({ demo, locale }: StudioProps) {
     </aside>
 
     <section className="xm-main">
+      {invitePreview && <div className="xm-invite-banner" role="note">
+        <div>
+          <b>{t("群聊邀请", "Group invite")}</b>
+          <span>
+            {invitePreview.title || invitePreview.conversation_id}
+            {" · "}
+            {!invitePreview.valid
+              ? (invitePreview.reason === "expired" ? t("链接已过期", "Link expired") : invitePreview.reason === "exhausted" ? t("链接使用次数已用完", "Link usage limit reached") : t("链接已撤销", "Link revoked"))
+              : invitePreview.already_member ? t("你已是本群成员", "You are already a member") : invitePreview.requires_approval ? t("加入需群主或管理员审批", "Joining requires approval") : t("点击即可加入", "Click to join")}
+          </span>
+        </div>
+        <div className="xm-invite-actions">
+          {invitePreview.valid && !invitePreview.already_member && <button type="button" className="xm-digest-btn is-on" disabled={inviteJoinBusy} onClick={() => void onJoinViaInvite()}>{inviteJoinBusy ? t("处理中…", "Working…") : invitePreview.requires_approval ? t("申请入群", "Request to join") : t("加入群聊", "Join group")}</button>}
+          {invitePreview.already_member && activeId !== invitePreview.conversation_id && <button type="button" className="xm-digest-btn is-on" onClick={() => { setActiveId(invitePreview.conversation_id); setInvitePreview(null); setInviteToken(""); }}>{t("打开群聊", "Open group")}</button>}
+          <button type="button" className="xm-digest-btn" onClick={() => { setInvitePreview(null); setInviteToken(""); }}>{t("关闭", "Close")}</button>
+        </div>
+      </div>}
       {!active ? <div className="xm-hero">
         <span className="xm-hero-ic"><Icon name="chat" size={26} /></span>
         <h3>{t("选择或新建一个会话", "Pick a conversation or start a new one")}</h3>
@@ -1059,6 +1205,12 @@ export default function AgentChat({ demo, locale }: StudioProps) {
               title={t("编辑群公告，展示在群聊顶部", "Edit the announcement shown at the top of this group")}
               onClick={() => { setAnnounceDraft(active.announcement || ""); setAnnounceOpen(v => !v); }}
             >{announceOpen ? t("关闭公告", "Close notice") : t("群公告", "Announcement")}</button>}
+            {active.kind === "group" && canManageGroup && <button
+              className={"xm-digest-btn" + (invitesOpen ? " is-on" : "")}
+              disabled={demo}
+              title={t("邀请链接与入群审批", "Invite links and join requests")}
+              onClick={() => void toggleInvites()}
+            >{invitesOpen ? t("关闭邀请", "Close invites") : t("邀请", "Invite")}</button>}
             {active.kind === "group" && canManageGroup && <select
               className="xm-slow-select"
               value={String(active.slow_mode_seconds || 0)}
@@ -1161,6 +1313,39 @@ export default function AgentChat({ demo, locale }: StudioProps) {
           <div className="xm-announce-actions">
             <button type="button" className="xm-digest-btn is-on" disabled={announceBusy || demo} onClick={() => void saveAnnouncement()}>{announceBusy ? t("保存中…", "Saving…") : t("保存公告", "Save announcement")}</button>
             <button type="button" className="xm-digest-btn" onClick={() => setAnnounceOpen(false)}>{t("取消", "Cancel")}</button>
+          </div>
+        </div>}
+        {active.kind === "group" && canManageGroup && invitesOpen && <div className="xm-invite-panel">
+          <div className="xm-invite-create">
+            <label><input type="checkbox" checked={inviteApproval} onChange={e => setInviteApproval(e.target.checked)} /> {t("加入需要审批", "Require approval")}</label>
+            <input type="number" min={0} max={10000} value={inviteMaxUses} placeholder={t("使用次数上限（0=不限）", "Max uses (0 = unlimited)")} onChange={e => setInviteMaxUses(e.target.value)} />
+            <button type="button" className="xm-digest-btn is-on" disabled={inviteBusy || demo} onClick={() => void onCreateInvite()}>{inviteBusy ? t("生成中…", "Creating…") : t("生成邀请链接", "Create invite link")}</button>
+          </div>
+          {inviteNote && <div className="xm-invite-note">{inviteNote}</div>}
+          {inviteErr && <div className="xm-invite-err">{inviteErr}</div>}
+          <div className="xm-invite-list">
+            <strong>{t("邀请链接", "Invite links")}</strong>
+            {invites.length === 0 && <span className="xm-chip-hint">{t("还没有邀请链接。", "No invite links yet.")}</span>}
+            {invites.map(inv => {
+              const expired = !!inv.expires_at && new Date(inv.expires_at).getTime() <= Date.now();
+              const exhausted = inv.max_uses > 0 && inv.uses >= inv.max_uses;
+              const dead = !!inv.revoked_at || expired || exhausted;
+              return <div key={inv.id} className={"xm-invite-row" + (dead ? " is-dead" : "")}>
+                <code>{"…/studio?view=chat&invite=" + inv.token}</code>
+                <span className="xm-chip-hint">{inv.requires_approval ? t("需审批", "Approval") : t("直接加入", "Direct")} · {inv.uses}/{inv.max_uses || "∞"}{inv.revoked_at ? " · " + t("已撤销", "revoked") : expired ? " · " + t("已过期", "expired") : exhausted ? " · " + t("已用完", "exhausted") : ""}</span>
+                {!dead && <button type="button" className="xm-chip-textbtn" onClick={() => void onCopyInvite(inv.token)}>{t("复制", "Copy")}</button>}
+                {!dead && <button type="button" className="xm-chip-textbtn" disabled={demo} onClick={() => void onRevokeInvite(inv.id)}>{t("撤销", "Revoke")}</button>}
+              </div>;
+            })}
+          </div>
+          <div className="xm-invite-list">
+            <strong>{t("待审批入群申请", "Pending join requests")}</strong>
+            {joinRequests.length === 0 && <span className="xm-chip-hint">{t("暂无待审批申请。", "No pending requests.")}</span>}
+            {joinRequests.map(r => <div key={r.id} className="xm-invite-row">
+              <span>{r.display_name || r.user_id.slice(0, 8)} · {new Date(r.created_at).toLocaleString()}</span>
+              <button type="button" className="xm-chip-textbtn" disabled={demo} onClick={() => void onDecideJoinRequest(r.id, true)}>{t("同意", "Approve")}</button>
+              <button type="button" className="xm-chip-textbtn" disabled={demo} onClick={() => void onDecideJoinRequest(r.id, false)}>{t("拒绝", "Reject")}</button>
+            </div>)}
           </div>
         </div>}
         {active.kind === "group" && canManageGroup && <button

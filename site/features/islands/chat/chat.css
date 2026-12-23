@@ -327,3 +327,26 @@ html[data-theme="dark"] .xm-err { color: #fca5a5; }
 .xm-chip-hint { font-size: 11.5px; color: var(--xm-muted); }
 
 .xm-slow-select { height: 28px; border: 1px solid var(--xm-line); border-radius: 999px; background: transparent; color: var(--xm-text); font-size: 12px; padding: 0 6px; }
+
+.xm-invite-panel {
+  border: 1px solid var(--line, #e5e7eb);
+  border-radius: 10px;
+  padding: 10px 12px;
+  margin: 8px 0;
+  background: #fafaf9;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 12px;
+}
+.xm-invite-create { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.xm-invite-create input[type="number"] { width: 150px; padding: 4px 8px; border: 1px solid var(--line, #e5e7eb); border-radius: 6px; font-size: 12px; }
+.xm-invite-note { color: #166534; word-break: break-all; }
+.xm-invite-err { color: #b91c1c; }
+.xm-invite-list { display: flex; flex-direction: column; gap: 4px; }
+.xm-invite-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 4px 0; border-top: 1px dashed var(--line, #e5e7eb); }
+.xm-invite-row code { font-size: 11px; background: #f3f4f6; padding: 2px 5px; border-radius: 5px; }
+.xm-invite-row.is-dead { opacity: .55; }
+.xm-invite-banner { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 14px; border-bottom: 1px solid #fde68a; background: #fffbeb; font-size: 13px; }
+.xm-invite-banner > div:first-child { display: flex; flex-direction: column; gap: 2px; }
+.xm-invite-actions { display: flex; gap: 8px; }

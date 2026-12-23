@@ -446,6 +446,14 @@ func (r *Router) registerRoutes() {
 	r.mux.HandleFunc("PATCH /api/v1/conversations/{id}/members/{memberID}", r.withAuth(r.changeConversationMemberRole))
 	r.mux.HandleFunc("POST /api/v1/conversations/{id}/transfer-owner", r.withAuth(r.transferConversationOwner))
 	r.mux.HandleFunc("POST /api/v1/conversations/{id}/leave", r.withAuth(r.leaveConversation))
+	r.mux.HandleFunc("POST /api/v1/conversations/{id}/invites", r.withAuth(r.createConversationInvite))
+	r.mux.HandleFunc("GET /api/v1/conversations/{id}/invites", r.withAuth(r.listConversationInvites))
+	r.mux.HandleFunc("DELETE /api/v1/conversations/{id}/invites/{inviteID}", r.withAuth(r.revokeConversationInvite))
+	r.mux.HandleFunc("GET /api/v1/conversations/{id}/join-requests", r.withAuth(r.listConversationJoinRequests))
+	r.mux.HandleFunc("POST /api/v1/conversations/{id}/join-requests/{requestID}/approve", r.withAuth(r.decideConversationJoinRequest(true)))
+	r.mux.HandleFunc("POST /api/v1/conversations/{id}/join-requests/{requestID}/reject", r.withAuth(r.decideConversationJoinRequest(false)))
+	r.mux.HandleFunc("GET /api/v1/conversation-invites/{token}", r.withAuth(r.previewConversationInvite))
+	r.mux.HandleFunc("POST /api/v1/conversation-invites/{token}/join", r.withAuth(r.joinConversationByInvite))
 	r.mux.HandleFunc("GET /api/v1/war-room/overview", r.withAuth(func(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
 		res, err := r.svc.MCP.WarRoomOverview(req.Context(), pc, req.URL.Query().Get("room"))
 		if err != nil {

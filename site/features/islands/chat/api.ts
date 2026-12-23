@@ -186,6 +186,84 @@ export async function leaveConversation(id: string): Promise<{ left: boolean }> 
   );
 }
 
+export type GroupInvite = {
+  id: string;
+  conversation_id: string;
+  token: string;
+  requires_approval: boolean;
+  expires_at?: string;
+  max_uses: number;
+  uses: number;
+  revoked_at?: string;
+  created_at: string;
+  join_path: string;
+};
+
+export type JoinRequest = {
+  id: string;
+  user_id: string;
+  display_name: string;
+  status: string;
+  invite_id?: string;
+  created_at: string;
+  decided_at?: string;
+  decided_by?: string;
+};
+
+export type InvitePreview = {
+  token: string;
+  conversation_id: string;
+  title: string;
+  requires_approval: boolean;
+  max_uses: number;
+  uses: number;
+  expires_at?: string;
+  valid: boolean;
+  reason?: string;
+  already_member: boolean;
+};
+
+export async function createInvite(id: string, input: { requires_approval?: boolean; max_uses?: number; expires_in_seconds?: number }): Promise<GroupInvite> {
+  const res = await request<{ ok: boolean; invite: GroupInvite }>(
+    "/api/v1/conversations/" + encodeURIComponent(id) + "/invites",
+    { method: "POST", body: JSON.stringify(input) },
+  );
+  return res.invite;
+}
+
+export async function listInvites(id: string): Promise<GroupInvite[]> {
+  const res = await request<{ data?: GroupInvite[] }>("/api/v1/conversations/" + encodeURIComponent(id) + "/invites");
+  return res.data ?? [];
+}
+
+export async function revokeInvite(id: string, inviteId: string): Promise<void> {
+  await request(
+    "/api/v1/conversations/" + encodeURIComponent(id) + "/invites/" + encodeURIComponent(inviteId),
+    { method: "DELETE" },
+  );
+}
+
+export async function previewInvite(token: string): Promise<InvitePreview> {
+  const res = await request<{ data: InvitePreview }>("/api/v1/conversation-invites/" + encodeURIComponent(token));
+  return res.data;
+}
+
+export async function joinInvite(token: string): Promise<{ joined?: boolean; pending?: boolean; conversation_id?: string; request_id?: string }> {
+  return request("/api/v1/conversation-invites/" + encodeURIComponent(token) + "/join", { method: "POST", body: JSON.stringify({}) });
+}
+
+export async function listJoinRequests(id: string): Promise<JoinRequest[]> {
+  const res = await request<{ data?: JoinRequest[] }>("/api/v1/conversations/" + encodeURIComponent(id) + "/join-requests?status=pending");
+  return res.data ?? [];
+}
+
+export async function decideJoinRequest(id: string, requestId: string, approve: boolean): Promise<void> {
+  await request(
+    "/api/v1/conversations/" + encodeURIComponent(id) + "/join-requests/" + encodeURIComponent(requestId) + "/" + (approve ? "approve" : "reject"),
+    { method: "POST", body: JSON.stringify({}) },
+  );
+}
+
 export async function retractMessage(id: string, messageId: string, reason = ""): Promise<void> {
   await request(
     "/api/v1/conversations/" + encodeURIComponent(id) + "/messages/" + encodeURIComponent(messageId) + "/retract",

@@ -882,3 +882,11 @@
 - 测试：`TestConversationLoopLive` 覆盖归档后群主与成员发言 403、取消归档恢复发言、群主退群 400、非群主转让 403、转让给自己 400、成员不存在 404、成功转让后新旧群主 `my_role` 分别为 owner/admin、新群主退群 400、原群主退群 200 且再访问 404；`go test ./...` 与 live 测试全绿。
 - 双端：桌面端群管面板新增群归档/取消归档、转让群主（群主可见）与退出群聊（非群主可见），归档状态在聊天顶部提示并拦截发送；Web Agent 台新增归档/取消归档按钮、群主转让下拉、非群主退群按钮及归档只读提示。
 - 部署验证：arm64 引擎与 migrator 重建部署（备份 `.bak-gov`），容器 healthy；Web 部署 Version ID `0d8116c6-0511-4683-a5b3-6400565e670e`，`/studio?view=chat` 返回 200；桌面 release 重建并重启（PID 20584）。
+
+### 2026-12-23 群邀请链接与入群审批
+
+- 迁移 `0025_conversation_invites.sql`：新增 `agent_conversation_invites`（token、需审批、过期时间、次数上限/已用、撤销时间）与 `agent_conversation_join_requests`（pending/approved/rejected，部分唯一索引保证同用户仅一条待审批），带 RLS 与 `xingyu_app, xingyu_worker` 授权。
+- 引擎新增 REST：`POST/GET /api/v1/conversations/{id}/invites`（群主/管理员，创建/列出邀请，可设置需审批、最大使用次数、过期秒数）、`DELETE /api/v1/conversations/{id}/invites/{inviteID}`（撤销）、`GET /api/v1/conversation-invites/{token}`（预览状态：valid/revoked/expired/exhausted 与是否已是成员）、`POST /api/v1/conversation-invites/{token}/join`（直接入群或生成待审批申请，已是成员幂等返回，归档群禁止加入）、`GET /api/v1/conversations/{id}/join-requests?status=`、`POST .../join-requests/{requestID}/approve|reject`（群主/管理员审批，同意后加为普通成员并广播 `conversation.updated`）。`openapi.go` 已同步描述。
+- 测试：`TestConversationLoopLive` 新增邀请链接段，覆盖创建、预览、直接加入、次数用尽、成员无权创建、审批申请/列表/同意后入群、撤销预览与撤销后加入 400、重复撤销 404；`go test ./...` 与 live 测试全绿。
+- 双端：Web Agent 台新增「邀请」面板（生成/复制/撤销邀请链接、审批开关与次数上限、待审批列表同意/拒绝），并支持 `/studio?view=chat&invite=<token>` 打开邀请横幅一键加入或申请；桌面群管面板新增同套邀请链接与入群审批管理区。
+- 部署验证：arm64 引擎与 migrator 重建部署（备份 `.bak-invites`），生产已应用迁移 0025，容器 healthy；Web Version ID `dd6c9871-ba10-4a86-b950-be9a78149518`，`/studio?view=chat` 200；桌面 release 重建并重启（PID 33140）。

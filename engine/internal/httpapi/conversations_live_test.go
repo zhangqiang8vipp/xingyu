@@ -1088,6 +1088,101 @@ func TestConversationLoopLive(t *testing.T) {
 		t.Fatalf("remaining owner get group = %d, want 200", code)
 	}
 
+	// Invite links + join requests (owner colleague, non-member old owner token).
+	if code, _ := liveJSON(t, srv, "GET", "/api/v1/conversations/"+roleGroupID+"/invites", colleagueToken, nil); code != 200 {
+		t.Fatalf("owner list invites = %d, want 200", code)
+	}
+	if code, _ := liveJSON(t, srv, "POST", "/api/v1/conversations/"+roleGroupID+"/invites", token, map[string]any{}); code != 404 {
+		t.Fatalf("non-member create invite = %d, want 404", code)
+	}
+	code, invResp := liveJSON(t, srv, "POST", "/api/v1/conversations/"+roleGroupID+"/invites", colleagueToken, map[string]any{"max_uses": 1})
+	if code != 201 {
+		t.Fatalf("owner create invite = %d %v", code, invResp)
+	}
+	invObj, _ := invResp["invite"].(map[string]any)
+	inviteToken, _ := invObj["token"].(string)
+	inviteID, _ := invObj["id"].(string)
+	if inviteToken == "" || inviteID == "" {
+		t.Fatalf("missing invite token/id: %v", invResp)
+	}
+	if code, pv := liveJSON(t, srv, "GET", "/api/v1/conversation-invites/"+inviteToken, token, nil); code != 200 {
+		t.Fatalf("preview invite = %d %v", code, pv)
+	} else if data, _ := pv["data"].(map[string]any); data == nil || data["valid"] != true || data["already_member"] != false {
+		t.Fatalf("unexpected invite preview: %v", pv)
+	}
+	if code, jr := liveJSON(t, srv, "POST", "/api/v1/conversation-invites/"+inviteToken+"/join", token, nil); code != 200 || jr["joined"] != true {
+		t.Fatalf("join via invite = %d %v", code, jr)
+	}
+	if code, _ := liveJSON(t, srv, "GET", "/api/v1/conversations/"+roleGroupID, token, nil); code != 200 {
+		t.Fatalf("joined member get group = %d, want 200", code)
+	}
+	if code, pv := liveJSON(t, srv, "GET", "/api/v1/conversation-invites/"+inviteToken, token, nil); code != 200 {
+		t.Fatalf("preview exhausted invite = %d", code)
+	} else if data, _ := pv["data"].(map[string]any); data == nil || data["valid"] != false || data["reason"] != "exhausted" {
+		t.Fatalf("expected exhausted invite preview, got %v", pv)
+	}
+	if code, _ := liveJSON(t, srv, "POST", "/api/v1/conversations/"+roleGroupID+"/invites", token, map[string]any{}); code != 403 {
+		t.Fatalf("member create invite = %d, want 403", code)
+	}
+	// Approval flow: member leaves, joins via approval invite, owner approves.
+	if code, _ := liveJSON(t, srv, "POST", "/api/v1/conversations/"+roleGroupID+"/leave", token, nil); code != 200 {
+		t.Fatalf("member leave before approval test = %d", code)
+	}
+	code, appInvResp := liveJSON(t, srv, "POST", "/api/v1/conversations/"+roleGroupID+"/invites", colleagueToken, map[string]any{"requires_approval": true})
+	if code != 201 {
+		t.Fatalf("owner create approval invite = %d %v", code, appInvResp)
+	}
+	appObj, _ := appInvResp["invite"].(map[string]any)
+	appToken, _ := appObj["token"].(string)
+	if appToken == "" {
+		t.Fatalf("missing approval invite token: %v", appInvResp)
+	}
+	reqID := ""
+	if code, jr := liveJSON(t, srv, "POST", "/api/v1/conversation-invites/"+appToken+"/join", token, nil); code != 200 || jr["pending"] != true {
+		t.Fatalf("join approval invite = %d %v", code, jr)
+	} else if reqID, _ = jr["request_id"].(string); reqID == "" {
+		t.Fatalf("missing request_id: %v", jr)
+	}
+	if code, _ := liveJSON(t, srv, "GET", "/api/v1/conversations/"+roleGroupID, token, nil); code != 404 {
+		t.Fatalf("pending joiner get group = %d, want 404", code)
+	}
+	if code, lr := liveJSON(t, srv, "GET", "/api/v1/conversations/"+roleGroupID+"/join-requests", colleagueToken, nil); code != 200 {
+		t.Fatalf("owner list join requests = %d %v", code, lr)
+	} else if items, _ := lr["data"].([]any); len(items) == 0 {
+		t.Fatalf("expected pending join request, got %v", lr)
+	}
+	if code, _ := liveJSON(t, srv, "POST", "/api/v1/conversations/"+roleGroupID+"/join-requests/"+reqID+"/approve", token, nil); code != 404 {
+		t.Fatalf("pending user approve join request = %d, want 404", code)
+	}
+	if code, ar := liveJSON(t, srv, "POST", "/api/v1/conversations/"+roleGroupID+"/join-requests/"+reqID+"/approve", colleagueToken, nil); code != 200 || ar["approved"] != true {
+		t.Fatalf("owner approve join request = %d %v", code, ar)
+	}
+	if code, _ := liveJSON(t, srv, "GET", "/api/v1/conversations/"+roleGroupID, token, nil); code != 200 {
+		t.Fatalf("approved member get group = %d, want 200", code)
+	}
+	// Revoke + rejected preview/join.
+	code, revInvResp := liveJSON(t, srv, "POST", "/api/v1/conversations/"+roleGroupID+"/invites", colleagueToken, map[string]any{})
+	if code != 201 {
+		t.Fatalf("owner create revoke invite = %d", code)
+	}
+	revObj, _ := revInvResp["invite"].(map[string]any)
+	revToken, _ := revObj["token"].(string)
+	revID, _ := revObj["id"].(string)
+	if code, _ := liveJSON(t, srv, "DELETE", "/api/v1/conversations/"+roleGroupID+"/invites/"+revID, colleagueToken, nil); code != 200 {
+		t.Fatalf("owner revoke invite = %d", code)
+	}
+	if code, pv := liveJSON(t, srv, "GET", "/api/v1/conversation-invites/"+revToken, token, nil); code != 200 {
+		t.Fatalf("preview revoked invite = %d", code)
+	} else if data, _ := pv["data"].(map[string]any); data == nil || data["valid"] != false || data["reason"] != "revoked" {
+		t.Fatalf("expected revoked invite preview, got %v", pv)
+	}
+	if code, _ := liveJSON(t, srv, "POST", "/api/v1/conversation-invites/"+revToken+"/join", token, nil); code != 400 {
+		t.Fatalf("join revoked invite = %d, want 400", code)
+	}
+	if code, _ := liveJSON(t, srv, "DELETE", "/api/v1/conversations/"+roleGroupID+"/invites/"+revID, colleagueToken, nil); code != 404 {
+		t.Fatalf("revoke already revoked invite = %d, want 404", code)
+	}
+
 	// 13. Soft delete: conversation disappears from lists/search and rejects further access.
 	code, _ = liveJSON(t, srv, "DELETE", "/api/v1/conversations/"+groupID, token, nil)
 	if code != 200 {

@@ -1988,7 +1988,7 @@
     lib: { loaded: false, spaces: [], spaceId: "", docs: [], docId: "", openDocId: "", query: "" },
     search: { open: false, global: false, q: "", timer: null, seq: 0 },
     tasks: { open: false, status: "", items: [] },
-    members: { open: false },
+    members: { open: false, invitesLoaded: false, invites: [], joinRequests: [] },
     features: { conv_tasks: true, conv_search: true, conv_sse: true, conv_rename: true, conv_delete: true, conv_mention_guard: true },
     picked: new Set(),
   };
@@ -3096,6 +3096,151 @@
       archSec.appendChild(archLabel);
       archSec.appendChild(archBtn);
       pane.appendChild(archSec);
+
+      const invSec = document.createElement("div");
+      invSec.className = "cm-section";
+      const invLabel = document.createElement("div");
+      invLabel.className = "cm-label";
+      invLabel.textContent = "邀请链接与入群审批";
+      invSec.appendChild(invLabel);
+
+      const siteBase = (st && st.url ? String(st.url).replace(/\/mcp.*$/, "") : "https://zhangwansen.click");
+      const invCreate = document.createElement("div");
+      invCreate.className = "cm-row";
+      const apprLabel = document.createElement("label");
+      apprLabel.style.display = "flex";
+      apprLabel.style.alignItems = "center";
+      apprLabel.style.gap = "4px";
+      const apprChk = document.createElement("input");
+      apprChk.type = "checkbox";
+      const apprTxt = document.createElement("span");
+      apprTxt.textContent = "需审批";
+      apprLabel.appendChild(apprChk);
+      apprLabel.appendChild(apprTxt);
+      const maxInput = document.createElement("input");
+      maxInput.className = "cm-input";
+      maxInput.type = "number";
+      maxInput.min = "0";
+      maxInput.max = "10000";
+      maxInput.placeholder = "次数上限(0不限)";
+      maxInput.style.width = "110px";
+      const invBtn = document.createElement("button");
+      invBtn.type = "button";
+      invBtn.className = "mini strong";
+      invBtn.textContent = "生成";
+      invBtn.addEventListener("click", async () => {
+        invBtn.disabled = true;
+        try {
+          const inv = await studio("POST", "/conversations/" + encodeURIComponent(c.id) + "/invites", {
+            requires_approval: !!apprChk.checked,
+            max_uses: parseInt(maxInput.value, 10) || 0,
+          });
+          const obj = inv && inv.invite ? inv.invite : inv;
+          if (obj && obj.token) {
+            maxInput.value = "";
+            apprChk.checked = false;
+            void loadMembersInvites(c);
+            showWsToast("已生成邀请链接");
+          }
+        } catch (e) { showWsToast(wsErr(e)); }
+        finally { invBtn.disabled = false; }
+      });
+      invCreate.appendChild(apprLabel);
+      invCreate.appendChild(maxInput);
+      invCreate.appendChild(invBtn);
+      invSec.appendChild(invCreate);
+
+      const invHint = document.createElement("div");
+      invHint.className = "cm-hint";
+      if (!ws.members.invitesLoaded) {
+        invHint.textContent = "正在加载邀请链接…";
+      } else if (!ws.members.invites.length) {
+        invHint.textContent = "还没有邀请链接，点击「生成」创建。";
+      }
+      if (invHint.textContent) invSec.appendChild(invHint);
+
+      (ws.members.invites || []).forEach((inv) => {
+        const row = document.createElement("div");
+        row.className = "cm-row";
+        row.style.flexWrap = "wrap";
+        const expired = inv.expires_at && new Date(inv.expires_at).getTime() <= Date.now();
+        const exhausted = inv.max_uses > 0 && inv.uses >= inv.max_uses;
+        const dead = !!inv.revoked_at || expired || exhausted;
+        const url = siteBase + "/studio?view=chat&invite=" + inv.token;
+        const link = document.createElement("span");
+        link.className = "cm-hint";
+        link.style.wordBreak = "break-all";
+        link.style.flex = "1 1 140px";
+        link.textContent = (inv.requires_approval ? "[审批] " : "[直接] ") + inv.uses + "/" + (inv.max_uses || "∞") + (inv.revoked_at ? " 已撤销" : expired ? " 已过期" : exhausted ? " 已用完" : "") + " · " + url;
+        row.appendChild(link);
+        if (!dead) {
+          const cp = document.createElement("button");
+          cp.type = "button";
+          cp.className = "mini";
+          cp.textContent = "复制";
+          cp.addEventListener("click", async () => {
+            try {
+              await navigator.clipboard.writeText(url);
+              showWsToast("已复制邀请链接");
+            } catch (_) { showWsToast(url); }
+          });
+          const rv = document.createElement("button");
+          rv.type = "button";
+          rv.className = "mini cm-remove";
+          rv.textContent = "撤销";
+          rv.addEventListener("click", async () => {
+            if (!confirm("撤销这条邀请链接？")) return;
+            rv.disabled = true;
+            try {
+              await studio("DELETE", "/conversations/" + encodeURIComponent(c.id) + "/invites/" + encodeURIComponent(inv.id));
+              await loadMembersInvites(c);
+              showWsToast("已撤销邀请链接");
+            } catch (e) { showWsToast(wsErr(e)); rv.disabled = false; }
+          });
+          row.appendChild(cp);
+          row.appendChild(rv);
+        }
+        invSec.appendChild(row);
+      });
+
+      if (ws.members.invitesLoaded && (ws.members.joinRequests || []).length) {
+        const reqLabel = document.createElement("div");
+        reqLabel.className = "cm-label";
+        reqLabel.textContent = "待审批入群申请";
+        invSec.appendChild(reqLabel);
+        ws.members.joinRequests.forEach((r) => {
+          const row = document.createElement("div");
+          row.className = "cm-row";
+          const who = document.createElement("span");
+          who.style.flex = "1";
+          who.textContent = r.display_name || String(r.user_id || "").slice(0, 8);
+          const ok = document.createElement("button");
+          ok.type = "button";
+          ok.className = "mini strong";
+          ok.textContent = "同意";
+          const no = document.createElement("button");
+          no.type = "button";
+          no.className = "mini cm-remove";
+          no.textContent = "拒绝";
+          const decide = async (approve) => {
+            ok.disabled = true;
+            no.disabled = true;
+            try {
+              await studio("POST", "/conversations/" + encodeURIComponent(c.id) + "/join-requests/" + encodeURIComponent(r.id) + "/" + (approve ? "approve" : "reject"), {});
+              await loadMembersInvites(c);
+              if (approve) void loadConversations(true);
+              showWsToast(approve ? "已同意入群申请" : "已拒绝入群申请");
+            } catch (e) { showWsToast(wsErr(e)); ok.disabled = false; no.disabled = false; }
+          };
+          ok.addEventListener("click", () => { void decide(true); });
+          no.addEventListener("click", () => { void decide(false); });
+          row.appendChild(who);
+          row.appendChild(ok);
+          row.appendChild(no);
+          invSec.appendChild(row);
+        });
+      }
+      pane.appendChild(invSec);
     }
 
     if (c.kind === "group" && c.my_role === "owner") {
@@ -3448,16 +3593,38 @@
     void loadConversations(true);
     showWsToast("已退出群聊");
   }
+  async function loadMembersInvites(c) {
+    if (!c || c.kind !== "group") return;
+    try {
+      const [iv, rq] = await Promise.all([
+        studio("GET", "/conversations/" + encodeURIComponent(c.id) + "/invites"),
+        studio("GET", "/conversations/" + encodeURIComponent(c.id) + "/join-requests?status=pending"),
+      ]);
+      ws.members.invites = (iv && iv.data) || [];
+      ws.members.joinRequests = (rq && rq.data) || [];
+      ws.members.invitesLoaded = true;
+      if (ws.members.open && ws.activeConv && ws.activeConv.id === c.id) renderMembersPane();
+    } catch (e) {
+      showWsToast(wsErr(e));
+    }
+  }
   function openChatMembers() {
     if (!ws.activeConv || !W.chatMembersPane) return;
     if (ws.search.open) closeChatSearch();
     if (ws.tasks.open) closeChatTasks();
     ws.members.open = true;
     ws.members.busy = false;
+    ws.members.invitesLoaded = false;
+    ws.members.invites = [];
+    ws.members.joinRequests = [];
     if (W.btnChatMembers) W.btnChatMembers.classList.add("strong");
     W.chatMembersPane.hidden = false;
     W.chatMessages.hidden = true;
     renderMembersPane();
+    const c = ws.activeConv;
+    if (c && c.kind === "group" && (c.my_role === "owner" || c.my_role === "admin")) {
+      void loadMembersInvites(c);
+    }
   }
   /* ---- message search ---- */
   function escReg(s) { return String(s).replace(/[.*+?^${}()|[\]\\]/g, "\\$&"); }
