@@ -1931,6 +1931,7 @@
     btnChatSearch: $("btnChatSearch"),
     btnChatTasks: $("btnChatTasks"),
     chatTasksPane: $("chatTasksPane"),
+    chatMembersPane: $("chatMembersPane"),
     chatSearchBar: $("chatSearchBar"),
     chatSearchInput: $("chatSearchInput"),
     btnChatSearchScope: $("btnChatSearchScope"),
@@ -1985,6 +1986,7 @@
     lib: { loaded: false, spaces: [], spaceId: "", docs: [], docId: "", openDocId: "", query: "" },
     search: { open: false, global: false, q: "", timer: null, seq: 0 },
     tasks: { open: false, status: "", items: [] },
+    members: { open: false },
     features: { conv_tasks: true, conv_search: true, conv_sse: true, conv_rename: true, conv_delete: true, conv_mention_guard: true },
     picked: new Set(),
   };
@@ -2426,6 +2428,7 @@
     W.chatDigestNote.hidden = true;
     closeChatSearch();
     closeChatTasks();
+    closeChatMembers();
     renderChatHeader();
     renderSideConvs();
     const cached = restoreCachedMessages(id);
@@ -2759,10 +2762,250 @@
     if (!featureOn("conv_tasks")) return;
     if (!ws.activeConv || !W.chatTasksPane) return;
     if (ws.search.open) closeChatSearch();
+    if (ws.members.open) closeChatMembers();
     ws.tasks.open = true;
     W.chatMessages.hidden = true;
     W.chatTasksPane.hidden = false;
     void loadTasks();
+  }
+  /* ---- group management (members / rename) ---- */
+  function closeChatMembers() {
+    ws.members.open = false;
+    ws.members.busy = false;
+    if (W.chatMembersPane) {
+      W.chatMembersPane.hidden = true;
+      W.chatMembersPane.innerHTML = "";
+    }
+    if (W.btnChatMembers) W.btnChatMembers.classList.remove("strong");
+    if (W.chatMessages && !ws.tasks.open && !ws.search.open) W.chatMessages.hidden = false;
+  }
+  function memberAgentInfo(handle) {
+    const key = String(handle || "").toLowerCase();
+    return ws.agents.find((a) => a && String(a.handle || "").toLowerCase() === key) || null;
+  }
+  function renderMembersPane() {
+    const pane = W.chatMembersPane;
+    const c = ws.activeConv;
+    if (!pane || !c) return;
+    pane.innerHTML = "";
+    const head = document.createElement("div");
+    head.className = "cm-head";
+    const title = document.createElement("b");
+    title.className = "cm-title";
+    title.textContent = c.kind === "group" ? "群聊管理" : (c.kind === "dm" ? "单聊成员" : "会话成员");
+    const close = document.createElement("button");
+    close.type = "button";
+    close.className = "mini";
+    close.textContent = "关闭";
+    close.addEventListener("click", closeChatMembers);
+    head.appendChild(title);
+    head.appendChild(close);
+    pane.appendChild(head);
+
+    if (c.kind === "group" && featureOn("conv_rename")) {
+      const sec = document.createElement("div");
+      sec.className = "cm-section";
+      const label = document.createElement("label");
+      label.className = "cm-label";
+      label.textContent = "群名称";
+      const row = document.createElement("div");
+      row.className = "cm-row";
+      const input = document.createElement("input");
+      input.className = "cm-input";
+      input.type = "text";
+      input.maxLength = 80;
+      input.placeholder = "输入群名称";
+      input.value = c.title || "";
+      const save = document.createElement("button");
+      save.type = "button";
+      save.className = "mini strong";
+      save.textContent = "保存";
+      const commit = async () => {
+        const next = input.value.trim();
+        if (!next) { showWsToast("群名称不能为空"); return; }
+        if (next === (c.title || "")) return;
+        save.disabled = true;
+        try {
+          const res = await studio("PATCH", "/conversations/" + encodeURIComponent(c.id), { title: next });
+          const val = res && res.data && res.data.title ? res.data.title : next;
+          c.title = val;
+          ws.convs.forEach((x) => { if (x.id === c.id) x.title = val; });
+          renderChatHeader();
+          renderSideConvs();
+          showWsToast("群名称已更新");
+        } catch (e) { showWsToast(wsErr(e)); }
+        finally { save.disabled = false; }
+      };
+      save.addEventListener("click", () => { void commit(); });
+      input.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); void commit(); } });
+      row.appendChild(input);
+      row.appendChild(save);
+      sec.appendChild(label);
+      sec.appendChild(row);
+      pane.appendChild(sec);
+    }
+
+    const members = Array.isArray(c.members) ? c.members.slice() : [];
+    const memberSec = document.createElement("div");
+    memberSec.className = "cm-section";
+    const mlabel = document.createElement("div");
+    mlabel.className = "cm-label";
+    mlabel.textContent = "成员 · " + members.length;
+    memberSec.appendChild(mlabel);
+    const list = document.createElement("div");
+    list.className = "cm-member-list";
+    if (!members.length) {
+      const empty = document.createElement("div");
+      empty.className = "chat-search-empty";
+      empty.textContent = "暂无成员信息";
+      list.appendChild(empty);
+    }
+    members.forEach((m) => {
+      const isAgent = m.member_type === "agent";
+      const handle = String(m.member_id || "");
+      const info = isAgent ? memberAgentInfo(handle) : null;
+      const row = document.createElement("div");
+      row.className = "cm-member";
+      const avatar = document.createElement("span");
+      avatar.className = "agent-avatar";
+      avatar.textContent = (isAgent ? handle : "我").slice(0, 2);
+      const infoBox = document.createElement("span");
+      infoBox.className = "cm-member-info";
+      const name = document.createElement("b");
+      name.textContent = isAgent ? (info && info.display_name ? info.display_name + " @" + handle : "@" + handle) : "我";
+      const meta = document.createElement("small");
+      const scope = isAgent ? agentScopeText(info || { handle, scope: "org" }) : "群主 / 成员";
+      meta.textContent = (isAgent ? scope + (info && info.online ? " · 在线" : " · 离线") : "当前账号") + (m.role === "owner" ? " · 群主" : "");
+      infoBox.appendChild(name);
+      infoBox.appendChild(meta);
+      row.appendChild(avatar);
+      row.appendChild(infoBox);
+      if (c.kind === "group" && isAgent) {
+        const rm = document.createElement("button");
+        rm.type = "button";
+        rm.className = "mini cm-remove";
+        rm.textContent = "移出";
+        rm.disabled = !!ws.members.busy;
+        rm.addEventListener("click", () => { void removeGroupMember(handle); });
+        row.appendChild(rm);
+      }
+      list.appendChild(row);
+    });
+    memberSec.appendChild(list);
+    pane.appendChild(memberSec);
+
+    if (c.kind === "group") {
+      const addSec = document.createElement("div");
+      addSec.className = "cm-section";
+      const alabel = document.createElement("div");
+      alabel.className = "cm-label";
+      alabel.textContent = "添加 Agent";
+      const active = new Set(members.filter((m) => m.member_type === "agent").map((m) => String(m.member_id || "").toLowerCase()));
+      const candidates = ws.agents.filter((a) => a && a.handle && !active.has(String(a.handle).toLowerCase()));
+      const row = document.createElement("div");
+      row.className = "cm-row";
+      if (!candidates.length) {
+        const hint = document.createElement("div");
+        hint.className = "cm-hint";
+        hint.textContent = "没有可添加的 Agent；先启动 Relay 或登记新的 Agent 档案。";
+        row.appendChild(hint);
+      } else {
+        const sel = document.createElement("select");
+        sel.className = "cm-input";
+        candidates.forEach((a) => {
+          const opt = document.createElement("option");
+          opt.value = a.handle;
+          opt.textContent = "@" + a.handle + " · " + agentScopeText(a) + (a.online ? " · 在线" : "");
+          sel.appendChild(opt);
+        });
+        const add = document.createElement("button");
+        add.type = "button";
+        add.className = "mini strong";
+        add.textContent = "添加";
+        add.disabled = !!ws.members.busy;
+        add.addEventListener("click", () => { if (sel.value) void addGroupMember(sel.value); });
+        row.appendChild(sel);
+        row.appendChild(add);
+      }
+      addSec.appendChild(alabel);
+      addSec.appendChild(row);
+      const tip = document.createElement("div");
+      tip.className = "cm-hint";
+      tip.textContent = "群内 @Agent 只定向唤醒被 @ 的成员；移出后其历史消息保留。";
+      addSec.appendChild(tip);
+      pane.appendChild(addSec);
+    } else {
+      const hint = document.createElement("div");
+      hint.className = "cm-hint";
+      hint.textContent = c.kind === "dm" ? "单聊成员固定，不能添加或移出成员。" : "房间成员由作战室维护。";
+      pane.appendChild(hint);
+    }
+  }
+  async function reloadActiveConvMembers() {
+    const c = ws.activeConv;
+    if (!c) return;
+    try {
+      const res = await studio("GET", "/conversations/" + encodeURIComponent(c.id));
+      const fresh = res && (res.data || res);
+      if (fresh && ws.activeConv && ws.activeConv.id === c.id) {
+        if (Array.isArray(fresh.members)) ws.activeConv.members = fresh.members;
+        ws.convs.forEach((x) => {
+          if (x.id === c.id) {
+            if (Array.isArray(fresh.members)) x.members = fresh.members;
+            if (fresh.title !== undefined) x.title = fresh.title;
+            if (fresh.auto_digest !== undefined) x.auto_digest = fresh.auto_digest;
+          }
+        });
+        renderChatHeader();
+        renderMembersPane();
+      }
+    } catch (e) { showWsToast(wsErr(e)); }
+  }
+  async function addGroupMember(handle) {
+    const c = ws.activeConv;
+    if (!c || c.kind !== "group" || ws.members.busy) return;
+    ws.members.busy = true;
+    renderMembersPane();
+    try {
+      await studio("POST", "/conversations/" + encodeURIComponent(c.id) + "/members", { members: [{ type: "agent", id: handle }] });
+      ws.members.busy = false;
+      await reloadActiveConvMembers();
+      void loadConversations(true);
+      showWsToast("已添加 @" + handle);
+    } catch (e) {
+      ws.members.busy = false;
+      renderMembersPane();
+      showWsToast(wsErr(e));
+    }
+  }
+  async function removeGroupMember(handle) {
+    const c = ws.activeConv;
+    if (!c || c.kind !== "group" || ws.members.busy) return;
+    if (!window.confirm("将 @" + handle + " 移出群聊？历史消息会保留。")) return;
+    ws.members.busy = true;
+    renderMembersPane();
+    try {
+      await studio("DELETE", "/conversations/" + encodeURIComponent(c.id) + "/members/" + encodeURIComponent(handle) + "?type=agent");
+      ws.members.busy = false;
+      await reloadActiveConvMembers();
+      void loadConversations(true);
+      showWsToast("已移出 @" + handle);
+    } catch (e) {
+      ws.members.busy = false;
+      renderMembersPane();
+      showWsToast(wsErr(e));
+    }
+  }
+  function openChatMembers() {
+    if (!ws.activeConv || !W.chatMembersPane) return;
+    if (ws.search.open) closeChatSearch();
+    if (ws.tasks.open) closeChatTasks();
+    ws.members.open = true;
+    ws.members.busy = false;
+    if (W.btnChatMembers) W.btnChatMembers.classList.add("strong");
+    W.chatMembersPane.hidden = false;
+    W.chatMessages.hidden = true;
+    renderMembersPane();
   }
   /* ---- message search ---- */
   function escReg(s) { return String(s).replace(/[.*+?^${}()|[\]\\]/g, "\\$&"); }
@@ -2791,6 +3034,7 @@
     if (!featureOn("conv_search")) return;
     if (!ws.activeConv) return;
     if (ws.tasks.open) closeChatTasks();
+    if (ws.members.open) closeChatMembers();
     ws.search.open = true;
     W.chatSearchBar.hidden = false;
     W.chatMessages.hidden = true;
@@ -2988,11 +3232,8 @@
   W.btnAutoDigest.addEventListener("click", () => { void toggleAutoDigest(); });
     W.btnDigest.addEventListener("click", () => { void digestActive(); });
   W.btnChatMembers.addEventListener("click", () => {
-    const c = ws.activeConv;
-    if (!c) return;
-    const members = (c.members || []).map((m) => (m.member_type === "agent" ? "@" + m.member_id : "我") + (m.role ? "（" + m.role + "）" : ""));
-    W.chatDigestNote.hidden = false;
-    W.chatDigestNote.textContent = "会话成员：" + (members.length ? members.join("  ") : "仅你");
+    if (ws.members.open) closeChatMembers();
+    else openChatMembers();
   });
   W.btnRefreshConvs.addEventListener("click", () => { void loadConversations(false); if (ws.activeConv) void openConversation(ws.activeConv.id, true); });
 

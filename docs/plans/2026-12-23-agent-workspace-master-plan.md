@@ -796,3 +796,9 @@
 - 引擎 `POST /api/v1/agents`：登录用户登记自己的 Agent 档案（`handle` 规范化小写并校验 1–32 位、`display_name`、`avatar_url`、`runtime_kind=cli|remote|relay`、`capabilities` ≤4KB、`visibility=private|workspace`）；重复 handle 返回 409，非法参数 400。
 - 引擎 `PATCH /api/v1/agents/{handle}`：仅归属人可修改展示名、头像、运行时、能力、可见性与状态，非归属人返回 403；`DELETE /api/v1/agents/{handle}` 仅归属人可停用（软禁用，不再出现在名册）。
 - 测试：`TestConversationLoopLive` 增加注册、重复冲突、非法参数、同事可见但不可修改、切换私有后对同事隐藏、归属人停用后名册移除等断言；live 与 `go test ./...` 全绿。
+
+### 2026-12-23 桌面端群聊管理面板（成员增删 / 群名称）
+
+- 桌面端 Agent 台新增 `chatMembersPane`：群聊显示「群聊管理」，包含群名称编辑（复用 `conv_rename` 门禁与 PATCH 接口）、成员列表（归属范围、在线状态、群主标记）以及添加入口（组织内可发现的 Agent，显示「我的 / 组织 · 归属人 / 组织共享」）与移出入口（带头像、在线状态与确认提示）；单聊显示「单聊成员」并说明成员固定。
+- 成员添加/移出复用 `POST /conversations/{id}/members` 与 `DELETE /conversations/{id}/members/{handle}?type=agent`，操作后重新拉取会话详情并同步侧栏与头部；群聊管理、任务面板、消息搜索三者互斥切换。
+- 验证：`node --check desktop/ui/app.js`、`cargo build --release --offline` 通过并重启桌面端。
