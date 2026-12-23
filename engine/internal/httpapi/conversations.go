@@ -912,11 +912,41 @@ func (r *Router) createConversation(w http.ResponseWriter, req *http.Request, pc
 	created := false
 	err := r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
 		if dmKey != nil {
+			// The unique (tenant_id, dm_key) index covers soft-deleted rows too, so a DM that was
+			// deleted earlier is revived in place instead of returning an inaccessible 404 id.
+			var wasDeleted bool
 			err := tx.QueryRow(req.Context(), `
-				SELECT id FROM agent_conversations WHERE tenant_id = $1 AND dm_key = $2
-			`, pc.TenantID, *dmKey).Scan(&conversationID)
+				SELECT id, deleted_at IS NOT NULL FROM agent_conversations WHERE tenant_id = $1 AND dm_key = $2
+			`, pc.TenantID, *dmKey).Scan(&conversationID, &wasDeleted)
 			if err == nil {
+				if wasDeleted {
+					if _, rerr := tx.Exec(req.Context(), `
+						UPDATE agent_conversations
+						SET deleted_at = NULL, updated_at = NOW(), metadata = metadata - 'deleted_by'
+						WHERE tenant_id = $1 AND id = $2
+					`, pc.TenantID, conversationID); rerr != nil {
+						return rerr
+					}
+					for i, m := range members {
+						role := "member"
+						if i == 0 {
+							role = "owner"
+						}
+						if _, rerr := tx.Exec(req.Context(), `
+							INSERT INTO agent_conversation_members (tenant_id, conversation_id, member_type, member_id, role)
+							VALUES ($1, $2, $3, $4, $5)
+							ON CONFLICT (conversation_id, member_type, member_id) DO UPDATE SET left_at = NULL
+						`, pc.TenantID, conversationID, m.Type, m.ID, role); rerr != nil {
+							return rerr
+						}
+					}
+					created = true
+					r.recordConversationEvent(req.Context(), tx, pc.TenantID, conversationID, pc, "conversation.restored", "conversation", conversationID.String(), map[string]any{"kind": in.Kind})
+				}
 				return nil
+			}
+			if !errors.Is(err, pgx.ErrNoRows) {
+				return err
 			}
 		}
 		if in.Kind == "room" {

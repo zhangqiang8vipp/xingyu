@@ -1436,6 +1436,45 @@ func TestConversationLoopLive(t *testing.T) {
 	if code != 404 {
 		t.Fatalf("second delete should be 404, got %d", code)
 	}
+
+	// 14. Re-creating a DM whose previous conversation was soft-deleted revives it in place
+	// (the unique (tenant_id, dm_key) index also covers deleted rows).
+	dmID := dm1["id"].(string)
+	if code, _ := liveJSON(t, srv, "DELETE", "/api/v1/conversations/"+dmID, token, nil); code != 200 {
+		t.Fatalf("delete dm = %d, want 200", code)
+	}
+	if code, _ := liveJSON(t, srv, "GET", "/api/v1/conversations/"+dmID, token, nil); code != 404 {
+		t.Fatalf("deleted dm GET = %d, want 404", code)
+	}
+	code, dmRevived := liveJSON(t, srv, "POST", "/api/v1/conversations", token, dmReq)
+	if code != 201 || dmRevived["id"] != dmID || dmRevived["created"] != true {
+		t.Fatalf("recreate deleted dm = %d %v (want 201 revived id %v)", code, dmRevived, dmID)
+	}
+	if code, _ := liveJSON(t, srv, "GET", "/api/v1/conversations/"+dmID, token, nil); code != 200 {
+		t.Fatalf("revived dm GET = %d, want 200", code)
+	}
+	if code, msg := liveJSON(t, srv, "POST", "/api/v1/conversations/"+dmID+"/messages", token, map[string]any{"body": "dm revived"}); code != 201 {
+		t.Fatalf("post to revived dm = %d %v, want 201", code, msg)
+	}
+	code, listResp = liveJSON(t, srv, "GET", "/api/v1/conversations?limit=50", token, nil)
+	if code != 200 {
+		t.Fatalf("list after dm revive failed: %d", code)
+	}
+	foundRevived := false
+	if items, _ := listResp["data"].([]any); items != nil {
+		for _, it := range items {
+			if m, _ := it.(map[string]any); m != nil && m["id"] == dmID {
+				foundRevived = true
+			}
+		}
+	}
+	if !foundRevived {
+		t.Fatalf("revived dm not listed")
+	}
+	var restoredEvents int
+	if err := adminPool.QueryRow(ctx, `SELECT COUNT(*) FROM agent_conversation_events WHERE tenant_id = $1 AND conversation_id = $2 AND action = 'conversation.restored'`, tenantID, dmID).Scan(&restoredEvents); err != nil || restoredEvents < 1 {
+		t.Fatalf("expected conversation.restored audit event, got %d err=%v", restoredEvents, err)
+	}
 }
 
 func issueTestPAT(t *testing.T, ctx context.Context, authSvc *auth.Service, tenantID, userID uuid.UUID, label string) string {
