@@ -987,3 +987,11 @@
 - 验证：`npm run typecheck`、`npm run build`、`node --check app.js`、`cargo build --release --offline` 均通过；Node 正则样例覆盖中文姓名、带连字符 handle、邮箱前缀与短姓名前缀。桌面已重启 PID 525724（exe 13:45:14）。
 - 部署阻塞：Web 构建成功，但 `wrangler deploy` 连续 3 次在 Cloudflare API 请求阶段 `fetch failed`；本机代理 `127.0.0.1:7897` 访问 `https://api.cloudflare.com/client/v4/` 报 SSL 连接失败，清空代理环境变量直连仍失败，生产站点本身返回 200。代码先提交，待 Cloudflare API 网络恢复后补发 Web 版本。
 - 补发（2026-12-23 网络恢复后）：`ef1baa9` 已推送 `beta-fork/main`；Web 已重新部署，Version ID `d9d62439-df9c-4e1d-adac-ee59d253e36f`，`/studio?view=chat` 200。
+
+### 2026-12-23 生产端到端冒烟：Feature Flag 用户级覆盖 + Agent 档案 CRUD（Phase 4 验收补测）
+
+- 使用本机 PAT（admin、`*` scope）经站点代理在生产 API 实测，报告见 `docs/runbooks/2026-12-23-production-e2e-smoke.md`。
+- Feature Flag：`PUT /api/v1/features/conv_tasks`（user 级 `enabled:false`）→ `/features` 显示 `conv_tasks:false` 其余不变 → 受门禁的 `/conversations/{id}/tasks` 返回 404 `feature disabled: conv_tasks` → `DELETE` 覆盖 → `/features` 与门禁结果即时恢复；全程 `feature_flag_overrides` 验证后归零。
+- Agent 档案：`POST /agents` 创建 `e2e-smoke-12231352`（201）→ `scope=mine` 可见且 `counts.mine=1` → `PATCH` 改显示名与 `visibility=workspace`（200）→ `DELETE` 停用（200）→ `scope=mine` 归零，`scope=all` 不再出现。
+- 清理：验证后在生产库按租户 + handle + `status='disabled'` 删除测试档案（`DELETE 1`）；复核 `e2e_agents_left=0`、`overrides_left=0`、`agents_total=0`，与验证前一致。
+- 结论：关闭 Phase 4 两项遗留验收（生产 Feature Flag 按用户覆盖端到端、生产 Agent 档案创建/编辑/停用端到端）。剩余未闭环：10k 条消息前端滚动 P50/P95/P99 对照、双端真实登录态完整核心路径截图走查。
