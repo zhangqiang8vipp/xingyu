@@ -26,7 +26,7 @@ func conversationSearchTool() ToolDef {
 		Profile: "reader",
 		Toolset: "rooms",
 		Description: "Use to find earlier Agent Desk messages by keyword (case-insensitive substring of the body) instead of paging whole threads. " +
-			"Pass q (required); optional conversation_id or room narrows to one conversation you belong to, conversation_ids (array of up to 50 conversation UUIDs, only conversations you belong to) narrows an all-conversations search and cannot be combined with conversation_id/room, for_agent scopes to conversations where that agent is a member, before=<message_id> pages older matches. " +
+			"Pass q (required); optional conversation_id or room narrows to one conversation you belong to, conversation_ids (array of up to 50 conversation UUIDs, only conversations you belong to) narrows an all-conversations search and cannot be combined with conversation_id/room, for_agent scopes to conversations where that agent is a member (conversation membership only), kind filters message kind (chat|handoff|decision|question|status|review|dispatch|result|checkpoint), from_agent filters the message sender handle (case-insensitive, e.g. @claude or claude; human messages have no sender), before=<message_id> pages older matches. " +
 			"Retracted/compacted messages and deleted conversations are excluded; bodies are truncated to max_body_chars (default 480, full=true lifts it).",
 		InputSchema: map[string]any{
 			"type": "object",
@@ -36,6 +36,8 @@ func conversationSearchTool() ToolDef {
 				"room":             map[string]any{"type": "string"},
 				"conversation_ids": map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
 				"for_agent":        map[string]any{"type": "string"},
+				"kind":             map[string]any{"type": "string", "enum": []string{"chat", "handoff", "decision", "question", "status", "review", "dispatch", "result", "checkpoint"}},
+				"from_agent":       map[string]any{"type": "string"},
 				"limit":            map[string]any{"type": "integer"},
 				"before":           map[string]any{"type": "string"},
 				"max_body_chars":   map[string]any{"type": "integer"},
@@ -53,6 +55,13 @@ func conversationSearchEscapeLike(s string) string {
 
 // conversationSearchFilterMax bounds how many conversation ids one conversation_search may filter on.
 const conversationSearchFilterMax = 50
+
+// conversationSearchMessageKinds is the set accepted by the optional kind filter of
+// conversation_search, aligned with conversation_send/room_post and REST search.
+var conversationSearchMessageKinds = map[string]bool{
+	"chat": true, "handoff": true, "decision": true, "question": true,
+	"status": true, "review": true, "dispatch": true, "result": true, "checkpoint": true,
+}
 
 // normalizeConversationSearchFilter trims, drops empty entries, parses UUIDs (nil UUID rejected)
 // and de-duplicates the optional conversation_ids scope of conversation_search, preserving
@@ -97,6 +106,8 @@ func (s *Server) handleConversationSearch(ctx context.Context, pc *domain.Princi
 		Room            string   `json:"room"`
 		ConversationIDs []string `json:"conversation_ids"`
 		ForAgent        string   `json:"for_agent"`
+		Kind            string   `json:"kind"`
+		FromAgent       string   `json:"from_agent"`
 		Limit           int      `json:"limit"`
 		Before          string   `json:"before"`
 		MaxBodyChars    int      `json:"max_body_chars"`
@@ -128,6 +139,11 @@ func (s *Server) handleConversationSearch(ctx context.Context, pc *domain.Princi
 		maxBody = 4000
 	}
 	forAgent := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(in.ForAgent), "@"))
+	kind := strings.ToLower(strings.TrimSpace(in.Kind))
+	if kind != "" && !conversationSearchMessageKinds[kind] {
+		return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "kind must be chat, handoff, decision, question, status, review, dispatch, result, or checkpoint", nil)
+	}
+	fromAgent := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(in.FromAgent), "@"))
 	before := strings.TrimSpace(in.Before)
 	convRaw := strings.TrimSpace(in.ConversationID)
 	roomRaw := strings.TrimSpace(in.Room)
@@ -187,21 +203,23 @@ func (s *Server) handleConversationSearch(ctx context.Context, pc *domain.Princi
 		)
 		if scoped {
 			var cid uuid.UUID
-			var room, title, kind string
+			// convKind is the conversation's kind (dm/group/room); never name it "kind" here because
+			// the outer kind filter would be shadowed and applied as a message-kind predicate.
+			var room, title, convKind string
 			var err error
 			if convID != uuid.Nil {
 				err = tx.QueryRow(ctx, `
 					SELECT c.id, COALESCE(NULLIF(c.room, ''), c.id::text), c.title, c.kind
 					FROM agent_conversations c
 					WHERE c.tenant_id = $1 AND c.id = $2 AND c.deleted_at IS NULL
-				`, pc.TenantID, convID).Scan(&cid, &room, &title, &kind)
+				`, pc.TenantID, convID).Scan(&cid, &room, &title, &convKind)
 			} else {
 				normRoom := normalizeRoom(roomRaw)
 				err = tx.QueryRow(ctx, `
 					SELECT c.id, COALESCE(NULLIF(c.room, ''), c.id::text), c.title, c.kind
 					FROM agent_conversations c
 					WHERE c.tenant_id = $1 AND c.room = $2 AND c.deleted_at IS NULL
-				`, pc.TenantID, normRoom).Scan(&cid, &room, &title, &kind)
+				`, pc.TenantID, normRoom).Scan(&cid, &room, &title, &convKind)
 			}
 			if errors.Is(err, pgx.ErrNoRows) {
 				return domain.NewError(http.StatusNotFound, domain.ErrNotFound, "conversation not found", nil)
@@ -237,9 +255,17 @@ func (s *Server) handleConversationSearch(ctx context.Context, pc *domain.Princi
 			if room == "" {
 				room = cid.String()
 			}
-			scope = map[string]any{"scope": "conversation", "conversation_id": cid.String(), "room": room, "conversation_title": title, "conversation_kind": kind}
+			scope = map[string]any{"scope": "conversation", "conversation_id": cid.String(), "room": room, "conversation_title": title, "conversation_kind": convKind}
 			where = baseWhere + ` AND m.conversation_id = $3`
 			args = []any{pc.TenantID, pattern, cid}
+			if kind != "" {
+				where += " AND m.kind = $" + strconv.Itoa(len(args)+1)
+				args = append(args, kind)
+			}
+			if fromAgent != "" {
+				where += " AND LOWER(m.from_agent) = LOWER($" + strconv.Itoa(len(args)+1) + ")"
+				args = append(args, fromAgent)
+			}
 			if beforeID != uuid.Nil {
 				var at time.Time
 				err := tx.QueryRow(ctx, `SELECT created_at FROM agent_room_messages WHERE tenant_id = $1 AND conversation_id = $2 AND id = $3`, pc.TenantID, cid, beforeID).Scan(&at)
@@ -278,6 +304,14 @@ func (s *Server) handleConversationSearch(ctx context.Context, pc *domain.Princi
 			if len(convFilter) > 0 {
 				where += " AND m.conversation_id = ANY($" + strconv.Itoa(len(args)+1) + "::uuid[])"
 				args = append(args, convFilter)
+			}
+			if kind != "" {
+				where += " AND m.kind = $" + strconv.Itoa(len(args)+1)
+				args = append(args, kind)
+			}
+			if fromAgent != "" {
+				where += " AND LOWER(m.from_agent) = LOWER($" + strconv.Itoa(len(args)+1) + ")"
+				args = append(args, fromAgent)
 			}
 			if beforeID != uuid.Nil {
 				var at time.Time
@@ -395,13 +429,19 @@ func (s *Server) handleConversationSearch(ctx context.Context, pc *domain.Princi
 		"limit":       limit,
 		"has_more":    hasMore,
 		"next_cursor": nextCursor,
-		"hint":        "Results are newest first; pass before=next_cursor for older matches. Use conversation_read for full thread context.",
+		"hint":        "Results are newest first; optional kind/from_agent filter message kind and sender; pass before=next_cursor for older matches. Use conversation_read for full thread context.",
 	}
 	for k, v := range scope {
 		out[k] = v
 	}
 	if forAgent != "" && scoped {
 		out["for_agent"] = forAgent
+	}
+	if kind != "" {
+		out["kind"] = kind
+	}
+	if fromAgent != "" {
+		out["from_agent"] = fromAgent
 	}
 	return out, nil
 }

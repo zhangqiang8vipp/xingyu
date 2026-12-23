@@ -1404,6 +1404,29 @@ func parseConversationSearchLimit(raw string) int {
 	return limit
 }
 
+// conversationSearchKindError is the shared 400 message for the optional kind filter on both
+// conversation message search endpoints (aligned with conversationMessageKinds).
+const conversationSearchKindError = "kind must be chat, handoff, decision, question, status, review, dispatch, result, or checkpoint"
+
+// parseConversationSearchKind normalizes the optional kind filter shared by the scoped and
+// all-conversations message search endpoints; an unrecognized kind is 400 before any DB access.
+func parseConversationSearchKind(raw string) (string, error) {
+	kind := strings.ToLower(strings.TrimSpace(raw))
+	if kind == "" {
+		return "", nil
+	}
+	if !conversationMessageKinds[kind] {
+		return "", domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, conversationSearchKindError, nil)
+	}
+	return kind, nil
+}
+
+// parseConversationSearchSender normalizes the optional from_agent (message sender) filter:
+// trimmed, lowercase, leading '@' stripped (same handle form as for_agent). Empty = no filter.
+func parseConversationSearchSender(raw string) string {
+	return strings.ToLower(strings.TrimPrefix(strings.TrimSpace(raw), "@"))
+}
+
 func (r *Router) searchConversationMessages(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
 	w.Header().Set("Cache-Control", "no-store")
 	if !r.requireFeature(w, req, pc, FeatureConvSearch) {
@@ -1423,6 +1446,12 @@ func (r *Router) searchConversationMessages(w http.ResponseWriter, req *http.Req
 	}
 	limit := parseConversationSearchLimit(strings.TrimSpace(q.Get("limit")))
 	before := strings.TrimSpace(q.Get("before"))
+	kind, kerr := parseConversationSearchKind(q.Get("kind"))
+	if kerr != nil {
+		domain.WriteError(w, pc.RequestID, kerr)
+		return
+	}
+	fromAgent := parseConversationSearchSender(q.Get("from_agent"))
 	messages := make([]conversationMessage, 0)
 	hasMore := false
 	nextCursor := ""
@@ -1436,6 +1465,14 @@ func (r *Router) searchConversationMessages(w http.ResponseWriter, req *http.Req
 			AND COALESCE((metadata->>'retracted')::boolean, FALSE) = FALSE
 			AND body ILIKE $3 ESCAPE '\'`
 		args := []any{pc.TenantID, c.ID, "%" + escapeLikePattern(query) + "%"}
+		if kind != "" {
+			where += fmt.Sprintf(" AND kind = $%d", len(args)+1)
+			args = append(args, kind)
+		}
+		if fromAgent != "" {
+			where += fmt.Sprintf(" AND LOWER(from_agent) = LOWER($%d)", len(args)+1)
+			args = append(args, fromAgent)
+		}
 		if before != "" {
 			cur, err := uuid.Parse(before)
 			if err != nil {
@@ -1481,9 +1518,16 @@ func (r *Router) searchConversationMessages(w http.ResponseWriter, req *http.Req
 		domain.WriteError(w, pc.RequestID, err)
 		return
 	}
-	domain.WriteJSON(w, http.StatusOK, map[string]any{
+	resp := map[string]any{
 		"data": messages, "messages": messages, "q": query, "has_more": hasMore, "next_cursor": nextCursor,
-	})
+	}
+	if kind != "" {
+		resp["kind"] = kind
+	}
+	if fromAgent != "" {
+		resp["from_agent"] = fromAgent
+	}
+	domain.WriteJSON(w, http.StatusOK, resp)
 }
 
 // searchAllConversationMessages searches message bodies across every conversation the caller belongs to.
@@ -1506,6 +1550,12 @@ func (r *Router) searchAllConversationMessages(w http.ResponseWriter, req *http.
 	}
 	limit := parseConversationSearchLimit(strings.TrimSpace(q.Get("limit")))
 	before := strings.TrimSpace(q.Get("before"))
+	kind, kerr := parseConversationSearchKind(q.Get("kind"))
+	if kerr != nil {
+		domain.WriteError(w, pc.RequestID, kerr)
+		return
+	}
+	fromAgent := parseConversationSearchSender(q.Get("from_agent"))
 	convFilter, err := parseConversationSearchFilter(q["conversation_ids"])
 	if err != nil {
 		domain.WriteError(w, pc.RequestID, err)
@@ -1523,6 +1573,14 @@ func (r *Router) searchAllConversationMessages(w http.ResponseWriter, req *http.
 		if len(convFilter) > 0 {
 			where += fmt.Sprintf(" AND m.conversation_id = ANY($%d::uuid[])", len(args)+1)
 			args = append(args, convFilter)
+		}
+		if kind != "" {
+			where += fmt.Sprintf(" AND m.kind = $%d", len(args)+1)
+			args = append(args, kind)
+		}
+		if fromAgent != "" {
+			where += fmt.Sprintf(" AND LOWER(m.from_agent) = LOWER($%d)", len(args)+1)
+			args = append(args, fromAgent)
 		}
 		if before != "" {
 			cur, err := uuid.Parse(before)
@@ -1596,6 +1654,12 @@ func (r *Router) searchAllConversationMessages(w http.ResponseWriter, req *http.
 	}
 	if len(convFilter) > 0 {
 		resp["conversation_ids"] = uuidStrings(convFilter)
+	}
+	if kind != "" {
+		resp["kind"] = kind
+	}
+	if fromAgent != "" {
+		resp["from_agent"] = fromAgent
 	}
 	domain.WriteJSON(w, http.StatusOK, resp)
 }

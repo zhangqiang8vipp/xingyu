@@ -58,6 +58,30 @@ func TestConversationSearchToolAdvertisedInRoomsToolset(t *testing.T) {
 	if !strings.Contains(search.Description, "conversation_ids") || !strings.Contains(search.Description, "50") {
 		t.Fatal("conversation_search description should document the conversation_ids filter and its 50 id cap")
 	}
+	kindProp, ok := props["kind"].(map[string]any)
+	if !ok {
+		t.Fatal("conversation_search schema missing kind")
+	}
+	if enumVals, ok := kindProp["enum"].([]string); !ok || len(enumVals) != len(conversationSearchMessageKinds) {
+		t.Fatalf("conversation_search kind enum unexpected: %#v", kindProp["enum"])
+	} else {
+		for _, v := range enumVals {
+			if !conversationSearchMessageKinds[v] {
+				t.Fatalf("kind enum value %q not accepted by validator", v)
+			}
+		}
+	}
+	if _, ok := props["from_agent"]; !ok {
+		t.Fatal("conversation_search schema missing from_agent")
+	}
+	for _, want := range []string{"kind filters message kind", "from_agent filters the message sender", "conversation membership only"} {
+		if !strings.Contains(search.Description, want) {
+			t.Fatalf("conversation_search description missing %q", want)
+		}
+	}
+	if !strings.Contains(productManualMarkdown, "?kind=") || !strings.Contains(productManualMarkdown, "?from_agent=") {
+		t.Fatal("product manual should document REST kind/from_agent search filters")
+	}
 	req, _ := search.InputSchema["required"].([]string)
 	if len(req) != 1 || req[0] != "q" {
 		t.Fatalf("conversation_search required should be [q], got %v", req)
@@ -108,12 +132,33 @@ func TestConversationSearchValidationWithoutDB(t *testing.T) {
 	if r := call(`{"q":"deploy","before":"nope"}`); r.Error == nil || !strings.Contains(r.Error.Message, "invalid before cursor") {
 		t.Fatalf("expected before cursor validation error, got %+v", r.Error)
 	}
+	// kind must be one of the accepted message kinds; checked before any DB access.
+	for _, bad := range []string{"channel", "task", "dm"} {
+		if r := call(`{"q":"deploy","kind":"` + bad + `"}`); r.Error == nil || !strings.Contains(r.Error.Message, "kind must be chat, handoff, decision, question, status, review, dispatch, result, or checkpoint") {
+			t.Fatalf("expected kind validation error for %q, got %+v", bad, r.Error)
+		}
+	}
 	// Valid arguments without a database return a clean 503 unavailable error.
 	if r := call(`{"q":"deploy"}`); r.Error == nil || !strings.Contains(r.Error.Message, "db unavailable") {
 		t.Fatalf("expected db unavailable error, got %+v", r.Error)
 	}
 	if r := call(`{"q":"deploy","conversation_id":"` + uuid.NewString() + `","for_agent":"agy"}`); r.Error == nil || !strings.Contains(r.Error.Message, "db unavailable") {
 		t.Fatalf("expected db unavailable for scoped search, got %+v", r.Error)
+	}
+	// kind and from_agent filters (with normalization) pass validation and reach the DB layer.
+	for _, args := range []string{
+		`{"q":"deploy","kind":"dispatch"}`,
+		`{"q":"deploy","kind":" DISPATCH ","from_agent":"@Claude"}`,
+		`{"q":"deploy","from_agent":"agy"}`,
+		`{"q":"deploy","for_agent":"agy","kind":"result","from_agent":"claude"}`,
+		`{"q":"deploy","conversation_ids":["` + uuid.NewString() + `"],"kind":"decision","from_agent":"@claude"}`,
+	} {
+		if r := call(args); r.Error == nil || !strings.Contains(r.Error.Message, "db unavailable") {
+			t.Fatalf("valid kind/from_agent filter %s: expected db unavailable, got %+v", args, r.Error)
+		}
+	}
+	if r := call(`{"q":"deploy","kind":"dispatch","from_agent":"@Claude","before":"nope"}`); r.Error == nil || !strings.Contains(r.Error.Message, "invalid before cursor") {
+		t.Fatalf("before must still be validated with kind/from_agent set, got %+v", r.Error)
 	}
 }
 
