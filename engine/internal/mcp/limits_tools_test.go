@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/xingyu/engine/internal/domain"
@@ -1152,6 +1153,82 @@ func TestDocumentGetHitSelectorValidation(t *testing.T) {
 		}
 	}
 	for _, phrase := range []string{"mode='hit' requires chunk_id or chunk_ids (passing both together or neither is rejected with 400)", "chunk_ids must not contain empty items"} {
+		if !strings.Contains(productManualMarkdown, phrase) {
+			t.Errorf("product manual missing %q", phrase)
+		}
+	}
+}
+
+// q on conversation_search (MCP) and REST message search used to be silently truncated to the
+// first 200 runes, while conversation_list accepted unbounded q; an overlong q is now rejected
+// with 400 "q must be at most 200 characters" on all four surfaces (REST list/search, MCP
+// conversation_list/conversation_search).
+func TestConversationQueryMaxRunesValidation(t *testing.T) {
+	srv := NewServer(nil, nil, nil, nil, nil, nil, nil, nil)
+	pc := &domain.PrincipalContext{
+		TenantID:     uuid.New(),
+		ActorID:      uuid.New(),
+		ToolProfiles: []string{"reader", "writer"},
+		Scopes:       map[string]bool{"knowledge:read": true},
+	}
+	call := func(name, args string) RPCResponse {
+		return srv.Dispatch(context.Background(), pc, RPCRequest{
+			JSONRPC: "2.0", ID: []byte("1"), Method: "tools/call",
+			Params: []byte(`{"name":"` + name + `","arguments":` + args + `}`),
+		})
+	}
+	over := strings.Repeat("长", 201)
+	exact := strings.Repeat("长", 200)
+
+	for _, args := range []string{
+		`{"q":"` + over + `"}`,
+		`{"q":"  ` + over + `  "}`,
+		`{"q":"` + strings.Repeat("a", 201) + `"}`,
+		`{"q":"` + over + `","limit":10}`,
+	} {
+		r := call("conversation_search", args)
+		if r.Error == nil || !strings.Contains(r.Error.Message, "q must be at most 200 characters") {
+			t.Errorf("conversation_search %.40s...: got %+v, want q must be at most 200 characters", args, r.Error)
+		}
+	}
+	// Exactly 200 runes (multibyte counted as runes, trimmed) passes validation and reaches the
+	// unavailable-database branch in unit tests.
+	if r := call("conversation_search", `{"q":"  `+exact+`  "}`); r.Error == nil || !strings.Contains(r.Error.Message, "db unavailable") {
+		t.Errorf("conversation_search 200 runes: got %+v, want db unavailable after validation", r.Error)
+	}
+	if r := call("conversation_search", `{"q":"   "}`); r.Error == nil || !strings.Contains(r.Error.Message, "q is required") {
+		t.Errorf("conversation_search blank q: got %+v, want q is required", r.Error)
+	}
+
+	if _, err := parseConversationListArgs([]byte(`{"q":"` + over + `"}`)); err == nil || !strings.Contains(err.Error(), "q must be at most 200 characters") {
+		t.Errorf("parseConversationListArgs overlong q: got %v, want q must be at most 200 characters", err)
+	}
+	if _, err := parseConversationListArgs([]byte(`{"q":"` + over + `","limit":5}`)); err == nil || !strings.Contains(err.Error(), "q must be at most 200 characters") {
+		t.Errorf("parseConversationListArgs overlong q with limit: got %v, want q must be at most 200 characters", err)
+	}
+	if in, err := parseConversationListArgs([]byte(`{"q":"  ` + exact + `  "}`)); err != nil || utf8.RuneCountInString(in.Query) != 200 {
+		t.Errorf("parseConversationListArgs 200-rune q: err=%v runes=%d", err, utf8.RuneCountInString(in.Query))
+	}
+	if r := call("conversation_list", `{"q":"`+over+`"}`); r.Error == nil || !strings.Contains(r.Error.Message, "q must be at most 200 characters") {
+		t.Errorf("conversation_list overlong q: got %+v, want q must be at most 200 characters", r.Error)
+	}
+
+	for _, td := range srv.tools {
+		switch td.Name {
+		case "conversation_search":
+			if !strings.Contains(td.Description, "at most 200 characters, longer is rejected with 400") {
+				t.Errorf("conversation_search description missing q length contract: %s", td.Description)
+			}
+		case "conversation_list":
+			if !strings.Contains(td.Description, "q (title match; at most 200 characters, longer is rejected with 400)") {
+				t.Errorf("conversation_list description missing q length contract: %s", td.Description)
+			}
+		}
+	}
+	for _, phrase := range []string{
+		"`q` is required and at most 200 characters, longer is rejected with 400",
+		"`q` at most 200 characters (longer is rejected with 400)",
+	} {
 		if !strings.Contains(productManualMarkdown, phrase) {
 			t.Errorf("product manual missing %q", phrase)
 		}

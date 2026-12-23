@@ -817,7 +817,11 @@ func (r *Router) listConversations(w http.ResponseWriter, req *http.Request, pc 
 		return
 	}
 	projectID := strings.TrimSpace(q.Get("project_id"))
-	search := strings.TrimSpace(q.Get("q"))
+	search, searchQueryErr := trimConversationQuery(q.Get("q"))
+	if searchQueryErr != nil {
+		domain.WriteError(w, pc.RequestID, searchQueryErr)
+		return
+	}
 	limit, lerr := parseConversationLimit(q.Get("limit"), 50)
 	if lerr != nil {
 		domain.WriteError(w, pc.RequestID, lerr)
@@ -1396,6 +1400,21 @@ func escapeLikePattern(s string) string {
 	return r.Replace(s)
 }
 
+// conversationQueryMaxRunes bounds the q keyword filter shared by conversation lists and
+// message search (REST and MCP): longer values are rejected with 400 instead of being
+// silently truncated to the first 200 runes or passed through unbounded.
+const conversationQueryMaxRunes = 200
+
+// trimConversationQuery trims and length-checks a q keyword filter: more than 200 runes is 400
+// "q must be at most 200 characters".
+func trimConversationQuery(raw string) (string, error) {
+	q := strings.TrimSpace(raw)
+	if utf8.RuneCountInString(q) > conversationQueryMaxRunes {
+		return "", domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "q must be at most 200 characters", nil)
+	}
+	return q, nil
+}
+
 // conversationSearchFilterMax bounds how many conversation ids one cross-conversation search may filter on.
 const conversationSearchFilterMax = 50
 
@@ -1513,13 +1532,14 @@ func (r *Router) searchConversationMessages(w http.ResponseWriter, req *http.Req
 		return
 	}
 	q := req.URL.Query()
-	query := strings.TrimSpace(q.Get("q"))
+	query, queryErr := trimConversationQuery(q.Get("q"))
+	if queryErr != nil {
+		domain.WriteError(w, pc.RequestID, queryErr)
+		return
+	}
 	if query == "" {
 		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "q is required", nil))
 		return
-	}
-	if len([]rune(query)) > 200 {
-		query = string([]rune(query)[:200])
 	}
 	limit, lerr := parseConversationLimit(q.Get("limit"), 30)
 	if lerr != nil {
@@ -1621,13 +1641,14 @@ func (r *Router) searchAllConversationMessages(w http.ResponseWriter, req *http.
 		return
 	}
 	q := req.URL.Query()
-	query := strings.TrimSpace(q.Get("q"))
+	query, queryErr := trimConversationQuery(q.Get("q"))
+	if queryErr != nil {
+		domain.WriteError(w, pc.RequestID, queryErr)
+		return
+	}
 	if query == "" {
 		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "q is required", nil))
 		return
-	}
-	if len([]rune(query)) > 200 {
-		query = string([]rune(query)[:200])
 	}
 	limit, lerr := parseConversationLimit(q.Get("limit"), 30)
 	if lerr != nil {

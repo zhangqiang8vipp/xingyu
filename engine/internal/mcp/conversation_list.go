@@ -8,11 +8,17 @@ import (
 	"net/http"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/xingyu/engine/internal/domain"
 )
+
+// conversationQueryMaxRunes bounds the q keyword filter on conversation_list and
+// conversation_search: longer values are rejected with 400 instead of being silently
+// truncated to the first 200 runes.
+const conversationQueryMaxRunes = 200
 
 // conversationListInput is the normalized argument set for conversation_list.
 type conversationListInput struct {
@@ -53,6 +59,9 @@ func parseConversationListArgs(raw json.RawMessage) (conversationListInput, erro
 		Query:     strings.TrimSpace(in.Q),
 		Cursor:    strings.TrimSpace(in.Cursor),
 		Limit:     limit,
+	}
+	if utf8.RuneCountInString(out.Query) > conversationQueryMaxRunes {
+		return conversationListInput{}, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "q must be at most 200 characters", nil)
 	}
 	switch v := in.Pinned.(type) {
 	case nil:

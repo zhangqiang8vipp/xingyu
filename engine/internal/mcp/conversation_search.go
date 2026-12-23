@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -26,7 +27,7 @@ func conversationSearchTool() ToolDef {
 		Profile: "reader",
 		Toolset: "rooms",
 		Description: "Use to find earlier Agent Desk messages by keyword (case-insensitive substring of the body) instead of paging whole threads. " +
-			"Pass q (required); optional conversation_id or room narrows to one conversation you belong to, conversation_ids (array of up to 50 conversation UUIDs, only conversations you belong to) narrows an all-conversations search and cannot be combined with conversation_id/room, for_agent scopes to conversations where that agent is a member (conversation membership only), kind filters message kind (chat|handoff|decision|question|status|review|dispatch|result|checkpoint), from_agent filters the message sender handle (case-insensitive, e.g. @claude or claude; human messages have no sender), before=<message_id> pages older matches, limit is 1..50 (default 20). " +
+			"Pass q (required; at most 200 characters, longer is rejected with 400); optional conversation_id or room narrows to one conversation you belong to, conversation_ids (array of up to 50 conversation UUIDs, only conversations you belong to) narrows an all-conversations search and cannot be combined with conversation_id/room, for_agent scopes to conversations where that agent is a member (conversation membership only), kind filters message kind (chat|handoff|decision|question|status|review|dispatch|result|checkpoint), from_agent filters the message sender handle (case-insensitive, e.g. @claude or claude; human messages have no sender), before=<message_id> pages older matches, limit is 1..50 (default 20). " +
 			"Retracted/compacted messages and deleted conversations are excluded; bodies are truncated to max_body_chars (1..4000, default 480; anything else is rejected with 400; full=true lifts it).",
 		InputSchema: map[string]any{
 			"type": "object",
@@ -120,8 +121,8 @@ func (s *Server) handleConversationSearch(ctx context.Context, pc *domain.Princi
 	if query == "" {
 		return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "q is required", nil)
 	}
-	if r := []rune(query); len(r) > 200 {
-		query = string(r[:200])
+	if utf8.RuneCountInString(query) > 200 {
+		return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "q must be at most 200 characters", nil)
 	}
 	limit, err := parseMCPLimit(in.Limit, 20, 50)
 	if err != nil {

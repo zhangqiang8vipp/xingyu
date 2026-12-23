@@ -62,9 +62,9 @@ func TestConversationLimitOpenAPISummaries(t *testing.T) {
 	}
 	spec := string(raw)
 	for _, want := range []string{
-		"List DM/group/room conversations (cursor paginated; kind, project_id, q, pinned, limit 1..100 default 50, cursor)",
+		"List DM/group/room conversations (cursor paginated; kind, project_id, q at most 200 chars (400 if longer), pinned, limit 1..100 default 50, cursor)",
 		"only_open=true keeps open task cards; limit 1..100 default 50)",
-		"Search message bodies within a conversation (q, before, limit 1..100 default 30",
+		"Search message bodies within a conversation (q required, at most 200 chars (400 if longer), before, limit 1..100 default 30",
 		"from_agent sender filter, before, limit 1..100 default 30)",
 	} {
 		if !strings.Contains(spec, want) {
