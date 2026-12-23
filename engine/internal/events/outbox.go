@@ -239,46 +239,79 @@ type PresenceEntry struct {
 	ExpiresAt   time.Time `json:"expires_at"`
 }
 
+// sseSubscriber is one live SSE listener. principalID is the effective principal behind the
+// stream (zero for unscoped internal/test subscribers, which receive every tenant event).
+type sseSubscriber struct {
+	ch        chan []byte
+	principal uuid.UUID
+}
+
 // SSEHub fans out lightweight real-time notifications and presence updates per tenant.
 type SSEHub struct {
 	mu       sync.RWMutex
-	subs     map[uuid.UUID]map[chan []byte]struct{}
+	subs     map[uuid.UUID]map[*sseSubscriber]struct{}
 	presence map[uuid.UUID]map[uuid.UUID]PresenceEntry // doc_id -> principal_id -> entry
 }
 
 func NewSSEHub() *SSEHub {
 	return &SSEHub{
-		subs:     make(map[uuid.UUID]map[chan []byte]struct{}),
+		subs:     make(map[uuid.UUID]map[*sseSubscriber]struct{}),
 		presence: make(map[uuid.UUID]map[uuid.UUID]PresenceEntry),
 	}
 }
 
+// Subscribe registers an unscoped listener that receives every tenant event. It is intended
+// for internal consumers and tests; authenticated streams should use SubscribeScoped.
 func (h *SSEHub) Subscribe(tenantID uuid.UUID) (chan []byte, func()) {
+	return h.subscribe(tenantID, uuid.Nil)
+}
+
+// SubscribeScoped registers a listener that only receives tenant-wide events and scoped events
+// addressed to principalID. conversation-scoped events never reach non-members.
+func (h *SSEHub) SubscribeScoped(tenantID, principalID uuid.UUID) (chan []byte, func()) {
+	return h.subscribe(tenantID, principalID)
+}
+
+func (h *SSEHub) subscribe(tenantID, principalID uuid.UUID) (chan []byte, func()) {
 	ch := make(chan []byte, 128)
+	sub := &sseSubscriber{ch: ch, principal: principalID}
 	h.mu.Lock()
 	if h.subs[tenantID] == nil {
-		h.subs[tenantID] = make(map[chan []byte]struct{})
+		h.subs[tenantID] = make(map[*sseSubscriber]struct{})
 	}
-	h.subs[tenantID][ch] = struct{}{}
+	h.subs[tenantID][sub] = struct{}{}
 	h.mu.Unlock()
 	return ch, func() {
 		h.mu.Lock()
-		delete(h.subs[tenantID], ch)
+		delete(h.subs[tenantID], sub)
 		close(ch)
 		h.mu.Unlock()
 	}
 }
 
+// Broadcast fans an event out to every subscriber of the tenant.
 func (h *SSEHub) Broadcast(tenantID uuid.UUID, eventType string, payload any) {
+	h.BroadcastScoped(tenantID, eventType, payload, nil)
+}
+
+// BroadcastScoped fans an event out to the given principal IDs (plus unscoped subscribers).
+// A nil recipients map means tenant-wide delivery. Scoped subscribers whose principal is not
+// listed are skipped, so member-only events (DMs, groups) stay private to their members.
+func (h *SSEHub) BroadcastScoped(tenantID uuid.UUID, eventType string, payload any, recipients map[uuid.UUID]struct{}) {
 	msg, err := json.Marshal(map[string]any{"event": eventType, "data": payload, "ts": time.Now().UTC()})
 	if err != nil {
 		return
 	}
 	h.mu.RLock()
 	defer h.mu.RUnlock()
-	for ch := range h.subs[tenantID] {
+	for sub := range h.subs[tenantID] {
+		if recipients != nil && sub.principal != uuid.Nil {
+			if _, ok := recipients[sub.principal]; !ok {
+				continue
+			}
+		}
 		select {
-		case ch <- msg:
+		case sub.ch <- msg:
 		default:
 		}
 	}

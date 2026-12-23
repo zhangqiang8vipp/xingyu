@@ -398,11 +398,12 @@ func (r *Router) joinConversationByInvite(w http.ResponseWriter, req *http.Reque
 	}
 	if r.svc.SSE != nil {
 		if pending {
-			r.svc.SSE.Broadcast(pc.TenantID, "conversation.join_request", map[string]any{
+			// Join requests are actionable only by group owners/admins.
+			r.broadcastConversationEventRoles(req.Context(), pc.TenantID, convID, "conversation.join_request", map[string]any{
 				"conversation_id": convID.String(), "request_id": requestID.String(), "user_id": userID,
-			})
+			}, []string{"owner", "admin"})
 		} else {
-			r.svc.SSE.Broadcast(pc.TenantID, "conversation.updated", map[string]any{
+			r.broadcastConversationEvent(req.Context(), pc.TenantID, convID, "conversation.updated", map[string]any{
 				"conversation_id": convID.String(),
 				"member":          map[string]any{"member_type": "human", "member_id": userID, "role": "member"},
 			})
@@ -575,7 +576,7 @@ func (r *Router) decideConversationJoinRequest(approve bool) func(http.ResponseW
 			return
 		}
 		if approve && r.svc.SSE != nil {
-			r.svc.SSE.Broadcast(pc.TenantID, "conversation.updated", map[string]any{
+			r.broadcastConversationEvent(req.Context(), pc.TenantID, convID, "conversation.updated", map[string]any{
 				"conversation_id": convID.String(),
 				"member":          map[string]any{"member_type": "human", "member_id": targetUser, "role": "member"},
 			})

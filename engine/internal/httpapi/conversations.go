@@ -1028,8 +1028,14 @@ func (r *Router) createConversation(w http.ResponseWriter, req *http.Request, pc
 		domain.WriteError(w, pc.RequestID, err)
 		return
 	}
+	// An existing DM is revived/reused in place, so its stored room key wins over the freshly
+	// generated one; otherwise callers would get a room key that matches no conversation.
+	respRoom := room
+	if out.Room != "" {
+		respRoom = out.Room
+	}
 	domain.WriteJSON(w, status, map[string]any{
-		"id": conversationID, "kind": in.Kind, "room": room, "title": out.Title, "created": created, "conversation": out,
+		"id": conversationID, "kind": in.Kind, "room": respRoom, "title": out.Title, "created": created, "conversation": out,
 	})
 }
 
@@ -2045,7 +2051,7 @@ func (r *Router) postConversationMessage(w http.ResponseWriter, req *http.Reques
 	// with incremental refresh. The payload is intentionally small: clients re-fetch the
 	// message page on receipt, keeping message bodies and unread counts on the REST path.
 	if r.svc.SSE != nil {
-		r.svc.SSE.Broadcast(pc.TenantID, "conversation.message", map[string]any{
+		r.broadcastConversationEvent(req.Context(), pc.TenantID, created.ConversationID, "conversation.message", map[string]any{
 			"conversation_id": created.ConversationID.String(),
 			"room":            created.Room,
 			"message_id":      created.ID.String(),
@@ -2065,7 +2071,7 @@ func (r *Router) postConversationMessage(w http.ResponseWriter, req *http.Reques
 		if digestRes, derr := r.createConversationDigest(req.Context(), pc, created.ConversationID, uuid.Nil, ""); derr == nil {
 			resp["digest"] = digestRes
 			if r.svc.SSE != nil {
-				r.svc.SSE.Broadcast(pc.TenantID, "conversation.updated", map[string]any{
+				r.broadcastConversationEvent(req.Context(), pc.TenantID, created.ConversationID, "conversation.updated", map[string]any{
 					"conversation_id": created.ConversationID.String(),
 					"digest":          digestRes,
 				})
@@ -2163,7 +2169,7 @@ func (r *Router) retractConversationMessage(w http.ResponseWriter, req *http.Req
 		return
 	}
 	if r.svc.SSE != nil {
-		r.svc.SSE.Broadcast(pc.TenantID, "conversation.message", map[string]any{
+		r.broadcastConversationEvent(req.Context(), pc.TenantID, convID, "conversation.message", map[string]any{
 			"conversation_id": convID.String(),
 			"message_id":      msgID.String(),
 			"retracted":       true,
@@ -2235,7 +2241,7 @@ func (r *Router) pinConversationMessage(w http.ResponseWriter, req *http.Request
 		return
 	}
 	if r.svc.SSE != nil {
-		r.svc.SSE.Broadcast(pc.TenantID, "conversation.updated", map[string]any{
+		r.broadcastConversationEvent(req.Context(), pc.TenantID, convID, "conversation.updated", map[string]any{
 			"conversation_id":   convID.String(),
 			"pinned_message_id": msgID.String(),
 			"pinned_by":         pc.EffectiveUserID().String(),
@@ -2306,7 +2312,7 @@ func (r *Router) unpinConversationMessage(w http.ResponseWriter, req *http.Reque
 		return
 	}
 	if r.svc.SSE != nil {
-		r.svc.SSE.Broadcast(pc.TenantID, "conversation.updated", map[string]any{
+		r.broadcastConversationEvent(req.Context(), pc.TenantID, convID, "conversation.updated", map[string]any{
 			"conversation_id":   convID.String(),
 			"pinned_message_id": "",
 			"pinned_by":         "",
@@ -2479,7 +2485,7 @@ func (r *Router) conversationTaskAction(w http.ResponseWriter, req *http.Request
 		return
 	}
 	if r.svc.SSE != nil {
-		r.svc.SSE.Broadcast(pc.TenantID, "conversation.task", map[string]any{
+		r.broadcastConversationEvent(req.Context(), pc.TenantID, updated.ConversationID, "conversation.task", map[string]any{
 			"conversation_id": updated.ConversationID.String(),
 			"room":            updated.Room,
 			"message_id":      updated.ID.String(),
@@ -2655,7 +2661,7 @@ func (r *Router) addConversationMembers(w http.ResponseWriter, req *http.Request
 		for _, m := range clean {
 			membersPayload = append(membersPayload, map[string]any{"member_type": m.Type, "member_id": m.ID, "role": "member"})
 		}
-		r.svc.SSE.Broadcast(pc.TenantID, "conversation.updated", map[string]any{
+		r.broadcastConversationEvent(req.Context(), pc.TenantID, convID, "conversation.updated", map[string]any{
 			"conversation_id": convID.String(),
 			"added_members":   membersPayload,
 		})
@@ -2681,9 +2687,16 @@ func (r *Router) removeConversationMember(w http.ResponseWriter, req *http.Reque
 		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "cannot remove yourself", nil))
 		return
 	}
+	var convID uuid.UUID
+	var recipients map[uuid.UUID]struct{}
 	err := r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
 		c, err := r.requireConversationMember(req, tx, pc, req.PathValue("id"))
 		if err != nil {
+			return err
+		}
+		convID = c.ID
+		// Resolve recipients before the row is closed so the removed member receives the event too.
+		if recipients, err = conversationEventRecipientsTx(req.Context(), tx, pc.TenantID, c.ID); err != nil {
 			return err
 		}
 		if c.Kind == "group" {
@@ -2720,6 +2733,12 @@ func (r *Router) removeConversationMember(w http.ResponseWriter, req *http.Reque
 	if err != nil {
 		domain.WriteError(w, pc.RequestID, err)
 		return
+	}
+	if r.svc.SSE != nil {
+		r.svc.SSE.BroadcastScoped(pc.TenantID, "conversation.updated", map[string]any{
+			"conversation_id": convID.String(),
+			"removed_member":  map[string]any{"member_type": typ, "member_id": memberID},
+		}, recipients)
 	}
 	domain.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "removed": memberID})
 }
@@ -2879,7 +2898,7 @@ func (r *Router) changeConversationMemberRole(w http.ResponseWriter, req *http.R
 		memberPayload["muted_until"] = newUntil.UTC().Format(time.RFC3339)
 	}
 	if r.svc.SSE != nil {
-		r.svc.SSE.Broadcast(pc.TenantID, "conversation.updated", map[string]any{
+		r.broadcastConversationEvent(req.Context(), pc.TenantID, convID, "conversation.updated", map[string]any{
 			"conversation_id": convID.String(),
 			"member":          memberPayload,
 		})
@@ -3221,7 +3240,7 @@ func (r *Router) renameConversation(w http.ResponseWriter, req *http.Request, pc
 		if in.Archived != nil {
 			payload["archived"] = *in.Archived
 		}
-		r.svc.SSE.Broadcast(pc.TenantID, "conversation.updated", payload)
+		r.broadcastConversationEvent(req.Context(), pc.TenantID, convID, "conversation.updated", payload)
 	}
 	domain.WriteJSON(w, http.StatusOK, map[string]any{"data": data})
 }
@@ -3304,7 +3323,7 @@ func (r *Router) transferConversationOwner(w http.ResponseWriter, req *http.Requ
 		return
 	}
 	if r.svc.SSE != nil {
-		r.svc.SSE.Broadcast(pc.TenantID, "conversation.updated", map[string]any{
+		r.broadcastConversationEvent(req.Context(), pc.TenantID, convID, "conversation.updated", map[string]any{
 			"conversation_id":   convID.String(),
 			"owner_id":          targetID,
 			"previous_owner_id": actor,
@@ -3325,6 +3344,7 @@ func (r *Router) leaveConversation(w http.ResponseWriter, req *http.Request, pc 
 	}
 	actor := pc.EffectiveUserID().String()
 	var convID uuid.UUID
+	var recipients map[uuid.UUID]struct{}
 	err := r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
 		c, err := r.requireConversationMember(req, tx, pc, req.PathValue("id"))
 		if err != nil {
@@ -3337,6 +3357,10 @@ func (r *Router) leaveConversation(w http.ResponseWriter, req *http.Request, pc 
 			return domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "group owner must transfer ownership before leaving", nil)
 		}
 		convID = c.ID
+		// Resolve recipients before the membership row is closed so the leaver receives the event too.
+		if recipients, err = conversationEventRecipientsTx(req.Context(), tx, pc.TenantID, c.ID); err != nil {
+			return err
+		}
 		if _, err := tx.Exec(req.Context(), `
 			UPDATE agent_conversation_members SET left_at = NOW()
 			WHERE tenant_id = $1 AND conversation_id = $2 AND member_type = 'human' AND LOWER(member_id) = LOWER($3) AND left_at IS NULL
@@ -3354,11 +3378,11 @@ func (r *Router) leaveConversation(w http.ResponseWriter, req *http.Request, pc 
 		return
 	}
 	if r.svc.SSE != nil {
-		r.svc.SSE.Broadcast(pc.TenantID, "conversation.updated", map[string]any{
+		r.svc.SSE.BroadcastScoped(pc.TenantID, "conversation.updated", map[string]any{
 			"conversation_id": convID.String(),
 			"left":            true,
 			"member_id":       actor,
-		})
+		}, recipients)
 	}
 	domain.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "left": true, "conversation_id": convID.String()})
 }
@@ -3380,6 +3404,7 @@ func (r *Router) dissolveConversation(w http.ResponseWriter, req *http.Request, 
 	}
 	actor := pc.EffectiveUserID().String()
 	var convID uuid.UUID
+	var recipients map[uuid.UUID]struct{}
 	err := r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
 		c, err := r.requireConversationMember(req, tx, pc, req.PathValue("id"))
 		if err != nil {
@@ -3392,6 +3417,10 @@ func (r *Router) dissolveConversation(w http.ResponseWriter, req *http.Request, 
 			return domain.NewError(http.StatusForbidden, domain.ErrForbiddenACL, "only the group owner can dissolve the group", nil)
 		}
 		convID = c.ID
+		// Resolve recipients before all membership rows are closed so every member receives the event.
+		if recipients, err = conversationEventRecipientsTx(req.Context(), tx, pc.TenantID, c.ID); err != nil {
+			return err
+		}
 		if _, err := tx.Exec(req.Context(), `
 			UPDATE agent_conversations
 			SET deleted_at = NOW(),
@@ -3425,11 +3454,11 @@ func (r *Router) dissolveConversation(w http.ResponseWriter, req *http.Request, 
 		return
 	}
 	if r.svc.SSE != nil {
-		r.svc.SSE.Broadcast(pc.TenantID, "conversation.deleted", map[string]any{
+		r.svc.SSE.BroadcastScoped(pc.TenantID, "conversation.deleted", map[string]any{
 			"conversation_id": convID.String(),
 			"dissolved":       true,
 			"dissolved_by":    actor,
-		})
+		}, recipients)
 	}
 	domain.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "dissolved": true, "conversation_id": convID.String()})
 }
@@ -3474,7 +3503,7 @@ func (r *Router) deleteConversation(w http.ResponseWriter, req *http.Request, pc
 		return
 	}
 	if r.svc.SSE != nil {
-		r.svc.SSE.Broadcast(pc.TenantID, "conversation.deleted", map[string]any{"conversation_id": convID.String()})
+		r.broadcastConversationEvent(req.Context(), pc.TenantID, convID, "conversation.deleted", map[string]any{"conversation_id": convID.String()})
 	}
 	domain.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "deleted": convID.String()})
 }

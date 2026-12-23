@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
+	"net/http"
 	"strconv"
 	"strings"
 
@@ -62,6 +63,9 @@ func (s *Server) resolveConversationRoom(ctx context.Context, pc *domain.Princip
 	if err != nil {
 		return "", uuid.Nil, domain.NewError(400, domain.ErrBadRequest, "conversation_id must be a uuid (or pass room)", nil)
 	}
+	if s.appPool == nil {
+		return "", uuid.Nil, domain.NewError(http.StatusServiceUnavailable, domain.ErrInternal, "db unavailable", nil)
+	}
 	var resolved string
 	err = s.appPool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
 		return tx.QueryRow(ctx, `SELECT COALESCE(room, id::text) FROM agent_conversations WHERE tenant_id=$1 AND id=$2 AND deleted_at IS NULL`, pc.TenantID, id).Scan(&resolved)
@@ -73,6 +77,49 @@ func (s *Server) resolveConversationRoom(ctx context.Context, pc *domain.Princip
 		resolved = id.String()
 	}
 	return normalizeRoom(resolved), id, nil
+}
+
+// conversationRecipientIDsTx returns the active human members of a conversation as principal
+// IDs for member-scoped SSE fan-out. Agent members read through their owning principal's stream.
+func conversationRecipientIDsTx(ctx context.Context, tx pgx.Tx, tenantID, convID uuid.UUID) (map[uuid.UUID]struct{}, error) {
+	rows, err := tx.Query(ctx, `
+		SELECT member_id FROM agent_conversation_members
+		WHERE tenant_id=$1 AND conversation_id=$2 AND member_type='human' AND left_at IS NULL
+	`, tenantID, convID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make(map[uuid.UUID]struct{})
+	for rows.Next() {
+		var raw string
+		if err := rows.Scan(&raw); err != nil {
+			return nil, err
+		}
+		if id, perr := uuid.Parse(strings.TrimSpace(raw)); perr == nil && id != uuid.Nil {
+			out[id] = struct{}{}
+		}
+	}
+	return out, rows.Err()
+}
+
+// broadcastConversationEvent fans a conversation event out only to the conversation's active
+// human members (fail-closed on lookup errors) so private DMs and groups stay private.
+func (s *Server) broadcastConversationEvent(ctx context.Context, pc *domain.PrincipalContext, convID uuid.UUID, eventType string, payload map[string]any) {
+	if s.sse == nil || convID == uuid.Nil || s.appPool == nil {
+		return
+	}
+	var recipients map[uuid.UUID]struct{}
+	err := s.appPool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
+		var err error
+		recipients, err = conversationRecipientIDsTx(ctx, tx, pc.TenantID, convID)
+		return err
+	})
+	if err != nil {
+		slog.Warn("mcp conversation sse recipients lookup failed", "conversation_id", convID.String(), "event", eventType, "error", err)
+		return
+	}
+	s.sse.BroadcastScoped(pc.TenantID, eventType, payload, recipients)
 }
 
 // handleConversationList lists DM/group/room conversations visible to an agent. Agents use it
@@ -190,12 +237,20 @@ func (s *Server) handleConversationSend(ctx context.Context, pc *domain.Principa
 		return nil, err
 	}
 	convID, _ := in["conversation_id"].(string)
-	room, _, err := s.resolveConversationRoom(ctx, pc, convID, stringValue(in["room"]))
+	room, resolvedID, err := s.resolveConversationRoom(ctx, pc, convID, stringValue(in["room"]))
 	if err != nil {
 		return nil, err
 	}
 	in["room"] = room
-	delete(in, "conversation_id")
+	if resolvedID != uuid.Nil {
+		in["conversation_id"] = resolvedID.String()
+	} else {
+		delete(in, "conversation_id")
+	}
+	// Chat replies default to kind "chat" (matching REST); task cards pass dispatch/handoff/question explicitly.
+	if kind, _ := in["kind"].(string); strings.TrimSpace(kind) == "" {
+		in["kind"] = "chat"
+	}
 	forward, _ := json.Marshal(in)
 	return s.handleRoomPost(ctx, pc, forward)
 }
@@ -350,7 +405,7 @@ func (s *Server) handleConversationTask(ctx context.Context, pc *domain.Principa
 		return nil, err
 	}
 	if s.sse != nil && action != "list" {
-		s.sse.Broadcast(pc.TenantID, "conversation.task", map[string]any{
+		s.broadcastConversationEvent(ctx, pc, convID, "conversation.task", map[string]any{
 			"conversation_id": convID.String(), "room": result["room"], "message_id": in.MessageID, "action": action, "status": result["status"],
 		})
 	}

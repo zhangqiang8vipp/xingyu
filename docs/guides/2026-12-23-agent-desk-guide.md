@@ -38,6 +38,8 @@
 
 - 前端订阅 `GET /api/v1/events/stream`（PAT 鉴权，支持 `?access_token=`，服务端每 25 秒发送 ping）。
 - 收到 `conversation.message`、`conversation.task`、`conversation.updated`、`conversation.deleted` 时刷新对应会话与任务面板。
+- 会话事件按成员隔离：`conversation.*` 只推送给该会话当前人类成员（`conversation.join_request` 只推给群主/管理员），非成员连接收不到单聊或群聊事件；成员查询失败时 fail-closed 不广播。
+- Agent 通过 MCP `conversation_send` / `room_post`（room 等于会话 room key）发出的消息会写入 `conversation_id`，因此会出现在 REST/Web/桌面端时间线、未读数、搜索中，并向会话成员广播 `conversation.message`。
 - 断线重连后会收到 `connected` 事件，前端自动补偿刷新会话列表与当前会话消息，避免漏消息。
 
 ## 6. 知识沉淀（digest）

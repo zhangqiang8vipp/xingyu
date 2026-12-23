@@ -164,7 +164,7 @@ func (r *Router) registerExtendedRoutes() {
 			w.Header().Set("Connection", "keep-alive")
 			w.Header().Set("X-Accel-Buffering", "no")
 
-			ch, unsub := r.svc.SSE.Subscribe(pc.TenantID)
+			ch, unsub := r.svc.SSE.SubscribeScoped(pc.TenantID, pc.EffectiveUserID())
 			defer unsub()
 			r.metrics.ActiveSSEStreams.Add(1)
 			defer r.metrics.ActiveSSEStreams.Add(-1)

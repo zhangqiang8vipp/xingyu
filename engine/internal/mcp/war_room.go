@@ -122,6 +122,7 @@ func (s *Server) handleRoomPost(ctx context.Context, pc *domain.PrincipalContext
 		References           []string       `json:"references"`
 		Sources              []string       `json:"sources"`
 		Metadata             map[string]any `json:"metadata"`
+		ConversationID       string         `json:"conversation_id"`
 	}
 	if err := json.Unmarshal(raw, &in); err != nil {
 		return nil, err
@@ -146,9 +147,9 @@ func (s *Server) handleRoomPost(ctx context.Context, pc *domain.PrincipalContext
 		}
 	}
 	switch kind {
-	case "handoff", "decision", "question", "status", "review", "dispatch", "result", "checkpoint":
+	case "handoff", "decision", "question", "status", "review", "dispatch", "result", "checkpoint", "chat":
 	default:
-		return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "kind must be handoff, decision, question, status, review, dispatch, result, or checkpoint", nil)
+		return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "kind must be handoff, decision, question, status, review, dispatch, result, checkpoint, or chat", nil)
 	}
 	if err := s.authorizeRoom(ctx, pc, room); err != nil {
 		return nil, err
@@ -219,6 +220,7 @@ func (s *Server) handleRoomPost(ctx context.Context, pc *domain.PrincipalContext
 	}
 	targetNode := strings.TrimSpace(in.TargetNode)
 	var msgID uuid.UUID
+	var convID uuid.UUID
 	var createdAt time.Time
 	var matchingNodes []string
 	var availableOnRoom []string
@@ -226,6 +228,30 @@ func (s *Server) handleRoomPost(ctx context.Context, pc *domain.PrincipalContext
 	var assigneeID *uuid.UUID
 	var humanAssigneeName string
 	err := s.appPool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
+		// Bind the message to its conversation. conversation_send passes conversation_id
+		// explicitly; a bare room_post whose room key matches a live conversation is bound too,
+		// otherwise agent replies would be invisible to REST timelines and unread counts.
+		if cidRaw := strings.TrimSpace(in.ConversationID); cidRaw != "" {
+			cid, perr := uuid.Parse(cidRaw)
+			if perr != nil {
+				return domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "conversation_id must be a uuid", nil)
+			}
+			if qerr := tx.QueryRow(ctx, `
+				SELECT id FROM agent_conversations
+				WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL
+			`, pc.TenantID, cid).Scan(&convID); errors.Is(qerr, pgx.ErrNoRows) {
+				return domain.NewError(http.StatusNotFound, domain.ErrNotFound, "conversation not found", nil)
+			} else if qerr != nil {
+				return qerr
+			}
+		} else {
+			if qerr := tx.QueryRow(ctx, `
+				SELECT id FROM agent_conversations
+				WHERE tenant_id = $1 AND room = $2 AND deleted_at IS NULL
+			`, pc.TenantID, room).Scan(&convID); qerr != nil && !errors.Is(qerr, pgx.ErrNoRows) {
+				return qerr
+			}
+		}
 		// Human assignee: resolve the human account before the relay pre-flight checks.
 		if humanTarget != "" {
 			var pid uuid.UUID
@@ -370,12 +396,21 @@ func (s *Server) handleRoomPost(ctx context.Context, pc *domain.PrincipalContext
 				_, _ = tx.Exec(ctx, `UPDATE agent_room_messages SET status = 'done', updated_at = NOW() WHERE id = $1 AND kind = 'question' AND status = 'open'`, rid)
 			}
 		}
+		var convPtr *uuid.UUID
+		if convID != uuid.Nil {
+			convPtr = &convID
+		}
 		if err := tx.QueryRow(ctx, `
-			INSERT INTO agent_room_messages (tenant_id, room, from_agent, to_agent, to_agents, target_node, kind, status, document_id, body, metadata, actor_id, assignee_principal_id)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, 'open', $8, $9, $10::jsonb, $11, $12)
+			INSERT INTO agent_room_messages (tenant_id, room, from_agent, to_agent, to_agents, target_node, kind, status, document_id, body, metadata, actor_id, assignee_principal_id, conversation_id)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, 'open', $8, $9, $10::jsonb, $11, $12, $13)
 			RETURNING id, created_at
-		`, pc.TenantID, room, fromAgent, toAgent, toAgents, targetNode, kind, docPtr, body, string(metaJSON), pc.ActorID, assigneeID).Scan(&msgID, &createdAt); err != nil {
+		`, pc.TenantID, room, fromAgent, toAgent, toAgents, targetNode, kind, docPtr, body, string(metaJSON), pc.ActorID, assigneeID, convPtr).Scan(&msgID, &createdAt); err != nil {
 			return err
+		}
+		if convID != uuid.Nil {
+			if _, err := tx.Exec(ctx, `UPDATE agent_conversations SET updated_at = NOW() WHERE tenant_id = $1 AND id = $2`, pc.TenantID, convID); err != nil {
+				return err
+			}
 		}
 		if supID, perr := uuid.Parse(strings.TrimSpace(in.SupersedesID)); perr == nil {
 			_, _ = tx.Exec(ctx, `
@@ -450,13 +485,29 @@ func (s *Server) handleRoomPost(ctx context.Context, pc *domain.PrincipalContext
 			}
 		}
 	}
-	if s.sse != nil {
+	// Conversation-bound messages fan out through the member-scoped conversation.message
+	// event below; the tenant-wide war_room.message is for real War Rooms only.
+	if s.sse != nil && convID == uuid.Nil {
 		s.sse.Broadcast(pc.TenantID, "war_room.message", map[string]any{
 			"room":       room,
 			"message_id": msgID,
 			"kind":       kind,
 			"from_agent": fromAgent,
 			"to_agent":   toAgent,
+		})
+	}
+	if convID != uuid.Nil {
+		out["conversation_id"] = convID.String()
+		s.broadcastConversationEvent(ctx, pc, convID, "conversation.message", map[string]any{
+			"conversation_id": convID.String(),
+			"room":            room,
+			"message_id":      msgID.String(),
+			"kind":            kind,
+			"from_agent":      fromAgent,
+			"to_agent":        toAgent,
+			"to_agents":       toAgents,
+			"broadcast":       toAgent == "" && len(toAgents) == 0,
+			"at":              createdAt,
 		})
 	}
 	return out, nil
