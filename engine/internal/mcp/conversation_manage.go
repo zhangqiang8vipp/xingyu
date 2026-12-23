@@ -38,7 +38,7 @@ func (m conversationMemberSpec) key() string {
 func conversationManageTool() ToolDef {
 	return ToolDef{
 		Name:    "conversation_manage",
-		Title:   "管理会话（建群/建单聊、加人、移人、改标题/群设置、改角色/禁言、退群/转让群主/解散、置顶/免打扰、编辑/撤回消息）",
+		Title:   "管理会话（建群/建单聊、加人、移人、改标题/群设置、改角色/禁言、退群/转让群主/解散、置顶/免打扰、编辑/撤回消息、群邀请与入群审批）",
 		Profile: "writer",
 		Toolset: "rooms",
 		Description: "Use to create an Agent Desk group or DM and manage its members without the Web UI. " +
@@ -50,35 +50,42 @@ func conversationManageTool() ToolDef {
 			"action=update_settings (conversation_id or room; any of announcement <=1000 chars, description <=500, avatar_url http(s) <=500, model printable ASCII <=64 with empty clearing it, auto_digest=true|false, slow_mode_seconds 0..300, muted_all=true|false, muted_all_until RFC3339 in the future which implies muted_all=true, archived=true|false) changes group settings the same way as REST PATCH /api/v1/conversations/{id}; on a group the caller (human or from_agent role) must be owner/admin, on a DM only auto_digest, model and announcement are accepted (the rest are 400 group-only), at least one setting is required, and the change is audited as conversation.updated and broadcast as SSE conversation.updated (+ lifecycle webhook). " +
 			"action=edit_message (conversation_id or room, message_id, body, from_agent) replaces the body of a message the calling agent sent (the same helper handle used as from_agent when posting; human messages are edited through REST by their human sender only): body is trimmed, non-empty and <=64000 bytes; non-sender 403, retracted 409, archived group or readonly member 403, missing 404; metadata edited_at/edit_count are stamped and echoed by conversation_read/room_read, original created_at/client_msg_id/mentions stay untouched (no mention re-notify, no webhook); re-sending the stored body is a no-op (edited=false); a real edit broadcasts SSE conversation.message with edited=true. " +
 			"action=retract_message (conversation_id or room, message_id, optional reason <=200 chars) withdraws a message as a tombstone: allowed for the sender (calling human for human messages, or the calling agent handle via from_agent) or a group owner/admin; gated by conv_delete; idempotent; broadcasts SSE conversation.message with retracted=true. " +
+			"Group invites and join requests (group only, owner/admin required, human caller or from_agent role): action=create_invite (conversation_id or room; optional requires_approval=true|false, expires_in_seconds 0..2592000 with 0 = never expires, max_uses 0..10000 with 0 = unlimited) mints an invite token and returns ok + invite {id, conversation_id, token, requires_approval, expires_at, max_uses, uses, created_at, join_path} (audited as invite.created; join_path is the /studio?view=chat&invite=<token> link to hand to a human); action=list_invites lists up to 50 newest invites (tokens included, revoked ones show revoked_at); action=revoke_invite (invite_id) marks the invite revoked (404 invite not found, audited as invite.revoked); action=list_join_requests (optional status=pending|approved|rejected|all, default pending) lists up to 100 newest join requests with display_name; action=approve_join_request (request_id) adds the requester as an active human member (role member; an active owner/admin keeps their role and is never demoted), consumes one use of the originating invite when present, and broadcasts SSE conversation.updated (+ lifecycle webhook); action=reject_join_request (request_id) marks the request rejected; both decisions are audited (join_request.approved / join_request.rejected), already-decided requests are 400 and missing ones 404. " +
 			"Group owner/admin may add, remove and rename; for agents pass from_agent (its agent role counts too); non-members get conversation not found. Returns conversation_id, room and the active members.",
 		InputSchema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
-				"action":            map[string]any{"type": "string", "enum": []string{"create", "add_members", "remove_member", "rename", "update_member", "update_settings", "leave", "transfer_owner", "dissolve", "set_preferences", "edit_message", "retract_message"}},
-				"kind":              map[string]any{"type": "string", "enum": []string{"group", "dm"}},
-				"title":             map[string]any{"type": "string"},
-				"conversation_id":   map[string]any{"type": "string"},
-				"room":              map[string]any{"type": "string"},
-				"from_agent":        map[string]any{"type": "string"},
-				"members":           map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
-				"member":            map[string]any{"type": "string"},
-				"role":              map[string]any{"type": "string", "enum": []string{"admin", "member", "readonly"}},
-				"muted":             map[string]any{"type": "boolean"},
-				"muted_until":       map[string]any{"type": "string"},
-				"pinned":            map[string]any{"type": "boolean"},
-				"notify_muted":      map[string]any{"type": "boolean"},
-				"message_id":        map[string]any{"type": "string"},
-				"body":              map[string]any{"type": "string"},
-				"reason":            map[string]any{"type": "string"},
-				"announcement":      map[string]any{"type": "string"},
-				"description":       map[string]any{"type": "string"},
-				"avatar_url":        map[string]any{"type": "string"},
-				"model":             map[string]any{"type": "string"},
-				"auto_digest":       map[string]any{"type": "boolean"},
-				"muted_all":         map[string]any{"type": "boolean"},
-				"muted_all_until":   map[string]any{"type": "string"},
-				"slow_mode_seconds": map[string]any{"type": "integer"},
-				"archived":          map[string]any{"type": "boolean"},
+				"action":             map[string]any{"type": "string", "enum": []string{"create", "add_members", "remove_member", "rename", "update_member", "update_settings", "leave", "transfer_owner", "dissolve", "set_preferences", "edit_message", "retract_message", "create_invite", "list_invites", "revoke_invite", "list_join_requests", "approve_join_request", "reject_join_request"}},
+				"kind":               map[string]any{"type": "string", "enum": []string{"group", "dm"}},
+				"title":              map[string]any{"type": "string"},
+				"conversation_id":    map[string]any{"type": "string"},
+				"room":               map[string]any{"type": "string"},
+				"from_agent":         map[string]any{"type": "string"},
+				"members":            map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+				"member":             map[string]any{"type": "string"},
+				"role":               map[string]any{"type": "string", "enum": []string{"admin", "member", "readonly"}},
+				"muted":              map[string]any{"type": "boolean"},
+				"muted_until":        map[string]any{"type": "string"},
+				"pinned":             map[string]any{"type": "boolean"},
+				"notify_muted":       map[string]any{"type": "boolean"},
+				"message_id":         map[string]any{"type": "string"},
+				"body":               map[string]any{"type": "string"},
+				"reason":             map[string]any{"type": "string"},
+				"announcement":       map[string]any{"type": "string"},
+				"description":        map[string]any{"type": "string"},
+				"avatar_url":         map[string]any{"type": "string"},
+				"model":              map[string]any{"type": "string"},
+				"auto_digest":        map[string]any{"type": "boolean"},
+				"muted_all":          map[string]any{"type": "boolean"},
+				"muted_all_until":    map[string]any{"type": "string"},
+				"slow_mode_seconds":  map[string]any{"type": "integer"},
+				"archived":           map[string]any{"type": "boolean"},
+				"invite_id":          map[string]any{"type": "string"},
+				"request_id":         map[string]any{"type": "string"},
+				"requires_approval":  map[string]any{"type": "boolean"},
+				"expires_in_seconds": map[string]any{"type": "integer"},
+				"max_uses":           map[string]any{"type": "integer"},
+				"status":             map[string]any{"type": "string", "enum": []string{"pending", "approved", "rejected", "all"}},
 			},
 			"required": []string{"action"},
 		},
@@ -332,41 +339,76 @@ func (s *Server) conversationActiveMembers(ctx context.Context, tenantID, convID
 
 func (s *Server) handleConversationManage(ctx context.Context, pc *domain.PrincipalContext, raw json.RawMessage) (any, error) {
 	var in struct {
-		Action         string   `json:"action"`
-		Kind           string   `json:"kind"`
-		Title          string   `json:"title"`
-		ConversationID string   `json:"conversation_id"`
-		Room           string   `json:"room"`
-		FromAgent      string   `json:"from_agent"`
-		Members        []string `json:"members"`
-		Member         string   `json:"member"`
-		Role           *string  `json:"role"`
-		Muted          *bool    `json:"muted"`
-		MutedUntil     *string  `json:"muted_until"`
-		Pinned         *bool    `json:"pinned"`
-		NotifyMuted    *bool    `json:"notify_muted"`
-		MessageID      string   `json:"message_id"`
-		Body           string   `json:"body"`
-		Reason         string   `json:"reason"`
-		Announcement   *string  `json:"announcement"`
-		Description    *string  `json:"description"`
-		AvatarURL      *string  `json:"avatar_url"`
-		Model          *string  `json:"model"`
-		AutoDigest     *bool    `json:"auto_digest"`
-		MutedAll       *bool    `json:"muted_all"`
-		MutedAllUntil  *string  `json:"muted_all_until"`
-		SlowMode       *int     `json:"slow_mode_seconds"`
-		Archived       *bool    `json:"archived"`
+		Action           string   `json:"action"`
+		Kind             string   `json:"kind"`
+		Title            string   `json:"title"`
+		ConversationID   string   `json:"conversation_id"`
+		Room             string   `json:"room"`
+		FromAgent        string   `json:"from_agent"`
+		Members          []string `json:"members"`
+		Member           string   `json:"member"`
+		Role             *string  `json:"role"`
+		Muted            *bool    `json:"muted"`
+		MutedUntil       *string  `json:"muted_until"`
+		Pinned           *bool    `json:"pinned"`
+		NotifyMuted      *bool    `json:"notify_muted"`
+		MessageID        string   `json:"message_id"`
+		Body             string   `json:"body"`
+		Reason           string   `json:"reason"`
+		Announcement     *string  `json:"announcement"`
+		Description      *string  `json:"description"`
+		AvatarURL        *string  `json:"avatar_url"`
+		Model            *string  `json:"model"`
+		AutoDigest       *bool    `json:"auto_digest"`
+		MutedAll         *bool    `json:"muted_all"`
+		MutedAllUntil    *string  `json:"muted_all_until"`
+		SlowMode         *int     `json:"slow_mode_seconds"`
+		Archived         *bool    `json:"archived"`
+		InviteID         string   `json:"invite_id"`
+		RequestID        string   `json:"request_id"`
+		RequiresApproval bool     `json:"requires_approval"`
+		ExpiresInSeconds int      `json:"expires_in_seconds"`
+		MaxUses          int      `json:"max_uses"`
+		Status           string   `json:"status"`
 	}
 	if err := json.Unmarshal(raw, &in); err != nil {
 		return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid arguments", nil)
 	}
-	const actionList = "action must be create, add_members, remove_member, rename, update_member, update_settings, leave, transfer_owner, dissolve, set_preferences, edit_message or retract_message"
+	const actionList = "action must be create, add_members, remove_member, rename, update_member, update_settings, leave, transfer_owner, dissolve, set_preferences, edit_message, retract_message, create_invite, list_invites, revoke_invite, list_join_requests, approve_join_request or reject_join_request"
 	action := strings.ToLower(strings.TrimSpace(in.Action))
 	switch action {
-	case "create", "add_members", "remove_member", "rename", "update_member", "update_settings", "leave", "transfer_owner", "dissolve", "set_preferences", "edit_message", "retract_message":
+	case "create", "add_members", "remove_member", "rename", "update_member", "update_settings", "leave", "transfer_owner", "dissolve", "set_preferences", "edit_message", "retract_message",
+		"create_invite", "list_invites", "revoke_invite", "list_join_requests", "approve_join_request", "reject_join_request":
 	default:
 		return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, actionList, nil)
+	}
+	var inviteID, requestID uuid.UUID
+	var joinRequestStatus string
+	if action == "create_invite" {
+		if err := validateConversationInviteOptions(in.ExpiresInSeconds, in.MaxUses); err != nil {
+			return nil, err
+		}
+	}
+	if action == "revoke_invite" {
+		id, perr := uuid.Parse(strings.TrimSpace(in.InviteID))
+		if perr != nil || id == uuid.Nil {
+			return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invite_id must be a uuid", nil)
+		}
+		inviteID = id
+	}
+	if action == "list_join_requests" {
+		st, serr := normalizeConversationJoinRequestStatus(in.Status)
+		if serr != nil {
+			return nil, serr
+		}
+		joinRequestStatus = st
+	}
+	if action == "approve_join_request" || action == "reject_join_request" {
+		id, perr := uuid.Parse(strings.TrimSpace(in.RequestID))
+		if perr != nil || id == uuid.Nil {
+			return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "request_id must be a uuid", nil)
+		}
+		requestID = id
 	}
 	var settingsUpd *conversationSettingsUpdate
 	if action == "update_settings" {
@@ -452,6 +494,18 @@ func (s *Server) handleConversationManage(ctx context.Context, pc *domain.Princi
 		return s.conversationManageEditMessage(ctx, pc, in.ConversationID, in.Room, agent, in.MessageID, in.Body)
 	case "retract_message":
 		return s.conversationManageRetractMessage(ctx, pc, in.ConversationID, in.Room, agent, in.MessageID, in.Reason)
+	case "create_invite":
+		return s.conversationManageCreateInvite(ctx, pc, in.ConversationID, in.Room, agent, in.RequiresApproval, in.ExpiresInSeconds, in.MaxUses)
+	case "list_invites":
+		return s.conversationManageListInvites(ctx, pc, in.ConversationID, in.Room, agent)
+	case "revoke_invite":
+		return s.conversationManageRevokeInvite(ctx, pc, in.ConversationID, in.Room, agent, inviteID)
+	case "list_join_requests":
+		return s.conversationManageListJoinRequests(ctx, pc, in.ConversationID, in.Room, agent, joinRequestStatus)
+	case "approve_join_request":
+		return s.conversationManageDecideJoinRequest(ctx, pc, in.ConversationID, in.Room, agent, requestID, true)
+	case "reject_join_request":
+		return s.conversationManageDecideJoinRequest(ctx, pc, in.ConversationID, in.Room, agent, requestID, false)
 	}
 	return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, actionList, nil)
 }

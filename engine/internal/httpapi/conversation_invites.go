@@ -536,10 +536,16 @@ func (r *Router) decideConversationJoinRequest(approve bool) func(http.ResponseW
 				return domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "join request is already decided", nil)
 			}
 			if approve {
+				// Approving never demotes an active group owner/admin: only rejoining former members
+				// (left_at set) or plain members fall back to role "member".
 				if _, err := tx.Exec(req.Context(), `
 					INSERT INTO agent_conversation_members (tenant_id, conversation_id, member_type, member_id, role)
 					VALUES ($1, $2, 'human', $3, 'member')
-					ON CONFLICT (conversation_id, member_type, member_id) DO UPDATE SET left_at = NULL, role = 'member', muted = FALSE, muted_until = NULL
+					ON CONFLICT (conversation_id, member_type, member_id) DO UPDATE SET
+						left_at = NULL,
+						role = CASE WHEN agent_conversation_members.left_at IS NULL AND agent_conversation_members.role IN ('owner', 'admin')
+						            THEN agent_conversation_members.role ELSE 'member' END,
+						muted = FALSE, muted_until = NULL
 				`, pc.TenantID, c.ID, targetUser); err != nil {
 					return err
 				}

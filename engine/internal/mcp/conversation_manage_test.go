@@ -46,10 +46,10 @@ func TestConversationManageToolAdvertisedInRoomsToolset(t *testing.T) {
 	props, _ := manage.InputSchema["properties"].(map[string]any)
 	actionProp, _ := props["action"].(map[string]any)
 	enumVals, _ := actionProp["enum"].([]string)
-	if strings.Join(enumVals, ",") != "create,add_members,remove_member,rename,update_member,update_settings,leave,transfer_owner,dissolve,set_preferences,edit_message,retract_message" {
+	if strings.Join(enumVals, ",") != "create,add_members,remove_member,rename,update_member,update_settings,leave,transfer_owner,dissolve,set_preferences,edit_message,retract_message,create_invite,list_invites,revoke_invite,list_join_requests,approve_join_request,reject_join_request" {
 		t.Fatalf("conversation_manage action enum = %v", actionProp["enum"])
 	}
-	for _, prop := range []string{"message_id", "body", "reason", "announcement", "description", "avatar_url", "model", "auto_digest", "muted_all", "muted_all_until", "slow_mode_seconds", "archived"} {
+	for _, prop := range []string{"message_id", "body", "reason", "announcement", "description", "avatar_url", "model", "auto_digest", "muted_all", "muted_all_until", "slow_mode_seconds", "archived", "invite_id", "request_id", "requires_approval", "expires_in_seconds", "max_uses", "status"} {
 		if _, ok := props[prop]; !ok {
 			t.Fatalf("conversation_manage schema missing %q", prop)
 		}
@@ -83,7 +83,7 @@ func TestConversationManageValidationWithoutDB(t *testing.T) {
 			Params: []byte(`{"name":"conversation_manage","arguments":` + args + `}`),
 		})
 	}
-	if r := call(`{}`); r.Error == nil || !strings.Contains(r.Error.Message, "action must be create, add_members, remove_member, rename, update_member, update_settings, leave, transfer_owner, dissolve, set_preferences, edit_message or retract_message") {
+	if r := call(`{}`); r.Error == nil || !strings.Contains(r.Error.Message, "action must be create, add_members, remove_member, rename, update_member, update_settings, leave, transfer_owner, dissolve, set_preferences, edit_message, retract_message, create_invite, list_invites, revoke_invite, list_join_requests, approve_join_request or reject_join_request") {
 		t.Fatalf("expected action validation error, got %+v", r.Error)
 	}
 	if r := call(`{"action":"explode"}`); r.Error == nil || !strings.Contains(r.Error.Message, "action must be") {
@@ -198,6 +198,91 @@ func TestConversationManageValidationWithoutDB(t *testing.T) {
 	}
 	if r := call(`{"action":"update_settings","conversation_id":"` + conv + `","announcement":" 公告 ","slow_mode_seconds":30,"archived":true,"auto_digest":true}`); r.Error == nil || !strings.Contains(r.Error.Message, "db unavailable") {
 		t.Fatalf("expected db unavailable for update_settings, got %+v", r.Error)
+	}
+	// Group invites and join requests: pre-DB validation then db unavailable dispatch.
+	invite := uuid.NewString()
+	reqID := uuid.NewString()
+	inviteCases := []struct {
+		args string
+		want string
+	}{
+		{`{"action":"create_invite","conversation_id":"` + conv + `","expires_in_seconds":-1}`, "expires_in_seconds must be between 0 and 2592000"},
+		{`{"action":"create_invite","conversation_id":"` + conv + `","expires_in_seconds":2592001}`, "expires_in_seconds must be between 0 and 2592000"},
+		{`{"action":"create_invite","conversation_id":"` + conv + `","max_uses":-1}`, "max_uses must be between 0 and 10000"},
+		{`{"action":"create_invite","conversation_id":"` + conv + `","max_uses":10001}`, "max_uses must be between 0 and 10000"},
+		{`{"action":"revoke_invite","conversation_id":"` + conv + `"}`, "invite_id must be a uuid"},
+		{`{"action":"revoke_invite","conversation_id":"` + conv + `","invite_id":"bad"}`, "invite_id must be a uuid"},
+		{`{"action":"revoke_invite","conversation_id":"` + conv + `","invite_id":"` + uuid.Nil.String() + `"}`, "invite_id must be a uuid"},
+		{`{"action":"list_join_requests","conversation_id":"` + conv + `","status":"weird"}`, "status must be pending, approved, rejected, or all"},
+		{`{"action":"approve_join_request","conversation_id":"` + conv + `"}`, "request_id must be a uuid"},
+		{`{"action":"approve_join_request","conversation_id":"` + conv + `","request_id":"bad"}`, "request_id must be a uuid"},
+		{`{"action":"reject_join_request","conversation_id":"` + conv + `","request_id":"` + uuid.Nil.String() + `"}`, "request_id must be a uuid"},
+	}
+	for _, tc := range inviteCases {
+		if r := call(tc.args); r.Error == nil || !strings.Contains(r.Error.Message, tc.want) {
+			t.Fatalf("expected %q for %s, got %+v", tc.want, tc.args, r.Error)
+		}
+	}
+	for _, args := range []string{
+		`{"action":"create_invite","conversation_id":"` + conv + `"}`,
+		`{"action":"create_invite","conversation_id":"` + conv + `","requires_approval":true,"expires_in_seconds":3600,"max_uses":5,"from_agent":"Owner-Bot"}`,
+		`{"action":"list_invites","room":"group:` + conv + `"}`,
+		`{"action":"revoke_invite","conversation_id":"` + conv + `","invite_id":"` + invite + `"}`,
+		`{"action":"list_join_requests","conversation_id":"` + conv + `"}`,
+		`{"action":"list_join_requests","conversation_id":"` + conv + `","status":"ALL"}`,
+		`{"action":"approve_join_request","conversation_id":"` + conv + `","request_id":"` + reqID + `"}`,
+		`{"action":"reject_join_request","conversation_id":"` + conv + `","request_id":"` + reqID + `"}`,
+	} {
+		if r := call(args); r.Error == nil || !strings.Contains(r.Error.Message, "db unavailable") {
+			t.Fatalf("expected db unavailable for %s, got %+v", args, r.Error)
+		}
+	}
+}
+
+func TestConversationInviteHelpers(t *testing.T) {
+	for _, ok := range [][2]int{{0, 0}, {3600, 5}, {2592000, 10000}} {
+		if err := validateConversationInviteOptions(ok[0], ok[1]); err != nil {
+			t.Fatalf("validateConversationInviteOptions(%d, %d) = %v, want nil", ok[0], ok[1], err)
+		}
+	}
+	for _, bad := range [][2]int{{-1, 0}, {2592001, 0}, {0, -1}, {0, 10001}} {
+		err := validateConversationInviteOptions(bad[0], bad[1])
+		if err == nil {
+			t.Fatalf("validateConversationInviteOptions(%d, %d) = nil, want error", bad[0], bad[1])
+		}
+		if appErr, ok := err.(*domain.AppError); !ok || appErr.HTTPStatus != 400 {
+			t.Fatalf("error for (%d, %d) = %v, want 400 AppError", bad[0], bad[1], err)
+		}
+	}
+	for raw, want := range map[string]string{"": "pending", " PENDING ": "pending", "approved": "approved", "Rejected": "rejected", "ALL": "all"} {
+		got, err := normalizeConversationJoinRequestStatus(raw)
+		if err != nil || got != want {
+			t.Fatalf("normalizeConversationJoinRequestStatus(%q) = %q, %v; want %q", raw, got, err, want)
+		}
+	}
+	if _, err := normalizeConversationJoinRequestStatus("done"); err == nil {
+		t.Fatal("unknown join request status must be rejected")
+	}
+	token, err := newMCPInviteToken()
+	if err != nil || len(token) < 24 || strings.ContainsAny(token, "+/=") {
+		t.Fatalf("newMCPInviteToken() = %q, %v; want url-safe token without padding", token, err)
+	}
+	if token2, _ := newMCPInviteToken(); token2 == token {
+		t.Fatal("invite tokens must not repeat")
+	}
+	target := &conversationManageTarget{Kind: "dm", Role: "owner"}
+	if err := requireConversationGroupAdmin(target, "invites", "create invites"); err == nil || !strings.Contains(err.Error(), "invites are only supported for group conversations") {
+		t.Fatalf("dm invite gate = %v", err)
+	}
+	target = &conversationManageTarget{Kind: "group", Role: "member"}
+	if err := requireConversationGroupAdmin(target, "invites", "create invites"); err == nil || !strings.Contains(err.Error(), "only group owner or admin can create invites") {
+		t.Fatalf("member invite gate = %v", err)
+	}
+	for _, role := range []string{"owner", "admin"} {
+		target = &conversationManageTarget{Kind: "group", Role: role}
+		if err := requireConversationGroupAdmin(target, "invites", "create invites"); err != nil {
+			t.Fatalf("%s gate = %v, want nil", role, err)
+		}
 	}
 }
 
