@@ -112,7 +112,7 @@ def sync_project_brief(
         try:
             cp_args: dict = {
                 "query": f"{room} 架构 规范 踩坑 决策",
-                "token_budget": 350,
+                "token_budget": 400,
                 "include_memories": True,
                 "include_relations": False,
             }

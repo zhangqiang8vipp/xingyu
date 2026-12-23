@@ -402,7 +402,7 @@ def ensure_raw_note_doc(
     ag = slugify_room(agent)
     raw_slug = f"raw-{day_str}-{ag}"
 
-    dl = call_fn(url, pat, "document_list", {"space_id": log_space_id, "limit": 200})
+    dl = call_fn(url, pat, "document_list", {"space_id": log_space_id, "limit": 50})
     for d in dl.get("documents") or []:
         if str(d.get("slug") or "").strip() == raw_slug:
             return {"doc_id": str(d.get("id") or ""), "slug": raw_slug, "day": day_str, "agent": ag, "created": False}
@@ -531,7 +531,7 @@ def ensure_daily_log_doc(
     day_str = target_day.isoformat()
     daily_slug = f"daily-{day_str}"
 
-    dl = call_fn(url, pat, "document_list", {"space_id": log_space_id, "limit": 200})
+    dl = call_fn(url, pat, "document_list", {"space_id": log_space_id, "limit": 50})
     for d in dl.get("documents") or []:
         if str(d.get("slug") or "").strip() == daily_slug:
             return {"doc_id": str(d.get("id") or ""), "slug": daily_slug, "day": day_str, "created": False}
@@ -749,7 +749,7 @@ def consolidate_daily_from_raw(
     day_str = target_day.isoformat()
     daily_slug = f"daily-{day_str}"
 
-    dl = call_fn(url, pat, "document_list", {"space_id": log_space_id, "limit": 200})
+    dl = call_fn(url, pat, "document_list", {"space_id": log_space_id, "limit": 50})
     docs = dl.get("documents") or []
 
     raw_docs: list[tuple[str, str, str]] = []  # (agent, slug, doc_id)
@@ -919,7 +919,7 @@ def sync_weekly_summary(
     target_week = week_label.strip() or iso_week_label(_dt.date.today())
     weekly_slug = f"weekly-{target_week}"
 
-    dl = call_fn(url, pat, "document_list", {"space_id": log_space_id, "limit": 200})
+    dl = call_fn(url, pat, "document_list", {"space_id": log_space_id, "limit": 50})
     docs = dl.get("documents") or []
 
     daily_matches: list[tuple[str, str]] = []
@@ -1040,7 +1040,7 @@ def sync_monthly_summary(
         }
 
     monthly_slug = f"monthly-{target_month}"
-    dl = call_fn(url, pat, "document_list", {"space_id": log_space_id, "limit": 200})
+    dl = call_fn(url, pat, "document_list", {"space_id": log_space_id, "limit": 50})
     docs = dl.get("documents") or []
 
     daily_matches: list[tuple[str, str]] = []
@@ -1179,7 +1179,7 @@ def promote_entry_to_tier1(
         return {"ok": False, "error": "both project_space_id (Tier 1) and log_space_id (Tier 2) are required"}
 
     # 1. Locate the entry block in Tier-2 curated logs (prefer daily -> weekly -> monthly)
-    dl = call_fn(url, pat, "document_list", {"space_id": log_space_id, "limit": 200})
+    dl = call_fn(url, pat, "document_list", {"space_id": log_space_id, "limit": 50})
     candidates = [
         d for d in (dl.get("documents") or [])
         if str(d.get("slug") or "").startswith(("daily-", "weekly-", "monthly-"))
@@ -1231,7 +1231,7 @@ def promote_entry_to_tier1(
         pass
 
     # 3. Find or create Tier-1 canonical document
-    t1_docs = call_fn(url, pat, "document_list", {"space_id": project_space_id, "limit": 100})
+    t1_docs = call_fn(url, pat, "document_list", {"space_id": project_space_id, "limit": 50})
     canonical_doc_id = ""
     for d in t1_docs.get("documents") or []:
         if str(d.get("slug") or "").strip() == CANONICAL_ADR_SLUG:

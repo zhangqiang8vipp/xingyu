@@ -323,7 +323,7 @@ def upsert_cloud_summary_doc(
     call_fn: Callable[..., dict[str, Any]] = xk.mcp_call,
 ) -> dict[str, Any]:
     """Create or update a Tier-2 summary doc with byte-identical markdown."""
-    docs = (call_fn(url, pat, "document_list", {"space_id": log_space_id, "limit": 200}) or {}).get("documents") or []
+    docs = (call_fn(url, pat, "document_list", {"space_id": log_space_id, "limit": 50}) or {}).get("documents") or []
     existing_id = ""
     for d in docs:
         if str(d.get("slug") or "").strip() == slug:

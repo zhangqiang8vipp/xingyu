@@ -362,7 +362,7 @@ def fetch_cloud_bundles(
         result["warnings"].append("missing XINGYU url or pat")
         return result
     try:
-        spaces = (call_fn(url, pat, "space_list", {"limit": 200}) or {}).get("spaces") or []
+        spaces = (call_fn(url, pat, "space_list", {"limit": 50}) or {}).get("spaces") or []
     except Exception as exc:
         result["ok"] = False
         result["warnings"].append(f"space_list failed: {exc}")
@@ -374,7 +374,7 @@ def fetch_cloud_bundles(
         if space_id not in docs_cache:
             try:
                 docs_cache[space_id] = (
-                    call_fn(url, pat, "document_list", {"space_id": space_id, "limit": 200}) or {}
+                    call_fn(url, pat, "document_list", {"space_id": space_id, "limit": 50}) or {}
                 ).get("documents") or []
             except Exception as exc:
                 docs_cache[space_id] = []
@@ -484,7 +484,7 @@ def _ensure_config_space(
     parent_space_id: str = "",
     call_fn: Callable[..., dict[str, Any]] = mcp_call,
 ) -> tuple[str, str]:
-    spaces = (call_fn(url, pat, "space_list", {"limit": 200}) or {}).get("spaces") or []
+    spaces = (call_fn(url, pat, "space_list", {"limit": 50}) or {}).get("spaces") or []
     found = _find_space(spaces, slug=slug, name=name)
     if found:
         return str(found.get("id") or found.get("space_id") or ""), str(found.get("slug") or slug)
@@ -541,7 +541,7 @@ def publish_bundle(
         title = f"XINGYU Agent 项目配置（{room.strip() or 'project'}）"
 
     # Resolve target space.
-    spaces = (call_fn(url, pat, "space_list", {"limit": 200}) or {}).get("spaces") or []
+    spaces = (call_fn(url, pat, "space_list", {"limit": 50}) or {}).get("spaces") or []
     target_space_id = space_id.strip()
     target_space_slug = ""
     if not target_space_id:
@@ -580,7 +580,7 @@ def publish_bundle(
                 }
 
     content = json.dumps(bundle, ensure_ascii=False, indent=2, sort_keys=True) + "\n"
-    docs = (call_fn(url, pat, "document_list", {"space_id": target_space_id, "limit": 200}) or {}).get("documents") or []
+    docs = (call_fn(url, pat, "document_list", {"space_id": target_space_id, "limit": 50}) or {}).get("documents") or []
     existing = next((d for d in docs if str(d.get("slug") or "").strip() == slug), None)
     if existing:
         doc_id = str(existing.get("id") or existing.get("document_id") or "")
