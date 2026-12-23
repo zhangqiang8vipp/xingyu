@@ -43,6 +43,7 @@ func TestWebhookManagementRequiresAdmin(t *testing.T) {
 		"update":     r.updateWebhook,
 		"delete":     r.deleteWebhook,
 		"deliveries": r.listWebhookDeliveries,
+		"retry":      r.retryWebhookDelivery,
 	} {
 		rec := httptest.NewRecorder()
 		h(rec, req, &domain.PrincipalContext{Scopes: map[string]bool{"knowledge.read": true}, TenantRole: "readonly"})
@@ -65,12 +66,29 @@ func TestWebhookHandlersRejectInvalidID(t *testing.T) {
 		"update":     r.updateWebhook,
 		"delete":     r.deleteWebhook,
 		"deliveries": r.listWebhookDeliveries,
+		"retry":      r.retryWebhookDelivery,
 	} {
 		rec := httptest.NewRecorder()
 		h(rec, req, admin)
 		if rec.Code != http.StatusBadRequest {
 			t.Fatalf("%s invalid id = %d, want 400 (body %s)", name, rec.Code, rec.Body.String())
 		}
+	}
+}
+
+func TestRetryWebhookDeliveryRejectsInvalidDeliveryID(t *testing.T) {
+	admin := &domain.PrincipalContext{TenantRole: "owner", Scopes: map[string]bool{"admin": true}}
+	r := &Router{}
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/webhooks/01a2a2c2-472e-7936-84c6-ec2b90b7c75e/deliveries/not-a-uuid/retry", nil)
+	req.SetPathValue("id", "01a2a2c2-472e-7936-84c6-ec2b90b7c75e")
+	req.SetPathValue("deliveryID", "not-a-uuid")
+	rec := httptest.NewRecorder()
+	r.retryWebhookDelivery(rec, req, admin)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("invalid delivery id = %d, want 400 (body %s)", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "invalid delivery id") {
+		t.Fatalf("body = %s, want invalid delivery id", rec.Body.String())
 	}
 }
 

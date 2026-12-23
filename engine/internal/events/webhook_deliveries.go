@@ -141,3 +141,105 @@ func (w *WebhookService) ListWebhookDeliveries(ctx context.Context, pc *domain.P
 	}
 	return page, nil
 }
+
+// WebhookDeliveryRetry is the acknowledgement returned when a failed delivery has been queued for
+// redelivery through the outbox worker.
+type WebhookDeliveryRetry struct {
+	Status           string    `json:"status"`
+	WebhookID        uuid.UUID `json:"webhook_id"`
+	DeliveryID       uuid.UUID `json:"delivery_id"`
+	EventID          uuid.UUID `json:"event_id"`
+	OutboxDeliveryID uuid.UUID `json:"outbox_delivery_id"`
+}
+
+// webhookSubscribedTo reports whether a subscription list matches an event type (or the "*" wildcard).
+func webhookSubscribedTo(subscribed []string, eventType string) bool {
+	for _, ev := range subscribed {
+		if ev == "*" || ev == eventType {
+			return true
+		}
+	}
+	return false
+}
+
+// RetryWebhookDelivery re-queues the outbox event that produced a failed delivery so the webhook
+// dispatcher posts it again on its next poll. Only a failed row of an enabled webhook that is
+// still subscribed to the event type can be retried, and the outbox row must not be in flight.
+// Redelivery fans the event out to every currently enabled subscribed webhook and records a new
+// webhook_deliveries row on completion, leaving the original failed row intact.
+func (w *WebhookService) RetryWebhookDelivery(ctx context.Context, pc *domain.PrincipalContext, webhookID, deliveryID uuid.UUID) (*WebhookDeliveryRetry, error) {
+	if webhookID == uuid.Nil {
+		return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid webhook id", nil)
+	}
+	if deliveryID == uuid.Nil {
+		return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid delivery id", nil)
+	}
+	out := &WebhookDeliveryRetry{Status: "retry_scheduled", WebhookID: webhookID, DeliveryID: deliveryID}
+	err := w.appPool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
+		var enabled bool
+		var subscribed []string
+		serr := tx.QueryRow(ctx, `
+			SELECT enabled, subscribed_events FROM webhooks
+			WHERE tenant_id = $1 AND id = $2
+		`, pc.TenantID, webhookID).Scan(&enabled, &subscribed)
+		if errors.Is(serr, pgx.ErrNoRows) {
+			return domain.NewError(http.StatusNotFound, domain.ErrNotFound, "webhook not found", nil)
+		}
+		if serr != nil {
+			return serr
+		}
+		var eventID uuid.UUID
+		var status string
+		derr := tx.QueryRow(ctx, `
+			SELECT event_id, status FROM webhook_deliveries
+			WHERE tenant_id = $1 AND webhook_id = $2 AND id = $3
+		`, pc.TenantID, webhookID, deliveryID).Scan(&eventID, &status)
+		if errors.Is(derr, pgx.ErrNoRows) {
+			return domain.NewError(http.StatusNotFound, domain.ErrNotFound, "webhook delivery not found", nil)
+		}
+		if derr != nil {
+			return derr
+		}
+		if !enabled {
+			return domain.NewError(http.StatusConflict, domain.ErrConflict, "webhook is disabled; re-enable it before retrying", nil)
+		}
+		if status != "failed" {
+			return domain.NewError(http.StatusConflict, domain.ErrConflict, "only failed deliveries can be retried", nil)
+		}
+		var outboxID uuid.UUID
+		var outboxStatus, eventType string
+		oerr := tx.QueryRow(ctx, `
+			SELECT od.id, od.delivery_status, COALESCE(o.event_type, '')
+			FROM outbox_deliveries od
+			LEFT JOIN outbox_events o ON o.id = od.event_id AND o.tenant_id = od.tenant_id
+			WHERE od.tenant_id = $1 AND od.event_id = $2 AND od.consumer_name = $3
+			FOR UPDATE OF od
+		`, pc.TenantID, eventID, ConsumerWebhookDispatcher).Scan(&outboxID, &outboxStatus, &eventType)
+		if errors.Is(oerr, pgx.ErrNoRows) {
+			return domain.NewError(http.StatusConflict, domain.ErrConflict, "outbox delivery no longer exists", nil)
+		}
+		if oerr != nil {
+			return oerr
+		}
+		if !webhookSubscribedTo(subscribed, eventType) {
+			return domain.NewError(http.StatusConflict, domain.ErrConflict, "webhook is not subscribed to this event type", nil)
+		}
+		if outboxStatus == "processing" {
+			return domain.NewError(http.StatusConflict, domain.ErrConflict, "delivery is already being processed", nil)
+		}
+		if _, uerr := tx.Exec(ctx, `
+			UPDATE outbox_deliveries
+			SET delivery_status = 'pending', attempt_count = 0, run_after = NOW(), lease_until = NULL, last_error = NULL, updated_at = NOW()
+			WHERE tenant_id = $1 AND id = $2
+		`, pc.TenantID, outboxID); uerr != nil {
+			return uerr
+		}
+		out.EventID = eventID
+		out.OutboxDeliveryID = outboxID
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}

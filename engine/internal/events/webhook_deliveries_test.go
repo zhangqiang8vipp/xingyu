@@ -80,3 +80,45 @@ func TestListWebhookDeliveriesRejectsBadInputBeforeDB(t *testing.T) {
 		}
 	}
 }
+
+func TestRetryWebhookDeliveryRejectsBadInputBeforeDB(t *testing.T) {
+	svc := &WebhookService{}
+	pc := &domain.PrincipalContext{TenantID: uuid.New()}
+	if _, err := svc.RetryWebhookDelivery(context.Background(), pc, uuid.Nil, uuid.New()); err == nil {
+		t.Fatal("nil webhook id must be rejected")
+	} else {
+		var appErr *domain.AppError
+		if !errors.As(err, &appErr) || appErr.HTTPStatus != http.StatusBadRequest {
+			t.Fatalf("nil webhook id = %v, want 400 AppError", err)
+		}
+	}
+	if _, err := svc.RetryWebhookDelivery(context.Background(), pc, uuid.New(), uuid.Nil); err == nil {
+		t.Fatal("nil delivery id must be rejected")
+	} else {
+		var appErr *domain.AppError
+		if !errors.As(err, &appErr) || appErr.HTTPStatus != http.StatusBadRequest {
+			t.Fatalf("nil delivery id = %v, want 400 AppError", err)
+		}
+	}
+}
+
+func TestWebhookSubscribedTo(t *testing.T) {
+	cases := []struct {
+		subscribed []string
+		eventType  string
+		want       bool
+	}{
+		{[]string{"conversation.message"}, "conversation.message", true},
+		{[]string{"conversation.message", "conversation.updated"}, "conversation.updated", true},
+		{[]string{"*"}, "conversation.deleted", true},
+		{[]string{"conversation.message"}, "conversation.updated", false},
+		{nil, "conversation.message", false},
+		{[]string{""}, "", true},
+		{[]string{"conversation.message"}, "", false},
+	}
+	for _, c := range cases {
+		if got := webhookSubscribedTo(c.subscribed, c.eventType); got != c.want {
+			t.Fatalf("webhookSubscribedTo(%v, %q) = %v, want %v", c.subscribed, c.eventType, got, c.want)
+		}
+	}
+}

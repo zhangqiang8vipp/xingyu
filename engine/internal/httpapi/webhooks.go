@@ -130,6 +130,31 @@ func (r *Router) listWebhookDeliveries(w http.ResponseWriter, req *http.Request,
 	domain.WriteJSON(w, http.StatusOK, webhookDeliveryListResponse(id, page))
 }
 
+// retryWebhookDelivery handles POST /api/v1/webhooks/{id}/deliveries/{deliveryID}/retry. It
+// queues a failed delivery for redelivery by the outbox worker and answers 202 Accepted.
+func (r *Router) retryWebhookDelivery(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
+	w.Header().Set("Cache-Control", "no-store")
+	if !requireWebhookAdmin(w, pc) {
+		return
+	}
+	id, err := uuid.Parse(req.PathValue("id"))
+	if err != nil {
+		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid webhook id", nil))
+		return
+	}
+	deliveryID, err := uuid.Parse(req.PathValue("deliveryID"))
+	if err != nil {
+		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid delivery id", nil))
+		return
+	}
+	res, err := r.svc.Webhooks.RetryWebhookDelivery(req.Context(), pc, id, deliveryID)
+	if err != nil {
+		domain.WriteError(w, pc.RequestID, err)
+		return
+	}
+	domain.WriteJSON(w, http.StatusAccepted, res)
+}
+
 // listWebhooks handles GET /api/v1/webhooks.
 func (r *Router) listWebhooks(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
 	w.Header().Set("Cache-Control", "no-store")
