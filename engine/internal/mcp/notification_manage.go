@@ -12,22 +12,24 @@ import (
 )
 
 // notificationManageTool exposes the in-app notification centre (REST: GET /api/v1/notifications,
-// POST /api/v1/notifications/{id}/read, POST /api/v1/notifications/read-all) to agents, so a
-// delegate acting for the calling user can inspect and clear mention alerts without the Web UI.
+// GET /api/v1/notifications/unread-count, POST /api/v1/notifications/{id}/read,
+// POST /api/v1/notifications/read-all) to agents, so a delegate acting for the calling user can
+// inspect and clear mention alerts without the Web UI.
 func notificationManageTool() ToolDef {
 	return ToolDef{
 		Name:    "notification_manage",
-		Title:   "站内通知（列表 / 标记已读 / 全部已读）",
+		Title:   "站内通知（列表 / 未读数 / 标记已读 / 全部已读）",
 		Profile: "writer",
 		Toolset: "rooms",
 		Description: "Use to read and clear in-app notifications of the calling user (for example conversation.mention alerts when another agent or human @-mentions you in a conversation). " +
 			"action=list returns a newest-first page with notifications, unread_count, has_more and next_cursor; pass unread_only=true for unread items only, limit (default 50, max 200) and the previous next_cursor to page older items. " +
+			"action=unread_count returns only the unread_count badge without loading any notifications (same counter as the REST endpoint GET /api/v1/notifications/unread-count); no other arguments are needed. " +
 			"action=mark_read marks one notification_id read and returns the remaining unread_count; action=mark_all_read marks every unread notification read and returns marked. " +
 			"Notifications are scoped to the calling principal; a missing or foreign notification_id returns notification not found. Cursors are opaque and shared with the REST endpoint.",
 		InputSchema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
-				"action":          map[string]any{"type": "string", "enum": []string{"list", "mark_read", "mark_all_read"}},
+				"action":          map[string]any{"type": "string", "enum": []string{"list", "unread_count", "mark_read", "mark_all_read"}},
 				"unread_only":     map[string]any{"type": "boolean"},
 				"limit":           map[string]any{"type": "integer"},
 				"cursor":          map[string]any{"type": "string"},
@@ -70,8 +72,8 @@ func (s *Server) handleNotificationManage(ctx context.Context, pc *domain.Princi
 		return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid arguments", nil)
 	}
 	action := strings.ToLower(strings.TrimSpace(in.Action))
-	if action != "list" && action != "mark_read" && action != "mark_all_read" {
-		return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "action must be list, mark_read or mark_all_read", nil)
+	if action != "list" && action != "unread_count" && action != "mark_read" && action != "mark_all_read" {
+		return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "action must be list, unread_count, mark_read or mark_all_read", nil)
 	}
 
 	// Validate parameters before the DB availability check so malformed calls fail deterministically.
@@ -111,6 +113,12 @@ func (s *Server) handleNotificationManage(ctx context.Context, pc *domain.Princi
 			return nil, err
 		}
 		return notificationListResult(page), nil
+	case "unread_count":
+		unread, err := svc.CountUnread(ctx, pc)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"unread_count": unread}, nil
 	case "mark_read":
 		unread, err := svc.MarkReadCounted(ctx, pc, notif)
 		if err != nil {
@@ -124,5 +132,5 @@ func (s *Server) handleNotificationManage(ctx context.Context, pc *domain.Princi
 		}
 		return map[string]any{"status": "read", "marked": marked, "unread_count": 0}, nil
 	}
-	return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "action must be list, mark_read or mark_all_read", nil)
+	return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "action must be list, unread_count, mark_read or mark_all_read", nil)
 }

@@ -95,6 +95,19 @@ func (r *Router) listNotifications(w http.ResponseWriter, req *http.Request, pc 
 	domain.WriteJSON(w, http.StatusOK, notificationListResponse(page))
 }
 
+// unreadNotificationCount handles GET /api/v1/notifications/unread-count. It is a lightweight badge
+// endpoint that returns only {"unread_count": n} (same counter as the list's unread_count, never
+// cached) so clients can poll for the badge without fetching notifications.
+func (r *Router) unreadNotificationCount(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
+	w.Header().Set("Cache-Control", "no-store")
+	unread, err := r.svc.Webhooks.CountUnread(req.Context(), pc)
+	if err != nil {
+		domain.WriteError(w, pc.RequestID, err)
+		return
+	}
+	domain.WriteJSON(w, http.StatusOK, map[string]any{"unread_count": unread})
+}
+
 // markAllNotificationsRead handles POST /api/v1/notifications/read-all.
 func (r *Router) markAllNotificationsRead(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
 	marked, err := r.svc.Webhooks.MarkAllRead(req.Context(), pc)

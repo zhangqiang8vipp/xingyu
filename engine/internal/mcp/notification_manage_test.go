@@ -51,7 +51,7 @@ func TestNotificationManageToolAdvertisedInRoomsToolset(t *testing.T) {
 	props, _ := tool.InputSchema["properties"].(map[string]any)
 	actionProp, _ := props["action"].(map[string]any)
 	enumVals, _ := actionProp["enum"].([]string)
-	if strings.Join(enumVals, ",") != "list,mark_read,mark_all_read" {
+	if strings.Join(enumVals, ",") != "list,unread_count,mark_read,mark_all_read" {
 		t.Fatalf("notification_manage action enum = %v", actionProp["enum"])
 	}
 	req, _ := tool.InputSchema["required"].([]string)
@@ -83,7 +83,7 @@ func TestNotificationManageValidationWithoutDB(t *testing.T) {
 			Params: []byte(`{"name":"notification_manage","arguments":` + args + `}`),
 		})
 	}
-	if r := call(`{}`); r.Error == nil || !strings.Contains(r.Error.Message, "action must be list, mark_read or mark_all_read") {
+	if r := call(`{}`); r.Error == nil || !strings.Contains(r.Error.Message, "action must be list, unread_count, mark_read or mark_all_read") {
 		t.Fatalf("expected action validation error, got %+v", r.Error)
 	}
 	if r := call(`{"action":"delete"}`); r.Error == nil || !strings.Contains(r.Error.Message, "action must be") {
@@ -104,6 +104,8 @@ func TestNotificationManageValidationWithoutDB(t *testing.T) {
 	for _, args := range []string{
 		`{"action":"list"}`,
 		`{"action":"list","unread_only":true,"limit":5}`,
+		`{"action":"unread_count"}`,
+		`{"action":"unread_count","unread_only":true}`,
 		`{"action":"mark_read","notification_id":"` + uuid.NewString() + `"}`,
 		`{"action":"mark_all_read"}`,
 	} {

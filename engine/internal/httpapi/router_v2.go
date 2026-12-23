@@ -670,6 +670,7 @@ func (r *Router) registerExtendedRoutes() {
 		r.mux.HandleFunc("PATCH /api/v1/webhooks/{id}", r.withAuth(r.updateWebhook))
 		r.mux.HandleFunc("DELETE /api/v1/webhooks/{id}", r.withAuth(r.deleteWebhook))
 		r.mux.HandleFunc("GET /api/v1/notifications", r.withAuth(r.listNotifications))
+		r.mux.HandleFunc("GET /api/v1/notifications/unread-count", r.withAuth(r.unreadNotificationCount))
 		r.mux.HandleFunc("POST /api/v1/notifications/read-all", r.withAuth(r.markAllNotificationsRead))
 		r.mux.HandleFunc("POST /api/v1/notifications/{id}/read", r.withAuth(func(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
 			id, err := uuid.Parse(req.PathValue("id"))

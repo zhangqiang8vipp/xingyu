@@ -2,7 +2,10 @@ package httpapi
 
 import (
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"net/url"
+	"strings"
 	"testing"
 	"time"
 
@@ -118,5 +121,32 @@ func TestNotificationListResponse(t *testing.T) {
 	_ = json.Unmarshal(raw, &d)
 	if d["next_cursor"].(string) != "" || d["has_more"].(bool) {
 		t.Fatalf("last page body: %s", raw)
+	}
+}
+
+func TestUnreadNotificationCountHandlerWithoutDB(t *testing.T) {
+	// Router without a database pool: the badge endpoint must fail as 503 db unavailable (never
+	// panic, never cache the error) while still marking the response no-store.
+	r := &Router{svc: Services{Webhooks: events.NewWebhookService(nil, nil)}}
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/notifications/unread-count", nil)
+	rec := httptest.NewRecorder()
+	r.unreadNotificationCount(rec, req, &domain.PrincipalContext{TenantID: uuid.New(), ActorID: uuid.New()})
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("unread-count without db = %d, want 503 body=%s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "db unavailable") {
+		t.Fatalf("body = %s, want db unavailable", rec.Body.String())
+	}
+	if rec.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("Cache-Control = %q, want no-store", rec.Header().Get("Cache-Control"))
+	}
+}
+
+func TestUnreadNotificationCountWithoutService(t *testing.T) {
+	// CountUnread on a nil receiver degrades to the same 503 instead of panicking.
+	if _, err := (*events.WebhookService)(nil).CountUnread(t.Context(), &domain.PrincipalContext{}); err == nil {
+		t.Fatal("nil WebhookService CountUnread must return an error")
+	} else if appErr, ok := err.(*domain.AppError); !ok || appErr.HTTPStatus != http.StatusServiceUnavailable || appErr.Message != "db unavailable" {
+		t.Fatalf("err = %#v, want 503 db unavailable", err)
 	}
 }

@@ -104,6 +104,25 @@ func (w *WebhookService) MarkReadCounted(ctx context.Context, pc *domain.Princip
 	return unread, nil
 }
 
+// CountUnread returns the caller's total unread in-app notifications without loading any rows.
+// It backs the lightweight badge endpoint GET /api/v1/notifications/unread-count and matches the
+// unread_count reported by ListNotificationsPage / MarkReadCounted for the same principal.
+func (w *WebhookService) CountUnread(ctx context.Context, pc *domain.PrincipalContext) (int64, error) {
+	if w == nil || w.appPool == nil {
+		return 0, domain.NewError(http.StatusServiceUnavailable, domain.ErrInternal, "db unavailable", nil)
+	}
+	var unread int64
+	err := w.appPool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `
+			SELECT COUNT(*) FROM notifications WHERE recipient_id = $1 AND is_read = FALSE
+		`, pc.EffectiveUserID()).Scan(&unread)
+	})
+	if err != nil {
+		return 0, err
+	}
+	return unread, nil
+}
+
 // ListNotificationsPage returns a newest-first (created_at DESC, id DESC) page of the caller's
 // in-app notifications together with the caller's total unread count.
 func (w *WebhookService) ListNotificationsPage(ctx context.Context, pc *domain.PrincipalContext, opts NotificationListOptions) (*NotificationPage, error) {

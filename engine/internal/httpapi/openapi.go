@@ -153,6 +153,7 @@ func OpenAPISpec(baseURL string) map[string]any {
 			"/api/v1/webhooks/{id}/deliveries":                    p("get", "List outbound deliveries of one webhook (cursor-paginated, status filter)", "events", true),
 			"/api/v1/webhooks/{id}/deliveries/{deliveryID}/retry": p("post", "Re-queue a failed webhook delivery for redelivery (admin scope)", "events", true),
 			"/api/v1/notifications":                               p("get", "List in-app notifications (cursor-paginated, with unread_count)", "events", true),
+			"/api/v1/notifications/unread-count":                  p("get", "Lightweight unread notification badge count", "events", true),
 			"/api/v1/notifications/read-all":                      p("post", "Mark all notifications read", "events", true),
 			"/api/v1/notifications/{id}/read":                     p("post", "Mark notification read", "events", true),
 			"/api/v1/ingest/url":                                  p("post", "SSRF-safe URL web clipper", "ingest", true),
