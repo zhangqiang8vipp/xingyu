@@ -279,7 +279,9 @@ html[data-theme="dark"] .xm-err { color: #fca5a5; }
   .xm-task-bar { padding: 8px 10px; flex-wrap: wrap; }
 }
 /* V4 knowledge flywheel: conversation -> digest document */
-.xm-main-actions { display: flex; align-items: center; justify-content: flex-end; margin-top: -28px; }
+/* Actions sit on their own wrapped row under the title. The old `margin-top: -28px` tuck
+   overlapped the title (and even the sidebar) once a group owner had ~10 actions. */
+.xm-main-actions { display: flex; align-items: center; justify-content: flex-start; flex-wrap: wrap; margin-top: 0; gap: 6px; min-width: 0; }
 .xm-digest-btn { height: 26px; padding: 0 11px; border-radius: 999px; border: 1px solid var(--xm-line); background: var(--xm-soft); color: var(--xm-text); font-size: 12px; transition: background .15s ease, border-color .15s ease; display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; flex: none; }
 .xm-digest-btn:hover:not(:disabled) { background: color-mix(in srgb, var(--xm-accent) 12%, var(--xm-soft)); border-color: color-mix(in srgb, var(--xm-accent) 40%, var(--xm-line)); }
 .xm-digest-btn:disabled { opacity: .5; cursor: default; }
