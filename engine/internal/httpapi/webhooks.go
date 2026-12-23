@@ -4,6 +4,10 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/xingyu/engine/internal/domain"
@@ -37,6 +41,93 @@ func decodeUpdateWebhookRequest(r io.Reader) (events.UpdateWebhookInput, error) 
 		SubscribedEvents: body.SubscribedEvents,
 		Enabled:          body.Enabled,
 	}, nil
+}
+
+// webhookDeliveryListQuery is the parsed query string of GET /api/v1/webhooks/{id}/deliveries.
+type webhookDeliveryListQuery struct {
+	Status   string
+	Limit    int
+	BeforeAt *time.Time
+	BeforeID *uuid.UUID
+}
+
+// parseWebhookDeliveryListQuery parses status (succeeded|failed|retrying), limit (default 20,
+// clamped to 100, unusable values fall back to the default like other list endpoints) and the
+// opaque keyset cursor. An invalid status or cursor is a 400.
+func parseWebhookDeliveryListQuery(q url.Values) (webhookDeliveryListQuery, error) {
+	out := webhookDeliveryListQuery{Limit: events.WebhookDeliveryListDefaultLimit}
+	status, err := events.NormalizeWebhookDeliveryStatus(q.Get("status"))
+	if err != nil {
+		return out, err
+	}
+	out.Status = status
+	if raw := strings.TrimSpace(q.Get("limit")); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil && n > 0 {
+			if n > events.WebhookDeliveryListMaxLimit {
+				n = events.WebhookDeliveryListMaxLimit
+			}
+			out.Limit = n
+		}
+	}
+	if raw := strings.TrimSpace(q.Get("cursor")); raw != "" {
+		at, id, ok := events.DecodeNotificationCursor(raw)
+		if !ok {
+			return out, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid cursor", nil)
+		}
+		out.BeforeAt = &at
+		out.BeforeID = &id
+	}
+	return out, nil
+}
+
+// webhookDeliveryListResponse shapes a delivery page into the JSON body of
+// GET /api/v1/webhooks/{id}/deliveries.
+func webhookDeliveryListResponse(webhookID uuid.UUID, page *events.WebhookDeliveryPage) map[string]any {
+	list := page.Deliveries
+	if list == nil {
+		list = []events.WebhookDelivery{}
+	}
+	nextCursor := ""
+	if page.HasMore && len(list) > 0 {
+		last := list[len(list)-1]
+		nextCursor = encodeNotificationCursor(last.DeliveredAt, last.ID)
+	}
+	return map[string]any{
+		"webhook_id":  webhookID.String(),
+		"deliveries":  list,
+		"total":       page.Total,
+		"has_more":    page.HasMore,
+		"next_cursor": nextCursor,
+	}
+}
+
+// listWebhookDeliveries handles GET /api/v1/webhooks/{id}/deliveries.
+func (r *Router) listWebhookDeliveries(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
+	w.Header().Set("Cache-Control", "no-store")
+	if !requireWebhookAdmin(w, pc) {
+		return
+	}
+	id, err := uuid.Parse(req.PathValue("id"))
+	if err != nil {
+		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid webhook id", nil))
+		return
+	}
+	q, err := parseWebhookDeliveryListQuery(req.URL.Query())
+	if err != nil {
+		domain.WriteError(w, pc.RequestID, err)
+		return
+	}
+	page, err := r.svc.Webhooks.ListWebhookDeliveries(req.Context(), pc, id, events.WebhookDeliveryListOptions{
+		Status:   q.Status,
+		Limit:    q.Limit,
+		BeforeAt: q.BeforeAt,
+		BeforeID: q.BeforeID,
+	})
+	if err != nil {
+		domain.WriteError(w, pc.RequestID, err)
+		return
+	}
+	domain.WriteJSON(w, http.StatusOK, webhookDeliveryListResponse(id, page))
 }
 
 // listWebhooks handles GET /api/v1/webhooks.

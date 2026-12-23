@@ -146,6 +146,7 @@ func OpenAPISpec(baseURL string) map[string]any {
 				"patch":  p("patch", "Update webhook name/target/subscriptions/enabled", "events", true)["patch"],
 				"delete": p("delete", "Delete webhook and its delivery history", "events", true)["delete"],
 			},
+			"/api/v1/webhooks/{id}/deliveries":                p("get", "List outbound deliveries of one webhook (cursor-paginated, status filter)", "events", true),
 			"/api/v1/notifications":                           p("get", "List in-app notifications (cursor-paginated, with unread_count)", "events", true),
 			"/api/v1/notifications/read-all":                  p("post", "Mark all notifications read", "events", true),
 			"/api/v1/notifications/{id}/read":                 p("post", "Mark notification read", "events", true),
