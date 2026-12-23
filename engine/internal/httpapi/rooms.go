@@ -220,6 +220,7 @@ func (r *Router) roomMarkRead(w http.ResponseWriter, req *http.Request, pc *doma
 	reader := roomUserReaderKey(pc)
 	var readAt time.Time
 	var readID uuid.UUID
+	var convID uuid.UUID
 	err := r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
 		if strings.TrimSpace(in.MessageID) != "" {
 			parsed, err := uuid.Parse(strings.TrimSpace(in.MessageID))
@@ -247,7 +248,17 @@ func (r *Router) roomMarkRead(w http.ResponseWriter, req *http.Request, pc *doma
 			SET last_read_at = EXCLUDED.last_read_at, last_read_id = EXCLUDED.last_read_id, updated_at = NOW()
 			WHERE EXCLUDED.last_read_at >= agent_room_read_state.last_read_at
 		`, pc.TenantID, room, reader, readAt, readID)
-		return err
+		if err != nil {
+			return err
+		}
+		// The legacy war-room reader shares agent_room_read_state with Agent Desk, so a room key
+		// backed by a conversation must announce the same conversation.read sync event.
+		_ = tx.QueryRow(req.Context(), `
+			SELECT id FROM agent_conversations
+			WHERE tenant_id = $1 AND COALESCE(NULLIF(room, ''), id::text) = $2 AND deleted_at IS NULL
+			LIMIT 1
+		`, pc.TenantID, room).Scan(&convID)
+		return nil
 	})
 	if err != nil {
 		domain.WriteError(w, pc.RequestID, err)
@@ -257,6 +268,13 @@ func (r *Router) roomMarkRead(w http.ResponseWriter, req *http.Request, pc *doma
 	if readID != uuid.Nil {
 		res["last_read_at"] = readAt.Format(time.RFC3339)
 		res["last_read_id"] = readID.String()
+		if r.svc.SSE != nil {
+			if recipients := selfRecipients(pc); recipients != nil {
+				if payload := conversationReadPayload(convID, room, reader, readID, readAt, 0, "war-room"); payload != nil {
+					r.svc.SSE.BroadcastScoped(pc.TenantID, "conversation.read", payload, recipients)
+				}
+			}
+		}
 	}
 	domain.WriteJSON(w, http.StatusOK, res)
 }

@@ -4,9 +4,11 @@ import (
 	"context"
 	"log/slog"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/xingyu/engine/internal/domain"
 )
 
 // Conversation SSE events are member-scoped: the payloads carry conversation ids, message ids
@@ -88,4 +90,34 @@ func (r *Router) broadcastConversationEventRoles(ctx context.Context, tenantID, 
 		return
 	}
 	r.svc.SSE.BroadcastScoped(tenantID, eventType, payload, recipients)
+}
+
+// conversationReadPayload builds the conversation.read SSE payload emitted after a human's read
+// cursor advances. It returns nil when there is no cursor to announce. The event is delivered
+// only to the reader's own connections (multi-device unread sync), never to other members.
+func conversationReadPayload(convID uuid.UUID, room, reader string, readID uuid.UUID, readAt time.Time, unread int, source string) map[string]any {
+	if convID == uuid.Nil || readID == uuid.Nil {
+		return nil
+	}
+	return map[string]any{
+		"conversation_id": convID.String(),
+		"room":            room,
+		"reader":          reader,
+		"last_read_id":    readID.String(),
+		"last_read_at":    readAt.UTC().Format(time.RFC3339),
+		"unread":          unread,
+		"source":          source,
+	}
+}
+
+// selfRecipients scopes an SSE event to a single principal (all of that user's devices).
+func selfRecipients(pc *domain.PrincipalContext) map[uuid.UUID]struct{} {
+	if pc == nil {
+		return nil
+	}
+	uid := pc.EffectiveUserID()
+	if uid == uuid.Nil {
+		return nil
+	}
+	return map[uuid.UUID]struct{}{uid: {}}
 }

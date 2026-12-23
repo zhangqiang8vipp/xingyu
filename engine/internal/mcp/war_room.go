@@ -583,6 +583,7 @@ func (s *Server) handleRoomRead(ctx context.Context, pc *domain.PrincipalContext
 	onlineRelays := make([]map[string]any, 0)
 	pendingRewinds := make([]map[string]any, 0)
 	var storedReadID *uuid.UUID
+	var markedReadID uuid.UUID
 	hasMore := false
 	nextCursor := ""
 	newestCursor := ""
@@ -833,6 +834,7 @@ func (s *Server) handleRoomRead(ctx context.Context, pc *domain.PrincipalContext
 					WHERE EXCLUDED.last_read_at >= agent_room_read_state.last_read_at
 				`, pc.TenantID, room, readerKey, newestID)
 				storedReadID = &newestID
+				markedReadID = newestID
 			}
 			if in.Unread || in.MarkRead {
 				_ = tx.QueryRow(ctx, `
@@ -964,6 +966,9 @@ func (s *Server) handleRoomRead(ctx context.Context, pc *domain.PrincipalContext
 	})
 	if err != nil {
 		return nil, err
+	}
+	if markedReadID != uuid.Nil {
+		s.announceHumanConversationRead(ctx, pc, room, readerKey, markedReadID, remainingUnread)
 	}
 	storedCursor := ""
 	if storedReadID != nil {

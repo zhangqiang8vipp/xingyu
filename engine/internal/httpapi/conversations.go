@@ -2525,12 +2525,14 @@ func (r *Router) conversationMarkRead(w http.ResponseWriter, req *http.Request, 
 	var readAt time.Time
 	var readID uuid.UUID
 	var room string
+	var convID uuid.UUID
 	err := r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
 		c, err := r.requireConversationMember(req, tx, pc, req.PathValue("id"))
 		if err != nil {
 			return err
 		}
 		room = c.Room
+		convID = c.ID
 		if mid := strings.TrimSpace(in.MessageID); mid != "" {
 			parsed, perr := uuid.Parse(mid)
 			if perr != nil {
@@ -2570,6 +2572,14 @@ func (r *Router) conversationMarkRead(w http.ResponseWriter, req *http.Request, 
 	if readID != uuid.Nil {
 		res["last_read_at"] = readAt.UTC().Format(time.RFC3339)
 		res["last_read_id"] = readID.String()
+	}
+	// Announce the advanced cursor to the reader's own SSE connections only (multi-device unread sync).
+	if r.svc.SSE != nil {
+		if recipients := selfRecipients(pc); recipients != nil {
+			if payload := conversationReadPayload(convID, room, reader, readID, readAt, 0, "rest"); payload != nil {
+				r.svc.SSE.BroadcastScoped(pc.TenantID, "conversation.read", payload, recipients)
+			}
+		}
 	}
 	domain.WriteJSON(w, http.StatusOK, res)
 }

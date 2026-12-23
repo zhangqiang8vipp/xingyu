@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -120,6 +121,60 @@ func (s *Server) broadcastConversationEvent(ctx context.Context, pc *domain.Prin
 		return
 	}
 	s.sse.BroadcastScoped(pc.TenantID, eventType, payload, recipients)
+}
+
+// humanReaderPrincipal maps a read-cursor reader key back to the human principal whose unread
+// badge it represents. Only human keys count ("user:<uid>" from REST, "principal:<uid>" from the
+// MCP default); agent-scoped cursors ("agent:<handle>", named cursors) never touch a human's unread.
+func humanReaderPrincipal(pc *domain.PrincipalContext, readerKey string) (uuid.UUID, bool) {
+	if pc == nil {
+		return uuid.Nil, false
+	}
+	uid := pc.EffectiveUserID()
+	if uid == uuid.Nil {
+		return uuid.Nil, false
+	}
+	key := strings.TrimSpace(readerKey)
+	if key == "user:"+uid.String() || key == "principal:"+uid.String() {
+		return uid, true
+	}
+	return uuid.Nil, false
+}
+
+// announceHumanConversationRead emits conversation.read to the human reader's own connections
+// (multi-device unread sync) when an MCP mark_read advanced that human's conversation cursor.
+// Best-effort: non-conversation rooms, agent cursors and lookup failures are silently ignored.
+func (s *Server) announceHumanConversationRead(ctx context.Context, pc *domain.PrincipalContext, room, readerKey string, readID uuid.UUID, remainingUnread int) {
+	if s.sse == nil || s.appPool == nil || readID == uuid.Nil {
+		return
+	}
+	uid, ok := humanReaderPrincipal(pc, readerKey)
+	if !ok {
+		return
+	}
+	var convID uuid.UUID
+	var readAt time.Time
+	err := s.appPool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `
+			SELECT c.id, m.created_at
+			FROM agent_conversations c
+			JOIN agent_room_messages m ON m.tenant_id = c.tenant_id AND m.id = $3
+			WHERE c.tenant_id = $1 AND COALESCE(NULLIF(c.room, ''), c.id::text) = $2 AND c.deleted_at IS NULL
+		`, pc.TenantID, room, readID).Scan(&convID, &readAt)
+	})
+	if err != nil {
+		return
+	}
+	payload := map[string]any{
+		"conversation_id": convID.String(),
+		"room":            room,
+		"reader":          readerKey,
+		"last_read_id":    readID.String(),
+		"last_read_at":    readAt.UTC().Format(time.RFC3339),
+		"unread":          remainingUnread,
+		"source":          "mcp",
+	}
+	s.sse.BroadcastScoped(pc.TenantID, "conversation.read", payload, map[uuid.UUID]struct{}{uid: {}})
 }
 
 // handleConversationList lists DM/group/room conversations visible to an agent. Agents use it
