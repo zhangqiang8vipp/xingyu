@@ -38,6 +38,7 @@
 
 - REST 发消息时被 `@` 的人类成员（`@handle`、`mentions` 列表、显示名，或群主/管理员的 `@全体成员`/`@all`）会在站内通知中心（`GET /api/v1/notifications`，Web「通知中心」页）收到一条 `conversation.mention` 通知：标题形如「星屿 在「研发群」@ 了你」/「… @ 了所有人」，正文为消息内容前 120 字（空白折叠），`resource_type=conversation`、`resource_id=会话 id`。
 - 发送者本人不会收到自己的通知；被禁言成员仍会收到被 @ 的通知；单条消息最多通知 100 个接收者（超大规模群 `@全体成员` 只通知前 100 人）；通知写入失败只记日志，不影响消息发送成功。
+- MCP `conversation_send`（以及绑定会话的 `room_post`）同样支持提及：`mentions` 数组或正文 `@handle` 只匹配会话内活跃 Agent 成员——存入消息 `mentions` 列；未显式指定 `to_agent`/`to_agents`/`broadcast` 时按被 @ 的 Agent 路由。正文 `@handle` / `@显示名` 或 `mentions` 数组匹配会话内活跃人类成员时，写入 `meta.mention_users` 并为每人生成一条 `conversation.mention` 通知（不通知发送者/被代表用户，标题取 `from_agent`）；MCP 不解析 `@全体成员`/`@all`（请用 `broadcast=true` 通知 Agent，人类 @全体成员 仅限 REST 群主/管理员）。
 
 ## 5. 实时更新（SSE）与断线补偿
 

@@ -123,6 +123,7 @@ func (s *Server) handleRoomPost(ctx context.Context, pc *domain.PrincipalContext
 		Sources              []string       `json:"sources"`
 		Metadata             map[string]any `json:"metadata"`
 		ConversationID       string         `json:"conversation_id"`
+		Mentions             []string       `json:"mentions"`
 	}
 	if err := json.Unmarshal(raw, &in); err != nil {
 		return nil, err
@@ -227,6 +228,10 @@ func (s *Server) handleRoomPost(ctx context.Context, pc *domain.PrincipalContext
 	var candidates []relayCandidate
 	var assigneeID *uuid.UUID
 	var humanAssigneeName string
+	var storedMentions []string
+	var mentionUsersOut []string
+	var notifyTargets []uuid.UUID
+	var notifyConvTitle, notifyConvKind string
 	err := s.appPool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
 		// Bind the message to its conversation. conversation_send passes conversation_id
 		// explicitly; a bare room_post whose room key matches a live conversation is bound too,
@@ -277,6 +282,27 @@ func (s *Server) handleRoomPost(ctx context.Context, pc *domain.PrincipalContext
 				toAgent = display
 			}
 			toAgents = []string{toAgent}
+		}
+		// Conversation-bound messages resolve mentions[] and @handle/@显示名 tokens against
+		// active members: agent mentions participate in routing and are stored in the
+		// mentions column; human mentions produce conversation.mention notifications.
+		if convID != uuid.Nil {
+			mres, merr := s.resolveConversationMentions(ctx, tx, pc.TenantID, convID, pc.EffectiveUserID(), body, in.Mentions)
+			if merr != nil {
+				return merr
+			}
+			storedMentions = mres.agentMentions
+			mentionUsersOut = mres.mentionUsers
+			notifyTargets = mres.notifyTargets
+			notifyConvTitle = mres.convTitle
+			notifyConvKind = mres.convKind
+			if len(mres.agentMentions) > 0 && toAgent == "" && len(toAgents) == 0 && !in.Broadcast && humanTarget == "" {
+				toAgent, toAgents = resolveRoomRecipients("", mres.agentMentions, false)
+			}
+			if len(mentionUsersOut) > 0 {
+				meta["mention_users"] = mentionUsersOut
+				metaJSON, _ = json.Marshal(meta)
+			}
 		}
 		// Pre-flight multi-PC safety checks for dispatch BEFORE inserting
 		if kind == "dispatch" && assigneeID == nil {
@@ -400,11 +426,14 @@ func (s *Server) handleRoomPost(ctx context.Context, pc *domain.PrincipalContext
 		if convID != uuid.Nil {
 			convPtr = &convID
 		}
+		if storedMentions == nil {
+			storedMentions = []string{}
+		}
 		if err := tx.QueryRow(ctx, `
-			INSERT INTO agent_room_messages (tenant_id, room, from_agent, to_agent, to_agents, target_node, kind, status, document_id, body, metadata, actor_id, assignee_principal_id, conversation_id)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, 'open', $8, $9, $10::jsonb, $11, $12, $13)
+			INSERT INTO agent_room_messages (tenant_id, room, from_agent, to_agent, to_agents, mentions, target_node, kind, status, document_id, body, metadata, actor_id, assignee_principal_id, conversation_id)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'open', $9, $10, $11::jsonb, $12, $13, $14)
 			RETURNING id, created_at
-		`, pc.TenantID, room, fromAgent, toAgent, toAgents, targetNode, kind, docPtr, body, string(metaJSON), pc.ActorID, assigneeID, convPtr).Scan(&msgID, &createdAt); err != nil {
+		`, pc.TenantID, room, fromAgent, toAgent, toAgents, storedMentions, targetNode, kind, docPtr, body, string(metaJSON), pc.ActorID, assigneeID, convPtr).Scan(&msgID, &createdAt); err != nil {
 			return err
 		}
 		if convID != uuid.Nil {
@@ -498,6 +527,12 @@ func (s *Server) handleRoomPost(ctx context.Context, pc *domain.PrincipalContext
 	}
 	if convID != uuid.Nil {
 		out["conversation_id"] = convID.String()
+		if len(storedMentions) > 0 {
+			out["mentions"] = storedMentions
+		}
+		if len(mentionUsersOut) > 0 {
+			out["mention_users"] = mentionUsersOut
+		}
 		s.broadcastConversationEvent(ctx, pc, convID, "conversation.message", map[string]any{
 			"conversation_id": convID.String(),
 			"room":            room,
@@ -509,6 +544,7 @@ func (s *Server) handleRoomPost(ctx context.Context, pc *domain.PrincipalContext
 			"broadcast":       toAgent == "" && len(toAgents) == 0,
 			"at":              createdAt,
 		})
+		s.notifyConversationMentions(ctx, pc.TenantID, convID, notifyTargets, fromAgent, notifyConvTitle, notifyConvKind, body)
 	}
 	return out, nil
 }
