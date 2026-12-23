@@ -35,8 +35,9 @@ type WebhookDelivery struct {
 }
 
 // WebhookDeliveryListOptions controls filtering and keyset pagination of a webhook's delivery
-// history. Status is one of succeeded/failed/retrying (empty means all). BeforeAt/BeforeID form an
-// exclusive (delivered_at, id) keyset cursor; both must be set to take effect.
+// history. Status is one of succeeded/failed/retrying (empty means all); retrying rows are failed
+// deliveries whose redelivery has been queued (POST .../retry) and has not completed yet. BeforeAt/
+// BeforeID form an exclusive (delivered_at, id) keyset cursor; both must be set to take effect.
 type WebhookDeliveryListOptions struct {
 	Status   string
 	Limit    int
@@ -152,6 +153,14 @@ type WebhookDeliveryRetry struct {
 	OutboxDeliveryID uuid.UUID `json:"outbox_delivery_id"`
 }
 
+// webhookDeliveryRetryable reports whether a delivery row may be (re-)queued for redelivery. A
+// failed row is retryable; a retrying row (whose queued attempt has not completed yet, e.g. because
+// the webhook was disabled or the outbox row stalled) can be re-queued idempotently, while an
+// in-flight outbox row is still rejected later as "delivery is already being processed".
+func webhookDeliveryRetryable(status string) bool {
+	return status == "failed" || status == "retrying"
+}
+
 // webhookSubscribedTo reports whether a subscription list matches an event type (or the "*" wildcard).
 func webhookSubscribedTo(subscribed []string, eventType string) bool {
 	for _, ev := range subscribed {
@@ -163,10 +172,12 @@ func webhookSubscribedTo(subscribed []string, eventType string) bool {
 }
 
 // RetryWebhookDelivery re-queues the outbox event that produced a failed delivery so the webhook
-// dispatcher posts it again on its next poll. Only a failed row of an enabled webhook that is
-// still subscribed to the event type can be retried, and the outbox row must not be in flight.
-// Redelivery fans the event out to every currently enabled subscribed webhook and records a new
-// webhook_deliveries row on completion, leaving the original failed row intact.
+// dispatcher posts it again on its next poll. Only a failed (or still retrying) row of an enabled
+// webhook that is still subscribed to the event type can be retried, and the outbox row must not
+// be in flight. The retried row is marked status=retrying until the dispatcher records the new
+// attempt, at which point the row returns to failed (history is never rewritten to succeeded).
+// Redelivery fans the event out to every currently enabled subscribed webhook and appends a new
+// webhook_deliveries row on completion.
 func (w *WebhookService) RetryWebhookDelivery(ctx context.Context, pc *domain.PrincipalContext, webhookID, deliveryID uuid.UUID) (*WebhookDeliveryRetry, error) {
 	if webhookID == uuid.Nil {
 		return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid webhook id", nil)
@@ -204,7 +215,7 @@ func (w *WebhookService) RetryWebhookDelivery(ctx context.Context, pc *domain.Pr
 		if !enabled {
 			return domain.NewError(http.StatusConflict, domain.ErrConflict, "webhook is disabled; re-enable it before retrying", nil)
 		}
-		if status != "failed" {
+		if !webhookDeliveryRetryable(status) {
 			return domain.NewError(http.StatusConflict, domain.ErrConflict, "only failed deliveries can be retried", nil)
 		}
 		var outboxID uuid.UUID
@@ -238,6 +249,15 @@ func (w *WebhookService) RetryWebhookDelivery(ctx context.Context, pc *domain.Pr
 			WHERE tenant_id = $1 AND id = $2
 		`, pc.TenantID, outboxID); uerr != nil {
 			return uerr
+		}
+		// Mark the failed attempt as retrying while the re-queued outbox delivery is pending; the
+		// dispatcher flips it back to failed once the new attempt has been recorded.
+		if _, merr := tx.Exec(ctx, `
+			UPDATE webhook_deliveries
+			SET status = 'retrying'
+			WHERE tenant_id = $1 AND webhook_id = $2 AND id = $3 AND status = 'failed'
+		`, pc.TenantID, webhookID, deliveryID); merr != nil {
+			return merr
 		}
 		out.EventID = eventID
 		out.OutboxDeliveryID = outboxID

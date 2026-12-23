@@ -41,6 +41,20 @@ func TestNormalizeWebhookDeliveryStatus(t *testing.T) {
 	}
 }
 
+func TestWebhookDeliveryRetryable(t *testing.T) {
+	retryable := []string{"failed", "retrying"}
+	for _, s := range retryable {
+		if !webhookDeliveryRetryable(s) {
+			t.Fatalf("webhookDeliveryRetryable(%q) = false, want true", s)
+		}
+	}
+	for _, s := range []string{"", "succeeded", "pending", "FAILED", "dead_letter"} {
+		if webhookDeliveryRetryable(s) {
+			t.Fatalf("webhookDeliveryRetryable(%q) = true, want false", s)
+		}
+	}
+}
+
 func TestNormalizeWebhookDeliveryLimit(t *testing.T) {
 	cases := []struct {
 		in   int

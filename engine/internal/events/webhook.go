@@ -145,6 +145,13 @@ func (w *WebhookService) DeliverEvent(ctx context.Context, env domain.EventEnvel
 				INSERT INTO webhook_deliveries (id, tenant_id, webhook_id, event_id, http_status, status, response_excerpt)
 				VALUES ($1, $2, $3, $4, $5, $6, $7)
 			`, domain.NewID(), env.TenantID, h.id, env.EventID, httpCode, status, excerpt)
+			// The re-queued attempt has completed: earlier rows of this event marked retrying go
+			// back to failed (the fresh outcome lives in the row inserted above).
+			_, _ = tx.Exec(ctx, `
+				UPDATE webhook_deliveries
+				SET status = 'failed'
+				WHERE tenant_id = $1 AND webhook_id = $2 AND event_id = $3 AND status = 'retrying'
+			`, env.TenantID, h.id, env.EventID)
 			if status == "succeeded" {
 				_, _ = tx.Exec(ctx, `UPDATE webhooks SET consecutive_failures = 0 WHERE id = $1`, h.id)
 			} else {
