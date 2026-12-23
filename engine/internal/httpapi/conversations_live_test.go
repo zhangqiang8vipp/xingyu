@@ -786,6 +786,77 @@ func TestConversationLoopLive(t *testing.T) {
 		t.Fatalf("cleanup retract group = %d", code)
 	}
 
+	// 12c. Group roles & permission matrix: owner grants admin, admin is scoped, readonly is muted.
+	code, roleGroup := liveJSON(t, srv, "POST", "/api/v1/conversations", token, map[string]any{
+		"kind":    "group",
+		"title":   "角色验收群",
+		"members": []map[string]string{{"type": "agent", "id": "agy"}},
+	})
+	if code != 201 {
+		t.Fatalf("create role group = %d %v", code, roleGroup)
+	}
+	roleGroupID, _ := roleGroup["id"].(string)
+	memberPath := "/api/v1/conversations/" + roleGroupID + "/members/" + colleagueID.String()
+	if code, _ := liveJSON(t, srv, "POST", "/api/v1/conversations/"+roleGroupID+"/members", token, map[string]any{"member_type": "human", "member_id": colleagueID.String()}); code != 200 {
+		t.Fatalf("add colleague to role group = %d", code)
+	}
+	// Plain members cannot add members, edit settings, or remove others.
+	if code, _ := liveJSON(t, srv, "POST", "/api/v1/conversations/"+roleGroupID+"/members", colleagueToken, map[string]any{"member_type": "human", "member_id": uuid.NewString()}); code != 403 {
+		t.Fatalf("member adding member = %d, want 403", code)
+	}
+	if code, _ := liveJSON(t, srv, "PATCH", "/api/v1/conversations/"+roleGroupID, colleagueToken, map[string]any{"title": "hack"}); code != 403 {
+		t.Fatalf("member renaming group = %d, want 403", code)
+	}
+	if code, _ := liveJSON(t, srv, "DELETE", "/api/v1/conversations/"+roleGroupID+"/members/"+userID.String()+"?type=human", colleagueToken, nil); code != 403 && code != 400 {
+		t.Fatalf("member removing owner = %d, want 400/403", code)
+	}
+	// Owner promotes colleague to admin.
+	if code, roleResp := liveJSON(t, srv, "PATCH", memberPath+"?type=human", token, map[string]any{"role": "admin"}); code != 200 {
+		t.Fatalf("owner promote admin = %d %v", code, roleResp)
+	}
+	// Admin cannot change the owner's role and cannot grant owner.
+	if code, _ := liveJSON(t, srv, "PATCH", "/api/v1/conversations/"+roleGroupID+"/members/"+userID.String()+"?type=human", colleagueToken, map[string]any{"role": "member"}); code != 403 {
+		t.Fatalf("admin changing owner role = %d, want 403", code)
+	}
+	if code, _ := liveJSON(t, srv, "PATCH", memberPath+"?type=human", token, map[string]any{"role": "owner"}); code != 400 {
+		t.Fatalf("granting owner role = %d, want 400", code)
+	}
+	if code, _ := liveJSON(t, srv, "PATCH", memberPath+"?type=human", token, map[string]any{"role": "superuser"}); code != 400 {
+		t.Fatalf("invalid role = %d, want 400", code)
+	}
+	if code, _ := liveJSON(t, srv, "PATCH", "/api/v1/conversations/"+roleGroupID+"/members/"+uuid.NewString()+"?type=human", token, map[string]any{"role": "member"}); code != 404 {
+		t.Fatalf("missing member role change = %d, want 404", code)
+	}
+	// Owner demotes admin to member; admin rights are revoked immediately.
+	if code, _ := liveJSON(t, srv, "PATCH", memberPath+"?type=human", token, map[string]any{"role": "member"}); code != 200 {
+		t.Fatalf("owner demote admin = %d", code)
+	}
+	if code, _ := liveJSON(t, srv, "PATCH", "/api/v1/conversations/"+roleGroupID+"/members/"+userID.String()+"?type=human", colleagueToken, map[string]any{"role": "readonly"}); code != 403 {
+		t.Fatalf("demoted member changing owner role = %d, want 403", code)
+	}
+	// Readonly cannot post; restoring member re-enables posting.
+	if code, _ := liveJSON(t, srv, "PATCH", memberPath+"?type=human", token, map[string]any{"role": "readonly"}); code != 200 {
+		t.Fatalf("set readonly = %d", code)
+	}
+	if code, _ := liveJSON(t, srv, "POST", "/api/v1/conversations/"+roleGroupID+"/messages", colleagueToken, map[string]any{"body": "readonly should fail"}); code != 403 {
+		t.Fatalf("readonly post = %d, want 403", code)
+	}
+	if code, _ := liveJSON(t, srv, "PATCH", memberPath+"?type=human", token, map[string]any{"role": "member"}); code != 200 {
+		t.Fatalf("restore member = %d", code)
+	}
+	if code, _ := liveJSON(t, srv, "POST", "/api/v1/conversations/"+roleGroupID+"/messages", colleagueToken, map[string]any{"body": "member post ok"}); code != 201 {
+		t.Fatalf("member post after restore = %d, want 201", code)
+	}
+	// my_role is exposed on conversation reads.
+	if code, convRead := liveJSON(t, srv, "GET", "/api/v1/conversations/"+roleGroupID, token, nil); code != 200 {
+		t.Fatalf("get role group = %d", code)
+	} else if data, _ := convRead["data"].(map[string]any); data == nil || data["my_role"] != "owner" {
+		t.Fatalf("expected my_role owner, got %v", convRead["data"])
+	}
+	if code, _ := liveJSON(t, srv, "DELETE", "/api/v1/conversations/"+roleGroupID, token, nil); code != 200 {
+		t.Fatalf("cleanup role group = %d", code)
+	}
+
 	// 13. Soft delete: conversation disappears from lists/search and rejects further access.
 	code, _ = liveJSON(t, srv, "DELETE", "/api/v1/conversations/"+groupID, token, nil)
 	if code != 200 {

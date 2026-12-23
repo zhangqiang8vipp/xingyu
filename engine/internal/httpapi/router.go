@@ -441,6 +441,7 @@ func (r *Router) registerRoutes() {
 	r.mux.HandleFunc("POST /api/v1/conversations/{id}/digest", r.withAuth(r.digestConversation))
 	r.mux.HandleFunc("POST /api/v1/conversations/{id}/members", r.withAuth(r.addConversationMembers))
 	r.mux.HandleFunc("DELETE /api/v1/conversations/{id}/members/{memberID}", r.withAuth(r.removeConversationMember))
+	r.mux.HandleFunc("PATCH /api/v1/conversations/{id}/members/{memberID}", r.withAuth(r.changeConversationMemberRole))
 	r.mux.HandleFunc("GET /api/v1/war-room/overview", r.withAuth(func(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
 		res, err := r.svc.MCP.WarRoomOverview(req.Context(), pc, req.URL.Query().Get("room"))
 		if err != nil {

@@ -546,6 +546,7 @@ type conversationRow struct {
 	// UpdatedAtRaw keeps sub-second precision for keyset cursors (updated_at is RFC3339 text in JSON).
 	UpdatedAtRaw time.Time               `json:"-"`
 	Members      []conversationMemberRow `json:"members"`
+	MyRole       string                  `json:"my_role,omitempty"`
 	LastBody     string                  `json:"last_message,omitempty"`
 	LastFrom     string                  `json:"last_from,omitempty"`
 	LastAt       string                  `json:"last_at,omitempty"`
@@ -651,7 +652,8 @@ const conversationSelectCols = `
 		  AND (rs.last_read_at IS NULL OR (msg.created_at, msg.id) > (rs.last_read_at, rs.last_read_id))
 	), 0),
 	COALESCE((c.metadata->>'auto_digest')::boolean, FALSE),
-	COALESCE(c.metadata->>'announcement', '')`
+	COALESCE(c.metadata->>'announcement', ''),
+	COALESCE(NULLIF(m.role, ''), 'member')`
 
 func (r *Router) loadConversations(req *http.Request, tx pgx.Tx, tenantID uuid.UUID, userID, extraWhere string, args ...any) ([]conversationRow, error) {
 	allArgs := append([]any{tenantID, userID}, args...)
@@ -680,7 +682,7 @@ func (r *Router) loadConversations(req *http.Request, tx pgx.Tx, tenantID uuid.U
 		var c conversationRow
 		var createdAt, updatedAt time.Time
 		if err := rows.Scan(&c.ID, &c.Kind, &c.Room, &c.ProjectID, &c.Title, &createdAt, &updatedAt,
-			&c.LastBody, &c.LastFrom, &c.LastAt, &c.Unread, &c.AutoDigest, &c.Announcement); err != nil {
+			&c.LastBody, &c.LastFrom, &c.LastAt, &c.Unread, &c.AutoDigest, &c.Announcement, &c.MyRole); err != nil {
 			return nil, err
 		}
 		c.CreatedAt = createdAt.UTC().Format(time.RFC3339)
@@ -966,6 +968,30 @@ type conversationScope struct {
 	Title        string
 	AutoDigest   bool
 	Announcement string
+	// Role is the caller's membership role: owner, admin, member, or readonly.
+	Role string
+}
+
+func validConversationRole(role string) bool {
+	switch role {
+	case "owner", "admin", "member", "readonly":
+		return true
+	}
+	return false
+}
+
+// canManageGroup reports whether the caller's role may administer a group
+// (members, title, announcement, retracting others' messages).
+func (c *conversationScope) canManageGroup() bool {
+	return c.Kind == "group" && (c.Role == "owner" || c.Role == "admin")
+}
+
+func normalizeConversationRole(role string) string {
+	role = strings.ToLower(strings.TrimSpace(role))
+	if role == "" {
+		return "member"
+	}
+	return role
 }
 
 func (r *Router) requireConversationMember(req *http.Request, tx pgx.Tx, pc *domain.PrincipalContext, rawID string) (*conversationScope, error) {
@@ -981,19 +1007,21 @@ func (r *Router) requireConversationMemberByID(ctx context.Context, tx pgx.Tx, p
 	err := tx.QueryRow(ctx, `
 		SELECT c.id, c.kind, COALESCE(NULLIF(c.room, ''), c.id::text), c.title,
 		       COALESCE((c.metadata->>'auto_digest')::boolean, FALSE),
-		       COALESCE(c.metadata->>'announcement', '')
+		       COALESCE(c.metadata->>'announcement', ''),
+		       COALESCE(NULLIF(m.role, ''), 'member')
 		FROM agent_conversations c
 		JOIN agent_conversation_members m
 		  ON m.conversation_id = c.id AND m.tenant_id = c.tenant_id
 		 AND m.member_type = 'human' AND m.member_id = $3 AND m.left_at IS NULL
 		WHERE c.tenant_id = $1 AND c.id = $2 AND c.deleted_at IS NULL
-	`, pc.TenantID, id, pc.EffectiveUserID().String()).Scan(&c.ID, &c.Kind, &c.Room, &c.Title, &c.AutoDigest, &c.Announcement)
+	`, pc.TenantID, id, pc.EffectiveUserID().String()).Scan(&c.ID, &c.Kind, &c.Room, &c.Title, &c.AutoDigest, &c.Announcement, &c.Role)
 	if err == pgx.ErrNoRows {
 		return nil, domain.NewError(http.StatusNotFound, domain.ErrNotFound, "conversation not found", nil)
 	}
 	if err != nil {
 		return nil, err
 	}
+	c.Role = normalizeConversationRole(c.Role)
 	return &c, nil
 }
 
@@ -1611,6 +1639,9 @@ func (r *Router) postConversationMessage(w http.ResponseWriter, req *http.Reques
 			return err
 		}
 		autoDigest = c.AutoDigest
+		if c.Role == "readonly" {
+			return domain.NewError(http.StatusForbidden, domain.ErrForbiddenACL, "readonly members cannot send messages", nil)
+		}
 		rows, err := tx.Query(req.Context(), `
 			SELECT member_type, member_id, role FROM agent_conversation_members
 			WHERE tenant_id = $1 AND conversation_id = $2 AND left_at IS NULL
@@ -1805,17 +1836,9 @@ func (r *Router) retractConversationMessage(w http.ResponseWriter, req *http.Req
 		}
 		userID := pc.EffectiveUserID()
 		self := fromAgent == "human" && actorID != nil && *actorID == userID
-		owner := false
-		if c.Kind == "group" && !self {
-			var role string
-			_ = tx.QueryRow(req.Context(), `
-				SELECT COALESCE(role, '') FROM agent_conversation_members
-				WHERE tenant_id = $1 AND conversation_id = $2 AND member_type = 'human' AND member_id = $3 AND left_at IS NULL
-			`, pc.TenantID, c.ID, userID.String()).Scan(&role)
-			owner = role == "owner"
-		}
+		owner := c.Kind == "group" && (c.Role == "owner" || c.Role == "admin")
 		if !self && !owner {
-			return domain.NewError(http.StatusForbidden, domain.ErrForbiddenACL, "only the sender or group owner can retract this message", nil)
+			return domain.NewError(http.StatusForbidden, domain.ErrForbiddenACL, "only the sender, group owner, or admin can retract this message", nil)
 		}
 		if _, err := tx.Exec(req.Context(), `
 			UPDATE agent_room_messages
@@ -2145,6 +2168,9 @@ func (r *Router) addConversationMembers(w http.ResponseWriter, req *http.Request
 		if err != nil {
 			return err
 		}
+		if c.Kind == "group" && !c.canManageGroup() {
+			return domain.NewError(http.StatusForbidden, domain.ErrForbiddenACL, "only group owner or admin can add members", nil)
+		}
 		for _, m := range clean {
 			if _, err := tx.Exec(req.Context(), `
 				INSERT INTO agent_conversation_members (tenant_id, conversation_id, member_type, member_id, role)
@@ -2187,6 +2213,28 @@ func (r *Router) removeConversationMember(w http.ResponseWriter, req *http.Reque
 		if err != nil {
 			return err
 		}
+		if c.Kind == "group" {
+			if !c.canManageGroup() {
+				return domain.NewError(http.StatusForbidden, domain.ErrForbiddenACL, "only group owner or admin can remove members", nil)
+			}
+			var targetRole string
+			terr := tx.QueryRow(req.Context(), `
+				SELECT COALESCE(NULLIF(role, ''), 'member') FROM agent_conversation_members
+				WHERE tenant_id = $1 AND conversation_id = $2 AND member_type = $3 AND LOWER(member_id) = LOWER($4) AND left_at IS NULL
+			`, pc.TenantID, c.ID, typ, memberID).Scan(&targetRole)
+			if errors.Is(terr, pgx.ErrNoRows) {
+				return domain.NewError(http.StatusNotFound, domain.ErrNotFound, "member not found", nil)
+			}
+			if terr != nil {
+				return terr
+			}
+			if targetRole == "owner" {
+				return domain.NewError(http.StatusForbidden, domain.ErrForbiddenACL, "group owner cannot be removed", nil)
+			}
+			if c.Role == "admin" && targetRole == "admin" {
+				return domain.NewError(http.StatusForbidden, domain.ErrForbiddenACL, "admins cannot remove other admins", nil)
+			}
+		}
 		_, err = tx.Exec(req.Context(), `
 			UPDATE agent_conversation_members SET left_at = NOW()
 			WHERE tenant_id = $1 AND conversation_id = $2 AND member_type = $3 AND LOWER(member_id) = LOWER($4) AND left_at IS NULL
@@ -2198,6 +2246,108 @@ func (r *Router) removeConversationMember(w http.ResponseWriter, req *http.Reque
 		return
 	}
 	domain.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "removed": memberID})
+}
+
+// changeConversationMemberRole updates a human group member's role. The group
+// owner may promote/demote admins and members; admins may only toggle
+// member/readonly. Ownership transfer is intentionally not supported yet.
+func (r *Router) changeConversationMemberRole(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
+	w.Header().Set("Cache-Control", "no-store")
+	if !r.tenantReadOK(w, pc, "knowledge:read") {
+		return
+	}
+	if !pc.HasProfile("writer") {
+		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusForbidden, domain.ErrScopeInsufficient, "writer profile required", nil))
+		return
+	}
+	memberType := strings.ToLower(strings.TrimSpace(req.URL.Query().Get("type")))
+	if memberType == "" {
+		memberType = "human"
+	}
+	if memberType != "human" {
+		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "only human member roles can be changed", nil))
+		return
+	}
+	memberID, ok := normalizeMemberID("human:", req.PathValue("memberID"))
+	if !ok {
+		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid member id", nil))
+		return
+	}
+	var in struct {
+		Role string `json:"role"`
+	}
+	if err := json.NewDecoder(io.LimitReader(req.Body, 4*1024)).Decode(&in); err != nil {
+		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid JSON", nil))
+		return
+	}
+	role := strings.ToLower(strings.TrimSpace(in.Role))
+	if !validConversationRole(role) {
+		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "role must be owner, admin, member, or readonly", nil))
+		return
+	}
+	if role == "owner" {
+		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "ownership transfer is not supported yet", nil))
+		return
+	}
+	if strings.EqualFold(memberID, pc.EffectiveUserID().String()) {
+		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "cannot change your own role", nil))
+		return
+	}
+	var convID uuid.UUID
+	err := r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
+		c, err := r.requireConversationMember(req, tx, pc, req.PathValue("id"))
+		if err != nil {
+			return err
+		}
+		if c.Kind != "group" {
+			return domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "roles are only supported in group conversations", nil)
+		}
+		if !c.canManageGroup() {
+			return domain.NewError(http.StatusForbidden, domain.ErrForbiddenACL, "only group owner or admin can change roles", nil)
+		}
+		convID = c.ID
+		var current string
+		err = tx.QueryRow(req.Context(), `
+			SELECT COALESCE(NULLIF(role, ''), 'member') FROM agent_conversation_members
+			WHERE tenant_id = $1 AND conversation_id = $2 AND member_type = 'human' AND LOWER(member_id) = LOWER($3) AND left_at IS NULL
+			FOR UPDATE
+		`, pc.TenantID, c.ID, memberID).Scan(&current)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return domain.NewError(http.StatusNotFound, domain.ErrNotFound, "member not found", nil)
+		}
+		if err != nil {
+			return err
+		}
+		if current == "owner" {
+			return domain.NewError(http.StatusForbidden, domain.ErrForbiddenACL, "the group owner's role cannot be changed", nil)
+		}
+		if c.Role == "admin" && (current == "admin" || role == "admin") {
+			return domain.NewError(http.StatusForbidden, domain.ErrForbiddenACL, "only the group owner can manage admin roles", nil)
+		}
+		_, err = tx.Exec(req.Context(), `
+			UPDATE agent_conversation_members SET role = $4
+			WHERE tenant_id = $1 AND conversation_id = $2 AND member_type = 'human' AND LOWER(member_id) = LOWER($3) AND left_at IS NULL
+		`, pc.TenantID, c.ID, memberID, role)
+		return err
+	})
+	if err != nil {
+		domain.WriteError(w, pc.RequestID, err)
+		return
+	}
+	if r.svc.SSE != nil {
+		r.svc.SSE.Broadcast(pc.TenantID, "conversation.updated", map[string]any{
+			"conversation_id": convID.String(),
+			"member": map[string]any{
+				"member_type": "human",
+				"member_id":   memberID,
+				"role":        role,
+			},
+		})
+	}
+	domain.WriteJSON(w, http.StatusOK, map[string]any{
+		"ok":     true,
+		"member": map[string]any{"member_type": "human", "member_id": memberID, "role": role},
+	})
 }
 
 func (r *Router) renameConversation(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
@@ -2250,6 +2400,9 @@ func (r *Router) renameConversation(w http.ResponseWriter, req *http.Request, pc
 		c, err := r.requireConversationMember(req, tx, pc, req.PathValue("id"))
 		if err != nil {
 			return err
+		}
+		if c.Kind == "group" && !c.canManageGroup() {
+			return domain.NewError(http.StatusForbidden, domain.ErrForbiddenACL, "only group owner or admin can edit group settings", nil)
 		}
 		convID = c.ID
 		if in.Title != nil {

@@ -818,3 +818,11 @@
 - 桌面端：本人消息显示「撤回」按钮（带确认），撤回后显示「此消息已撤回」墓碑样式，隐藏引用、来源与任务操作。
 - Web 端：`api.ts` 新增 `retractMessage`；消息元信息内新增「撤回」按钮与「已撤回」标签，撤回后展示墓碑气泡。
 - 部署验证：arm64 引擎重建部署（备份 `.bak-retract`），容器 healthy；桌面 release 重建并重启；Web 部署 Version ID `733cd20a-d08b-4de4-9652-89db26e7e763`，`/studio?view=chat` 返回 200。
+
+### 2026-12-23 群成员角色与权限矩阵（owner / admin / member / readonly）
+
+- 迁移 `0023_conversation_member_roles.sql`：放宽 `agent_conversation_members.role` 约束，支持 `owner, admin, member, readonly`。
+- 引擎：新增 `PATCH /api/v1/conversations/{id}/members/{memberID}?type=human`（仅群聊，群主/管理员可调用；群主可授予或撤销管理员，管理员仅可切换 member/readonly；群主角色不可被修改，暂不支持转让群主；不可改自己的角色；非法角色 400、成员不存在 404、越权 403）。会话读取新增 `my_role` 字段。
+- 权限矩阵落地：readonly 成员禁止发言（403）；群聊加成员、移出成员、编辑群名/公告/自动沉淀仅群主与管理员可用；管理员不可移出群主或其他管理员；群主与管理员均可撤回群内任意消息，消息撤回错误提示同步更新。
+- 测试：`TestConversationLoopLive` 新增 12c 段，覆盖普通成员加人/改名/移出群主 403、群主提升管理员、管理员不可改群主角色、授予 owner 400、非法角色 400、不存在成员 404、降级后权限即时失效、readonly 发言 403、恢复 member 后发言 201、`my_role=owner` 回读；live 与 `go test ./...` 全绿。
+- 部署验证：arm64 引擎与 migrator 重建部署（引擎备份 `.bak-roles`，migrator 备份 `.bak-0023`），生产 `schema_migrations` 已包含 `0023_conversation_member_roles.sql`，容器 healthy。
