@@ -33,11 +33,14 @@ func TestIsMCPClientMsgIDUniqueViolation(t *testing.T) {
 	if isMCPClientMsgIDUniqueViolation(errors.New("x")) {
 		t.Fatal("plain error must not match")
 	}
-	if !isMCPClientMsgIDUniqueViolation(&pgconn.PgError{Code: "23505", ConstraintName: "agent_room_messages_client_msg_uidx"}) {
+	if !isMCPClientMsgIDUniqueViolation(&pgconn.PgError{Code: "23505", ConstraintName: "agent_room_messages_client_msg_sender_uidx"}) {
 		t.Fatal("expected match")
 	}
 	if isMCPClientMsgIDUniqueViolation(&pgconn.PgError{Code: "23505", ConstraintName: "other"}) {
 		t.Fatal("other constraint must not match")
+	}
+	if isMCPClientMsgIDUniqueViolation(&pgconn.PgError{Code: "23505", ConstraintName: "agent_room_messages_client_msg_uidx"}) {
+		t.Fatal("retired room-scoped index must not match")
 	}
 }
 
@@ -50,6 +53,7 @@ func TestRoomPostDeduplicatedOutput(t *testing.T) {
 	out := roomPostDeduplicatedOutput(roomPostExisting{
 		ID: id, Room: "room-1", FromAgent: "codex", ToAgent: "agy-app", ToAgents: []string{"agy-app"},
 		Mentions: []string{"agy-app"}, Kind: "dispatch", Status: "open", CreatedAt: at, ConversationID: &conv,
+		ClientMsgID: "req-123",
 	})
 	raw, _ := json.Marshal(out)
 	var decoded map[string]any
@@ -71,6 +75,9 @@ func TestRoomPostDeduplicatedOutput(t *testing.T) {
 	if arr, ok := decoded["mentions"].([]any); !ok || len(arr) != 1 || arr[0] != "agy-app" {
 		t.Fatalf("mentions wrong: %s", raw)
 	}
+	if decoded["client_msg_id"] != "req-123" {
+		t.Fatalf("client_msg_id missing: %s", raw)
+	}
 
 	// Broadcast standalone room message: empty recipients, nil slices normalized, no conversation.
 	out = roomPostDeduplicatedOutput(roomPostExisting{
@@ -90,5 +97,8 @@ func TestRoomPostDeduplicatedOutput(t *testing.T) {
 	}
 	if _, isset := decoded["mentions"]; isset {
 		t.Fatalf("empty mentions should be omitted: %s", raw)
+	}
+	if _, isset := decoded["client_msg_id"]; isset {
+		t.Fatalf("empty client_msg_id should be omitted: %s", raw)
 	}
 }

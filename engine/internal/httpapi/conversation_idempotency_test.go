@@ -45,9 +45,9 @@ func TestIsClientMsgIDUniqueViolation(t *testing.T) {
 	if isClientMsgIDUniqueViolation(errors.New("boom")) {
 		t.Fatal("plain error must not be a unique violation")
 	}
-	hit := &pgconn.PgError{Code: "23505", ConstraintName: "agent_room_messages_client_msg_uidx"}
+	hit := &pgconn.PgError{Code: "23505", ConstraintName: "agent_room_messages_client_msg_sender_uidx"}
 	if !isClientMsgIDUniqueViolation(hit) {
-		t.Fatal("23505 on agent_room_messages_client_msg_uidx should match")
+		t.Fatal("23505 on agent_room_messages_client_msg_sender_uidx should match")
 	}
 	if !isClientMsgIDUniqueViolation(wrappedErr{hit}) {
 		t.Fatal("wrapped unique violation should match")
@@ -55,7 +55,10 @@ func TestIsClientMsgIDUniqueViolation(t *testing.T) {
 	if isClientMsgIDUniqueViolation(&pgconn.PgError{Code: "23505", ConstraintName: "other_uidx"}) {
 		t.Fatal("23505 on another constraint must not match")
 	}
-	if isClientMsgIDUniqueViolation(&pgconn.PgError{Code: "23503", ConstraintName: "agent_room_messages_client_msg_uidx"}) {
+	if isClientMsgIDUniqueViolation(&pgconn.PgError{Code: "23505", ConstraintName: "agent_room_messages_client_msg_uidx"}) {
+		t.Fatal("retired room-scoped index must not match")
+	}
+	if isClientMsgIDUniqueViolation(&pgconn.PgError{Code: "23503", ConstraintName: "agent_room_messages_client_msg_sender_uidx"}) {
 		t.Fatal("other pg error code must not match")
 	}
 }

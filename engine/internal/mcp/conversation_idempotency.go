@@ -36,10 +36,11 @@ func mcpNormalizeClientMsgID(raw string) (string, error) {
 }
 
 // isMCPClientMsgIDUniqueViolation reports whether err is the partial unique index conflict on
-// (tenant_id, room, client_msg_id) — a concurrent retry with the same key won the race.
+// (tenant_id, room, from_agent, actor_id, client_msg_id) — a concurrent retry by the same
+// sender with the same key won the race.
 func isMCPClientMsgIDUniqueViolation(err error) bool {
 	var pgErr *pgconn.PgError
-	return errors.As(err, &pgErr) && pgErr.Code == "23505" && pgErr.ConstraintName == "agent_room_messages_client_msg_uidx"
+	return errors.As(err, &pgErr) && pgErr.Code == "23505" && pgErr.ConstraintName == "agent_room_messages_client_msg_sender_uidx"
 }
 
 type roomPostExisting struct {
@@ -53,20 +54,25 @@ type roomPostExisting struct {
 	Status         string
 	CreatedAt      time.Time
 	ConversationID *uuid.UUID
+	ClientMsgID    string
 }
 
 // findRoomPostByClientMsgID returns the message already stored for this idempotency key in
-// the room. Messages are keyed per (tenant, room, client_msg_id).
-func findRoomPostByClientMsgID(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, room, clientMsgID string) (roomPostExisting, bool, error) {
+// the room by one sender. Keys are scoped per (tenant, room, from_agent, actor_id,
+// client_msg_id), so different senders (e.g. from_agent "a" vs "b", or two principals) in the
+// same room can reuse the same key without being treated as retries of each other.
+func findRoomPostByClientMsgID(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, room, clientMsgID, fromAgent string, actorID uuid.UUID) (roomPostExisting, bool, error) {
 	var e roomPostExisting
 	err := tx.QueryRow(ctx, `
 		SELECT id, COALESCE(room, ''), COALESCE(from_agent, ''), COALESCE(to_agent, ''),
 		       COALESCE(to_agents, '{}'), COALESCE(mentions, '{}'), COALESCE(kind, ''), COALESCE(status, ''),
-		       created_at, conversation_id
+		       created_at, conversation_id, COALESCE(client_msg_id, '')
 		FROM agent_room_messages
 		WHERE tenant_id = $1 AND room = $2 AND client_msg_id = $3
+		  AND COALESCE(from_agent, '') = $4
+		  AND COALESCE(actor_id, '00000000-0000-0000-0000-000000000000'::uuid) = $5
 		LIMIT 1
-	`, tenantID, room, clientMsgID).Scan(&e.ID, &e.Room, &e.FromAgent, &e.ToAgent, &e.ToAgents, &e.Mentions, &e.Kind, &e.Status, &e.CreatedAt, &e.ConversationID)
+	`, tenantID, room, clientMsgID, fromAgent, actorID).Scan(&e.ID, &e.Room, &e.FromAgent, &e.ToAgent, &e.ToAgents, &e.Mentions, &e.Kind, &e.Status, &e.CreatedAt, &e.ConversationID, &e.ClientMsgID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return roomPostExisting{}, false, nil
 	}
@@ -92,6 +98,9 @@ func roomPostDeduplicatedOutput(e roomPostExisting) map[string]any {
 		"status":       e.Status,
 		"created_at":   e.CreatedAt.Format(time.RFC3339),
 		"deduplicated": true,
+	}
+	if e.ClientMsgID != "" {
+		out["client_msg_id"] = e.ClientMsgID
 	}
 	if e.ConversationID != nil {
 		out["conversation_id"] = e.ConversationID.String()

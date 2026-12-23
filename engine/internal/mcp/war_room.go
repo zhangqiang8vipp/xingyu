@@ -267,7 +267,7 @@ func (s *Server) handleRoomPost(ctx context.Context, pc *domain.PrincipalContext
 		// (deduplicated=true) before assignee/mention resolution and relay pre-flight checks,
 		// so a relay that never saw the first response can safely replay the call.
 		if clientMsgID != "" {
-			if foundPost, found, ferr := findRoomPostByClientMsgID(ctx, tx, pc.TenantID, room, clientMsgID); ferr != nil {
+			if foundPost, found, ferr := findRoomPostByClientMsgID(ctx, tx, pc.TenantID, room, clientMsgID, fromAgent, pc.ActorID); ferr != nil {
 				return ferr
 			} else if found {
 				existingPost = &foundPost
@@ -483,7 +483,7 @@ func (s *Server) handleRoomPost(ctx context.Context, pc *domain.PrincipalContext
 		// the duplicate INSERT, so return the message that won the race.
 		if existingPost == nil && clientMsgID != "" && isMCPClientMsgIDUniqueViolation(err) {
 			_ = s.appPool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
-				if foundPost, found, ferr := findRoomPostByClientMsgID(ctx, tx, pc.TenantID, room, clientMsgID); ferr == nil && found {
+				if foundPost, found, ferr := findRoomPostByClientMsgID(ctx, tx, pc.TenantID, room, clientMsgID, fromAgent, pc.ActorID); ferr == nil && found {
 					existingPost = &foundPost
 				}
 				return nil
@@ -808,7 +808,7 @@ func (s *Server) handleRoomRead(ctx context.Context, pc *domain.PrincipalContext
 		params = append(params, in.Limit+1)
 		limitPlaceholder := fmt.Sprintf("$%d", len(params))
 		rows, err := tx.Query(ctx, fmt.Sprintf(`
-			SELECT id, from_agent, to_agent, to_agents, kind, status, document_id, body, claimed_by_node, target_node, metadata, created_at
+			SELECT id, from_agent, to_agent, to_agents, kind, status, document_id, body, claimed_by_node, target_node, metadata, created_at, COALESCE(client_msg_id, '')
 			FROM agent_room_messages
 			WHERE %s
 			ORDER BY %s
@@ -820,12 +820,12 @@ func (s *Server) handleRoomRead(ctx context.Context, pc *domain.PrincipalContext
 		defer rows.Close()
 		for rows.Next() {
 			var id uuid.UUID
-			var fromA, toA, kind, status, body, claimedBy, tgtNode string
+			var fromA, toA, kind, status, body, claimedBy, tgtNode, clientMsgKey string
 			var toAs []string
 			var docID *uuid.UUID
 			var metaBytes []byte
 			var ts time.Time
-			if rows.Scan(&id, &fromA, &toA, &toAs, &kind, &status, &docID, &body, &claimedBy, &tgtNode, &metaBytes, &ts) == nil {
+			if rows.Scan(&id, &fromA, &toA, &toAs, &kind, &status, &docID, &body, &claimedBy, &tgtNode, &metaBytes, &ts, &clientMsgKey) == nil {
 				var metaMap map[string]any
 				_ = json.Unmarshal(metaBytes, &metaMap)
 				bodyOut := body
@@ -889,6 +889,9 @@ func (s *Server) handleRoomRead(ctx context.Context, pc *domain.PrincipalContext
 				}
 				if rbid, ok := metaMap["retract_batch_id"].(string); ok && rbid != "" {
 					item["retract_batch_id"] = rbid
+				}
+				if clientMsgKey != "" {
+					item["client_msg_id"] = clientMsgKey
 				}
 				if docID != nil {
 					item["document_id"] = docID

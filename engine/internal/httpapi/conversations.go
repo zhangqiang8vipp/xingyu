@@ -1889,7 +1889,7 @@ func (r *Router) postConversationMessage(w http.ResponseWriter, req *http.Reques
 		// message (200, deduplicated=true) before mute / slow-mode / archive checks, so a
 		// client that lost the first response can safely replay the request.
 		if clientMsgID != "" {
-			existing, found, lerr := findConversationMessageByClientMsgID(req.Context(), tx, pc.TenantID, c.Room, clientMsgID)
+			existing, found, lerr := findConversationMessageByClientMsgID(req.Context(), tx, pc.TenantID, c.Room, clientMsgID, conversationMessageSender, pc.ActorID)
 			if lerr != nil {
 				return lerr
 			}
@@ -2143,7 +2143,7 @@ func (r *Router) postConversationMessage(w http.ResponseWriter, req *http.Reques
 				if cerr != nil {
 					return cerr
 				}
-				existing, found, lerr := findConversationMessageByClientMsgID(req.Context(), tx, pc.TenantID, c.Room, clientMsgID)
+				existing, found, lerr := findConversationMessageByClientMsgID(req.Context(), tx, pc.TenantID, c.Room, clientMsgID, conversationMessageSender, pc.ActorID)
 				if lerr != nil {
 					return lerr
 				}
