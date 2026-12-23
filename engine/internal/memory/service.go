@@ -270,6 +270,18 @@ func isCJKString(s string) bool {
 }
 
 func (s *Service) Recall(ctx context.Context, pc *domain.PrincipalContext, in RecallInput) ([]Memory, error) {
+	// scope_type and epistemic_filter are closed enums; reject unknown values instead of letting
+	// them silently match no rows or fall back to "all".
+	switch in.ScopeType {
+	case "", "user", "workspace", "space", "task":
+	default:
+		return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "scope_type must be one of user, workspace, space, task", nil)
+	}
+	switch in.EpistemicFilter {
+	case "", "confirmed_only", "all":
+	default:
+		return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "epistemic_filter must be one of confirmed_only, all", nil)
+	}
 	if in.Limit <= 0 || in.Limit > 30 {
 		in.Limit = 20
 	}

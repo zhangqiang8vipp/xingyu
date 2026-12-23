@@ -275,7 +275,7 @@ func registerCoreTools() []ToolDef {
 		{Name: "knowledge_check_contradictions", Profile: "reader", Toolset: "knowledge", Description: "Check whether a statement or decision contradicts existing documents or memories. Use before recording a decision. Returns possible conflicts with evidence. top_k is 1..8 (default 5).", InputSchema: obj(map[string]any{"statement": str, "space_id": str, "top_k": num}, "statement")},
 
 		// Memory (2)
-		{Name: "memory_recall", Profile: "reader", Toolset: "memory", Description: "Recall scoped long-term agent memories. Use before planning to load user/tenant preferences and rules. Returns matched memories; optional scope_type/scope_id/epistemic_filter; limit is 1..30 (default 20).", InputSchema: obj(map[string]any{"query": str, "scope_type": str, "scope_id": str, "epistemic_filter": str, "limit": num})},
+		{Name: "memory_recall", Profile: "reader", Toolset: "memory", Description: "Recall scoped long-term agent memories. Use before planning to load user/tenant preferences and rules. Returns matched memories; optional scope_type/scope_id/epistemic_filter; scope_type must be one of user, workspace, space, task (anything else is rejected with 400), scope_id must be a uuid (non-string or malformed is rejected with 400), epistemic_filter must be one of confirmed_only, all (anything else is rejected with 400); limit is 1..30 (default 20).", InputSchema: obj(map[string]any{"query": str, "scope_type": str, "scope_id": str, "epistemic_filter": str, "limit": num})},
 		{Name: "memory_remember", Profile: "writer", Toolset: "memory", Description: "Store a durable agent memory candidate. Use for reusable preferences/rules, not transient chat; requires canonical_key and content. Returns stored memory.", InputSchema: obj(map[string]any{"memory_type": str, "scope_type": str, "canonical_key": str, "content": map[string]any{"type": "object"}, "source_ref": str, "idempotency_key": str}, "canonical_key", "content")},
 
 		// Docs advanced (6)
@@ -929,6 +929,23 @@ func (s *Server) callTool(ctx context.Context, pc *domain.PrincipalContext, name
 				in.ScopeID = &id
 			}
 		}
+		// scope_type and epistemic_filter are closed enums: unknown values used to silently match
+		// nothing (scope_type) or behave like "all" (epistemic_filter), so reject them strictly.
+		var enumArg struct {
+			ScopeType       json.RawMessage `json:"scope_type"`
+			EpistemicFilter json.RawMessage `json:"epistemic_filter"`
+		}
+		_ = json.Unmarshal(raw, &enumArg)
+		scopeType, scopeTypeErr := parseMCPEnumArg("scope_type", enumArg.ScopeType, "user", "workspace", "space", "task")
+		if scopeTypeErr != nil {
+			return nil, scopeTypeErr
+		}
+		in.ScopeType = scopeType
+		epistemicFilter, epistemicErr := parseMCPEnumArg("epistemic_filter", enumArg.EpistemicFilter, "confirmed_only", "all")
+		if epistemicErr != nil {
+			return nil, epistemicErr
+		}
+		in.EpistemicFilter = epistemicFilter
 		if s.memSvc == nil {
 			return nil, domain.NewError(http.StatusServiceUnavailable, domain.ErrInternal, "memory service unavailable", nil)
 		}

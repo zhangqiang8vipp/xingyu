@@ -1377,3 +1377,96 @@ func TestMemoryRecallScopeIDValidation(t *testing.T) {
 		}
 	}
 }
+
+// memory_recall validates scope_type (user|workspace|space|task) and epistemic_filter
+// (confirmed_only|all) as closed enums: unknown or non-string values are rejected with 400
+// before the service check; omitted/blank/null mean "no filter"; limit and scope_id keep
+// priority over the enum checks.
+func TestMemoryRecallEnumValidation(t *testing.T) {
+	srv := NewServer(nil, nil, nil, nil, nil, nil, nil, nil)
+	pc := &domain.PrincipalContext{
+		TenantID:     uuid.New(),
+		ActorID:      uuid.New(),
+		ToolProfiles: []string{"reader", "writer"},
+		Scopes:       map[string]bool{"knowledge:read": true},
+	}
+	call := func(args string) RPCResponse {
+		return srv.Dispatch(context.Background(), pc, RPCRequest{
+			JSONRPC: "2.0", ID: []byte("1"), Method: "tools/call",
+			Params: []byte(`{"name":"memory_recall","arguments":` + args + `}`),
+		})
+	}
+	wantScopeType := "scope_type must be one of user, workspace, space, task"
+	wantEpistemic := "epistemic_filter must be one of confirmed_only, all"
+	for _, args := range []string{
+		`{"scope_type":"org"}`,
+		`{"scope_type":"tenant"}`,
+		`{"scope_type":"project"}`,
+		`{"scope_type":"WORKSPACE"}`,
+		`{"scope_type":123}`,
+		`{"scope_type":true}`,
+		`{"scope_type":["workspace"]}`,
+	} {
+		if r := call(args); r.Error == nil || !strings.Contains(r.Error.Message, wantScopeType) {
+			t.Errorf("memory_recall %s: got %+v, want %s", args, r.Error, wantScopeType)
+		}
+	}
+	for _, args := range []string{
+		`{"epistemic_filter":"confirmed"}`,
+		`{"epistemic_filter":"inferred"}`,
+		`{"epistemic_filter":"ALL"}`,
+		`{"epistemic_filter":1}`,
+		`{"epistemic_filter":false}`,
+	} {
+		if r := call(args); r.Error == nil || !strings.Contains(r.Error.Message, wantEpistemic) {
+			t.Errorf("memory_recall %s: got %+v, want %s", args, r.Error, wantEpistemic)
+		}
+	}
+
+	// Precedence: limit > scope_id > scope_type > epistemic_filter.
+	if r := call(`{"limit":0,"scope_id":"bad","scope_type":"bad","epistemic_filter":"bad"}`); r.Error == nil || !strings.Contains(r.Error.Message, "limit must be between 1 and 30") {
+		t.Errorf("memory_recall limit precedence: got %+v", r.Error)
+	}
+	if r := call(`{"scope_id":"bad","scope_type":"bad","epistemic_filter":"bad"}`); r.Error == nil || !strings.Contains(r.Error.Message, "scope_id must be a valid uuid") {
+		t.Errorf("memory_recall scope_id precedence: got %+v", r.Error)
+	}
+	if r := call(`{"scope_type":"bad","epistemic_filter":"bad"}`); r.Error == nil || !strings.Contains(r.Error.Message, wantScopeType) {
+		t.Errorf("memory_recall scope_type precedence: got %+v", r.Error)
+	}
+
+	// Blank, null and every allowed value are treated as "no filter"/valid and reach the nil
+	// memory service guard.
+	for _, args := range []string{
+		`{"scope_type":""}`,
+		`{"scope_type":"   "}`,
+		`{"scope_type":null}`,
+		`{"epistemic_filter":""}`,
+		`{"epistemic_filter":"   "}`,
+		`{"epistemic_filter":null}`,
+		`{"scope_type":"user"}`,
+		`{"scope_type":" workspace "}`,
+		`{"scope_type":"space"}`,
+		`{"scope_type":"task"}`,
+		`{"epistemic_filter":"confirmed_only"}`,
+		`{"epistemic_filter":"all"}`,
+		`{"scope_type":"space","epistemic_filter":"all"}`,
+	} {
+		if r := call(args); r.Error == nil || !strings.Contains(r.Error.Message, "memory service unavailable") {
+			t.Errorf("memory_recall %s: got %+v, want memory service unavailable", args, r.Error)
+		}
+	}
+
+	for _, td := range srv.tools {
+		if td.Name != "memory_recall" {
+			continue
+		}
+		for _, want := range []string{
+			"scope_type must be one of user, workspace, space, task (anything else is rejected with 400)",
+			"epistemic_filter must be one of confirmed_only, all (anything else is rejected with 400)",
+		} {
+			if !strings.Contains(td.Description, want) {
+				t.Errorf("memory_recall description missing %q: %s", want, td.Description)
+			}
+		}
+	}
+}

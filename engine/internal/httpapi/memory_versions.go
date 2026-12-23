@@ -51,11 +51,26 @@ func parseMemoryRecallQuery(q url.Values) (memory.RecallInput, error) {
 		}
 		scopeID = &id
 	}
+	// scope_type and epistemic_filter are closed enums (mirroring memory_recall and the
+	// agent_memories CHECK constraint); unknown values used to silently match nothing or behave
+	// like "all", so they are rejected strictly. Blank means "not provided".
+	scopeType := strings.TrimSpace(q.Get("scope_type"))
+	switch scopeType {
+	case "", "user", "workspace", "space", "task":
+	default:
+		return memory.RecallInput{}, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "scope_type must be one of user, workspace, space, task", nil)
+	}
+	epistemicFilter := strings.TrimSpace(q.Get("epistemic_filter"))
+	switch epistemicFilter {
+	case "", "confirmed_only", "all":
+	default:
+		return memory.RecallInput{}, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "epistemic_filter must be one of confirmed_only, all", nil)
+	}
 	return memory.RecallInput{
 		Query:           q.Get("q"),
-		ScopeType:       strings.TrimSpace(q.Get("scope_type")),
+		ScopeType:       scopeType,
 		ScopeID:         scopeID,
-		EpistemicFilter: strings.TrimSpace(q.Get("epistemic_filter")),
+		EpistemicFilter: epistemicFilter,
 		Limit:           limit,
 	}, nil
 }

@@ -72,6 +72,51 @@ func TestParseMemoryRecallQuery(t *testing.T) {
 			t.Errorf("scope_id=%q: err=%#v, want 400 scope_id must be a valid uuid", raw, err)
 		}
 	}
+
+	// scope_type and epistemic_filter are closed enums: blank stays unset, every allowed value
+	// passes, anything else is a strict 400.
+	for _, raw := range []string{"", "   "} {
+		in, err = parseMemoryRecallQuery(url.Values{"scope_type": {raw}, "epistemic_filter": {raw}})
+		if err != nil || in.ScopeType != "" || in.EpistemicFilter != "" {
+			t.Errorf("blank enums %q: got %+v err=%v, want empty filters", raw, in, err)
+		}
+	}
+	for _, raw := range []string{"user", "workspace", "space", "task", " workspace "} {
+		in, err = parseMemoryRecallQuery(url.Values{"scope_type": {raw}})
+		if err != nil || in.ScopeType != strings.TrimSpace(raw) {
+			t.Errorf("scope_type=%q: got %+v err=%v", raw, in, err)
+		}
+	}
+	for _, raw := range []string{"confirmed_only", "all", " confirmed_only "} {
+		in, err = parseMemoryRecallQuery(url.Values{"epistemic_filter": {raw}})
+		if err != nil || in.EpistemicFilter != strings.TrimSpace(raw) {
+			t.Errorf("epistemic_filter=%q: got %+v err=%v", raw, in, err)
+		}
+	}
+	for _, raw := range []string{"org", "tenant", "project", "WORKSPACE", "all"} {
+		_, err := parseMemoryRecallQuery(url.Values{"scope_type": {raw}})
+		appErr, ok := err.(*domain.AppError)
+		if !ok || appErr.HTTPStatus != http.StatusBadRequest || appErr.Message != "scope_type must be one of user, workspace, space, task" {
+			t.Errorf("scope_type=%q: err=%#v, want 400 scope_type must be one of user, workspace, space, task", raw, err)
+		}
+	}
+	for _, raw := range []string{"confirmed", "inferred", "ALL", "any"} {
+		_, err := parseMemoryRecallQuery(url.Values{"epistemic_filter": {raw}})
+		appErr, ok := err.(*domain.AppError)
+		if !ok || appErr.HTTPStatus != http.StatusBadRequest || appErr.Message != "epistemic_filter must be one of confirmed_only, all" {
+			t.Errorf("epistemic_filter=%q: err=%#v, want 400 epistemic_filter must be one of confirmed_only, all", raw, err)
+		}
+	}
+	// Validation precedence: limit first, then scope_id, then scope_type, then epistemic_filter.
+	if _, err := parseMemoryRecallQuery(url.Values{"limit": {"0"}, "scope_id": {"bad"}, "scope_type": {"bad"}, "epistemic_filter": {"bad"}}); err == nil || !strings.Contains(err.Error(), "limit must be between 1 and 30") {
+		t.Errorf("limit precedence: err=%v", err)
+	}
+	if _, err := parseMemoryRecallQuery(url.Values{"scope_id": {"bad"}, "scope_type": {"bad"}, "epistemic_filter": {"bad"}}); err == nil || !strings.Contains(err.Error(), "scope_id must be a valid uuid") {
+		t.Errorf("scope_id precedence: err=%v", err)
+	}
+	if _, err := parseMemoryRecallQuery(url.Values{"scope_type": {"bad"}, "epistemic_filter": {"bad"}}); err == nil || !strings.Contains(err.Error(), "scope_type must be one of") {
+		t.Errorf("scope_type precedence: err=%v", err)
+	}
 }
 
 // listMemories rejects an out-of-range limit with 400 before touching the database (nil Router
@@ -93,6 +138,22 @@ func TestListMemoriesRejectsInvalidLimit(t *testing.T) {
 		r.listMemories(rec, req, pc)
 		if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "scope_id must be a valid uuid") {
 			t.Errorf("scope_id=%q: code=%d body=%s, want 400 scope_id must be a valid uuid", raw, rec.Code, rec.Body.String())
+		}
+	}
+	for _, raw := range []string{"org", "project", "WORKSPACE"} {
+		req := httptest.NewRequest("GET", "/api/v1/memories?scope_type="+url.QueryEscape(raw), nil)
+		rec := httptest.NewRecorder()
+		r.listMemories(rec, req, pc)
+		if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "scope_type must be one of user, workspace, space, task") {
+			t.Errorf("scope_type=%q: code=%d body=%s, want 400 scope_type must be one of user, workspace, space, task", raw, rec.Code, rec.Body.String())
+		}
+	}
+	for _, raw := range []string{"confirmed", "inferred", "ALL"} {
+		req := httptest.NewRequest("GET", "/api/v1/memories?epistemic_filter="+url.QueryEscape(raw), nil)
+		rec := httptest.NewRecorder()
+		r.listMemories(rec, req, pc)
+		if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "epistemic_filter must be one of confirmed_only, all") {
+			t.Errorf("epistemic_filter=%q: code=%d body=%s, want 400 epistemic_filter must be one of confirmed_only, all", raw, rec.Code, rec.Body.String())
 		}
 	}
 }
@@ -133,7 +194,7 @@ func TestMemoryAndVersionsOpenAPISummaries(t *testing.T) {
 	spec := string(raw)
 	want := map[string]string{
 		"/api/v1/documents/{id}/versions": "List document version history (limit 1..50, default 50)",
-		"/api/v1/memories":                "Recall memories (limit 1..30, default 20; q/scope_type/scope_id/epistemic_filter mirror memory_recall)",
+		"/api/v1/memories":                "Recall memories (limit 1..30, default 20; q passthrough, scope_type user|workspace|space|task, scope_id uuid, epistemic_filter confirmed_only|all strictly validated like memory_recall)",
 	}
 	for path, summary := range want {
 		if !strings.Contains(spec, path) {
