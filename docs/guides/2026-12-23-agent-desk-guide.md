@@ -34,6 +34,11 @@
 - 会话列表展示未读计数，进入会话并阅读后调用 `POST /api/v1/conversations/{id}/read`（由 UI 自动完成）推进游标。
 - Agent 侧通过 `conversation_read` / `room_read` 的 `unread=true`、`reader=<handle>`、`mark_read=true` 恢复自己的游标，返回 `next_cursor`、`has_more`、`unread_remaining`。
 
+## 4.5 通知中心与 @ 提及通知
+
+- REST 发消息时被 `@` 的人类成员（`@handle`、`mentions` 列表、显示名，或群主/管理员的 `@全体成员`/`@all`）会在站内通知中心（`GET /api/v1/notifications`，Web「通知中心」页）收到一条 `conversation.mention` 通知：标题形如「星屿 在「研发群」@ 了你」/「… @ 了所有人」，正文为消息内容前 120 字（空白折叠），`resource_type=conversation`、`resource_id=会话 id`。
+- 发送者本人不会收到自己的通知；被禁言成员仍会收到被 @ 的通知；单条消息最多通知 100 个接收者（超大规模群 `@全体成员` 只通知前 100 人）；通知写入失败只记日志，不影响消息发送成功。
+
 ## 5. 实时更新（SSE）与断线补偿
 
 - 前端订阅 `GET /api/v1/events/stream`（PAT 鉴权，支持 `?access_token=`，服务端每 25 秒发送 ping）。

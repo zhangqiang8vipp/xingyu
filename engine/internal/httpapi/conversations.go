@@ -1821,6 +1821,10 @@ func (r *Router) postConversationMessage(w http.ResponseWriter, req *http.Reques
 	}
 	var created conversationMessage
 	autoDigest := false
+	// Captured from the send transaction so the notification centre can be fed after commit.
+	var notifyTargets []uuid.UUID
+	var notifyMentionAll bool
+	var notifySenderName, notifyConvTitle, notifyConvKind string
 	err := r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
 		c, err := r.requireConversationMember(req, tx, pc, req.PathValue("id"))
 		if err != nil {
@@ -1969,6 +1973,18 @@ func (r *Router) postConversationMessage(w http.ResponseWriter, req *http.Reques
 			addMentionUser(id)
 		}
 		toAgent, toAgents := resolveConversationRecipients(c.Kind, in.ToAgent, in.ToAgents, in.Broadcast, mentions, members)
+		// Mentioned humans (or every active human member on @all, minus the sender) get an
+		// in-app notification after the message commits.
+		notifyTargets = conversationMentionNotifyTargets(pc.EffectiveUserID(), mentionUsers, mentionAllActive, humanIDs)
+		if len(notifyTargets) > 0 {
+			notifyMentionAll = mentionAllActive
+			notifyConvTitle = c.Title
+			notifyConvKind = c.Kind
+			_ = tx.QueryRow(req.Context(), `
+				SELECT COALESCE(NULLIF(display_name, ''), NULLIF(handle, ''), '')
+				FROM principals WHERE id = $1
+			`, pc.EffectiveUserID()).Scan(&notifySenderName)
+		}
 		replyTo := strings.TrimSpace(in.ReplyToID)
 		meta := map[string]any{}
 		if mentionAllActive {
@@ -2063,6 +2079,7 @@ func (r *Router) postConversationMessage(w http.ResponseWriter, req *http.Reques
 			"at":              created.At,
 		})
 	}
+	r.notifyConversationMentions(req.Context(), pc.TenantID, created.ConversationID, notifyTargets, notifyMentionAll, notifySenderName, notifyConvTitle, notifyConvKind, body)
 	resp := map[string]any{"data": created, "id": created.ID, "at": created.At}
 	// Per-conversation auto_digest switch: milestone messages (decision/result) are
 	// distilled into the knowledge base without a manual click. Failures are non-fatal
