@@ -530,10 +530,12 @@ type createConversationRequest struct {
 }
 
 type conversationMemberRow struct {
-	Type        string `json:"member_type"`
-	ID          string `json:"member_id"`
-	Role        string `json:"role"`
-	DisplayName string `json:"display_name,omitempty"`
+	Type        string     `json:"member_type"`
+	ID          string     `json:"member_id"`
+	Role        string     `json:"role"`
+	DisplayName string     `json:"display_name,omitempty"`
+	Muted       bool       `json:"muted,omitempty"`
+	MutedUntil  *time.Time `json:"muted_until,omitempty"`
 }
 
 type conversationRow struct {
@@ -707,7 +709,7 @@ func (r *Router) loadConversations(req *http.Request, tx pgx.Tx, tenantID uuid.U
 	}
 	mq, err := tx.Query(req.Context(), `
 		SELECT m.conversation_id, m.member_type, m.member_id, m.role,
-		       COALESCE(p.display_name, '')
+		       COALESCE(p.display_name, ''), m.muted, m.muted_until
 		FROM agent_conversation_members m
 		LEFT JOIN principals p ON m.member_type = 'human' AND p.id::text = m.member_id
 		WHERE m.tenant_id = $1 AND m.conversation_id = ANY($2) AND m.left_at IS NULL
@@ -720,7 +722,7 @@ func (r *Router) loadConversations(req *http.Request, tx pgx.Tx, tenantID uuid.U
 	for mq.Next() {
 		var cid uuid.UUID
 		var m conversationMemberRow
-		if err := mq.Scan(&cid, &m.Type, &m.ID, &m.Role, &m.DisplayName); err != nil {
+		if err := mq.Scan(&cid, &m.Type, &m.ID, &m.Role, &m.DisplayName, &m.Muted, &m.MutedUntil); err != nil {
 			return nil, err
 		}
 		if i, ok := index[cid]; ok {
@@ -974,7 +976,9 @@ type conversationScope struct {
 	AutoDigest   bool
 	Announcement string
 	// Role is the caller's membership role: owner, admin, member, or readonly.
-	Role string
+	Role       string
+	Muted      bool
+	MutedUntil *time.Time
 }
 
 func validConversationRole(role string) bool {
@@ -1013,13 +1017,13 @@ func (r *Router) requireConversationMemberByID(ctx context.Context, tx pgx.Tx, p
 		SELECT c.id, c.kind, COALESCE(NULLIF(c.room, ''), c.id::text), c.title,
 		       COALESCE((c.metadata->>'auto_digest')::boolean, FALSE),
 		       COALESCE(c.metadata->>'announcement', ''),
-		       COALESCE(NULLIF(m.role, ''), 'member')
+		       COALESCE(NULLIF(m.role, ''), 'member'), m.muted, m.muted_until
 		FROM agent_conversations c
 		JOIN agent_conversation_members m
 		  ON m.conversation_id = c.id AND m.tenant_id = c.tenant_id
 		 AND m.member_type = 'human' AND m.member_id = $3 AND m.left_at IS NULL
 		WHERE c.tenant_id = $1 AND c.id = $2 AND c.deleted_at IS NULL
-	`, pc.TenantID, id, pc.EffectiveUserID().String()).Scan(&c.ID, &c.Kind, &c.Room, &c.Title, &c.AutoDigest, &c.Announcement, &c.Role)
+	`, pc.TenantID, id, pc.EffectiveUserID().String()).Scan(&c.ID, &c.Kind, &c.Room, &c.Title, &c.AutoDigest, &c.Announcement, &c.Role, &c.Muted, &c.MutedUntil)
 	if err == pgx.ErrNoRows {
 		return nil, domain.NewError(http.StatusNotFound, domain.ErrNotFound, "conversation not found", nil)
 	}
@@ -1646,6 +1650,9 @@ func (r *Router) postConversationMessage(w http.ResponseWriter, req *http.Reques
 		autoDigest = c.AutoDigest
 		if c.Role == "readonly" {
 			return domain.NewError(http.StatusForbidden, domain.ErrForbiddenACL, "readonly members cannot send messages", nil)
+		}
+		if c.Muted && (c.MutedUntil == nil || c.MutedUntil.After(time.Now())) {
+			return domain.NewError(http.StatusForbidden, domain.ErrForbiddenACL, "you are muted in this conversation", nil)
 		}
 		rows, err := tx.Query(req.Context(), `
 			SELECT member_type, member_id, role FROM agent_conversation_members
@@ -2279,44 +2286,81 @@ func (r *Router) changeConversationMemberRole(w http.ResponseWriter, req *http.R
 		return
 	}
 	var in struct {
-		Role string `json:"role"`
+		Role       *string `json:"role"`
+		Muted      *bool   `json:"muted"`
+		MutedUntil *string `json:"muted_until"`
 	}
 	if err := json.NewDecoder(io.LimitReader(req.Body, 4*1024)).Decode(&in); err != nil {
 		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid JSON", nil))
 		return
 	}
-	role := strings.ToLower(strings.TrimSpace(in.Role))
-	if !validConversationRole(role) {
-		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "role must be owner, admin, member, or readonly", nil))
+	if in.Role == nil && in.Muted == nil && in.MutedUntil == nil {
+		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "role, muted, or muted_until is required", nil))
 		return
 	}
-	if role == "owner" {
-		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "ownership transfer is not supported yet", nil))
+	role := ""
+	if in.Role != nil {
+		role = strings.ToLower(strings.TrimSpace(*in.Role))
+		if !validConversationRole(role) {
+			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "role must be owner, admin, member, or readonly", nil))
+			return
+		}
+		if role == "owner" {
+			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "ownership transfer is not supported yet", nil))
+			return
+		}
+	}
+	muteChange := in.Muted != nil || in.MutedUntil != nil
+	muted := false
+	if in.Muted != nil {
+		muted = *in.Muted
+	}
+	var until *time.Time
+	if in.MutedUntil != nil && strings.TrimSpace(*in.MutedUntil) != "" {
+		t, err := time.Parse(time.RFC3339, strings.TrimSpace(*in.MutedUntil))
+		if err != nil {
+			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "muted_until must be RFC3339", nil))
+			return
+		}
+		if !t.After(time.Now()) {
+			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "muted_until must be in the future", nil))
+			return
+		}
+		muted = true
+		until = &t
+	}
+	if muteChange && strings.EqualFold(memberID, pc.EffectiveUserID().String()) {
+		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "cannot mute yourself", nil))
 		return
 	}
-	if strings.EqualFold(memberID, pc.EffectiveUserID().String()) {
+	if in.Role != nil && strings.EqualFold(memberID, pc.EffectiveUserID().String()) {
 		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "cannot change your own role", nil))
 		return
 	}
 	var convID uuid.UUID
+	var newRole string
+	var newMuted bool
+	var newUntil *time.Time
 	err := r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
 		c, err := r.requireConversationMember(req, tx, pc, req.PathValue("id"))
 		if err != nil {
 			return err
 		}
 		if c.Kind != "group" {
-			return domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "roles are only supported in group conversations", nil)
+			return domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "roles and mute are only supported in group conversations", nil)
 		}
 		if !c.canManageGroup() {
 			return domain.NewError(http.StatusForbidden, domain.ErrForbiddenACL, "only group owner or admin can change roles", nil)
 		}
 		convID = c.ID
 		var current string
+		var curMuted bool
+		var curUntil *time.Time
 		err = tx.QueryRow(req.Context(), `
-			SELECT COALESCE(NULLIF(role, ''), 'member') FROM agent_conversation_members
+			SELECT COALESCE(NULLIF(role, ''), 'member'), muted, muted_until FROM agent_conversation_members
 			WHERE tenant_id = $1 AND conversation_id = $2 AND member_type = 'human' AND LOWER(member_id) = LOWER($3) AND left_at IS NULL
 			FOR UPDATE
-		`, pc.TenantID, c.ID, memberID).Scan(&current)
+		`, pc.TenantID, c.ID, memberID).Scan(&current, &curMuted, &curUntil)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return domain.NewError(http.StatusNotFound, domain.ErrNotFound, "member not found", nil)
 		}
@@ -2324,34 +2368,45 @@ func (r *Router) changeConversationMemberRole(w http.ResponseWriter, req *http.R
 			return err
 		}
 		if current == "owner" {
-			return domain.NewError(http.StatusForbidden, domain.ErrForbiddenACL, "the group owner's role cannot be changed", nil)
+			return domain.NewError(http.StatusForbidden, domain.ErrForbiddenACL, "the group owner cannot be changed", nil)
 		}
-		if c.Role == "admin" && (current == "admin" || role == "admin") {
-			return domain.NewError(http.StatusForbidden, domain.ErrForbiddenACL, "only the group owner can manage admin roles", nil)
+		if c.Role == "admin" && current == "admin" {
+			return domain.NewError(http.StatusForbidden, domain.ErrForbiddenACL, "only the group owner can manage admins", nil)
+		}
+		newRole = current
+		if in.Role != nil {
+			if c.Role == "admin" && role == "admin" {
+				return domain.NewError(http.StatusForbidden, domain.ErrForbiddenACL, "only the group owner can manage admin roles", nil)
+			}
+			newRole = role
+		}
+		newMuted, newUntil = curMuted, curUntil
+		if muteChange {
+			newMuted, newUntil = muted, until
 		}
 		_, err = tx.Exec(req.Context(), `
-			UPDATE agent_conversation_members SET role = $4
+			UPDATE agent_conversation_members SET role = $4, muted = $5, muted_until = $6
 			WHERE tenant_id = $1 AND conversation_id = $2 AND member_type = 'human' AND LOWER(member_id) = LOWER($3) AND left_at IS NULL
-		`, pc.TenantID, c.ID, memberID, role)
+		`, pc.TenantID, c.ID, memberID, newRole, newMuted, newUntil)
 		return err
 	})
 	if err != nil {
 		domain.WriteError(w, pc.RequestID, err)
 		return
 	}
+	memberPayload := map[string]any{"member_type": "human", "member_id": memberID, "role": newRole, "muted": newMuted}
+	if newUntil != nil {
+		memberPayload["muted_until"] = newUntil.UTC().Format(time.RFC3339)
+	}
 	if r.svc.SSE != nil {
 		r.svc.SSE.Broadcast(pc.TenantID, "conversation.updated", map[string]any{
 			"conversation_id": convID.String(),
-			"member": map[string]any{
-				"member_type": "human",
-				"member_id":   memberID,
-				"role":        role,
-			},
+			"member":          memberPayload,
 		})
 	}
 	domain.WriteJSON(w, http.StatusOK, map[string]any{
 		"ok":     true,
-		"member": map[string]any{"member_type": "human", "member_id": memberID, "role": role},
+		"member": memberPayload,
 	})
 }
 

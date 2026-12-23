@@ -1127,6 +1127,7 @@ body { font-size: 13px; }
 .cm-remove { border-color:transparent; color:var(--ink3); }
 .cm-remove:hover { color:var(--red); background:var(--red-soft); border-color:transparent; }
 .cm-role-select { flex:0 0 auto; width:74px; height:26px; padding:0 4px; font-size:11.5px; }
+.cm-mute { flex:0 0 auto; padding:0 8px; font-size:11.5px; }
 .cm-hint { font-size:11px; line-height:1.5; color:var(--ink3); }
 .chat-search-count { font-size:11px; color:var(--ink3); padding:0 2px 4px; }
 .chat-search-empty { font-size:12.5px; color:var(--ink3); padding:18px 2px; }

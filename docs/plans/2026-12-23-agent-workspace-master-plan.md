@@ -832,3 +832,11 @@
 - 引擎：会话成员列表新增人类成员 `display_name`（关联 `principals`）；会话读取新增 `my_member_id`，供前端识别“当前账号”。
 - 桌面端群聊管理面板：按 `my_role` 显示管理权限，仅群主/管理员可见群名称、群公告、添加 Agent、移出按钮；人类成员显示真实姓名与角色标签（群主/管理员/成员/只读/当前账号）；群主可为其他成员选择 admin/member/readonly，管理员可在 member/readonly 间切换，群主角色不可修改；支持移出非群主人类成员（管理员不可移出管理员）；只读角色切换带确认提示；非管理成员看到权限说明提示。
 - 测试与部署：`go test ./internal/httpapi` 与 live 会话测试通过；桌面 `node --check` 通过并重建 release、重启成功；arm64 引擎重建部署（备份 `.bak-rolesui`）。
+
+### 2026-12-23 群成员禁言（后端 + 桌面端）
+
+- 迁移 `0024_conversation_member_mute_until.sql`：为 `agent_conversation_members` 增加 `muted_until`，支持限时禁言。
+- 引擎 `PATCH /api/v1/conversations/{id}/members/{memberID}?type=human` 扩展为可同时修改 `role` 与 `muted` / `muted_until`（RFC3339，必须晚于当前时间）；仅群聊、仅群主/管理员；不能禁言群主/自己，管理员不能操作管理员；禁言期间成员发言返回 403 "you are muted in this conversation"；解除禁言清空到期时间；SSE `conversation.updated` 推送成员 `muted` / `muted_until`；成员列表与会话成员响应带 `muted` / `muted_until`。
+- live 测试新增禁言段：无限期禁言发言 403、不能禁言自己、过去时间 400、限时禁言返回 `muted_until` 且发言 403、解除禁言后发言恢复 201。
+- 桌面端群聊管理面板：人类成员显示“已禁言”，群主/管理员可对非群主成员点击“禁言/解除禁言”（带确认），操作后刷新成员并 toast 提示。
+- 验证与部署：`go test ./...`、live 会话测试、`node --check` 通过；桌面 release 重建重启；arm64 引擎与 migrator 重建部署（备份 `.bak-mute` / `.bak-0024`），生产已应用 0024。

@@ -847,6 +847,41 @@ func TestConversationLoopLive(t *testing.T) {
 	if code, _ := liveJSON(t, srv, "POST", "/api/v1/conversations/"+roleGroupID+"/messages", colleagueToken, map[string]any{"body": "member post ok"}); code != 201 {
 		t.Fatalf("member post after restore = %d, want 201", code)
 	}
+	// Group mute: owner can mute indefinitely or until a deadline; muted members cannot post; unmute restores.
+	if code, muteResp := liveJSON(t, srv, "PATCH", memberPath+"?type=human", token, map[string]any{"muted": true}); code != 200 {
+		t.Fatalf("owner mute = %d %v", code, muteResp)
+	} else if m, _ := muteResp["member"].(map[string]any); m == nil || m["muted"] != true {
+		t.Fatalf("mute response missing muted flag: %v", muteResp)
+	}
+	if code, _ := liveJSON(t, srv, "POST", "/api/v1/conversations/"+roleGroupID+"/messages", colleagueToken, map[string]any{"body": "muted should fail"}); code != 403 {
+		t.Fatalf("muted post = %d, want 403", code)
+	}
+	if code, _ := liveJSON(t, srv, "PATCH", memberPath+"?type=human", colleagueToken, map[string]any{"muted": true}); code != 400 {
+		t.Fatalf("self mute = %d, want 400/403", code)
+	}
+	if code, _ := liveJSON(t, srv, "PATCH", "/api/v1/conversations/"+roleGroupID+"/members/"+userID.String()+"?type=human", token, map[string]any{"muted": true}); code != 400 {
+		t.Fatalf("mute self = %d, want 400", code)
+	}
+	if code, _ := liveJSON(t, srv, "PATCH", memberPath+"?type=human", token, map[string]any{"muted_until": "2000-01-01T00:00:00Z"}); code != 400 {
+		t.Fatalf("past muted_until = %d, want 400", code)
+	}
+	future := time.Now().Add(time.Hour).UTC().Format(time.RFC3339)
+	if code, untilResp := liveJSON(t, srv, "PATCH", memberPath+"?type=human", token, map[string]any{"muted_until": future}); code != 200 {
+		t.Fatalf("timed mute = %d %v", code, untilResp)
+	} else if m, _ := untilResp["member"].(map[string]any); m == nil || m["muted_until"] != future {
+		t.Fatalf("timed mute response missing muted_until: %v", untilResp)
+	}
+	if code, _ := liveJSON(t, srv, "POST", "/api/v1/conversations/"+roleGroupID+"/messages", colleagueToken, map[string]any{"body": "timed mute should fail"}); code != 403 {
+		t.Fatalf("timed-muted post = %d, want 403", code)
+	}
+	if code, unmute := liveJSON(t, srv, "PATCH", memberPath+"?type=human", token, map[string]any{"muted": false}); code != 200 {
+		t.Fatalf("owner unmute = %d %v", code, unmute)
+	} else if m, _ := unmute["member"].(map[string]any); m == nil || m["muted"] != false {
+		t.Fatalf("unmute response still muted: %v", unmute)
+	}
+	if code, _ := liveJSON(t, srv, "POST", "/api/v1/conversations/"+roleGroupID+"/messages", colleagueToken, map[string]any{"body": "unmuted post ok"}); code != 201 {
+		t.Fatalf("post after unmute = %d, want 201", code)
+	}
 	// my_role is exposed on conversation reads.
 	if code, convRead := liveJSON(t, srv, "GET", "/api/v1/conversations/"+roleGroupID, token, nil); code != 200 {
 		t.Fatalf("get role group = %d", code)

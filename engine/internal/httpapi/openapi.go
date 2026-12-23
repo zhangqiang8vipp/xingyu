@@ -74,7 +74,7 @@ func OpenAPISpec(baseURL string) map[string]any {
 			"/api/v1/conversations/{id}/read":                          p("post", "Advance read cursor", "agents", true),
 			"/api/v1/conversations/{id}/digest":                        p("post", "Sediment conversation into a searchable, redacted knowledge document", "agents", true),
 			"/api/v1/conversations/{id}/members":                       p("post", "Add conversation members", "agents", true),
-			"/api/v1/conversations/{id}/members/{memberID}":            map[string]any{"patch": p("patch", "Change human group member role (owner/admin/member/readonly)", "agents", true)["patch"], "delete": p("delete", "Remove conversation member", "agents", true)["delete"]},
+			"/api/v1/conversations/{id}/members/{memberID}":            map[string]any{"patch": p("patch", "Change human group member role or mute state (owner/admin/member/readonly)", "agents", true)["patch"], "delete": p("delete", "Remove conversation member", "agents", true)["delete"]},
 			"/api/v1/documents/{id}":                                   map[string]any{"get": p("get", "Get document", "documents", true)["get"], "patch": p("patch", "CAS + 3-way merge update", "documents", true)["patch"], "delete": p("delete", "Withdraw/archive document", "documents", true)["delete"]},
 			"/api/v1/documents/{id}/versions":                          p("get", "List document version history", "documents", true),
 			"/api/v1/documents/{id}/rollback":                          p("post", "Rollback document to target version", "documents", true),
@@ -136,3 +136,4 @@ func OpenAPISpec(baseURL string) map[string]any {
 		},
 	}
 }
+

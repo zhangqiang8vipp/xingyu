@@ -2974,7 +2974,7 @@
       if (isAgent) {
         meta.textContent = agentScopeText(info || { handle, scope: "org" }) + (info && info.online ? " · 在线" : " · 离线") + (m.role && m.role !== "member" ? " · " + roleText : "");
       } else {
-        meta.textContent = roleText + (isSelf ? " · 当前账号" : "");
+        meta.textContent = roleText + (isSelf ? " · 当前账号" : "") + (m.muted ? " · 已禁言" : "");
       }
       infoBox.appendChild(name);
       infoBox.appendChild(meta);
@@ -3009,6 +3009,13 @@
         rm.addEventListener("click", () => { void removeGroupMember(handle, "agent", "@" + handle); });
         row.appendChild(rm);
       } else if (c.kind === "group" && !isAgent && canManage && !isSelf && m.role !== "owner" && !(c.my_role === "admin" && m.role === "admin")) {
+        const muteBtn = document.createElement("button");
+        muteBtn.type = "button";
+        muteBtn.className = "mini cm-mute";
+        muteBtn.textContent = m.muted ? "解除禁言" : "禁言";
+        muteBtn.disabled = !!ws.members.busy;
+        muteBtn.addEventListener("click", () => { void setGroupMemberMuted(handle, !m.muted, humanName); });
+        row.appendChild(muteBtn);
         const rm = document.createElement("button");
         rm.type = "button";
         rm.className = "mini cm-remove";
@@ -3129,6 +3136,23 @@
       ws.members.busy = false;
       await reloadActiveConvMembers();
       showWsToast("已将 " + label + " 设为" + memberRoleLabel(role));
+    } catch (e) {
+      ws.members.busy = false;
+      renderMembersPane();
+      showWsToast(wsErr(e));
+    }
+  }
+  async function setGroupMemberMuted(memberID, muted, label) {
+    const c = ws.activeConv;
+    if (!c || c.kind !== "group" || ws.members.busy) return;
+    if (muted && !window.confirm("禁言 " + label + "？禁言期间该成员不能在本群发言，可随时解除。")) return;
+    ws.members.busy = true;
+    renderMembersPane();
+    try {
+      await studio("PATCH", "/conversations/" + encodeURIComponent(c.id) + "/members/" + encodeURIComponent(memberID) + "?type=human", { muted: !!muted });
+      ws.members.busy = false;
+      await reloadActiveConvMembers();
+      showWsToast(muted ? "已禁言 " + label : "已解除 " + label + " 的禁言");
     } catch (e) {
       ws.members.busy = false;
       renderMembersPane();
