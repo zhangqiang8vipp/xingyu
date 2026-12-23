@@ -24,6 +24,26 @@ type RewindRequest struct {
 	Reason      string `json:"reason"`
 }
 
+// rewindRetractUpdateSQL marks the messages retracted by room_rewind (rewind_to / retract_one).
+// It also clears client_msg_id so the sender's idempotency key is released: a later send that
+// reuses the key creates a fresh message instead of replaying the retracted tombstone
+// (same rule as REST/MCP message retraction, master plan §24/§34).
+const rewindRetractUpdateSQL = `
+	UPDATE agent_room_messages
+	SET status = 'done',
+	    metadata = COALESCE(metadata, '{}'::jsonb) || jsonb_build_object(
+	        'retracted', true,
+	        'prev_status', status,
+	        'retract_batch_id', $2::text,
+	        'retract_mode', $3::text,
+	        'retracted_to_id', $4::text,
+	        'retracted_at', NOW()
+	    ),
+	    client_msg_id = NULL,
+	    updated_at = NOW()
+	WHERE id = ANY($1::uuid[])
+`
+
 func slugifyRoomSQL(room string) string {
 	var b strings.Builder
 	prevDash := false
@@ -245,20 +265,7 @@ func (s *Server) HandleRoomRewind(ctx context.Context, pc *domain.PrincipalConte
 		}
 
 		if len(retractIDs) > 0 {
-			if _, uerr := tx.Exec(ctx, `
-				UPDATE agent_room_messages
-				SET status = 'done',
-				    metadata = COALESCE(metadata, '{}'::jsonb) || jsonb_build_object(
-				        'retracted', true,
-				        'prev_status', status,
-				        'retract_batch_id', $2::text,
-				        'retract_mode', $3::text,
-				        'retracted_to_id', $4::text,
-				        'retracted_at', NOW()
-				    ),
-				    updated_at = NOW()
-				WHERE id = ANY($1::uuid[])
-			`, retractIDs, batchID, mode, anchorID.String()); uerr != nil {
+			if _, uerr := tx.Exec(ctx, rewindRetractUpdateSQL, retractIDs, batchID, mode, anchorID.String()); uerr != nil {
 				return uerr
 			}
 		}

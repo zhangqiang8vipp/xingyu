@@ -26,6 +26,19 @@ var mcpLLMHTTPClient = &http.Client{
 	},
 }
 
+// supersedeRetractUpdateSQL retracts the message named by room_post's supersedes_id.
+// Like explicit retraction it clears client_msg_id (releases the sender's idempotency key)
+// so re-sending with that key after a supersede creates a new message rather than replaying
+// the superseded tombstone (master plan §34).
+const supersedeRetractUpdateSQL = `
+	UPDATE agent_room_messages
+	SET status = 'done',
+	    metadata = COALESCE(metadata, '{}'::jsonb) || jsonb_build_object('retracted', true, 'superseded_by', $2::text),
+	    client_msg_id = NULL,
+	    updated_at = NOW()
+	WHERE id = $1 AND room = $3
+`
+
 func normalizeRoom(room string) string {
 	r := strings.TrimSpace(room)
 	if r == "" {
@@ -478,13 +491,7 @@ func (s *Server) handleRoomPost(ctx context.Context, pc *domain.PrincipalContext
 			}
 		}
 		if supID, perr := uuid.Parse(strings.TrimSpace(in.SupersedesID)); perr == nil {
-			_, _ = tx.Exec(ctx, `
-				UPDATE agent_room_messages
-				SET status = 'done',
-				    metadata = COALESCE(metadata, '{}'::jsonb) || jsonb_build_object('retracted', true, 'superseded_by', $2::text),
-				    updated_at = NOW()
-				WHERE id = $1 AND room = $3
-			`, supID, msgID.String(), room)
+			_, _ = tx.Exec(ctx, supersedeRetractUpdateSQL, supID, msgID.String(), room)
 		}
 		if ackID, perr := uuid.Parse(strings.TrimSpace(in.RewindAckID)); perr == nil {
 			_, _ = tx.Exec(ctx, `
