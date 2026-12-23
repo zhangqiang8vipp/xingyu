@@ -2,6 +2,9 @@ package events
 
 import (
 	"context"
+	"encoding/base64"
+	"net/http"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -44,6 +47,61 @@ func normalizeNotificationLimit(limit int) int {
 		return NotificationListMaxLimit
 	}
 	return limit
+}
+
+// EncodeNotificationCursor encodes a (created_at, id) keyset position as an opaque cursor string.
+// The format is shared by REST and MCP callers so cursors interoperate between both paths.
+func EncodeNotificationCursor(at time.Time, id uuid.UUID) string {
+	return base64.RawURLEncoding.EncodeToString([]byte(at.UTC().Format(time.RFC3339Nano) + "|" + id.String()))
+}
+
+// DecodeNotificationCursor parses an opaque cursor produced by EncodeNotificationCursor.
+func DecodeNotificationCursor(raw string) (time.Time, uuid.UUID, bool) {
+	b, err := base64.RawURLEncoding.DecodeString(strings.TrimSpace(raw))
+	if err != nil {
+		return time.Time{}, uuid.Nil, false
+	}
+	ts, idPart, ok := strings.Cut(string(b), "|")
+	if !ok {
+		return time.Time{}, uuid.Nil, false
+	}
+	at, err := time.Parse(time.RFC3339Nano, ts)
+	if err != nil {
+		return time.Time{}, uuid.Nil, false
+	}
+	id, err := uuid.Parse(idPart)
+	if err != nil {
+		return time.Time{}, uuid.Nil, false
+	}
+	return at, id, true
+}
+
+// NormalizeNotificationLimit is the exported form of normalizeNotificationLimit for callers
+// outside this package (e.g. the MCP notification tool).
+func NormalizeNotificationLimit(limit int) int {
+	return normalizeNotificationLimit(limit)
+}
+
+// MarkReadCounted marks one notification of the caller as read and returns the caller's remaining
+// unread count in the same transaction. A missing or foreign notification yields a 404 error.
+func (w *WebhookService) MarkReadCounted(ctx context.Context, pc *domain.PrincipalContext, id uuid.UUID) (int64, error) {
+	var unread int64
+	err := w.appPool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, `UPDATE notifications SET is_read = TRUE WHERE id = $1 AND recipient_id = $2`, id, pc.EffectiveUserID())
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() == 0 {
+			return domain.NewError(http.StatusNotFound, domain.ErrNotFound, "notification not found", nil)
+		}
+		return tx.QueryRow(ctx, `
+			SELECT COUNT(*) FROM notifications WHERE recipient_id = $1 AND is_read = FALSE
+		`, pc.EffectiveUserID()).Scan(&unread)
+	})
+	if err != nil {
+		return 0, err
+	}
+	return unread, nil
 }
 
 // ListNotificationsPage returns a newest-first (created_at DESC, id DESC) page of the caller's

@@ -670,11 +670,12 @@ func (r *Router) registerExtendedRoutes() {
 				domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid notification id", nil))
 				return
 			}
-			if err := r.svc.Webhooks.MarkRead(req.Context(), pc, id); err != nil {
+			if unread, err := r.svc.Webhooks.MarkReadCounted(req.Context(), pc, id); err != nil {
 				domain.WriteError(w, pc.RequestID, err)
 				return
+			} else {
+				domain.WriteJSON(w, http.StatusOK, map[string]any{"status": "read", "unread_count": unread})
 			}
-			domain.WriteJSON(w, http.StatusOK, map[string]any{"status": "read"})
 		}))
 	}
 

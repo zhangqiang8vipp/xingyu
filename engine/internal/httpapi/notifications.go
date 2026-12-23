@@ -1,7 +1,6 @@
 package httpapi
 
 import (
-	"encoding/base64"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -14,27 +13,11 @@ import (
 )
 
 func encodeNotificationCursor(at time.Time, id uuid.UUID) string {
-	return base64.RawURLEncoding.EncodeToString([]byte(at.UTC().Format(time.RFC3339Nano) + "|" + id.String()))
+	return events.EncodeNotificationCursor(at, id)
 }
 
 func decodeNotificationCursor(raw string) (time.Time, uuid.UUID, bool) {
-	b, err := base64.RawURLEncoding.DecodeString(strings.TrimSpace(raw))
-	if err != nil {
-		return time.Time{}, uuid.Nil, false
-	}
-	ts, idPart, ok := strings.Cut(string(b), "|")
-	if !ok {
-		return time.Time{}, uuid.Nil, false
-	}
-	at, err := time.Parse(time.RFC3339Nano, ts)
-	if err != nil {
-		return time.Time{}, uuid.Nil, false
-	}
-	id, err := uuid.Parse(idPart)
-	if err != nil {
-		return time.Time{}, uuid.Nil, false
-	}
-	return at, id, true
+	return events.DecodeNotificationCursor(raw)
 }
 
 // notificationListQuery is the parsed query string of GET /api/v1/notifications.
