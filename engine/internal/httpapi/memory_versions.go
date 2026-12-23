@@ -21,7 +21,7 @@ const (
 // listMemories implements GET /api/v1/memories. limit is validated strictly (1..30, default 20)
 // before the service is touched, mirroring MCP memory_recall; previously the handler passed a
 // fixed 50 which the service silently rewrote to 20, so callers could neither ask for more nor
-// for fewer. scope_type and epistemic_filter are forwarded like the MCP tool arguments.
+// for fewer. scope_type, scope_id and epistemic_filter are forwarded like the MCP tool arguments.
 func (r *Router) listMemories(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
 	in, err := parseMemoryRecallQuery(req.URL.Query())
 	if err != nil {
@@ -37,15 +37,24 @@ func (r *Router) listMemories(w http.ResponseWriter, req *http.Request, pc *doma
 }
 
 // parseMemoryRecallQuery maps GET /api/v1/memories query values onto memory.RecallInput,
-// validating limit strictly before any service call.
+// validating limit strictly before any service call. scope_id, when given, must be a valid UUID.
 func parseMemoryRecallQuery(q url.Values) (memory.RecallInput, error) {
 	limit, err := parseBoundedLimit(q.Get("limit"), memoryRecallDefaultLimit, memoryRecallMaxLimit)
 	if err != nil {
 		return memory.RecallInput{}, err
 	}
+	var scopeID *uuid.UUID
+	if raw := strings.TrimSpace(q.Get("scope_id")); raw != "" {
+		id, perr := uuid.Parse(raw)
+		if perr != nil {
+			return memory.RecallInput{}, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "scope_id must be a valid uuid", nil)
+		}
+		scopeID = &id
+	}
 	return memory.RecallInput{
 		Query:           q.Get("q"),
 		ScopeType:       strings.TrimSpace(q.Get("scope_type")),
+		ScopeID:         scopeID,
 		EpistemicFilter: strings.TrimSpace(q.Get("epistemic_filter")),
 		Limit:           limit,
 	}, nil

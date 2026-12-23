@@ -1311,3 +1311,69 @@ func TestDocumentGetKeyArgumentScopingAndNilServiceGuard(t *testing.T) {
 		t.Errorf("product manual missing document_get key arg scoping contract")
 	}
 }
+
+// memory_recall accepts scope_id as an optional UUID filter (schema + runtime): a malformed or
+// non-string scope_id is rejected with 400 before the service check, while omitted/blank/null
+// values are treated as "no filter" and reach the nil memory service guard.
+func TestMemoryRecallScopeIDValidation(t *testing.T) {
+	srv := NewServer(nil, nil, nil, nil, nil, nil, nil, nil)
+	pc := &domain.PrincipalContext{
+		TenantID:     uuid.New(),
+		ActorID:      uuid.New(),
+		ToolProfiles: []string{"reader", "writer"},
+		Scopes:       map[string]bool{"knowledge:read": true},
+	}
+	call := func(args string) RPCResponse {
+		return srv.Dispatch(context.Background(), pc, RPCRequest{
+			JSONRPC: "2.0", ID: []byte("1"), Method: "tools/call",
+			Params: []byte(`{"name":"memory_recall","arguments":` + args + `}`),
+		})
+	}
+
+	for _, args := range []string{
+		`{"scope_id":"not-a-uuid"}`,
+		`{"scope_id":"123"}`,
+		`{"scope_id":"00000000-0000-0000-0000-00000000000g"}`,
+		`{"scope_id":123}`,
+		`{"scope_id":true}`,
+		`{"scope_type":"workspace","scope_id":"bad uuid"}`,
+	} {
+		r := call(args)
+		if r.Error == nil || !strings.Contains(r.Error.Message, "scope_id must be a valid uuid") {
+			t.Errorf("memory_recall %s: got %+v, want scope_id must be a valid uuid", args, r.Error)
+		}
+	}
+
+	// Limit validation keeps priority over scope_id validation.
+	if r := call(`{"limit":0,"scope_id":"bad"}`); r.Error == nil || !strings.Contains(r.Error.Message, "limit must be between 1 and 30") {
+		t.Errorf("memory_recall limit+scope_id: got %+v, want limit must be between 1 and 30", r.Error)
+	}
+
+	valid := uuid.NewString()
+	for _, args := range []string{
+		`{}`,
+		`{"scope_id":""}`,
+		`{"scope_id":"   "}`,
+		`{"scope_id":null}`,
+		`{"scope_id":"` + valid + `"}`,
+		`{"scope_id":"  ` + valid + `  ","scope_type":"workspace","epistemic_filter":"confirmed_only"}`,
+	} {
+		r := call(args)
+		if r.Error == nil || !strings.Contains(r.Error.Message, "memory service unavailable") {
+			t.Errorf("memory_recall %s: got %+v, want memory service unavailable", args, r.Error)
+		}
+	}
+
+	for _, td := range srv.tools {
+		if td.Name != "memory_recall" {
+			continue
+		}
+		if !strings.Contains(td.Description, "scope_type/scope_id/epistemic_filter") {
+			t.Errorf("memory_recall description missing scope_id contract: %s", td.Description)
+		}
+		props, _ := td.InputSchema["properties"].(map[string]any)
+		if _, ok := props["scope_id"]; !ok {
+			t.Errorf("memory_recall input schema missing scope_id property: %+v", td.InputSchema)
+		}
+	}
+}

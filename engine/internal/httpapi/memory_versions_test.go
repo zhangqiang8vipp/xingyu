@@ -48,6 +48,30 @@ func TestParseMemoryRecallQuery(t *testing.T) {
 			t.Errorf("limit=%q: err=%#v, want 400 limit must be between 1 and 30", raw, err)
 		}
 	}
+
+	// scope_id is forwarded as a parsed UUID; surrounding whitespace is tolerated, malformed or
+	// blank-looking values are rejected strictly, and an omitted/empty scope_id stays nil.
+	scopeUUID := uuid.New()
+	in, err = parseMemoryRecallQuery(url.Values{"scope_id": {" " + scopeUUID.String() + " "}, "scope_type": {"workspace"}})
+	if err != nil {
+		t.Fatalf("valid scope_id unexpected error: %v", err)
+	}
+	if in.ScopeID == nil || *in.ScopeID != scopeUUID || in.ScopeType != "workspace" {
+		t.Fatalf("valid scope_id mapped to %+v", in)
+	}
+	for _, raw := range []string{"", "   "} {
+		in, err = parseMemoryRecallQuery(url.Values{"scope_id": {raw}})
+		if err != nil || in.ScopeID != nil {
+			t.Errorf("scope_id=%q: got %+v err=%v, want nil scope_id", raw, in, err)
+		}
+	}
+	for _, raw := range []string{"not-a-uuid", "123", "00000000-0000-0000-0000-00000000000g"} {
+		_, err := parseMemoryRecallQuery(url.Values{"scope_id": {raw}})
+		appErr, ok := err.(*domain.AppError)
+		if !ok || appErr.HTTPStatus != http.StatusBadRequest || appErr.Message != "scope_id must be a valid uuid" {
+			t.Errorf("scope_id=%q: err=%#v, want 400 scope_id must be a valid uuid", raw, err)
+		}
+	}
 }
 
 // listMemories rejects an out-of-range limit with 400 before touching the database (nil Router
@@ -61,6 +85,14 @@ func TestListMemoriesRejectsInvalidLimit(t *testing.T) {
 		r.listMemories(rec, req, pc)
 		if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "limit must be between 1 and 30") {
 			t.Errorf("limit=%q: code=%d body=%s, want 400 limit must be between 1 and 30", raw, rec.Code, rec.Body.String())
+		}
+	}
+	for _, raw := range []string{"not-a-uuid", "123"} {
+		req := httptest.NewRequest("GET", "/api/v1/memories?scope_id="+url.QueryEscape(raw), nil)
+		rec := httptest.NewRecorder()
+		r.listMemories(rec, req, pc)
+		if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "scope_id must be a valid uuid") {
+			t.Errorf("scope_id=%q: code=%d body=%s, want 400 scope_id must be a valid uuid", raw, rec.Code, rec.Body.String())
 		}
 	}
 }
@@ -101,7 +133,7 @@ func TestMemoryAndVersionsOpenAPISummaries(t *testing.T) {
 	spec := string(raw)
 	want := map[string]string{
 		"/api/v1/documents/{id}/versions": "List document version history (limit 1..50, default 50)",
-		"/api/v1/memories":                "Recall memories (limit 1..30, default 20; scope_type/epistemic_filter mirror memory_recall)",
+		"/api/v1/memories":                "Recall memories (limit 1..30, default 20; q/scope_type/scope_id/epistemic_filter mirror memory_recall)",
 	}
 	for path, summary := range want {
 		if !strings.Contains(spec, path) {
