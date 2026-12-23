@@ -101,7 +101,7 @@ func OpenAPISpec(baseURL string) map[string]any {
 			"/api/v1/conversations/{id}/transfer-owner":                    p("post", "Transfer group ownership to another human member (current owner only)", "agents", true),
 			"/api/v1/conversations/{id}/leave":                             p("post", "Leave a group conversation (owner must transfer ownership first)", "agents", true),
 			"/api/v1/conversations/{id}/dissolve":                          p("post", "Dissolve (soft delete) a group conversation (group owner only)", "agents", true),
-			"/api/v1/conversations/{id}/events":                            p("get", "List group management audit events (owner/admin)", "agents", true),
+			"/api/v1/conversations/{id}/events":                            p("get", "List group management audit events (owner/admin; before=RFC3339 cursor, limit 1..200 default 50, returns data/conversation_id/room/count/limit/has_more/next_before)", "agents", true),
 			"/api/v1/conversations/{id}/invites":                           map[string]any{"post": p("post", "Create group invite link (owner/admin)", "agents", true)["post"], "get": p("get", "List group invite links (owner/admin)", "agents", true)["get"]},
 			"/api/v1/conversations/{id}/invites/{inviteID}":                p("delete", "Revoke a group invite link (owner/admin)", "agents", true),
 			"/api/v1/conversations/{id}/join-requests":                     p("get", "List group join requests (owner/admin)", "agents", true),
