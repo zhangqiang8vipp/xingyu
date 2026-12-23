@@ -1400,9 +1400,6 @@ func (s *Server) handleRoomLease(ctx context.Context, pc *domain.PrincipalContex
 	if !pc.HasProfile("writer") {
 		return nil, domain.NewError(http.StatusForbidden, domain.ErrScopeInsufficient, "writer profile required", nil)
 	}
-	if s.appPool == nil {
-		return nil, domain.NewError(http.StatusServiceUnavailable, domain.ErrInternal, "db unavailable", nil)
-	}
 	var in struct {
 		Room        string `json:"room"`
 		ResourceKey string `json:"resource_key"`
@@ -1423,6 +1420,14 @@ func (s *Server) handleRoomLease(ctx context.Context, pc *domain.PrincipalContex
 	}
 	if action == "" {
 		action = "acquire"
+	}
+	switch action {
+	case "acquire", "renew", "release":
+	default:
+		return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "action must be acquire, renew or release", nil)
+	}
+	if s.appPool == nil {
+		return nil, domain.NewError(http.StatusServiceUnavailable, domain.ErrInternal, "db unavailable", nil)
 	}
 	ttl := in.TTLMinutes
 	if ttl <= 0 {

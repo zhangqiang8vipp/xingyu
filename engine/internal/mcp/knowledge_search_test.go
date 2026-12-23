@@ -142,23 +142,23 @@ func TestProjectSearchHitBriefAndDetailResolution(t *testing.T) {
 		t.Fatalf("brief projection missing directory fields: %+v", brief)
 	}
 
-	if got := resolveSearchDetail(knowledgeSearchInput{}); got != "auto" {
-		t.Fatalf("default detail should be auto (top1 full + rest brief), got %q", got)
+	if got, err := resolveSearchDetail(knowledgeSearchInput{}); err != nil || got != "auto" {
+		t.Fatalf("default detail should be auto (top1 full + rest brief), got %q err=%v", got, err)
 	}
-	if got := resolveSearchDetail(knowledgeSearchInput{Detail: "BRIEF"}); got != "brief" {
-		t.Fatalf("detail brief not normalized: %q", got)
+	if got, err := resolveSearchDetail(knowledgeSearchInput{Detail: "BRIEF"}); err != nil || got != "brief" {
+		t.Fatalf("detail brief not normalized: %q err=%v", got, err)
 	}
-	if got := resolveSearchDetail(knowledgeSearchInput{Detail: "AUTO"}); got != "auto" {
-		t.Fatalf("detail auto not normalized: %q", got)
+	if got, err := resolveSearchDetail(knowledgeSearchInput{Detail: "AUTO"}); err != nil || got != "auto" {
+		t.Fatalf("detail auto not normalized: %q err=%v", got, err)
 	}
-	if got := resolveSearchDetail(knowledgeSearchInput{Detail: "compact"}); got != "compact" {
-		t.Fatalf("detail compact not accepted: %q", got)
+	if got, err := resolveSearchDetail(knowledgeSearchInput{Detail: "compact"}); err != nil || got != "compact" {
+		t.Fatalf("detail compact not accepted: %q err=%v", got, err)
 	}
-	if got := resolveSearchDetail(knowledgeSearchInput{Detail: "full"}); got != "full" {
-		t.Fatalf("detail full not accepted: %q", got)
+	if got, err := resolveSearchDetail(knowledgeSearchInput{Detail: "full"}); err != nil || got != "full" {
+		t.Fatalf("detail full not accepted: %q err=%v", got, err)
 	}
-	if got := resolveSearchDetail(knowledgeSearchInput{Detail: "unknown"}); got != "auto" {
-		t.Fatalf("unknown detail should fall back to auto, got %q", got)
+	if _, err := resolveSearchDetail(knowledgeSearchInput{Detail: "unknown"}); err == nil {
+		t.Fatal("unknown detail must be rejected instead of falling back to auto")
 	}
 }
 

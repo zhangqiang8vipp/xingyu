@@ -95,6 +95,15 @@ type CreateInput struct {
 }
 
 func (s *Service) Create(ctx context.Context, pc *domain.PrincipalContext, in CreateInput) (*Document, error) {
+	in.OwnershipType = strings.ToLower(strings.TrimSpace(in.OwnershipType))
+	if in.OwnershipType == "" {
+		in.OwnershipType = "personal"
+	}
+	switch in.OwnershipType {
+	case "personal", "shared", "org":
+	default:
+		return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "ownership_type must be one of personal, shared, org", nil)
+	}
 	if _, err := s.authSvc.AuthorizeSpace(ctx, pc, in.SpaceID, "editor"); err != nil {
 		return nil, err
 	}
@@ -119,9 +128,6 @@ func (s *Service) Create(ctx context.Context, pc *domain.PrincipalContext, in Cr
 	}
 	if in.Title == "" {
 		return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "document title is required", nil)
-	}
-	if in.OwnershipType == "" {
-		in.OwnershipType = "personal"
 	}
 	if in.Slug == "" {
 		in.Slug = "doc-" + domain.RandomHex(4)
@@ -781,6 +787,12 @@ type CreateRelationInput struct {
 }
 
 func (s *Service) CreateRelation(ctx context.Context, pc *domain.PrincipalContext, in CreateRelationInput) (uuid.UUID, string, error) {
+	in.RelationType = strings.ToLower(strings.TrimSpace(in.RelationType))
+	switch in.RelationType {
+	case "reference", "embed", "snapshot", "republish", "derived":
+	default:
+		return uuid.Nil, "", domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "relation_type must be one of reference, embed, snapshot, republish, derived", nil)
+	}
 	srcDoc, err := s.Get(ctx, pc, in.SourceDocumentID)
 	if err != nil {
 		return uuid.Nil, "", err

@@ -78,19 +78,17 @@ func (s *spaceRef) UnmarshalJSON(data []byte) error {
 //   - "brief": directory layer only (title, ast_path, lines, ~80-char preview)
 //   - "compact": citation-ready fields incl. full chunk snippet for every hit
 //   - "full": everything incl. score/space_id/block_id/source/timings
-func resolveSearchDetail(in knowledgeSearchInput) string {
-	switch strings.ToLower(strings.TrimSpace(in.Detail)) {
-	case "brief":
-		return "brief"
-	case "auto":
-		return "auto"
-	case "full":
-		return "full"
-	case "compact":
-		return "compact"
+//
+// An explicit unknown value is rejected with 400 instead of silently degrading to "auto".
+func resolveSearchDetail(in knowledgeSearchInput) (string, error) {
+	switch v := strings.ToLower(strings.TrimSpace(in.Detail)); v {
+	case "", "auto":
+		return defaultSearchDetail, nil
+	case "brief", "compact", "full":
+		return v, nil
+	default:
+		return "", domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "detail must be one of auto, brief, compact, full", nil)
 	}
-	return defaultSearchDetail
-
 }
 
 // handleKnowledgeSearch is the token-frugal MCP wrapper around the hybrid RAG search:
@@ -112,6 +110,10 @@ func (s *Server) handleKnowledgeSearch(ctx context.Context, pc *domain.Principal
 		return nil, err
 	}
 	snippetChars, err := parseMCPRange("max_snippet_chars", in.MaxSnippetChars, defaultMaxSnippetChars, minSnippetChars, maxSnippetChars)
+	if err != nil {
+		return nil, err
+	}
+	detail, err := resolveSearchDetail(in)
 	if err != nil {
 		return nil, err
 	}
@@ -148,7 +150,6 @@ func (s *Server) handleKnowledgeSearch(ctx context.Context, pc *domain.Principal
 	hits := mergeAdjacentHits(res.Hits)
 	hits = filterHitsByScoreRatio(hits, in.MinScoreRatio)
 
-	detail := resolveSearchDetail(in)
 	previewChars := defaultPreviewChars
 	items := make([]map[string]any, 0, len(hits))
 	anyTruncated := false
