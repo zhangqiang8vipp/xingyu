@@ -211,7 +211,7 @@ def _normalize_kind_items(bundle: dict[str, Any], kind: str) -> list[dict[str, A
     return items
 
 
-def _normalize_entry(kind: str, spec: dict[str, Any], source: str) -> dict[str, Any] | None:
+def _normalize_entry(kind: str, spec: dict[str, Any], source: str, preserve_source: bool = False) -> dict[str, Any] | None:
     if kind not in KINDS:
         return None
     key = slug_part(str(spec.get("key") or ""), "")
@@ -220,10 +220,15 @@ def _normalize_entry(kind: str, spec: dict[str, Any], source: str) -> dict[str, 
     enabled = spec.get("enabled", True)
     if isinstance(enabled, str):
         enabled = enabled.strip().lower() not in ("false", "0", "no", "off")
+    actual_source = source
+    if preserve_source:
+        candidate = str(spec.get("source") or "").strip()
+        if candidate in ("xingyu", "org", "project", "personal"):
+            actual_source = candidate
     entry: dict[str, Any] = {
         "kind": kind,
         "key": key,
-        "source": source,
+        "source": actual_source,
         "enabled": bool(enabled),
         "version": str(spec.get("version") or "0").strip() or "0",
         "description": str(spec.get("description") or "").strip(),
@@ -249,13 +254,13 @@ def _normalize_entry(kind: str, spec: dict[str, Any], source: str) -> dict[str, 
     return entry
 
 
-def normalize_bundle(bundle: dict[str, Any] | None, source: str) -> list[dict[str, Any]]:
+def normalize_bundle(bundle: dict[str, Any] | None, source: str, *, preserve_source: bool = False) -> list[dict[str, Any]]:
     if not isinstance(bundle, dict):
         return []
     out: list[dict[str, Any]] = []
     for kind in KINDS:
         for spec in _normalize_kind_items(bundle, kind):
-            entry = _normalize_entry(kind, spec, source)
+            entry = _normalize_entry(kind, spec, source, preserve_source=preserve_source)
             if entry:
                 out.append(entry)
     return out
@@ -732,17 +737,25 @@ def install_bundle(
     *,
     personal_bundle: dict[str, Any] | None = None,
     xingyu_global_bundle: dict[str, Any] | None = None,
+    effective_bundle: dict[str, Any] | None = None,
     agent_dir_override: str = "",
     enable_ai_journal: bool = True,
 ) -> dict[str, Any]:
-    """Merge + dedupe + install the effective bundle into the project agent directory."""
+    """Merge + dedupe + install the effective bundle into the project agent directory.
+
+    If `effective_bundle` is supplied (e.g. from MCP `agent_bootstrap_get`), it is
+    already merged server-side and its entry `source` metadata is preserved.
+    """
     project_dir = Path(project_dir).resolve()
     project_dir.mkdir(parents=True, exist_ok=True)
-    entries = merge_bundles(
-        org_bundle, project_bundle,
-        personal_bundle=personal_bundle,
-        xingyu_global_bundle=xingyu_global_bundle,
-    )
+    if effective_bundle is not None:
+        entries = normalize_bundle(effective_bundle, "effective", preserve_source=True)
+    else:
+        entries = merge_bundles(
+            org_bundle, project_bundle,
+            personal_bundle=personal_bundle,
+            xingyu_global_bundle=xingyu_global_bundle,
+        )
     bundle_hash = effective_bundle_hash(entries)
     agent_slug_name = agent_slug(agent)
     agent_dir = agent_project_dir(project_dir, agent, override=agent_dir_override)
@@ -875,6 +888,41 @@ def install_bundle(
     }
 
 
+def fetch_bootstrap_effective(
+    url: str,
+    pat: str,
+    *,
+    room: str = "",
+    agent: str = "",
+    project_space_id: str = "",
+    call_fn: Callable[..., dict[str, Any]] = mcp_call,
+) -> dict[str, Any] | None:
+    """Preferred path: ask XINGYU MCP to resolve + merge all four layers server-side.
+
+    Returns None when the connected server is older and lacks `agent_bootstrap_get`,
+    so callers can transparently fall back to the four-document fetch.
+    """
+    if not url or not pat:
+        return None
+    args: dict[str, Any] = {}
+    if room.strip():
+        args["room"] = room.strip()
+    if agent.strip():
+        args["agent"] = agent.strip()
+    if project_space_id.strip():
+        args["project_space_id"] = project_space_id.strip()
+    try:
+        res = call_fn(url, pat, "agent_bootstrap_get", args) or {}
+    except Exception:
+        return None
+    if not isinstance(res, dict) or not res.get("ok"):
+        return None
+    effective = res.get("effective")
+    if not isinstance(effective, dict):
+        return None
+    return res
+
+
 def bootstrap_project(
     project_dir: Path,
     agent: str,
@@ -891,7 +939,37 @@ def bootstrap_project(
     enable_ai_journal: bool = True,
     call_fn: Callable[..., dict[str, Any]] = mcp_call,
 ) -> dict[str, Any]:
-    """Fetch (unless bundles supplied), merge and install a project bootstrap."""
+    """Fetch (unless bundles supplied), merge and install a project bootstrap.
+
+    When no explicit bundles are supplied and URL/PAT are available, prefer the
+    MCP `agent_bootstrap_get` merged payload (single round-trip, four layers,
+    fixed precedence). Fall back to direct document reads on older servers.
+    """
+    if (
+        xingyu_global_bundle is None
+        and org_bundle is None
+        and personal_bundle is None
+        and project_bundle is None
+    ):
+        effective_info = fetch_bootstrap_effective(
+            url, pat, room=room, agent=agent,
+            project_space_id=project_space_id, call_fn=call_fn,
+        )
+        if effective_info is not None:
+            install_res = install_bundle(
+                Path(project_dir), agent, room, {}, {},
+                effective_bundle=effective_info.get("effective") or {},
+                agent_dir_override=agent_dir_override,
+                enable_ai_journal=enable_ai_journal,
+            )
+            sources = effective_info.get("sources")
+            install_res["sources"] = sources if isinstance(sources, dict) else {
+                "xingyu": "", "org": "", "personal": "", "project": "",
+            }
+            install_res["warnings"] = effective_info.get("warnings") or []
+            install_res["bootstrap_source"] = "mcp.agent_bootstrap_get"
+            return install_res
+
     fetch_info: dict[str, Any] = {}
     if (
         xingyu_global_bundle is None
@@ -930,6 +1008,7 @@ def bootstrap_project(
             "project": fetch_info.get("project_source", ""),
         }
         install_res["warnings"] = fetch_info.get("warnings", [])
+        install_res["bootstrap_source"] = "documents"
     return install_res
 
 

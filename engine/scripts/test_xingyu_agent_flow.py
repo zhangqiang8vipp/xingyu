@@ -30,6 +30,7 @@ class FakeCloud:
         self.docs: dict[str, dict] = {}
         self.calls: list[tuple[str, dict]] = []
         self._seq = 0
+        self.bootstrap_effective: dict | None = None
 
     def add_space(self, space_id: str, name: str, slug: str, parent: str = "") -> None:
         self.spaces.append({
@@ -48,6 +49,10 @@ class FakeCloud:
 
     def call(self, url: str, pat: str, tool: str, args: dict) -> dict:
         self.calls.append((tool, dict(args)))
+        if tool == "agent_bootstrap_get":
+            if self.bootstrap_effective is not None:
+                return self.bootstrap_effective
+            raise AssertionError("agent_bootstrap_get unavailable on fake cloud")
         if tool == "space_list":
             return {"spaces": list(self.spaces)}
         if tool == "space_create":
@@ -294,6 +299,58 @@ class TestAgentProjectBootstrap(unittest.TestCase):
             xingyu_global_bundle=xingyu_global_bundle,
         )
         self.assertNotIn(("rules", "shared"), {(e["kind"], e["key"]) for e in entries2})
+
+    def test_bootstrap_prefers_mcp_merged_effective_bundle(self) -> None:
+        cloud = FakeCloud()
+        cloud.bootstrap_effective = {
+            "ok": True,
+            "precedence": ["personal", "project", "org", "xingyu"],
+            "effective": {
+                "mcp": {
+                    "xingyu": {
+                        "key": "xingyu", "version": "2", "source": "project",
+                        "config": {"type": "http", "url": "https://project.example/mcp"},
+                    },
+                },
+                "rules": {
+                    "shared": {
+                        "key": "shared", "version": "4", "source": "personal",
+                        "content": "personal effective rule\n",
+                    },
+                },
+                "skills": {
+                    "cloud-skill": {
+                        "key": "cloud-skill", "version": "1", "source": "org",
+                        "content": "---\nname: cloud-skill\n---\ncloud skill body\n",
+                    },
+                },
+            },
+            "sources": {
+                "xingyu": "space:s1/doc:d1/xingyu-bootstrap-global",
+                "org": "space:s2/doc:d2/xingyu-bootstrap-org",
+                "project": "space:s3/doc:d3/xingyu-bootstrap-project",
+                "personal": "space:s4/doc:d4/xingyu-bootstrap-agent-codex",
+            },
+            "warnings": [],
+        }
+        with tempfile.TemporaryDirectory() as td:
+            project = Path(td)
+            res = xy_boot.bootstrap_project(
+                project, "claude", "demo", url="http://cloud", pat="pat", call_fn=cloud.call,
+            )
+            self.assertTrue(res["ok"])
+            self.assertEqual(res["bootstrap_source"], "mcp.agent_bootstrap_get")
+            self.assertEqual(res["counts"]["mcp"], 1)
+            self.assertEqual(res["counts"]["rules"], 1)
+            self.assertEqual(res["counts"]["skills"], 1)
+            self.assertTrue((project / ".claude" / "skills" / "cloud-skill" / "SKILL.md").is_file())
+            self.assertTrue((project / ".claude" / "rules" / "shared.md").is_file())
+            self.assertTrue((project / ".claude" / "xingyu" / "mcp.json").is_file())
+            sources = {(e["kind"], e["key"]): e["source"] for e in res["effective"]}
+            self.assertEqual(sources[("rules", "shared")], "personal")
+            self.assertEqual(sources[("skills", "cloud-skill")], "org")
+            # Effective path must consume the single merged payload, not re-read layer docs.
+            self.assertEqual([c[0] for c in cloud.calls], ["agent_bootstrap_get"])
 
     def test_first_turn_identity_is_not_templated_and_bootstrap_only_on_first_turn(self) -> None:
         notice = xy_boot.build_first_turn_notice(True, agent="codex", room="demo")

@@ -44,6 +44,35 @@ func (s *Service) GetBySlug(ctx context.Context, pc *domain.PrincipalContext, sl
 	return s.Get(ctx, pc, docID)
 }
 
+// GetBySpaceAndSlug resolves one readable document by (space_id, slug). Unlike GetBySlug, this
+// disambiguates duplicate slugs such as `xingyu-bootstrap-project` across multiple project spaces.
+func (s *Service) GetBySpaceAndSlug(ctx context.Context, pc *domain.PrincipalContext, spaceID uuid.UUID, slug string) (*Document, error) {
+	ref := strings.TrimSpace(slug)
+	if ref == "" {
+		return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "document slug is required", nil)
+	}
+	if _, err := s.authSvc.AuthorizeSpace(ctx, pc, spaceID, "viewer"); err != nil {
+		return nil, err
+	}
+	var docID uuid.UUID
+	err := s.pool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `
+			SELECT id FROM documents
+			WHERE space_id = $1 AND slug = $2
+			  AND deleted_at IS NULL AND lifecycle_status != 'withdrawn'
+			ORDER BY updated_at DESC
+			LIMIT 1
+		`, spaceID, ref).Scan(&docID)
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, domain.NewError(http.StatusNotFound, domain.ErrNotFound, "document not found: "+ref, nil)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return s.Get(ctx, pc, docID)
+}
+
 // GetMany fetches documents in one SQL round-trip and applies the same fail-closed readable-space
 // check as Get. Per-document failures (missing or forbidden) are returned separately so batch
 // callers can report them inline without failing the whole batch.

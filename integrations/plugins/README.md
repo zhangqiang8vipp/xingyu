@@ -82,3 +82,10 @@ node integrations/plugins/sync-skills.mjs
 ```
 
 服务端同时通过 MCP resource 暴露 `xingyu://skill/xingyu-knowledge/SKILL.md` 和 `manifest.json`。
+
+云端四层 Agent 配置（个人 > 项目 > 组织内部 > XINGYU 全局）也直接对接到 MCP：
+
+- 工具 `agent_bootstrap_get(room, agent)`：返回合并后的 `effective`（`mcp` / `rules` / `skills`）与来源，可直接安装到项目 Agent 目录。
+- 资源 `xingyu://bootstrap/current?room=&agent=`、`xingyu://skills/catalog?room=&agent=`、`xingyu://skill/<key>/SKILL.md?room=&agent=`。
+
+`xingyu bootstrap --apply` 会优先调用 `agent_bootstrap_get`，旧服务端不支持时自动回退逐篇读取配置文档。

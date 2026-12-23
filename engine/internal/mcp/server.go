@@ -49,7 +49,7 @@ var mcpWarRoomToolSet = map[string]bool{
 }
 
 // toolAllowedByToolset decides which tools are visible in tools/list.
-// Empty filter defaults to the 10-tool core set. Filter accepts comma-separated
+// Empty filter defaults to the 11-tool core set. Filter accepts comma-separated
 // toolsets (core,knowledge,...), "all"/"*", or the legacy "war-room" preset.
 // Profiles/PAT scopes remain the actual authorization boundary.
 func toolAllowedByToolset(t ToolDef, filter string) bool {
@@ -140,7 +140,7 @@ type EventBroadcaster interface {
 	Broadcast(tenantID uuid.UUID, eventType string, payload any)
 }
 
-// Server implements MCP 2026-07-28 stateless Streamable HTTP + stdio over the 11 core tools and 4 XCDP resources.
+// Server implements MCP 2026-07-28 stateless Streamable HTTP + stdio over the 11 core tools and XCDP resources.
 type Server struct {
 	authSvc       *auth.Service
 	spaceSvc      *space.Service
@@ -228,6 +228,7 @@ func registerCoreTools() []ToolDef {
 		// Core (7): always loaded; keep this budget <= 8. knowledge_search MUST stay first so
 		// keyword-based tool discovery that truncates its results still surfaces the primary read tool.
 		{Name: "knowledge_search", Title: "知识检索（全空间通用知识库）", Profile: "reader", Toolset: "core", Meta: map[string]any{"anthropic/alwaysLoad": true}, Description: "Use FIRST ONLY for questions about content stored in XINGYU spaces (manuals/docs/chapters/ledgers/records/decisions); do NOT call for local files, code edits, shell commands, live web, or chit-chat. 全空间通用知识库检索（不限行业/领域/单个空间）：查文档、章节、段落、台账、手册、接口、配置、参数、日志、告警、记录、纪要、代码说明、检索片段等；中英文及技术术语均可，覆盖研发、运维、安全、医疗卫健、政务、项目、学习、生活等各类知识。先检索，不要先扫目录或大纲；一次返回每条命中的 space_id、章节路径(ast_path)、片段(snippet)、行号(lines)、document_id/chunk_id，以及 elapsed_ms 服务端耗时。space_id 支持 uuid/slug/name 或数组，省略即搜索全部可读空间；detail=auto 默认 top1 完整块，snippet_complete=true 可直接引用、无需再读；仅截断时再 document_get(mode='hit')。", InputSchema: obj(map[string]any{"query": str, "space_id": spaceRef, "tier": str, "top_k": num, "detail": enum("auto", "brief", "compact", "full"), "max_snippet_chars": num, "min_score_ratio": map[string]any{"type": "number"}, "private_key": str}, "query")},
+		{Name: "agent_bootstrap_get", Title: "读取 Agent 自举配置（个人 > 项目 > 组织 > 全局）", Profile: "reader", Toolset: "core", Meta: map[string]any{"anthropic/alwaysLoad": true}, Description: "Use to fetch the effective Agent bootstrap bundle for the current user/project: 合并 XINGYU 全局、组织内部、项目、个人四层文档（xingyu-bootstrap-global/org/project/personal）中的 MCP、规则、技能 skills；优先级固定为 个人 > 项目 > 组织内部 > XINGYU 全局，高层按 kind+key 覆盖，enabled:false 屏蔽低层。返回可直接安装的 effective bundle、来源文档与告警；也支持 MCP 资源 xingyu://bootstrap/current?room=&agent= 与 xingyu://skills/catalog。传入 room/agent 以解析项目与个人配置；首次接入、安装规则/技能/MCP 时调用。", InputSchema: obj(map[string]any{"room": str, "agent": str, "project_space_id": str, "include_layers": boolT})},
 		{Name: "space_list", Title: "空间列表", Profile: "reader", Toolset: "core", Description: "List readable spaces. Use when choosing a space_id to scope knowledge_search across any workspace or domain. Returns id/name/slug/description; descriptions are trigger metadata.", InputSchema: obj(map[string]any{"workspace_id": str, "limit": num})},
 		{Name: "document_get", Title: "读取文档（片段/章节/大纲）", Profile: "reader", Toolset: "core", Meta: map[string]any{"anthropic/alwaysLoad": true}, Description: "Fallback reader after knowledge_search. Use only when knowledge_search misses, or to expand a hit or read a known section. mode=hit (chunk_id/chunk_ids from search), section (start_line..end_line), outline (broad browsing only), history, relations, full. Prefer hit/section; never outline several large docs before searching.", InputSchema: obj(map[string]any{"document_id": str, "chunk_id": str, "chunk_ids": strArr, "mode": enum("outline", "section", "hit", "history", "relations", "full"), "start_line": num, "end_line": num, "before": num, "after": num, "max_chars": num, "limit": num, "include_related": boolT, "private_key": str, "reveal_vaults": boolT})},
 		{Name: "document_patch", Profile: "writer", Toolset: "core", Description: "Incremental edit; use for most changes (replace_text/replace_lines/replace_section/append/insert_after_heading). Use document_update only for full rewrites.", InputSchema: obj(map[string]any{
@@ -498,7 +499,7 @@ func xingyuServerIcons() []map[string]any {
 const serverInstructions = "XINGYU Knowledge OS & War Room. Default toolset is core (10 tools); request more with /mcp?toolset=core,knowledge,memory,docs,rooms,publish,admin (or ?toolset=all), or read resource xingyu://tools/catalog then xingyu://tools/schema/<name> on demand. " +
 	"READ ORDER (important): 先检索，未命中再读大纲/全文。XINGYU 是全空间通用知识库，适用于所有空间和领域（研发、运维、安全、医疗卫健、政务、项目、学习、生活等），中英文和自然语言关键词均可。ONLY for questions about content stored in XINGYU; do NOT call knowledge_search for local files, code edits, shell commands, live web, or chit-chat. For a question about stored knowledge, call knowledge_search FIRST — do not start with document_list or document_get(outline). Default detail='auto' returns top1 full chunk with chapter path (ast_path), line range (lines), chunk_id/document_id; snippet_complete=true is citable directly, do not re-read. " +
 	"Only if knowledge_search misses or the question is broad: document_list -> document_get(mode='section'|'hit'); use document_get(mode='outline') only as a last resort for open-ended browsing, never pull outlines of several large docs before searching. " +
-	"Other tools: space_list finds space_id/descriptions; document_patch edits; document_create(source_url=...) ingests web pages. War Room: room_read first; room_post kickoff and each agent result; never batch silently. Skill: resource xingyu://skill/xingyu-knowledge/SKILL.md (thin routing rules; auto-installable by clients that support MCP skill resources). Playbook: resource xingyu://guide/product-manual."
+	"Other tools: space_list finds space_id/descriptions; document_patch edits; document_create(source_url=...) ingests web pages. War Room: room_read first; room_post kickoff and each agent result; never batch silently. Agent bootstrap: call agent_bootstrap_get (or resource xingyu://bootstrap/current?room=&agent=) to fetch the effective MCP/rules/skills bundle across personal > project > org > XINGYU global; cloud skills are readable as xingyu://skill/<key>/SKILL.md?room=&agent= and cataloged at xingyu://skills/catalog. Skill: resource xingyu://skill/xingyu-knowledge/SKILL.md (thin routing rules; auto-installable by clients that support MCP skill resources). Playbook: resource xingyu://guide/product-manual."
 
 func (s *Server) Dispatch(ctx context.Context, pc *domain.PrincipalContext, req RPCRequest) RPCResponse {
 	switch req.Method {
@@ -563,6 +564,8 @@ func (s *Server) Dispatch(ctx context.Context, pc *domain.PrincipalContext, req 
 				"resources": []map[string]any{
 					{"uri": "xingyu://skill/xingyu-knowledge/SKILL.md", "name": "XINGYU Knowledge Routing Skill (Thin; Auto-Installable)", "description": "Thin routing skill for XINGYU MCP knowledge_search (search-first, stop when complete; no local code/shell/web).", "mimeType": "text/markdown", "icons": xingyuServerIcons()},
 					{"uri": "xingyu://skill/xingyu-knowledge/manifest.json", "name": "XINGYU Knowledge Skill Manifest", "description": "Machine-readable skill manifest for client auto-install.", "mimeType": "application/json", "icons": xingyuServerIcons()},
+					{"uri": "xingyu://bootstrap/current", "name": "Effective Agent Bootstrap Config (personal > project > org > XINGYU global)", "description": "Merged MCP, rules and skills bundle from the four cloud bootstrap layers; supports ?room=&agent=&project_space_id=.", "mimeType": "application/json"},
+					{"uri": "xingyu://skills/catalog", "name": "Effective Agent Skills, Rules & MCP Catalog", "description": "Lists all effective skills/rules/MCP from the merged bootstrap layers plus per-skill resource URIs; supports ?room=&agent=&project_space_id=.", "mimeType": "application/json"},
 					{"uri": "xingyu://guide/product-manual", "name": "XINGYU Product Manual & Workflow Playbook (Read Once)", "mimeType": "text/markdown"},
 					{"uri": "xingyu://tools/catalog", "name": "Available MCP Tools Catalog (Lightweight; Read Before Loading Optional Toolsets)", "mimeType": "application/json"},
 					{"uri": "xingyu://spaces/tree", "name": "Readable Knowledge Spaces Tree", "mimeType": "application/json"},
@@ -574,6 +577,8 @@ func (s *Server) Dispatch(ctx context.Context, pc *domain.PrincipalContext, req 
 				},
 				"resourceTemplates": []map[string]any{
 					{"uriTemplate": "xingyu://tools/schema/{name}", "name": "On-Demand MCP Tool Schema", "mimeType": "application/json"},
+					{"uriTemplate": "xingyu://skill/{key}/SKILL.md{?room,agent}", "name": "Effective Agent Skill (cloud bootstrap + built-in)", "mimeType": "text/markdown"},
+					{"uriTemplate": "xingyu://bootstrap/current{?room,agent,project_space_id}", "name": "Effective Agent Bootstrap Bundle", "mimeType": "application/json"},
 				},
 			},
 		}
@@ -653,6 +658,20 @@ func (s *Server) callTool(ctx context.Context, pc *domain.PrincipalContext, name
 		name = mapped
 	}
 	switch name {
+	case "agent_bootstrap_get":
+		var in struct {
+			Room           string `json:"room"`
+			Agent          string `json:"agent"`
+			ProjectSpaceID string `json:"project_space_id"`
+			IncludeLayers  bool   `json:"include_layers"`
+		}
+		if len(raw) > 0 {
+			if err := json.Unmarshal(raw, &in); err != nil {
+				return nil, err
+			}
+		}
+		return s.bootstrapBundle(ctx, pc, in.Room, in.Agent, in.ProjectSpaceID, in.IncludeLayers)
+
 	case "identity.whoami":
 		return map[string]any{
 			"actor_principal_id": pc.ActorID,

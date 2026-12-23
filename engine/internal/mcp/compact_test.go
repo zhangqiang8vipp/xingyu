@@ -21,8 +21,8 @@ func TestPureV2ToolsAndCompactProjections(t *testing.T) {
 
 	resp := srv.Dispatch(context.Background(), pc, RPCRequest{JSONRPC: "2.0", ID: []byte("1"), Method: "tools/list"})
 	tools := resp.Result.(map[string]any)["tools"].([]ToolDef)
-	if len(tools) != 10 {
-		t.Fatalf("expected 10 default core tools, got %d", len(tools))
+	if len(tools) != 11 {
+		t.Fatalf("expected 11 default core tools, got %d", len(tools))
 	}
 	fakeKey := "sk-proj-" + "test1234567890abcdefghij123456"
 	redacted, findings := SanitizeMarkdown("key=" + fakeKey + " ip=192.168.1.42 dsn=postgres://u:secret@db:5432/x")
@@ -76,8 +76,8 @@ func TestPureV2ToolsAndCompactProjections(t *testing.T) {
 	coreCtx := context.WithValue(context.Background(), mcpToolSetKey, "core")
 	coreResp := srv.Dispatch(coreCtx, pc, RPCRequest{JSONRPC: "2.0", ID: []byte("4"), Method: "tools/list"})
 	coreTools := coreResp.Result.(map[string]any)["tools"].([]ToolDef)
-	if len(coreTools) != 10 {
-		t.Fatalf("expected 10 core profile tools, got %d", len(coreTools))
+	if len(coreTools) != 11 {
+		t.Fatalf("expected 11 core profile tools, got %d", len(coreTools))
 	}
 	hasKnowledgeSearch := false
 	for _, td := range coreTools {
@@ -129,8 +129,8 @@ func TestToolSurfaceGovernanceAndDiscovery(t *testing.T) {
 	// Total surface <= 30, every toolset <= 8, core = 7, names unique/dot-free, annotations complete.
 	allResp := srv.Dispatch(WithToolset(bg, "all"), pc, RPCRequest{JSONRPC: "2.0", ID: []byte("1"), Method: "tools/list"})
 	allTools := allResp.Result.(map[string]any)["tools"].([]ToolDef)
-	if len(allTools) > 33 || len(allTools) != 33 {
-		t.Fatalf("expected 33 total tools (<=33), got %d", len(allTools))
+	if len(allTools) > 34 || len(allTools) != 34 {
+		t.Fatalf("expected 34 total tools (<=34), got %d", len(allTools))
 	}
 	seen := map[string]bool{}
 	perToolset := map[string]int{}
@@ -155,13 +155,13 @@ func TestToolSurfaceGovernanceAndDiscovery(t *testing.T) {
 			}
 		}
 	}
-	if perToolset["core"] != 10 {
-		t.Fatalf("core toolset must be 10, got %d", perToolset["core"])
+	if perToolset["core"] != 11 {
+		t.Fatalf("core toolset must be 11, got %d", perToolset["core"])
 	}
 	for ts, n := range perToolset {
 		maxTools := 8
 		if ts == "core" {
-			maxTools = 10
+			maxTools = 11
 		}
 		if n > maxTools {
 			t.Fatalf("toolset %q has %d tools (>%d)", ts, n, maxTools)
@@ -199,7 +199,7 @@ func TestToolSurfaceGovernanceAndDiscovery(t *testing.T) {
 	if err := json.Unmarshal([]byte(contents[0]["text"].(string)), &catPayload); err != nil {
 		t.Fatalf("catalog JSON invalid: %v", err)
 	}
-	if catPayload.Counts["core"] != 10 || len(catPayload.Toolsets) < 7 || !strings.Contains(catPayload.HowTo, "toolset=") {
+	if catPayload.Counts["core"] != 11 || len(catPayload.Toolsets) < 7 || !strings.Contains(catPayload.HowTo, "toolset=") {
 		t.Fatalf("unexpected catalog payload: %+v", catPayload)
 	}
 

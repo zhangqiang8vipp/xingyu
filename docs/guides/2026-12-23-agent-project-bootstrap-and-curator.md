@@ -39,7 +39,17 @@ xingyu bootstrap-publish --scope personal --file E:\tmp\xingyu-personal.json
 xingyu bootstrap-publish --scope personal --agent codex --file E:\tmp\xingyu-codex.json
 ```
 
-也可以在 XINGYU 网页知识库里手工新建同 slug 的文档；或者用 MCP `document_create` 按同样 slug 写入。发布后，客户端首次接入执行 `xingyu bootstrap --dir . --agent <agent> --room <room> --apply` 时会一次读取 XINGYU 全局 + 组织 + 项目 + 个人四层并合并安装。
+也可以在 XINGYU 网页知识库里手工新建同 slug 的文档；或者用 MCP `document_create` 按同样 slug 写入。发布后，客户端首次接入执行 `xingyu bootstrap --dir . --agent <agent> --room <room> --apply` 时会优先通过 MCP `agent_bootstrap_get` 一次性拿到四层合并结果并安装；旧服务端不支持该工具时自动回退为逐篇读取文档。
+
+### MCP 直接对接
+
+XINGYU MCP 服务端已直接暴露自举配置与云端技能：
+
+- 工具 `agent_bootstrap_get(room, agent, project_space_id?, include_layers?)`：服务端按 **个人 > 项目 > 组织内部 > XINGYU 全局** 解析文档、合并、去重，返回 `{effective, counts, sources, warnings}`；`effective` 可直接安装。
+- 资源 `xingyu://bootstrap/current?room=&agent=&project_space_id=`：与工具相同，额外带 `layers`，支持 `resources/read`。
+- 资源 `xingyu://skills/catalog?room=&agent=`：列出当前生效的 skills / rules / mcp 及来源。
+- 资源 `xingyu://skill/<key>/SKILL.md?room=&agent=`：直接读取云端生效技能全文；内置 `xingyu://skill/xingyu-knowledge/SKILL.md` 仍可用。
+- 内置技能 `xingyu-knowledge` 的最短路径已加入 `agent_bootstrap_get` 与上述资源入口，客户端读取该技能后无需再逐层扫配置文档。
 
 示例：
 
