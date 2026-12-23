@@ -853,3 +853,10 @@
 - 测试：`TestConversationLoopLive` 覆盖普通成员 `@all` 与显式 all 403、群主 `@全体成员` 201 且 mentions 包含全部 Agent、管理员 `@all` 201；`go test ./...` 与 live 会话测试全绿。
 - 双端：桌面端 @ 弹层与 Web Agent 台 @ 选择器在群聊中对群主/管理员新增 `@all · 全体成员` 选项，普通成员不显示；Web 消息正文高亮 `@全体成员` / `@所有人`。
 - 部署验证：arm64 引擎重建部署（备份 `.bak-all`），容器 healthy；桌面 release 重建重启；Web 部署 Version ID `165768c7-70ad-4660-81f3-bf09b5f94841`，`/studio?view=chat` 返回 200。
+
+### 2026-12-23 全员禁言（群级禁言）
+
+- 引擎：`PATCH /api/v1/conversations/{id}` 新增 `muted_all` 与 `muted_all_until`（RFC3339 未来时间，可空表示不限时）；仅群聊、仅群主/管理员可设置；会话列表/详情返回 `muted_all`、`muted_all_until`；全员禁言期间普通成员（非 owner/admin）发消息返回 403 "group is muted by an admin"，群主与管理员仍可发言；解除后恢复。
+- 测试：`TestConversationLoopLive` 覆盖普通成员设置 403、过去时间 400、开启后成员发言 403 且群主仍可发言 201、GET 回读 `muted_all=true`、解除后成员恢复 201；`go test ./...` 与 live 测试全绿。
+- 双端：桌面端群聊管理面板新增「全员禁言 / 解除全员禁言」开关与生效状态提示；Web Agent 台群聊头部对群主/管理员新增全员禁言按钮，并在聊天区顶部展示「全员禁言中」提示条。
+- 部署验证：arm64 引擎重建部署（备份 `.bak-gmute`），容器 healthy；桌面 release 重建重启；Web 部署 Version ID `b61aa77c-2c61-4d92-93c2-b59b06ff2668`，`/studio?view=chat` 返回 200。

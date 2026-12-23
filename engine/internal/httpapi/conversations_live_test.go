@@ -913,6 +913,35 @@ func TestConversationLoopLive(t *testing.T) {
 	if code, _ := liveJSON(t, srv, "PATCH", memberPath+"?type=human", token, map[string]any{"role": "member"}); code != 200 {
 		t.Fatalf("demote admin after @all = %d", code)
 	}
+	// Group-wide mute: owner/admin can mute everyone except themselves; regular members are blocked until unmuted.
+	if code, _ := liveJSON(t, srv, "PATCH", "/api/v1/conversations/"+roleGroupID, colleagueToken, map[string]any{"muted_all": true}); code != 403 {
+		t.Fatalf("member muting all = %d, want 403", code)
+	}
+	if code, _ := liveJSON(t, srv, "PATCH", "/api/v1/conversations/"+roleGroupID, token, map[string]any{"muted_all_until": "2000-01-01T00:00:00Z"}); code != 400 {
+		t.Fatalf("past muted_all_until = %d, want 400", code)
+	}
+	if code, ga := liveJSON(t, srv, "PATCH", "/api/v1/conversations/"+roleGroupID, token, map[string]any{"muted_all": true}); code != 200 {
+		t.Fatalf("owner mute all = %d %v", code, ga)
+	} else if data, _ := ga["data"].(map[string]any); data == nil || data["muted_all"] != true {
+		t.Fatalf("mute all response missing muted_all: %v", ga)
+	}
+	if code, _ := liveJSON(t, srv, "POST", "/api/v1/conversations/"+roleGroupID+"/messages", colleagueToken, map[string]any{"body": "group muted should fail"}); code != 403 {
+		t.Fatalf("member post under group mute = %d, want 403", code)
+	}
+	if code, _ := liveJSON(t, srv, "POST", "/api/v1/conversations/"+roleGroupID+"/messages", token, map[string]any{"body": "owner can still talk"}); code != 201 {
+		t.Fatalf("owner post under group mute = %d, want 201", code)
+	}
+	if code, gr := liveJSON(t, srv, "GET", "/api/v1/conversations/"+roleGroupID, token, nil); code != 200 {
+		t.Fatalf("get role group under mute = %d", code)
+	} else if data, _ := gr["data"].(map[string]any); data == nil || data["muted_all"] != true {
+		t.Fatalf("expected muted_all true on read, got %v", gr["data"])
+	}
+	if code, _ := liveJSON(t, srv, "PATCH", "/api/v1/conversations/"+roleGroupID, token, map[string]any{"muted_all": false}); code != 200 {
+		t.Fatalf("owner unmute all = %d", code)
+	}
+	if code, _ := liveJSON(t, srv, "POST", "/api/v1/conversations/"+roleGroupID+"/messages", colleagueToken, map[string]any{"body": "unmuted group post ok"}); code != 201 {
+		t.Fatalf("member post after group unmute = %d, want 201", code)
+	}
 	// my_role is exposed on conversation reads.
 	if code, convRead := liveJSON(t, srv, "GET", "/api/v1/conversations/"+roleGroupID, token, nil); code != 200 {
 		t.Fatalf("get role group = %d", code)

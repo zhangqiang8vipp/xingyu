@@ -2937,6 +2937,35 @@
       annSec.appendChild(annArea);
       annSec.appendChild(annRow);
       pane.appendChild(annSec);
+
+      const muteAllSec = document.createElement("div");
+      muteAllSec.className = "cm-section";
+      const muteAllLabel = document.createElement("div");
+      muteAllLabel.className = "cm-label";
+      const muteAllActive = !!c.muted_all && (!c.muted_all_until || new Date(c.muted_all_until).getTime() > Date.now());
+      muteAllLabel.textContent = "全员禁言" + (muteAllActive ? " · 生效中" : "");
+      const muteAllBtn = document.createElement("button");
+      muteAllBtn.type = "button";
+      muteAllBtn.className = "mini" + (muteAllActive ? " strong" : "");
+      muteAllBtn.textContent = muteAllActive ? "解除全员禁言" : "开启全员禁言";
+      muteAllBtn.addEventListener("click", async () => {
+        const next = !muteAllActive;
+        if (!confirm(next ? "开启全员禁言？除群主和管理员外，其他成员将不能发言。" : "解除全员禁言？")) return;
+        muteAllBtn.disabled = true;
+        try {
+          const res = await studio("PATCH", "/conversations/" + encodeURIComponent(c.id), { muted_all: next });
+          const d = res && res.data ? res.data : {};
+          c.muted_all = d.muted_all !== undefined ? !!d.muted_all : next;
+          c.muted_all_until = d.muted_all_until || "";
+          ws.convs.forEach((x) => { if (x.id === c.id) { x.muted_all = c.muted_all; x.muted_all_until = c.muted_all_until; } });
+          renderChatHeader();
+          showWsToast(c.muted_all ? "已开启全员禁言" : "已解除全员禁言");
+        } catch (e) { showWsToast(wsErr(e)); }
+        finally { muteAllBtn.disabled = false; }
+      });
+      muteAllSec.appendChild(muteAllLabel);
+      muteAllSec.appendChild(muteAllBtn);
+      pane.appendChild(muteAllSec);
     }
 
     const members = Array.isArray(c.members) ? c.members.slice() : [];

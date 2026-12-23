@@ -24,6 +24,7 @@ import {
   searchAllMessages,
   searchConversationMessages,
   setConversationAnnouncement,
+  setGroupMutedAll,
   setConversationAutoDigest,
   taskAction,
   updateMember,
@@ -878,6 +879,20 @@ export default function AgentChat({ demo, locale }: StudioProps) {
     }
   }
 
+  async function onToggleGroupMute() {
+    if (!active || demo) return;
+    const on = !!active.muted_all && (!active.muted_all_until || new Date(active.muted_all_until).getTime() > Date.now());
+    if (!window.confirm(on ? t("解除全员禁言？", "Unmute everyone?") : t("开启全员禁言？除群主和管理员外，其他成员将不能发言。", "Mute everyone except owner/admin?"))) return;
+    setError("");
+    try {
+      const res = await setGroupMutedAll(active.id, !on);
+      setConversations(prev => prev.map(c => (c.id === active.id ? { ...c, muted_all: res.muted_all, muted_all_until: res.muted_all_until || "" } : c)));
+      setDigestNote(res.muted_all ? t("已开启全员禁言。", "Group muted for members.") : t("已解除全员禁言。", "Group unmuted."));
+    } catch (e) {
+      setError(errText(e));
+    }
+  }
+
   async function retractMessage(messageId: string) {
     if (!active || demo) return;
     if (!window.confirm(t("撤回这条消息？撤回后仅显示「此消息已撤回」。", "Retract this message? It will only show as retracted."))) return;
@@ -960,6 +975,12 @@ export default function AgentChat({ demo, locale }: StudioProps) {
               title={t("编辑群公告，展示在群聊顶部", "Edit the announcement shown at the top of this group")}
               onClick={() => { setAnnounceDraft(active.announcement || ""); setAnnounceOpen(v => !v); }}
             >{announceOpen ? t("关闭公告", "Close notice") : t("群公告", "Announcement")}</button>}
+            {active.kind === "group" && canManageGroup && <button
+              className={"xm-digest-btn" + (active.muted_all && (!active.muted_all_until || new Date(active.muted_all_until).getTime() > Date.now()) ? " is-on" : "")}
+              disabled={demo}
+              title={t("全员禁言：仅群主和管理员可发言", "Mute all members except owner/admin")}
+              onClick={() => void onToggleGroupMute()}
+            >{active.muted_all && (!active.muted_all_until || new Date(active.muted_all_until).getTime() > Date.now()) ? t("解除全员禁言", "Unmute all") : t("全员禁言", "Mute all")}</button>}
             {features.conv_tasks && <button
               className={"xm-digest-btn" + (tasksOpen ? " is-on" : "")}
               disabled={demo}
@@ -1046,6 +1067,10 @@ export default function AgentChat({ demo, locale }: StudioProps) {
             <button type="button" className="xm-digest-btn is-on" disabled={announceBusy || demo} onClick={() => void saveAnnouncement()}>{announceBusy ? t("保存中…", "Saving…") : t("保存公告", "Save announcement")}</button>
             <button type="button" className="xm-digest-btn" onClick={() => setAnnounceOpen(false)}>{t("取消", "Cancel")}</button>
           </div>
+        </div>}
+        {active.kind === "group" && active.muted_all && (!active.muted_all_until || new Date(active.muted_all_until).getTime() > Date.now()) && <div className="xm-announce-banner" role="note">
+          <b>{t("全员禁言中", "Group muted")}</b>
+          <span>{t("除群主和管理员外，其他成员暂不能发言。", "Only the owner and admins can send messages right now.")}</span>
         </div>}
         {active.kind === "group" && !announceOpen && active.announcement && <div className="xm-announce-banner" role="note">
           <b>{t("群公告", "Announcement")}</b>
