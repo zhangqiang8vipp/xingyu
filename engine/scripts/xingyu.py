@@ -817,6 +817,26 @@ def cmd_bootstrap(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_bootstrap_publish(args: argparse.Namespace) -> int:
+    cfg = load_config()
+    url = args.url or cfg.get("url", "")
+    pat = args.pat or cfg.get("pat", "")
+    try:
+        bundle = json.loads(Path(args.file).read_text(encoding="utf-8"))
+    except Exception as exc:
+        print(json.dumps({"ok": False, "error": f"failed to read bundle JSON: {exc}"}, ensure_ascii=False))
+        return 1
+    room = args.room or infer_room_for_dir(cfg, Path("."))
+    sp = (cfg.get("project_spaces") or {}).get(room) or {}
+    project_space_id = args.project_space_id or str(sp.get("project_space_id") or sp.get("space_id") or "")
+    res = xy_boot.publish_bundle(
+        url, pat, scope=args.scope, bundle=bundle, room=room, agent=args.agent,
+        space_id=args.space_id, project_space_id=project_space_id,
+    )
+    print(json.dumps(res, ensure_ascii=False, indent=2))
+    return 0 if res.get("ok") else 1
+
+
 def _curator_config_from_args(args: argparse.Namespace) -> dict:
     cfg = load_config()
     ccfg = dict(cfg.get("curator") or {})
@@ -1322,6 +1342,17 @@ def build_parser() -> argparse.ArgumentParser:
     p_bs.add_argument("--url", default="")
     p_bs.add_argument("--pat", default="")
     p_bs.set_defaults(func=cmd_bootstrap)
+
+    p_bp = sub.add_parser("bootstrap-publish", help="Publish global/personal/project Agent config bundle to XINGYU cloud")
+    p_bp.add_argument("--scope", choices=["global", "org", "personal", "project"], required=True)
+    p_bp.add_argument("--file", required=True, help="JSON bundle file ({mcp, rules, skills})")
+    p_bp.add_argument("--room", default="")
+    p_bp.add_argument("--agent", default="", help="For personal scope: write agent-specific doc")
+    p_bp.add_argument("--space-id", default="")
+    p_bp.add_argument("--project-space-id", default="")
+    p_bp.add_argument("--url", default="")
+    p_bp.add_argument("--pat", default="")
+    p_bp.set_defaults(func=cmd_bootstrap_publish)
 
     p_cs = sub.add_parser("curator-summary", help="Run dedicated Curator model/CLI for daily/weekly/monthly summaries")
     p_cs.add_argument("layer", choices=["daily", "weekly", "monthly"])

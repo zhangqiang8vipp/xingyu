@@ -50,6 +50,11 @@ class FakeCloud:
         self.calls.append((tool, dict(args)))
         if tool == "space_list":
             return {"spaces": list(self.spaces)}
+        if tool == "space_create":
+            self._seq += 1
+            sid = f"space-{self._seq}"
+            self.add_space(sid, args["name"], args["slug"], parent=args.get("parent_space_id", ""))
+            return {"id": sid, "space_id": sid}
         if tool == "document_list":
             sid = args.get("space_id", "")
             return {
@@ -198,6 +203,58 @@ class TestAgentProjectBootstrap(unittest.TestCase):
             self.assertTrue(res["ok"])
             self.assertEqual(res["counts"]["total"], 0)
             self.assertFalse(xy_boot.needs_bootstrap(project, "codex", "empty-room"))
+
+    def test_publish_bundles_to_cloud_scopes_and_three_layer_merge(self) -> None:
+        cloud = FakeCloud()
+        cloud.add_space("sp-proj", "e2e-demo", "e2e-demo")
+        global_bundle = {
+            "rules": {"shared": {"version": "1", "content": "global rule"}},
+            "mcp": {"xingyu": {"version": "1", "config": {"url": "https://global.example/mcp"}}},
+        }
+        personal_bundle = {
+            "rules": {"shared": {"version": "2", "content": "personal rule"}},
+            "skills": {"personal-skill": {"version": "1", "content": "personal skill content"}},
+        }
+        project_bundle = {
+            "rules": {"shared": {"version": "3", "content": "project rule"}},
+            "skills": {"project-skill": {"version": "1", "content": "project skill content"}},
+        }
+        g = xy_boot.publish_bundle("http://cloud", "pat", scope="global", bundle=global_bundle, call_fn=cloud.call)
+        self.assertTrue(g["ok"])
+        self.assertEqual(g["action"], "created")
+        self.assertEqual(g["slug"], xy_boot.ORG_BUNDLE_SLUG)
+        self.assertEqual(len(cloud.spaces), 2)  # root config space + project space
+        g2 = xy_boot.publish_bundle("http://cloud", "pat", scope="global", bundle=global_bundle, call_fn=cloud.call)
+        self.assertEqual(g2["action"], "unchanged")
+        self.assertEqual(g2["doc_id"], g["doc_id"])
+
+        p = xy_boot.publish_bundle("http://cloud", "pat", scope="personal", agent="codex", bundle=personal_bundle, call_fn=cloud.call)
+        self.assertTrue(p["ok"])
+        self.assertEqual(p["slug"], "xingyu-bootstrap-agent-codex")
+        personal_space = next(s for s in cloud.spaces if s["slug"] == xy_boot.PERSONAL_SPACE_SLUG)
+        self.assertEqual(personal_space["parent_space_id"], g["space_id"])
+
+        pr = xy_boot.publish_bundle("http://cloud", "pat", scope="project", room="e2e-demo", bundle=project_bundle, call_fn=cloud.call)
+        self.assertTrue(pr["ok"])
+        self.assertEqual(pr["space_id"], "sp-proj")
+        self.assertEqual(pr["slug"], xy_boot.PROJECT_BUNDLE_SLUG)
+
+        fetched = xy_boot.fetch_cloud_bundles("http://cloud", "pat", room="e2e-demo", agent="codex", call_fn=cloud.call)
+        self.assertTrue(fetched["personal_source"].endswith("xingyu-bootstrap-agent-codex"))
+        self.assertTrue(fetched["org_source"].endswith(xy_boot.ORG_BUNDLE_SLUG))
+        entries = xy_boot.merge_bundles(
+            fetched["org_bundle"], fetched["project_bundle"], personal_bundle=fetched["personal_bundle"],
+        )
+        by_pair = {(e["kind"], e["key"]): e for e in entries}
+        self.assertEqual(by_pair[("rules", "shared")]["content"].strip(), "project rule")
+        self.assertEqual(by_pair[("rules", "shared")]["source"], "project")
+        self.assertIn(("skills", "personal-skill"), by_pair)
+        self.assertIn(("skills", "project-skill"), by_pair)
+
+        # Personal can also mask a global entry when project does not override it.
+        personal_mask = {"rules": {"shared": {"enabled": False}}}
+        entries2 = xy_boot.merge_bundles(global_bundle, {}, personal_bundle=personal_mask)
+        self.assertNotIn(("rules", "shared"), {(e["kind"], e["key"]) for e in entries2})
 
     def test_first_turn_identity_is_not_templated_and_bootstrap_only_on_first_turn(self) -> None:
         notice = xy_boot.build_first_turn_notice(True, agent="codex", room="demo")
