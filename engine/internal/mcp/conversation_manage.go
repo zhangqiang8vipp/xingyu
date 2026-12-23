@@ -42,7 +42,7 @@ func conversationManageTool() ToolDef {
 		Profile: "writer",
 		Toolset: "rooms",
 		Description: "Use to create an Agent Desk group or DM and manage its members without the Web UI. " +
-			"action=create makes a group (kind=group, default) or a dm (kind=dm, exactly one other member in members[]) owned by the calling user and adds members[] (\"agent:<handle>\" or \"human:<uuid>\"; bare values are agent handles); an existing DM pair is reused instead of duplicated. " +
+			"action=create makes a group (kind=group, default), a dm (kind=dm, exactly one other member in members[]) or a room-bound conversation (kind=room, requires room as the room key and reuses an existing conversation bound to that room); owned by the calling user and adds members[] (\"agent:<handle>\" or \"human:<uuid>\"; bare values are agent handles); an optional project_id (uuid) files the new conversation under that project just like REST POST /api/v1/conversations; an existing DM pair is reused instead of duplicated. " +
 			"action=add_members adds members[] to conversation_id (or room); action=remove_member removes member (\"agent:<handle>\" or \"human:<uuid>\"); action=rename sets title (<=80 chars, gated by conv_rename). " +
 			"action=update_member changes a human member's role (role: admin, member or readonly; ownership moves via transfer_owner only) and/or mute state (muted=true|false, or muted_until RFC3339 in the future which implies muted=true) on member (\"human:<uuid>\"; group only; owner/admin required; the owner cannot be changed, admins cannot manage other admins or grant admin, and you cannot change your own role or mute yourself). " +
 			"action=leave makes the calling user leave a group (the group owner must transfer ownership first); action=transfer_owner hands the group to another human member (member=\"human:<uuid>\", owner only; the previous owner becomes admin); action=dissolve soft-deletes a group for everyone (owner only, gated by conv_delete; memberships close and invites are revoked). " +
@@ -63,7 +63,8 @@ func conversationManageTool() ToolDef {
 			"properties": map[string]any{
 				"action":             map[string]any{"type": "string", "enum": []string{"create", "add_members", "remove_member", "rename", "update_member", "update_settings", "leave", "transfer_owner", "dissolve", "set_preferences", "edit_message", "retract_message", "create_invite", "list_invites", "revoke_invite", "list_join_requests", "approve_join_request", "reject_join_request", "pin_message", "unpin_message", "list_events", "get", "digest", "mark_unread"}},
 				"space_id":           map[string]any{"type": "string"},
-				"kind":               map[string]any{"type": "string", "enum": []string{"group", "dm"}},
+				"kind":               map[string]any{"type": "string", "enum": []string{"group", "dm", "room"}},
+				"project_id":         map[string]any{"type": "string"},
 				"title":              map[string]any{"type": "string"},
 				"conversation_id":    map[string]any{"type": "string"},
 				"room":               map[string]any{"type": "string"},
@@ -355,6 +356,7 @@ func (s *Server) handleConversationManage(ctx context.Context, pc *domain.Princi
 		ConversationID   string   `json:"conversation_id"`
 		Room             string   `json:"room"`
 		FromAgent        string   `json:"from_agent"`
+		ProjectID        string   `json:"project_id"`
 		Members          []string `json:"members"`
 		Member           string   `json:"member"`
 		Role             *string  `json:"role"`
@@ -393,6 +395,19 @@ func (s *Server) handleConversationManage(ctx context.Context, pc *domain.Princi
 		"create_invite", "list_invites", "revoke_invite", "list_join_requests", "approve_join_request", "reject_join_request", "pin_message", "unpin_message", "list_events", "get", "digest", "mark_unread":
 	default:
 		return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, actionList, nil)
+	}
+	var createKind string
+	if action == "create" {
+		createKind = strings.ToLower(strings.TrimSpace(in.Kind))
+		if createKind == "" {
+			createKind = "group"
+		}
+		if createKind != "group" && createKind != "dm" && createKind != "room" {
+			return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "kind must be group, dm, or room", nil)
+		}
+		if createKind == "room" && strings.TrimSpace(in.Room) == "" {
+			return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "room is required for kind=room", nil)
+		}
 	}
 	var inviteID, requestID uuid.UUID
 	var joinRequestStatus string
@@ -516,7 +531,7 @@ func (s *Server) handleConversationManage(ctx context.Context, pc *domain.Princi
 	agent := conversationCallerAgentHandle(in.FromAgent)
 	switch action {
 	case "create":
-		return s.conversationManageCreate(ctx, pc, in.Kind, in.Title, in.Members)
+		return s.conversationManageCreate(ctx, pc, createKind, in.Title, in.Room, in.ProjectID, in.Members)
 	case "add_members":
 		return s.conversationManageAddMembers(ctx, pc, in.ConversationID, in.Room, agent, in.Members)
 	case "remove_member":
@@ -1044,13 +1059,17 @@ func (s *Server) conversationManageSetPreferences(ctx context.Context, pc *domai
 // conversationManageCreate creates a group (default) or a one-to-one DM. The calling human is
 // always the owner; members[] adds active agent/human members. An existing DM pair (including a
 // soft-deleted one) is reused/revived in place, matching the REST create semantics.
-func (s *Server) conversationManageCreate(ctx context.Context, pc *domain.PrincipalContext, rawKind, rawTitle string, rawMembers []string) (any, error) {
+func (s *Server) conversationManageCreate(ctx context.Context, pc *domain.PrincipalContext, rawKind, rawTitle, rawRoom, rawProjectID string, rawMembers []string) (any, error) {
 	kind := strings.ToLower(strings.TrimSpace(rawKind))
 	if kind == "" {
 		kind = "group"
 	}
-	if kind != "group" && kind != "dm" {
-		return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "kind must be group or dm", nil)
+	if kind != "group" && kind != "dm" && kind != "room" {
+		return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "kind must be group, dm, or room", nil)
+	}
+	roomKey := strings.TrimSpace(rawRoom)
+	if kind == "room" && roomKey == "" {
+		return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "room is required for kind=room", nil)
 	}
 	creator := conversationMemberSpec{Type: "human", ID: pc.EffectiveUserID().String()}
 	others, err := parseConversationMemberList(rawMembers, creator.key())
@@ -1066,7 +1085,11 @@ func (s *Server) conversationManageCreate(ctx context.Context, pc *domain.Princi
 	}
 	members := append([]conversationMemberSpec{creator}, others...)
 	if title == "" {
-		title = defaultConversationTitle(kind, members)
+		if kind == "room" {
+			title = roomKey
+		} else {
+			title = defaultConversationTitle(kind, members)
+		}
 	}
 	var dmKey *string
 	if kind == "dm" {
@@ -1074,9 +1097,22 @@ func (s *Server) conversationManageCreate(ctx context.Context, pc *domain.Princi
 		dmKey = &k
 	}
 	newID := uuid.New()
+	room := newID.String()
+	if kind == "room" {
+		room = roomKey
+	}
+	var projectPtr *uuid.UUID
+	if p := strings.TrimSpace(rawProjectID); p != "" {
+		if parsed, perr := uuid.Parse(p); perr == nil && parsed != uuid.Nil {
+			projectPtr = &parsed
+		}
+	}
+	resProject := ""
+	if projectPtr != nil {
+		resProject = projectPtr.String()
+	}
 	var (
 		convID   uuid.UUID
-		room     = newID.String()
 		resTitle = title
 		created  bool
 	)
@@ -1131,7 +1167,25 @@ func (s *Server) conversationManageCreate(ctx context.Context, pc *domain.Princi
 					created = true
 					recordMCPConversationEvent(ctx, tx, pc, convID, "conversation.restored", "conversation", convID.String(), map[string]any{"kind": kind, "via": "mcp"})
 				}
-				if serr := tx.QueryRow(ctx, `SELECT COALESCE(title, '') FROM agent_conversations WHERE tenant_id = $1 AND id = $2`, pc.TenantID, convID).Scan(&resTitle); serr != nil {
+				if serr := tx.QueryRow(ctx, `SELECT COALESCE(title, ''), COALESCE(project_id::text, '') FROM agent_conversations WHERE tenant_id = $1 AND id = $2`, pc.TenantID, convID).Scan(&resTitle, &resProject); serr != nil {
+					return serr
+				}
+				return nil
+			}
+			if !errors.Is(qerr, pgx.ErrNoRows) {
+				return qerr
+			}
+		}
+		if kind == "room" {
+			var exID uuid.UUID
+			qerr := tx.QueryRow(ctx, `
+				SELECT id FROM agent_conversations
+				WHERE tenant_id = $1 AND room = $2 AND deleted_at IS NULL
+				ORDER BY updated_at DESC LIMIT 1
+			`, pc.TenantID, room).Scan(&exID)
+			if qerr == nil {
+				convID = exID
+				if serr := tx.QueryRow(ctx, `SELECT COALESCE(title, ''), COALESCE(project_id::text, '') FROM agent_conversations WHERE tenant_id = $1 AND id = $2`, pc.TenantID, convID).Scan(&resTitle, &resProject); serr != nil {
 					return serr
 				}
 				return nil
@@ -1141,10 +1195,10 @@ func (s *Server) conversationManageCreate(ctx context.Context, pc *domain.Princi
 			}
 		}
 		if err := tx.QueryRow(ctx, `
-			INSERT INTO agent_conversations (id, tenant_id, kind, room, dm_key, title, created_by)
-			VALUES ($1, $2, $3, $4, $5, $6, $7)
+			INSERT INTO agent_conversations (id, tenant_id, kind, room, dm_key, project_id, title, created_by)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
 			RETURNING id
-		`, newID, pc.TenantID, kind, room, dmKey, title, pc.EffectiveUserID()).Scan(&convID); err != nil {
+		`, newID, pc.TenantID, kind, room, dmKey, projectPtr, title, pc.EffectiveUserID()).Scan(&convID); err != nil {
 			return err
 		}
 		for i, m := range members {
@@ -1170,7 +1224,7 @@ func (s *Server) conversationManageCreate(ctx context.Context, pc *domain.Princi
 	}
 	return map[string]any{
 		"conversation_id": convID.String(), "kind": kind, "room": room, "title": resTitle,
-		"created": created, "members": s.conversationActiveMembers(ctx, pc.TenantID, convID), "via": "mcp",
+		"project_id": resProject, "created": created, "members": s.conversationActiveMembers(ctx, pc.TenantID, convID), "via": "mcp",
 	}, nil
 }
 
