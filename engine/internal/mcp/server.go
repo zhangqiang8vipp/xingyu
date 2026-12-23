@@ -1621,7 +1621,7 @@ func (s *Server) callTool(ctx context.Context, pc *domain.PrincipalContext, name
 			if err != nil {
 				return nil, err
 			}
-			cs, err := s.docSvc.ListConflicts(ctx, pc, d.ID)
+			cs, err := s.docSvc.ListConflicts(ctx, pc, d.ID, limit)
 			return map[string]any{"total": len(cs), "conflicts": cs}, err
 		}
 		cs, err := s.docSvc.ListOpenConflicts(ctx, pc, limit)
@@ -1799,7 +1799,7 @@ func (s *Server) callTool(ctx context.Context, pc *domain.PrincipalContext, name
 			if err != nil {
 				return nil, err
 			}
-			props, err := s.docSvc.ListProposals(ctx, pc, d.ID)
+			props, err := s.docSvc.ListProposals(ctx, pc, d.ID, limit)
 			return map[string]any{"total": len(props), "proposals": props}, err
 		}
 		props, err := s.docSvc.ListOpenProposals(ctx, pc, limit)

@@ -195,19 +195,7 @@ func (r *Router) registerExtendedRoutes() {
 	// ============================================================
 	// Full Space, ACL, Document Versions, Proposals, Conflicts & Relations REST
 	// ============================================================
-	r.mux.HandleFunc("GET /api/v1/spaces/{id}/documents", r.withAuth(func(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
-		id, err := uuid.Parse(req.PathValue("id"))
-		if err != nil {
-			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid space id", nil))
-			return
-		}
-		docs, err := r.svc.Doc.ListBySpace(req.Context(), pc, id, 50)
-		if err != nil {
-			domain.WriteError(w, pc.RequestID, err)
-			return
-		}
-		domain.WriteJSON(w, http.StatusOK, map[string]any{"documents": docs})
-	}))
+	r.mux.HandleFunc("GET /api/v1/spaces/{id}/documents", r.withAuth(r.listSpaceDocuments))
 	r.mux.HandleFunc("GET /api/v1/spaces/{id}/acl", r.withAuth(func(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
 		id, err := uuid.Parse(req.PathValue("id"))
 		if err != nil {
@@ -281,19 +269,7 @@ func (r *Router) registerExtendedRoutes() {
 		}
 		domain.WriteJSON(w, http.StatusOK, res)
 	}))
-	r.mux.HandleFunc("GET /api/v1/documents/{id}/proposals", r.withAuth(func(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
-		id, err := uuid.Parse(req.PathValue("id"))
-		if err != nil {
-			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid document id", nil))
-			return
-		}
-		props, err := r.svc.Doc.ListProposals(req.Context(), pc, id)
-		if err != nil {
-			domain.WriteError(w, pc.RequestID, err)
-			return
-		}
-		domain.WriteJSON(w, http.StatusOK, map[string]any{"proposals": props})
-	}))
+	r.mux.HandleFunc("GET /api/v1/documents/{id}/proposals", r.withAuth(r.listDocumentProposals))
 	r.mux.HandleFunc("POST /api/v1/documents/{id}/proposals", r.withAuth(func(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
 		id, err := uuid.Parse(req.PathValue("id"))
 		if err != nil {
@@ -317,19 +293,7 @@ func (r *Router) registerExtendedRoutes() {
 		}
 		domain.WriteJSON(w, http.StatusCreated, map[string]any{"proposal_id": pid, "warnings": warnings})
 	}))
-	r.mux.HandleFunc("GET /api/v1/documents/{id}/conflicts", r.withAuth(func(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
-		id, err := uuid.Parse(req.PathValue("id"))
-		if err != nil {
-			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid document id", nil))
-			return
-		}
-		list, err := r.svc.Doc.ListConflicts(req.Context(), pc, id)
-		if err != nil {
-			domain.WriteError(w, pc.RequestID, err)
-			return
-		}
-		domain.WriteJSON(w, http.StatusOK, map[string]any{"conflicts": list})
-	}))
+	r.mux.HandleFunc("GET /api/v1/documents/{id}/conflicts", r.withAuth(r.listDocumentConflicts))
 	r.mux.HandleFunc("POST /api/v1/conflicts/{id}/resolve", r.withAuth(func(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
 		id, err := uuid.Parse(req.PathValue("id"))
 		if err != nil {

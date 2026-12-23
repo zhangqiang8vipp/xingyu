@@ -83,16 +83,27 @@ type ProposalSummary struct {
 	CreatedAt     time.Time `json:"created_at"`
 }
 
-func (s *Service) ListProposals(ctx context.Context, pc *domain.PrincipalContext, docID uuid.UUID) ([]ProposalSummary, error) {
+// docListLimit normalizes a per-document list limit; 1..50 is honored as given and anything
+// outside falls back to the legacy 50 as a last-resort guard (REST and MCP validate strictly
+// before calling).
+func docListLimit(limit int) int {
+	if limit <= 0 || limit > 50 {
+		return 50
+	}
+	return limit
+}
+
+func (s *Service) ListProposals(ctx context.Context, pc *domain.PrincipalContext, docID uuid.UUID, limit int) ([]ProposalSummary, error) {
 	if _, err := s.Get(ctx, pc, docID); err != nil {
 		return nil, err
 	}
+	limit = docListLimit(limit)
 	var out []ProposalSummary
 	err := s.pool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `
 			SELECT id, document_id, base_version, proposed_title, rationale, status, created_at
-			FROM document_proposals WHERE document_id = $1 ORDER BY created_at DESC LIMIT 50
-		`, docID)
+			FROM document_proposals WHERE document_id = $1 ORDER BY created_at DESC LIMIT $2
+		`, docID, limit)
 		if err != nil {
 			return err
 		}
@@ -205,16 +216,17 @@ type ConflictSummary struct {
 	CreatedAt   time.Time `json:"created_at"`
 }
 
-func (s *Service) ListConflicts(ctx context.Context, pc *domain.PrincipalContext, docID uuid.UUID) ([]ConflictSummary, error) {
+func (s *Service) ListConflicts(ctx context.Context, pc *domain.PrincipalContext, docID uuid.UUID, limit int) ([]ConflictSummary, error) {
 	if _, err := s.Get(ctx, pc, docID); err != nil {
 		return nil, err
 	}
+	limit = docListLimit(limit)
 	var out []ConflictSummary
 	err := s.pool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `
 			SELECT id, document_id, base_version, head_version, status, created_at
-			FROM document_conflicts WHERE document_id = $1 ORDER BY created_at DESC LIMIT 50
-		`, docID)
+			FROM document_conflicts WHERE document_id = $1 ORDER BY created_at DESC LIMIT $2
+		`, docID, limit)
 		if err != nil {
 			return err
 		}

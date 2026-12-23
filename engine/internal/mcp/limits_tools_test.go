@@ -555,6 +555,9 @@ func TestKnowledgeHealthProposalConflictListLimits(t *testing.T) {
 	if !strings.Contains(productManualMarkdown, "knowledge_health(view=...)` for proposals/conflicts/stale/drifted/misses (limit 1..30 default 10); view=proposals and view=conflicts forward that same limit (default 10) to the underlying proposal/conflict list.") {
 		t.Error("product manual missing knowledge_health proposals/conflicts limit forwarding note")
 	}
+	if !strings.Contains(productManualMarkdown, "The limit is honored whether or not document_id is given.") {
+		t.Error("product manual missing proposals/conflicts limit-with-document_id note")
+	}
 }
 
 // public_get validates slug, mode and section line bounds strictly before touching the DB:
