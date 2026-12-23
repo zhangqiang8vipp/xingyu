@@ -2726,8 +2726,43 @@ func (r *Router) unpinConversationMessage(w http.ResponseWriter, req *http.Reque
 // conversationTaskKinds are the message kinds that participate in the claim → done → retry lifecycle.
 var conversationTaskKinds = map[string]bool{"dispatch": true, "handoff": true, "question": true}
 
+// parseConversationTaskLimit parses the optional limit of the task card list: default 50 and
+// capped at 200 (same bounds as MCP conversation_task list). Non-positive or malformed input
+// falls back to the default.
+func parseConversationTaskLimit(raw string) int {
+	limit := 50
+	if raw != "" {
+		var n int
+		if _, err := fmt.Sscanf(raw, "%d", &n); err == nil && n > 0 {
+			if n > 200 {
+				n = 200
+			}
+			limit = n
+		}
+	}
+	return limit
+}
+
+// parseConversationTaskBefore parses the optional keyset cursor of the task card list: a
+// message_id from the same conversation (the previous page's next_cursor).
+func parseConversationTaskBefore(raw string) (uuid.UUID, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return uuid.Nil, nil
+	}
+	id, err := uuid.Parse(raw)
+	if err != nil || id == uuid.Nil {
+		return uuid.Nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "before must be a uuid", nil)
+	}
+	return id, nil
+}
+
 // listConversationTasks returns task cards (dispatch/handoff/question) in a conversation.
-// Optional ?status=open|claimed|done filters by task state; newest first, max 200.
+// Optional ?status=open|claimed|done filters by task state; ?for_agent restricts to cards
+// addressed to or mentioning that agent (broadcast cards included, same semantics as MCP
+// conversation_task for_agent); ?before=<message_id> pages older cards (keyset on
+// (created_at, id)); ?limit= defaults to 50 (max 200). Newest first; response echoes
+// limit/has_more/next_cursor so clients can page without re-reading all tasks.
 func (r *Router) listConversationTasks(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
 	w.Header().Set("Cache-Control", "no-store")
 	if !r.requireFeature(w, req, pc, FeatureConvTasks) {
@@ -2736,27 +2771,60 @@ func (r *Router) listConversationTasks(w http.ResponseWriter, req *http.Request,
 	if !r.tenantReadOK(w, pc, "knowledge:read") {
 		return
 	}
-	status := strings.TrimSpace(req.URL.Query().Get("status"))
+	q := req.URL.Query()
+	status := strings.TrimSpace(q.Get("status"))
 	if status != "" && status != "open" && status != "claimed" && status != "done" {
 		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid status (open|claimed|done)", nil))
 		return
 	}
+	limit := parseConversationTaskLimit(strings.TrimSpace(q.Get("limit")))
+	beforeID, berr := parseConversationTaskBefore(q.Get("before"))
+	if berr != nil {
+		domain.WriteError(w, pc.RequestID, berr)
+		return
+	}
+	forAgent := parseConversationSearchSender(q.Get("for_agent"))
 	tasks := make([]conversationMessage, 0)
+	hasMore := false
+	nextCursor := ""
 	err := r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
 		c, err := r.requireConversationMember(req, tx, pc, req.PathValue("id"))
 		if err != nil {
 			return err
 		}
+		var beforeAt time.Time
+		if beforeID != uuid.Nil {
+			cerr := tx.QueryRow(req.Context(), `
+				SELECT created_at FROM agent_room_messages
+				WHERE tenant_id = $1 AND conversation_id = $2 AND id = $3
+			`, pc.TenantID, c.ID, beforeID).Scan(&beforeAt)
+			if errors.Is(cerr, pgx.ErrNoRows) {
+				return domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "before cursor message not found", nil)
+			}
+			if cerr != nil {
+				return cerr
+			}
+		}
 		where := "tenant_id = $1 AND conversation_id = $2 AND kind IN ('dispatch','handoff','question') AND COALESCE((metadata->>'retracted')::boolean, FALSE) = FALSE"
 		args := []any{pc.TenantID, c.ID}
 		if status != "" {
-			where += " AND status = $3"
+			where += fmt.Sprintf(" AND status = $%d", len(args)+1)
 			args = append(args, status)
 		}
+		if forAgent != "" {
+			n := fmt.Sprintf("$%d", len(args)+1)
+			where += fmt.Sprintf(" AND ((COALESCE(to_agent,'')='' AND cardinality(to_agents)=0) OR LOWER(to_agent)=%[1]s OR EXISTS (SELECT 1 FROM unnest(to_agents) a WHERE LOWER(a)=%[1]s) OR EXISTS (SELECT 1 FROM unnest(mentions) mm WHERE LOWER(mm)=%[1]s))", n)
+			args = append(args, forAgent)
+		}
+		if beforeID != uuid.Nil {
+			where += fmt.Sprintf(" AND (created_at, id) < ($%d, $%d)", len(args)+1, len(args)+2)
+			args = append(args, beforeAt, beforeID)
+		}
+		args = append(args, limit+1)
 		rows, err := tx.Query(req.Context(), fmt.Sprintf(`
 			SELECT %s FROM agent_room_messages
-			WHERE %s ORDER BY created_at DESC, id DESC LIMIT 200
-		`, conversationMessageCols, where), args...)
+			WHERE %s ORDER BY created_at DESC, id DESC LIMIT $%d
+		`, conversationMessageCols, where, len(args)), args...)
 		if err != nil {
 			return err
 		}
@@ -2768,13 +2836,26 @@ func (r *Router) listConversationTasks(w http.ResponseWriter, req *http.Request,
 			}
 			tasks = append(tasks, m)
 		}
-		return rows.Err()
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		if len(tasks) > limit {
+			hasMore = true
+			tasks = tasks[:limit]
+		}
+		if len(tasks) > 0 {
+			nextCursor = tasks[len(tasks)-1].ID.String()
+		}
+		return nil
 	})
 	if err != nil {
 		domain.WriteError(w, pc.RequestID, err)
 		return
 	}
-	domain.WriteJSON(w, http.StatusOK, map[string]any{"data": tasks, "tasks": tasks})
+	domain.WriteJSON(w, http.StatusOK, map[string]any{
+		"data": tasks, "tasks": tasks, "limit": limit, "has_more": hasMore, "next_cursor": nextCursor,
+		"status": status, "for_agent": forAgent,
+	})
 }
 
 // conversationTaskAction implements POST .../messages/{messageID}/{claim|complete|retry}.
