@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/xingyu/engine/internal/domain"
@@ -45,8 +46,13 @@ func TestConversationManageToolAdvertisedInRoomsToolset(t *testing.T) {
 	props, _ := manage.InputSchema["properties"].(map[string]any)
 	actionProp, _ := props["action"].(map[string]any)
 	enumVals, _ := actionProp["enum"].([]string)
-	if strings.Join(enumVals, ",") != "create,add_members,remove_member,rename,update_member,leave,transfer_owner,dissolve,set_preferences" {
+	if strings.Join(enumVals, ",") != "create,add_members,remove_member,rename,update_member,leave,transfer_owner,dissolve,set_preferences,edit_message,retract_message" {
 		t.Fatalf("conversation_manage action enum = %v", actionProp["enum"])
+	}
+	for _, prop := range []string{"message_id", "body", "reason"} {
+		if _, ok := props[prop]; !ok {
+			t.Fatalf("conversation_manage schema missing %q", prop)
+		}
 	}
 	req, _ := manage.InputSchema["required"].([]string)
 	if len(req) != 1 || req[0] != "action" {
@@ -77,7 +83,7 @@ func TestConversationManageValidationWithoutDB(t *testing.T) {
 			Params: []byte(`{"name":"conversation_manage","arguments":` + args + `}`),
 		})
 	}
-	if r := call(`{}`); r.Error == nil || !strings.Contains(r.Error.Message, "action must be create, add_members, remove_member, rename, update_member, leave, transfer_owner, dissolve or set_preferences") {
+	if r := call(`{}`); r.Error == nil || !strings.Contains(r.Error.Message, "action must be create, add_members, remove_member, rename, update_member, leave, transfer_owner, dissolve, set_preferences, edit_message or retract_message") {
 		t.Fatalf("expected action validation error, got %+v", r.Error)
 	}
 	if r := call(`{"action":"explode"}`); r.Error == nil || !strings.Contains(r.Error.Message, "action must be") {
@@ -140,6 +146,77 @@ func TestConversationManageValidationWithoutDB(t *testing.T) {
 		// Without a DB the pool check fires before the conversation_id is parsed; keep this guard so a
 		// future reorder does not turn it into a panic.
 		t.Logf("set_preferences without db = %+v", r.Error)
+	}
+	// edit_message / retract_message pre-DB validation.
+	msg := uuid.NewString()
+	editCases := []struct {
+		args string
+		want string
+	}{
+		{`{"action":"edit_message","conversation_id":"` + conv + `","from_agent":"a","body":"x"}`, "message_id must be a uuid"},
+		{`{"action":"edit_message","conversation_id":"` + conv + `","from_agent":"a","message_id":"` + uuid.Nil.String() + `","body":"x"}`, "message_id must be a uuid"},
+		{`{"action":"edit_message","conversation_id":"` + conv + `","from_agent":"a","message_id":"` + msg + `"}`, "body is required"},
+		{`{"action":"edit_message","conversation_id":"` + conv + `","from_agent":"a","message_id":"` + msg + `","body":"  \n\t "}`, "body is required"},
+		{`{"action":"edit_message","conversation_id":"` + conv + `","from_agent":"a","message_id":"` + msg + `","body":"` + strings.Repeat("a", 64001) + `"}`, "body too long"},
+		{`{"action":"edit_message","conversation_id":"` + conv + `","message_id":"` + msg + `","body":"x"}`, "from_agent is required for edit_message"},
+		{`{"action":"retract_message","conversation_id":"` + conv + `"}`, "message_id must be a uuid"},
+		{`{"action":"retract_message","conversation_id":"` + conv + `","message_id":"bad"}`, "message_id must be a uuid"},
+		{`{"action":"retract_message","conversation_id":"` + conv + `","message_id":"` + msg + `","reason":"` + strings.Repeat("长", 201) + `"}`, "reason too long"},
+	}
+	for _, tc := range editCases {
+		if r := call(tc.args); r.Error == nil || !strings.Contains(r.Error.Message, tc.want) {
+			t.Fatalf("expected %q for %s, got %+v", tc.want, tc.args, r.Error)
+		}
+	}
+	if r := call(`{"action":"edit_message","conversation_id":"` + conv + `","from_agent":"@Agent-One","message_id":"` + msg + `","body":" hi "}`); r.Error == nil || !strings.Contains(r.Error.Message, "db unavailable") {
+		t.Fatalf("expected db unavailable for edit_message, got %+v", r.Error)
+	}
+	if r := call(`{"action":"retract_message","conversation_id":"` + conv + `","message_id":"` + msg + `","reason":"dup"}`); r.Error == nil || !strings.Contains(r.Error.Message, "db unavailable") {
+		t.Fatalf("expected db unavailable for retract_message, got %+v", r.Error)
+	}
+}
+
+func TestConversationManageRetractRespectsFeatureFlag(t *testing.T) {
+	srv := NewServer(nil, nil, nil, nil, nil, nil, nil, nil)
+	srv.SetFeatures(map[string]bool{"conv_delete": false})
+	pc := &domain.PrincipalContext{TenantID: uuid.New(), ActorID: uuid.New(), ToolProfiles: []string{"reader", "writer"}}
+	resp := srv.Dispatch(context.Background(), pc, RPCRequest{
+		JSONRPC: "2.0", ID: []byte("1"), Method: "tools/call",
+		Params: []byte(`{"name":"conversation_manage","arguments":{"action":"retract_message","conversation_id":"` + uuid.NewString() + `","message_id":"` + uuid.NewString() + `"}}`),
+	})
+	if resp.Error == nil || !strings.Contains(resp.Error.Message, "feature disabled: conv_delete") {
+		t.Fatalf("expected feature disabled error, got %+v", resp.Error)
+	}
+}
+
+func TestMCPConversationMessageHelpers(t *testing.T) {
+	if id, err := parseConversationMessageTarget("  " + strings.ToUpper(uuid.NewString()) + " "); err != nil || id == uuid.Nil {
+		t.Fatalf("valid message id rejected: %v", err)
+	}
+	for _, raw := range []string{"", "nope", uuid.Nil.String()} {
+		if _, err := parseConversationMessageTarget(raw); err == nil {
+			t.Fatalf("parseConversationMessageTarget(%q) should fail", raw)
+		} else if ae, ok := err.(*domain.AppError); !ok || ae.HTTPStatus != 400 {
+			t.Fatalf("parseConversationMessageTarget(%q) err = %v, want 400", raw, err)
+		}
+	}
+	if body, err := normalizeMCPMessageEditBody("  hello  "); err != nil || body != "hello" {
+		t.Fatalf("normalizeMCPMessageEditBody trim = %q, %v", body, err)
+	}
+	if _, err := normalizeMCPMessageEditBody(" \t "); err == nil {
+		t.Fatal("blank body must fail")
+	}
+	if body, err := normalizeMCPMessageEditBody(strings.Repeat("a", 64000)); err != nil || len(body) != 64000 {
+		t.Fatalf("64000-byte body should pass: len=%d err=%v", len(body), err)
+	}
+	if _, err := normalizeMCPMessageEditBody(strings.Repeat("a", 64001)); err == nil {
+		t.Fatal("64001-byte body must fail")
+	}
+	if reason, err := normalizeMCPRetractReason("  " + strings.Repeat("长", 200) + " "); err != nil || utf8.RuneCountInString(reason) != 200 {
+		t.Fatalf("200-rune reason should pass: runes=%d err=%v", utf8.RuneCountInString(reason), err)
+	}
+	if _, err := normalizeMCPRetractReason(strings.Repeat("长", 201)); err == nil {
+		t.Fatal("201-rune reason must fail")
 	}
 }
 

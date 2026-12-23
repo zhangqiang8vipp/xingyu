@@ -38,7 +38,7 @@ func (m conversationMemberSpec) key() string {
 func conversationManageTool() ToolDef {
 	return ToolDef{
 		Name:    "conversation_manage",
-		Title:   "管理会话（建群/建单聊、加人、移人、改标题、改角色/禁言、退群/转让群主/解散、置顶/免打扰）",
+		Title:   "管理会话（建群/建单聊、加人、移人、改标题、改角色/禁言、退群/转让群主/解散、置顶/免打扰、编辑/撤回消息）",
 		Profile: "writer",
 		Toolset: "rooms",
 		Description: "Use to create an Agent Desk group or DM and manage its members without the Web UI. " +
@@ -47,11 +47,13 @@ func conversationManageTool() ToolDef {
 			"action=update_member changes a human member's role (role: admin, member or readonly; ownership moves via transfer_owner only) and/or mute state (muted=true|false, or muted_until RFC3339 in the future which implies muted=true) on member (\"human:<uuid>\"; group only; owner/admin required; the owner cannot be changed, admins cannot manage other admins or grant admin, and you cannot change your own role or mute yourself). " +
 			"action=leave makes the calling user leave a group (the group owner must transfer ownership first); action=transfer_owner hands the group to another human member (member=\"human:<uuid>\", owner only; the previous owner becomes admin); action=dissolve soft-deletes a group for everyone (owner only, gated by conv_delete; memberships close and invites are revoked). " +
 			"action=set_preferences sets the calling user's own per-member preferences on conversation_id (or room): pinned=true|false puts the conversation at the top of their conversation list, and notify_muted=true|false (免打扰) stops conversation.mention notifications for them in this conversation; either or both may be passed. " +
+			"action=edit_message (conversation_id or room, message_id, body, from_agent) replaces the body of a message the calling agent sent (the same helper handle used as from_agent when posting; human messages are edited through REST by their human sender only): body is trimmed, non-empty and <=64000 bytes; non-sender 403, retracted 409, archived group or readonly member 403, missing 404; metadata edited_at/edit_count are stamped and echoed by conversation_read/room_read, original created_at/client_msg_id/mentions stay untouched (no mention re-notify, no webhook); re-sending the stored body is a no-op (edited=false); a real edit broadcasts SSE conversation.message with edited=true. " +
+			"action=retract_message (conversation_id or room, message_id, optional reason <=200 chars) withdraws a message as a tombstone: allowed for the sender (calling human for human messages, or the calling agent handle via from_agent) or a group owner/admin; gated by conv_delete; idempotent; broadcasts SSE conversation.message with retracted=true. " +
 			"Group owner/admin may add, remove and rename; for agents pass from_agent (its agent role counts too); non-members get conversation not found. Returns conversation_id, room and the active members.",
 		InputSchema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
-				"action":          map[string]any{"type": "string", "enum": []string{"create", "add_members", "remove_member", "rename", "update_member", "leave", "transfer_owner", "dissolve", "set_preferences"}},
+				"action":          map[string]any{"type": "string", "enum": []string{"create", "add_members", "remove_member", "rename", "update_member", "leave", "transfer_owner", "dissolve", "set_preferences", "edit_message", "retract_message"}},
 				"kind":            map[string]any{"type": "string", "enum": []string{"group", "dm"}},
 				"title":           map[string]any{"type": "string"},
 				"conversation_id": map[string]any{"type": "string"},
@@ -64,6 +66,9 @@ func conversationManageTool() ToolDef {
 				"muted_until":     map[string]any{"type": "string"},
 				"pinned":          map[string]any{"type": "boolean"},
 				"notify_muted":    map[string]any{"type": "boolean"},
+				"message_id":      map[string]any{"type": "string"},
+				"body":            map[string]any{"type": "string"},
+				"reason":          map[string]any{"type": "string"},
 			},
 			"required": []string{"action"},
 		},
@@ -189,11 +194,12 @@ func conversationCallerAgentHandle(fromAgent string) string {
 }
 
 type conversationManageTarget struct {
-	ID    uuid.UUID
-	Kind  string
-	Room  string
-	Title string
-	Role  string
+	ID       uuid.UUID
+	Kind     string
+	Room     string
+	Title    string
+	Role     string
+	Archived bool
 }
 
 // recordMCPConversationEvent appends a group governance audit row inside the caller's tx.
@@ -218,10 +224,11 @@ func recordMCPConversationEvent(ctx context.Context, tx pgx.Tx, pc *domain.Princ
 func loadConversationManageTarget(ctx context.Context, tx pgx.Tx, tenantID, convID, humanID uuid.UUID, agent string) (*conversationManageTarget, error) {
 	var t conversationManageTarget
 	err := tx.QueryRow(ctx, `
-		SELECT c.id, c.kind, COALESCE(NULLIF(c.room, ''), c.id::text), c.title
+		SELECT c.id, c.kind, COALESCE(NULLIF(c.room, ''), c.id::text), c.title,
+		       COALESCE((c.metadata->>'archived')::boolean, FALSE)
 		FROM agent_conversations c
 		WHERE c.tenant_id = $1 AND c.id = $2 AND c.deleted_at IS NULL
-	`, tenantID, convID).Scan(&t.ID, &t.Kind, &t.Room, &t.Title)
+	`, tenantID, convID).Scan(&t.ID, &t.Kind, &t.Room, &t.Title, &t.Archived)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, domain.NewError(http.StatusNotFound, domain.ErrNotFound, "conversation not found", nil)
 	}
@@ -328,16 +335,38 @@ func (s *Server) handleConversationManage(ctx context.Context, pc *domain.Princi
 		MutedUntil     *string  `json:"muted_until"`
 		Pinned         *bool    `json:"pinned"`
 		NotifyMuted    *bool    `json:"notify_muted"`
+		MessageID      string   `json:"message_id"`
+		Body           string   `json:"body"`
+		Reason         string   `json:"reason"`
 	}
 	if err := json.Unmarshal(raw, &in); err != nil {
 		return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid arguments", nil)
 	}
-	const actionList = "action must be create, add_members, remove_member, rename, update_member, leave, transfer_owner, dissolve or set_preferences"
+	const actionList = "action must be create, add_members, remove_member, rename, update_member, leave, transfer_owner, dissolve, set_preferences, edit_message or retract_message"
 	action := strings.ToLower(strings.TrimSpace(in.Action))
 	switch action {
-	case "create", "add_members", "remove_member", "rename", "update_member", "leave", "transfer_owner", "dissolve", "set_preferences":
+	case "create", "add_members", "remove_member", "rename", "update_member", "leave", "transfer_owner", "dissolve", "set_preferences", "edit_message", "retract_message":
 	default:
 		return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, actionList, nil)
+	}
+	if action == "edit_message" {
+		if _, err := parseConversationMessageTarget(in.MessageID); err != nil {
+			return nil, err
+		}
+		if _, err := normalizeMCPMessageEditBody(in.Body); err != nil {
+			return nil, err
+		}
+		if conversationCallerAgentHandle(in.FromAgent) == "" {
+			return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "from_agent is required for edit_message", nil)
+		}
+	}
+	if action == "retract_message" {
+		if _, err := parseConversationMessageTarget(in.MessageID); err != nil {
+			return nil, err
+		}
+		if _, err := normalizeMCPRetractReason(in.Reason); err != nil {
+			return nil, err
+		}
 	}
 	if action == "set_preferences" {
 		if err := validateConversationPreferencesInput(in.Pinned, in.NotifyMuted); err != nil {
@@ -348,6 +377,9 @@ func (s *Server) handleConversationManage(ctx context.Context, pc *domain.Princi
 		return nil, domain.NewError(http.StatusNotFound, domain.ErrNotFound, "feature disabled: conv_rename", nil)
 	}
 	if action == "dissolve" && !s.featureEnabled(ctx, pc, "conv_delete") {
+		return nil, domain.NewError(http.StatusNotFound, domain.ErrNotFound, "feature disabled: conv_delete", nil)
+	}
+	if action == "retract_message" && !s.featureEnabled(ctx, pc, "conv_delete") {
 		return nil, domain.NewError(http.StatusNotFound, domain.ErrNotFound, "feature disabled: conv_delete", nil)
 	}
 	if action == "transfer_owner" {
@@ -387,6 +419,10 @@ func (s *Server) handleConversationManage(ctx context.Context, pc *domain.Princi
 		return s.conversationManageDissolve(ctx, pc, in.ConversationID, in.Room)
 	case "set_preferences":
 		return s.conversationManageSetPreferences(ctx, pc, in.ConversationID, in.Room, in.Pinned, in.NotifyMuted)
+	case "edit_message":
+		return s.conversationManageEditMessage(ctx, pc, in.ConversationID, in.Room, agent, in.MessageID, in.Body)
+	case "retract_message":
+		return s.conversationManageRetractMessage(ctx, pc, in.ConversationID, in.Room, agent, in.MessageID, in.Reason)
 	}
 	return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, actionList, nil)
 }
