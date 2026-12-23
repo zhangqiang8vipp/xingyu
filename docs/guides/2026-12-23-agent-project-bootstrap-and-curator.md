@@ -8,32 +8,38 @@
 
 无需额外数据库表：云端配置直接使用保留 slug 的 XINGYU 文档，内容为 JSON（可用 ```` ```json ```` 围栏包裹）。
 
-- 全局 / 组织基线：`xingyu-bootstrap-org`（兼容别名读取 `xingyu-bootstrap-global`；发布使用 `xingyu-bootstrap-org`）
-- 个人：`xingyu-bootstrap-personal`，或按 Agent 私有 `xingyu-bootstrap-agent-<agent>`
-- 项目级：项目空间中的 `xingyu-bootstrap-project`（也支持任意空间中的 `xingyu-bootstrap-project-<room>`）
+- XINGYU 全局（平台基线，最低优先级）：`xingyu-bootstrap-global`（空间 `星屿配置`；发布 scope `xingyu` / `global`）
+- 组织内部：`xingyu-bootstrap-org`（空间 `星屿配置 / 组织配置`；发布 scope `org`）
+- 项目级：项目空间中的 `xingyu-bootstrap-project`（发布 scope `project`；兼容任意空间 `xingyu-bootstrap-project-<room>`）
+- 个人（最高优先级）：`xingyu-bootstrap-personal`，或按 Agent 私有 `xingyu-bootstrap-agent-<agent>`（空间 `星屿配置 / 个人配置`；发布 scope `personal`）
+
+优先级从高到低固定为：**个人 > 项目 > 组织内部 > XINGYU 全局**。
 
 ### 怎么放到云端
 
-推荐用 CLI 直接发布（自动创建 `星屿配置` / `个人配置` 空间并 upsert 文档；重复发布会更新同一篇文档而不是新建）：
+推荐用 CLI 直接发布（自动创建 `星屿配置` / `组织配置` / `个人配置` 空间并 upsert 文档；重复发布会更新同一篇文档而不是新建）：
 
 ```powershell
-# 1) 写一个 JSON 文件，例如 E:\tmp\xingyu-global.json
+# 1) 写 JSON 文件，例如 E:\tmp\xingyu-global.json
 # 内容就是 {"mcp": {...}, "rules": {...}, "skills": {...}}
 
-# 2) 发布全局基线（写到 星屿配置/xingyu-bootstrap-org）
-xingyu bootstrap-publish --scope global --file E:\tmp\xingyu-global.json
+# 2) 发布 XINGYU 全局基线（写到 星屿配置/xingyu-bootstrap-global）
+xingyu bootstrap-publish --scope xingyu --file E:\tmp\xingyu-global.json
 
-# 3) 发布个人跨项目配置（写到 星屿配置/个人配置/xingyu-bootstrap-personal）
+# 3) 发布组织内部配置（写到 星屿配置/组织配置/xingyu-bootstrap-org）
+xingyu bootstrap-publish --scope org --file E:\tmp\xingyu-org.json
+
+# 4) 发布项目级配置（写到当前项目空间的 xingyu-bootstrap-project）
+xingyu bootstrap-publish --scope project --room my-project --file E:\tmp\xingyu-project.json
+
+# 5) 发布个人跨项目配置（写到 星屿配置/个人配置/xingyu-bootstrap-personal）
 xingyu bootstrap-publish --scope personal --file E:\tmp\xingyu-personal.json
 
-# 4) 发布某个 Agent 的个人配置（写到 xingyu-bootstrap-agent-codex）
+# 6) 发布某个 Agent 的个人配置（写到 xingyu-bootstrap-agent-codex）
 xingyu bootstrap-publish --scope personal --agent codex --file E:\tmp\xingyu-codex.json
-
-# 5) 发布项目级配置（写到当前项目空间的 xingyu-bootstrap-project）
-xingyu bootstrap-publish --scope project --room my-project --file E:\tmp\xingyu-project.json
 ```
 
-也可以在 XINGYU 网页知识库里手工新建同 slug 的文档；或者用 MCP `document_create` 按同样 slug 写入。发布后，客户端首次接入执行 `xingyu bootstrap --dir . --agent <agent> --room <room> --apply` 时会一次读取 global + personal + project 三层并合并安装。
+也可以在 XINGYU 网页知识库里手工新建同 slug 的文档；或者用 MCP `document_create` 按同样 slug 写入。发布后，客户端首次接入执行 `xingyu bootstrap --dir . --agent <agent> --room <room> --apply` 时会一次读取 XINGYU 全局 + 组织 + 项目 + 个人四层并合并安装。
 
 示例：
 
@@ -57,7 +63,7 @@ xingyu bootstrap-publish --scope project --room my-project --file E:\tmp\xingyu-
 
 合并规则：
 
-1. 优先级：项目级 > 个人级 > 全局/组织级；同 `kind + key` 高优先级整体覆盖低优先级；任意高层写 `{"enabled": false}` 可屏蔽低层的同名条目。
+1. 优先级：**个人 > 项目 > 组织内部 > XINGYU 全局**；同 `kind + key` 高优先级整体覆盖低优先级；任意高层写 `{"enabled": false}` 可屏蔽低层的同名条目。
 2. 不同 key 合并保留；内容 hash 相同的条目只安装一次（高优先级层优先）。
 3. 安装位置为当前项目下该 Agent 的项目级目录（默认映射：`claude* → .claude`、`codex → .codex`、`cursor → .cursor`、其他 → `.<agent>`）：
    - 技能：`<agent_dir>/skills/<key>/SKILL.md`

@@ -204,35 +204,51 @@ class TestAgentProjectBootstrap(unittest.TestCase):
             self.assertEqual(res["counts"]["total"], 0)
             self.assertFalse(xy_boot.needs_bootstrap(project, "codex", "empty-room"))
 
-    def test_publish_bundles_to_cloud_scopes_and_three_layer_merge(self) -> None:
+    def test_publish_bundles_to_cloud_scopes_and_four_layer_merge(self) -> None:
         cloud = FakeCloud()
         cloud.add_space("sp-proj", "e2e-demo", "e2e-demo")
-        global_bundle = {
-            "rules": {"shared": {"version": "1", "content": "global rule"}},
+        xingyu_global_bundle = {
+            "rules": {"shared": {"version": "1", "content": "xingyu global rule"}},
             "mcp": {"xingyu": {"version": "1", "config": {"url": "https://global.example/mcp"}}},
         }
-        personal_bundle = {
-            "rules": {"shared": {"version": "2", "content": "personal rule"}},
-            "skills": {"personal-skill": {"version": "1", "content": "personal skill content"}},
+        org_bundle = {
+            "rules": {
+                "shared": {"version": "2", "content": "org internal rule"},
+                "org-only": {"version": "1", "content": "org only rule"},
+            },
         }
         project_bundle = {
             "rules": {"shared": {"version": "3", "content": "project rule"}},
             "skills": {"project-skill": {"version": "1", "content": "project skill content"}},
         }
-        g = xy_boot.publish_bundle("http://cloud", "pat", scope="global", bundle=global_bundle, call_fn=cloud.call)
+        personal_bundle = {
+            "rules": {"shared": {"version": "4", "content": "personal rule"}},
+            "skills": {"personal-skill": {"version": "1", "content": "personal skill content"}},
+        }
+        g = xy_boot.publish_bundle("http://cloud", "pat", scope="global", bundle=xingyu_global_bundle, call_fn=cloud.call)
         self.assertTrue(g["ok"])
+        self.assertEqual(g["scope"], "xingyu")
         self.assertEqual(g["action"], "created")
-        self.assertEqual(g["slug"], xy_boot.ORG_BUNDLE_SLUG)
+        self.assertEqual(g["slug"], xy_boot.XINGYU_GLOBAL_BUNDLE_SLUG)
+        self.assertEqual(g["space_slug"], xy_boot.CONFIG_SPACE_SLUG)
+        root_space_id = g["space_id"]
         self.assertEqual(len(cloud.spaces), 2)  # root config space + project space
-        g2 = xy_boot.publish_bundle("http://cloud", "pat", scope="global", bundle=global_bundle, call_fn=cloud.call)
+        g2 = xy_boot.publish_bundle("http://cloud", "pat", scope="global", bundle=xingyu_global_bundle, call_fn=cloud.call)
         self.assertEqual(g2["action"], "unchanged")
         self.assertEqual(g2["doc_id"], g["doc_id"])
+
+        o = xy_boot.publish_bundle("http://cloud", "pat", scope="org", bundle=org_bundle, call_fn=cloud.call)
+        self.assertTrue(o["ok"])
+        self.assertEqual(o["scope"], "org")
+        self.assertEqual(o["slug"], xy_boot.ORG_BUNDLE_SLUG)
+        org_space = next(s for s in cloud.spaces if s["slug"] == xy_boot.ORG_SPACE_SLUG)
+        self.assertEqual(org_space["parent_space_id"], root_space_id)
 
         p = xy_boot.publish_bundle("http://cloud", "pat", scope="personal", agent="codex", bundle=personal_bundle, call_fn=cloud.call)
         self.assertTrue(p["ok"])
         self.assertEqual(p["slug"], "xingyu-bootstrap-agent-codex")
         personal_space = next(s for s in cloud.spaces if s["slug"] == xy_boot.PERSONAL_SPACE_SLUG)
-        self.assertEqual(personal_space["parent_space_id"], g["space_id"])
+        self.assertEqual(personal_space["parent_space_id"], root_space_id)
 
         pr = xy_boot.publish_bundle("http://cloud", "pat", scope="project", room="e2e-demo", bundle=project_bundle, call_fn=cloud.call)
         self.assertTrue(pr["ok"])
@@ -240,20 +256,43 @@ class TestAgentProjectBootstrap(unittest.TestCase):
         self.assertEqual(pr["slug"], xy_boot.PROJECT_BUNDLE_SLUG)
 
         fetched = xy_boot.fetch_cloud_bundles("http://cloud", "pat", room="e2e-demo", agent="codex", call_fn=cloud.call)
-        self.assertTrue(fetched["personal_source"].endswith("xingyu-bootstrap-agent-codex"))
+        self.assertTrue(fetched["xingyu_global_source"].endswith(xy_boot.XINGYU_GLOBAL_BUNDLE_SLUG))
         self.assertTrue(fetched["org_source"].endswith(xy_boot.ORG_BUNDLE_SLUG))
+        self.assertTrue(fetched["personal_source"].endswith("xingyu-bootstrap-agent-codex"))
+        self.assertTrue(fetched["project_source"].endswith(xy_boot.PROJECT_BUNDLE_SLUG))
+
         entries = xy_boot.merge_bundles(
-            fetched["org_bundle"], fetched["project_bundle"], personal_bundle=fetched["personal_bundle"],
+            fetched["org_bundle"], fetched["project_bundle"],
+            personal_bundle=fetched["personal_bundle"],
+            xingyu_global_bundle=fetched["xingyu_global_bundle"],
         )
         by_pair = {(e["kind"], e["key"]): e for e in entries}
-        self.assertEqual(by_pair[("rules", "shared")]["content"].strip(), "project rule")
-        self.assertEqual(by_pair[("rules", "shared")]["source"], "project")
+        # personal > project > org > xingyu global
+        self.assertEqual(by_pair[("rules", "shared")]["content"].strip(), "personal rule")
+        self.assertEqual(by_pair[("rules", "shared")]["source"], "personal")
+        self.assertIn(("rules", "org-only"), by_pair)
         self.assertIn(("skills", "personal-skill"), by_pair)
         self.assertIn(("skills", "project-skill"), by_pair)
 
-        # Personal can also mask a global entry when project does not override it.
+        # Remove personal: project wins; remove project: org wins over xingyu global.
+        no_personal = xy_boot.merge_bundles(
+            fetched["org_bundle"], fetched["project_bundle"],
+            xingyu_global_bundle=fetched["xingyu_global_bundle"],
+        )
+        by_pair_no_personal = {(e["kind"], e["key"]): e for e in no_personal}
+        self.assertEqual(by_pair_no_personal[("rules", "shared")]["content"].strip(), "project rule")
+        only_org = xy_boot.merge_bundles(
+            fetched["org_bundle"], {}, xingyu_global_bundle=fetched["xingyu_global_bundle"],
+        )
+        by_pair_only_org = {(e["kind"], e["key"]): e for e in only_org}
+        self.assertEqual(by_pair_only_org[("rules", "shared")]["content"].strip(), "org internal rule")
+
+        # Personal can mask any lower layer entry.
         personal_mask = {"rules": {"shared": {"enabled": False}}}
-        entries2 = xy_boot.merge_bundles(global_bundle, {}, personal_bundle=personal_mask)
+        entries2 = xy_boot.merge_bundles(
+            org_bundle, project_bundle, personal_bundle=personal_mask,
+            xingyu_global_bundle=xingyu_global_bundle,
+        )
         self.assertNotIn(("rules", "shared"), {(e["kind"], e["key"]) for e in entries2})
 
     def test_first_turn_identity_is_not_templated_and_bootstrap_only_on_first_turn(self) -> None:

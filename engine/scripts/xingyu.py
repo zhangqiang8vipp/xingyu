@@ -1343,8 +1343,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_bs.add_argument("--pat", default="")
     p_bs.set_defaults(func=cmd_bootstrap)
 
-    p_bp = sub.add_parser("bootstrap-publish", help="Publish global/personal/project Agent config bundle to XINGYU cloud")
-    p_bp.add_argument("--scope", choices=["global", "org", "personal", "project"], required=True)
+    p_bp = sub.add_parser("bootstrap-publish", help="Publish XINGYU-global/org/project/personal Agent config bundle to cloud")
+    p_bp.add_argument("--scope", choices=["xingyu", "global", "org", "organization", "project", "personal"], required=True,
+                      help="Precedence: personal > project > org > xingyu (global)")
     p_bp.add_argument("--file", required=True, help="JSON bundle file ({mcp, rules, skills})")
     p_bp.add_argument("--room", default="")
     p_bp.add_argument("--agent", default="", help="For personal scope: write agent-specific doc")

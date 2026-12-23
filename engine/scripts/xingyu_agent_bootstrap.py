@@ -36,13 +36,16 @@ from typing import Any, Callable
 
 UA = "XingyuAgentBootstrap/1.0"
 SCHEMA_VERSION = 1
+XINGYU_GLOBAL_BUNDLE_SLUG = "xingyu-bootstrap-global"
+GLOBAL_BUNDLE_SLUG = XINGYU_GLOBAL_BUNDLE_SLUG
 ORG_BUNDLE_SLUG = "xingyu-bootstrap-org"
-GLOBAL_BUNDLE_SLUG = ORG_BUNDLE_SLUG  # backward-compatible name for org-wide baseline
 PERSONAL_BUNDLE_SLUG = "xingyu-bootstrap-personal"
 AGENT_PERSONAL_BUNDLE_PREFIX = "xingyu-bootstrap-agent-"
 PROJECT_BUNDLE_SLUG = "xingyu-bootstrap-project"
 CONFIG_SPACE_SLUG = "xingyu-config"
 CONFIG_SPACE_NAME = "星屿配置"
+ORG_SPACE_SLUG = "xingyu-config-org"
+ORG_SPACE_NAME = "组织配置"
 PERSONAL_SPACE_SLUG = "xingyu-config-personal"
 PERSONAL_SPACE_NAME = "个人配置"
 KINDS = ("mcp", "rules", "skills")
@@ -262,17 +265,21 @@ def merge_bundles(
     org_bundle: dict[str, Any] | None,
     project_bundle: dict[str, Any] | None,
     personal_bundle: dict[str, Any] | None = None,
+    *,
+    xingyu_global_bundle: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
-    """Merge global/org, personal, and project bundles.
+    """Merge four layers: XINGYU global < org internal < project < personal.
 
-    Precedence is project > personal > org/global. Project-level `enabled: false`
-    removes the same (kind, key) from lower layers.
+    Higher layers override lower layers by `kind + key`; any higher layer can
+    write `enabled: false` to mask the lower entries. Identical content hashes
+    are installed only once, preferring the higher-priority layer.
     """
     effective: dict[tuple[str, str], dict[str, Any]] = {}
     layers = (
+        ("xingyu", xingyu_global_bundle),
         ("org", org_bundle),
-        ("personal", personal_bundle),
         ("project", project_bundle),
+        ("personal", personal_bundle),
     )
     for source, bundle in layers:
         if not bundle:
@@ -284,9 +291,8 @@ def merge_bundles(
             else:
                 effective[pair] = entry  # higher layer full override
 
-    # Content dedupe: identical content is installed once. Project entries are
-    # preferred over personal, then org; ties use deterministic (kind, key).
-    priority = {"project": 0, "personal": 1, "org": 2}
+    # Content dedupe: identical content is installed once.
+    priority = {"personal": 0, "project": 1, "org": 2, "xingyu": 3}
     ordered = sorted(
         effective.values(),
         key=lambda e: (priority.get(e["source"], 9), e["kind"], e["key"]),
@@ -327,17 +333,20 @@ def fetch_cloud_bundles(
     room: str = "",
     agent: str = "",
     project_space_id: str = "",
+    xingyu_global_doc_slug: str = XINGYU_GLOBAL_BUNDLE_SLUG,
     org_doc_slug: str = ORG_BUNDLE_SLUG,
     personal_doc_slug: str = "",
     project_doc_slug: str = PROJECT_BUNDLE_SLUG,
     call_fn: Callable[..., dict[str, Any]] = mcp_call,
 ) -> dict[str, Any]:
-    """Fetch global/org + personal + project bootstrap JSON documents."""
+    """Fetch XINGYU-global + org + personal + project bootstrap JSON documents."""
     result: dict[str, Any] = {
         "ok": True,
+        "xingyu_global_bundle": {},
         "org_bundle": {},
         "personal_bundle": {},
         "project_bundle": {},
+        "xingyu_global_source": "",
         "org_source": "",
         "personal_source": "",
         "project_source": "",
@@ -392,17 +401,19 @@ def fetch_cloud_bundles(
                     return bundle, f"space:{sid}/doc:{doc_id}/{slug}", slug
         return {}, "", ""
 
-    # 1) Global / org bundle: search all readable spaces once (bootstrap is rare;
-    #    subsequent dispatches rely on the local manifest and make no cloud call).
-    org_slugs = [org_doc_slug]
-    if org_doc_slug == ORG_BUNDLE_SLUG:
-        org_slugs.append("xingyu-bootstrap-global")
-    bundle, source, _ = find_first(org_slugs)
+    # 1) XINGYU global baseline (lowest priority).
+    bundle, source, _ = find_first([xingyu_global_doc_slug])
+    if source:
+        result["xingyu_global_bundle"] = bundle
+        result["xingyu_global_source"] = source
+
+    # 2) Organization internal layer (overrides XINGYU global).
+    bundle, source, _ = find_first([org_doc_slug])
     if source:
         result["org_bundle"] = bundle
         result["org_source"] = source
 
-    # 2) Personal bundle: per-agent document takes priority over the generic
+    # 3) Personal bundle: per-agent document takes priority over the generic
     #    personal document; explicit `personal_doc_slug` overrides both.
     if personal_doc_slug.strip():
         personal_slugs = [personal_doc_slug.strip()]
@@ -416,7 +427,7 @@ def fetch_cloud_bundles(
         result["personal_bundle"] = bundle
         result["personal_source"] = source
 
-    # 3) Project bundle: prefer explicit project space, then matching slug/name.
+    # 4) Project bundle: prefer explicit project space, then matching slug/name.
     target_space = ""
     if project_space_id.strip():
         target_space = project_space_id.strip()
@@ -491,20 +502,32 @@ def publish_bundle(
     project_space_id: str = "",
     call_fn: Callable[..., dict[str, Any]] = mcp_call,
 ) -> dict[str, Any]:
-    """Publish a JSON bundle into the cloud document for global/personal/project scope."""
-    scope_norm = (scope or "").strip().lower()
-    if scope_norm == "org":
-        scope_norm = "global"
-    if scope_norm not in ("global", "personal", "project"):
-        return {"ok": False, "error": f"invalid scope {scope!r}; expected global/personal/project"}
+    """Publish a JSON bundle into the cloud document for one of four scopes.
+
+    Precedence (low → high): XINGYU global (`xingyu`) < organization internal
+    (`org`) < project < personal. `global`, `xingyu-global` are aliases of
+    `xingyu`; `organization` is an alias of `org`.
+    """
+    raw_scope = (scope or "").strip().lower()
+    if raw_scope in ("global", "xingyu", "xingyu-global", "xingyu_global"):
+        scope_norm = "xingyu"
+    elif raw_scope in ("org", "organization", "org-internal", "org_internal"):
+        scope_norm = "org"
+    elif raw_scope in ("project", "personal"):
+        scope_norm = raw_scope
+    else:
+        return {"ok": False, "error": f"invalid scope {scope!r}; expected xingyu/org/project/personal"}
     if not isinstance(bundle, dict):
         return {"ok": False, "error": "bundle must be a JSON object"}
     if not url or not pat:
         return {"ok": False, "error": "missing XINGYU url or pat"}
 
-    if scope_norm == "global":
+    if scope_norm == "xingyu":
+        slug = XINGYU_GLOBAL_BUNDLE_SLUG
+        title = "XINGYU 全局 Agent 配置（平台基线）"
+    elif scope_norm == "org":
         slug = ORG_BUNDLE_SLUG
-        title = "XINGYU Agent 全局配置（组织基线）"
+        title = "XINGYU Agent 组织内部配置"
     elif scope_norm == "personal":
         slug = f"{AGENT_PERSONAL_BUNDLE_PREFIX}{agent_slug(agent)}" if agent.strip() else PERSONAL_BUNDLE_SLUG
         title = f"XINGYU Agent 个人配置（{agent.strip()}）" if agent.strip() else "XINGYU Agent 个人配置"
@@ -517,18 +540,24 @@ def publish_bundle(
     target_space_id = space_id.strip()
     target_space_slug = ""
     if not target_space_id:
-        if scope_norm in ("global", "personal"):
+        if scope_norm in ("xingyu", "org", "personal"):
             root_id, _ = _ensure_config_space(
                 url, pat, slug=CONFIG_SPACE_SLUG, name=CONFIG_SPACE_NAME,
-                description="XINGYU 全局与个人 Agent 规则/技能/MCP 配置中心",
+                description="XINGYU 平台/组织/个人 Agent 规则、技能与 MCP 配置中心",
                 call_fn=call_fn,
             )
-            if scope_norm == "global":
+            if scope_norm == "xingyu":
                 target_space_id, target_space_slug = root_id, CONFIG_SPACE_SLUG
+            elif scope_norm == "org":
+                target_space_id, target_space_slug = _ensure_config_space(
+                    url, pat, slug=ORG_SPACE_SLUG, name=ORG_SPACE_NAME,
+                    description="XINGYU 组织内部 Agent 配置（覆盖平台全局）",
+                    parent_space_id=root_id, call_fn=call_fn,
+                )
             else:
                 target_space_id, target_space_slug = _ensure_config_space(
                     url, pat, slug=PERSONAL_SPACE_SLUG, name=PERSONAL_SPACE_NAME,
-                    description="XINGYU 个人 Agent 配置（跨项目）",
+                    description="XINGYU 个人 Agent 配置（跨项目，最高优先级）",
                     parent_space_id=root_id, call_fn=call_fn,
                 )
         else:
@@ -702,13 +731,18 @@ def install_bundle(
     project_bundle: dict[str, Any] | None,
     *,
     personal_bundle: dict[str, Any] | None = None,
+    xingyu_global_bundle: dict[str, Any] | None = None,
     agent_dir_override: str = "",
     enable_ai_journal: bool = True,
 ) -> dict[str, Any]:
     """Merge + dedupe + install the effective bundle into the project agent directory."""
     project_dir = Path(project_dir).resolve()
     project_dir.mkdir(parents=True, exist_ok=True)
-    entries = merge_bundles(org_bundle, project_bundle, personal_bundle=personal_bundle)
+    entries = merge_bundles(
+        org_bundle, project_bundle,
+        personal_bundle=personal_bundle,
+        xingyu_global_bundle=xingyu_global_bundle,
+    )
     bundle_hash = effective_bundle_hash(entries)
     agent_slug_name = agent_slug(agent)
     agent_dir = agent_project_dir(project_dir, agent, override=agent_dir_override)
@@ -851,6 +885,7 @@ def bootstrap_project(
     org_bundle: dict[str, Any] | None = None,
     personal_bundle: dict[str, Any] | None = None,
     project_bundle: dict[str, Any] | None = None,
+    xingyu_global_bundle: dict[str, Any] | None = None,
     project_space_id: str = "",
     agent_dir_override: str = "",
     enable_ai_journal: bool = True,
@@ -858,11 +893,18 @@ def bootstrap_project(
 ) -> dict[str, Any]:
     """Fetch (unless bundles supplied), merge and install a project bootstrap."""
     fetch_info: dict[str, Any] = {}
-    if org_bundle is None or personal_bundle is None or project_bundle is None:
+    if (
+        xingyu_global_bundle is None
+        or org_bundle is None
+        or personal_bundle is None
+        or project_bundle is None
+    ):
         fetch_info = fetch_cloud_bundles(
             url, pat, room=room, agent=agent,
             project_space_id=project_space_id, call_fn=call_fn,
         )
+        if xingyu_global_bundle is None:
+            xingyu_global_bundle = fetch_info.get("xingyu_global_bundle") or {}
         if org_bundle is None:
             org_bundle = fetch_info.get("org_bundle") or {}
         if personal_bundle is None:
@@ -876,12 +918,14 @@ def bootstrap_project(
         org_bundle or {},
         project_bundle or {},
         personal_bundle=personal_bundle or {},
+        xingyu_global_bundle=xingyu_global_bundle or {},
         agent_dir_override=agent_dir_override,
         enable_ai_journal=enable_ai_journal,
     )
     if fetch_info:
         install_res["sources"] = {
-            "global": fetch_info.get("org_source", ""),
+            "xingyu": fetch_info.get("xingyu_global_source", ""),
+            "org": fetch_info.get("org_source", ""),
             "personal": fetch_info.get("personal_source", ""),
             "project": fetch_info.get("project_source", ""),
         }
