@@ -1834,6 +1834,9 @@ func (r *Router) postConversationMessage(w http.ResponseWriter, req *http.Reques
 	var notifyTargets []uuid.UUID
 	var notifyMentionAll bool
 	var notifySenderName, notifyConvTitle, notifyConvKind string
+	// Captured for the outbound conversation.message webhook (sent after commit).
+	var msgConvTitle, msgConvKind string
+	var msgMentionUsers []string
 	err := r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
 		c, err := r.requireConversationMember(req, tx, pc, req.PathValue("id"))
 		if err != nil {
@@ -1853,6 +1856,7 @@ func (r *Router) postConversationMessage(w http.ResponseWriter, req *http.Reques
 			}
 		}
 		autoDigest = c.AutoDigest
+		msgConvTitle, msgConvKind = c.Title, c.Kind
 		if c.Kind == "group" && c.Archived {
 			return domain.NewError(http.StatusForbidden, domain.ErrForbiddenACL, "group is archived", nil)
 		}
@@ -1998,6 +2002,7 @@ func (r *Router) postConversationMessage(w http.ResponseWriter, req *http.Reques
 		// Mentioned humans (or every active human member on @all, minus the sender) get an
 		// in-app notification after the message commits.
 		notifyTargets = conversationMentionNotifyTargets(pc.EffectiveUserID(), mentionUsers, mentionAllActive, humanIDs)
+		msgMentionUsers = mentionUsers
 		if len(notifyTargets) > 0 {
 			notifyMentionAll = mentionAllActive
 			notifyConvTitle = c.Title
@@ -2126,6 +2131,7 @@ func (r *Router) postConversationMessage(w http.ResponseWriter, req *http.Reques
 		})
 	}
 	r.notifyConversationMentions(req.Context(), pc.TenantID, created.ConversationID, notifyTargets, notifyMentionAll, notifySenderName, notifyConvTitle, notifyConvKind, body)
+	r.emitConversationMessageWebhook(req.Context(), pc.TenantID, created, msgConvTitle, msgConvKind, msgMentionUsers, pc.EffectiveUserID().String())
 	resp := map[string]any{"data": created, "id": created.ID, "at": created.At}
 	// Per-conversation auto_digest switch: milestone messages (decision/result) are
 	// distilled into the knowledge base without a manual click. Failures are non-fatal

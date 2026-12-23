@@ -66,6 +66,29 @@ func EmitTx(ctx context.Context, tx pgx.Tx, env domain.EventEnvelope, consumers 
 	return nil
 }
 
+// EmitWebhookOnlyTx emits an outbox event consumed solely by the webhook dispatcher. Unlike
+// EmitTx it never schedules SSE/consumer deliveries, and it skips the insert entirely when the
+// current tenant has no enabled webhook subscribed to env.EventType (or "*"), so high-volume
+// event streams (e.g. conversation messages) add no outbox churn for tenants without webhooks.
+// Must be called inside a tenant transaction (app.current_tenant_id set) so the webhooks RLS
+// policy scopes the subscription check to the right tenant.
+func EmitWebhookOnlyTx(ctx context.Context, tx pgx.Tx, env domain.EventEnvelope) error {
+	var interested bool
+	if err := tx.QueryRow(ctx, `
+		SELECT EXISTS(
+			SELECT 1 FROM webhooks
+			WHERE enabled = TRUE
+			  AND ($1 = ANY(subscribed_events) OR '*' = ANY(subscribed_events))
+		)
+	`, env.EventType).Scan(&interested); err != nil {
+		return fmt.Errorf("check webhook subscriptions: %w", err)
+	}
+	if !interested {
+		return nil
+	}
+	return EmitTx(ctx, tx, env, []string{ConsumerWebhookDispatcher}, "", 0)
+}
+
 // Handler processes a single outbox event for a consumer.
 type Handler func(ctx context.Context, env domain.EventEnvelope) error
 

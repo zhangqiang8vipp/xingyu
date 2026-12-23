@@ -578,6 +578,25 @@ func (s *Server) handleRoomPost(ctx context.Context, pc *domain.PrincipalContext
 			"at":              createdAt,
 		})
 		s.notifyConversationMentions(ctx, pc.TenantID, convID, notifyTargets, fromAgent, notifyConvTitle, notifyConvKind, body)
+		s.emitConversationMessageWebhook(ctx, pc.TenantID, convID, conversationWebhookMessage{
+			Room:         room,
+			ConvTitle:    notifyConvTitle,
+			ConvKind:     notifyConvKind,
+			MessageID:    msgID,
+			FromAgent:    fromAgent,
+			ToAgent:      toAgent,
+			ToAgents:     toAgents,
+			Mentions:     storedMentions,
+			MentionUsers: mentionUsersOut,
+			Kind:         kind,
+			Status:       "open",
+			Body:         body,
+			CreatedAt:    createdAt,
+			ReplyToID:    strings.TrimSpace(in.ReplyToID),
+			Session:      strings.TrimSpace(in.Session),
+			Model:        strings.TrimSpace(in.Model),
+			ClientMsgID:  clientMsgID,
+		})
 	}
 	return out, nil
 }
