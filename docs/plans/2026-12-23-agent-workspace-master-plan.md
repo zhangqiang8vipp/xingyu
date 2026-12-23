@@ -986,3 +986,4 @@
 - 桌面端：消息气泡从纯 `textContent` 改为安全 DOM 文本分段渲染（不拼 HTML），新增同款 mention 高亮；自己消息使用暗色可读强调色。
 - 验证：`npm run typecheck`、`npm run build`、`node --check app.js`、`cargo build --release --offline` 均通过；Node 正则样例覆盖中文姓名、带连字符 handle、邮箱前缀与短姓名前缀。桌面已重启 PID 525724（exe 13:45:14）。
 - 部署阻塞：Web 构建成功，但 `wrangler deploy` 连续 3 次在 Cloudflare API 请求阶段 `fetch failed`；本机代理 `127.0.0.1:7897` 访问 `https://api.cloudflare.com/client/v4/` 报 SSL 连接失败，清空代理环境变量直连仍失败，生产站点本身返回 200。代码先提交，待 Cloudflare API 网络恢复后补发 Web 版本。
+- 补发（2026-12-23 网络恢复后）：`ef1baa9` 已推送 `beta-fork/main`；Web 已重新部署，Version ID `d9d62439-df9c-4e1d-adac-ee59d253e36f`，`/studio?view=chat` 200。
