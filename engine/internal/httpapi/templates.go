@@ -293,6 +293,9 @@ func (r *Router) createTemplate(w http.ResponseWriter, req *http.Request, pc *do
 	me := pc.EffectiveUserID()
 	var out templateView
 	err = r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
+		if err := workflowtpl.EnsureActiveNameAvailable(req.Context(), tx, pc.TenantID, name, uuid.Nil); err != nil {
+			return err
+		}
 		var id uuid.UUID
 		var createdAt, updatedAt time.Time
 		if err := tx.QueryRow(req.Context(), `
@@ -300,7 +303,7 @@ func (r *Router) createTemplate(w http.ResponseWriter, req *http.Request, pc *do
 			VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9)
 			RETURNING id, created_at, updated_at
 		`, pc.TenantID, me, name, description, category, icon, tags, defJSON, vis).Scan(&id, &createdAt, &updatedAt); err != nil {
-			return err
+			return workflowtpl.MapActiveNameConflict(err, name)
 		}
 		out = templateViewFromDefinitionRow(id, name, description, category, icon, tags, defJSON, vis, "active",
 			me.String(), "", createdAt, updatedAt, me.String())
@@ -419,6 +422,11 @@ func (r *Router) updateTemplate(w http.ResponseWriter, req *http.Request, pc *do
 			}
 			def, defJSON = normDef, normJSON
 		}
+		if status == "active" {
+			if err := workflowtpl.EnsureActiveNameAvailable(req.Context(), tx, pc.TenantID, name, tid); err != nil {
+				return err
+			}
+		}
 		var updatedAt time.Time
 		if err := tx.QueryRow(req.Context(), `
 			UPDATE workflow_templates
@@ -427,7 +435,7 @@ func (r *Router) updateTemplate(w http.ResponseWriter, req *http.Request, pc *do
 			WHERE tenant_id = $1 AND id = $2
 			RETURNING updated_at
 		`, pc.TenantID, tid, name, description, category, icon, tags, defJSON, vis, status).Scan(&updatedAt); err != nil {
-			return err
+			return workflowtpl.MapActiveNameConflict(err, name)
 		}
 		n, err := templateUsesCount(req.Context(), tx, pc.TenantID, tid.String())
 		if err != nil {

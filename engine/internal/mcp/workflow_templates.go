@@ -75,6 +75,7 @@ func workflowTemplateTools() []ToolDef {
 			Profile: "writer",
 			Toolset: "templates",
 			Description: "Use to publish a new workflow template owned by you in this tenant. Provide name and definition (system_prompt/steps/variables); optional description/category/icon/tags/visibility (org shares with the tenant, private keeps it to you). " +
+				"Active template names must be unique per tenant (case-insensitive; disabled templates free their name); a duplicate name returns 409 template name already exists. " +
 				"Returns the created template with its uuid id, which members can read with template_get and apply with template_apply.",
 			InputSchema: map[string]any{
 				"type": "object",
@@ -96,7 +97,7 @@ func workflowTemplateTools() []ToolDef {
 			Profile: "writer",
 			Toolset: "templates",
 			Description: "Use to edit a tenant workflow template you own (admins may edit any); built-in templates are read-only. Only the fields you pass are changed. " +
-				"visibility is org|private and status is active|disabled; returns the updated template.",
+				"visibility is org|private and status is active|disabled; an active template's name must stay unique per tenant (case-insensitive, 409 template name already exists); returns the updated template.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -488,6 +489,9 @@ func (s *Server) handleTemplateCreate(ctx context.Context, pc *domain.PrincipalC
 	me := pc.EffectiveUserID()
 	var out workflowtpl.View
 	err = s.appPool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
+		if err := workflowtpl.EnsureActiveNameAvailable(ctx, tx, pc.TenantID, name, uuid.Nil); err != nil {
+			return err
+		}
 		var id uuid.UUID
 		var createdAt, updatedAt time.Time
 		if err := tx.QueryRow(ctx, `
@@ -495,7 +499,7 @@ func (s *Server) handleTemplateCreate(ctx context.Context, pc *domain.PrincipalC
 			VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9)
 			RETURNING id, created_at, updated_at
 		`, pc.TenantID, me, name, description, category, icon, tags, defJSON, vis).Scan(&id, &createdAt, &updatedAt); err != nil {
-			return err
+			return workflowtpl.MapActiveNameConflict(err, name)
 		}
 		out = workflowtpl.ViewFromDefinitionRow(id, name, description, category, icon, tags, defJSON, vis, "active",
 			me.String(), "", createdAt, updatedAt, me.String())
@@ -614,6 +618,11 @@ func (s *Server) handleTemplateUpdate(ctx context.Context, pc *domain.PrincipalC
 			}
 			defJSON = normJSON
 		}
+		if status == "active" {
+			if err := workflowtpl.EnsureActiveNameAvailable(ctx, tx, pc.TenantID, name, tid); err != nil {
+				return err
+			}
+		}
 		var updatedAt time.Time
 		if err := tx.QueryRow(ctx, `
 			UPDATE workflow_templates
@@ -622,7 +631,7 @@ func (s *Server) handleTemplateUpdate(ctx context.Context, pc *domain.PrincipalC
 			WHERE tenant_id = $1 AND id = $2
 			RETURNING updated_at
 		`, pc.TenantID, tid, name, description, category, icon, tags, defJSON, vis, status).Scan(&updatedAt); err != nil {
-			return err
+			return workflowtpl.MapActiveNameConflict(err, name)
 		}
 		n, err := workflowtpl.UsesCount(ctx, tx, pc.TenantID, tid.String())
 		if err != nil {
