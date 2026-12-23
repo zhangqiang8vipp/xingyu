@@ -31,22 +31,24 @@ func (m conversationMemberSpec) key() string {
 }
 
 // conversationManageTool is the MCP counterpart of the Agent Desk conversation management
-// REST endpoints (create conversation, add/remove members, rename). It lets an agent spin up
-// a group or DM that loops in humans and other agents, and keep membership tidy, without the UI.
+// REST endpoints (create conversation, add/remove members, rename, leave, transfer owner,
+// dissolve). It lets an agent spin up a group or DM that loops in humans and other agents,
+// keep membership tidy and close groups without the UI.
 func conversationManageTool() ToolDef {
 	return ToolDef{
 		Name:    "conversation_manage",
-		Title:   "管理会话（建群/建单聊、加人、移人、改标题）",
+		Title:   "管理会话（建群/建单聊、加人、移人、改标题、退群/转让群主/解散）",
 		Profile: "writer",
 		Toolset: "rooms",
 		Description: "Use to create an Agent Desk group or DM and manage its members without the Web UI. " +
 			"action=create makes a group (kind=group, default) or a dm (kind=dm, exactly one other member in members[]) owned by the calling user and adds members[] (\"agent:<handle>\" or \"human:<uuid>\"; bare values are agent handles); an existing DM pair is reused instead of duplicated. " +
 			"action=add_members adds members[] to conversation_id (or room); action=remove_member removes member (\"agent:<handle>\" or \"human:<uuid>\"); action=rename sets title (<=80 chars, gated by conv_rename). " +
+			"action=leave makes the calling user leave a group (the group owner must transfer ownership first); action=transfer_owner hands the group to another human member (member=\"human:<uuid>\", owner only; the previous owner becomes admin); action=dissolve soft-deletes a group for everyone (owner only, gated by conv_delete; memberships close and invites are revoked). " +
 			"Group owner/admin may add, remove and rename; for agents pass from_agent (its agent role counts too); non-members get conversation not found. Returns conversation_id, room and the active members.",
 		InputSchema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
-				"action":          map[string]any{"type": "string", "enum": []string{"create", "add_members", "remove_member", "rename"}},
+				"action":          map[string]any{"type": "string", "enum": []string{"create", "add_members", "remove_member", "rename", "leave", "transfer_owner", "dissolve"}},
 				"kind":            map[string]any{"type": "string", "enum": []string{"group", "dm"}},
 				"title":           map[string]any{"type": "string"},
 				"conversation_id": map[string]any{"type": "string"},
@@ -318,11 +320,25 @@ func (s *Server) handleConversationManage(ctx context.Context, pc *domain.Princi
 		return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid arguments", nil)
 	}
 	action := strings.ToLower(strings.TrimSpace(in.Action))
-	if action != "create" && action != "add_members" && action != "remove_member" && action != "rename" {
-		return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "action must be create, add_members, remove_member or rename", nil)
+	switch action {
+	case "create", "add_members", "remove_member", "rename", "leave", "transfer_owner", "dissolve":
+	default:
+		return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "action must be create, add_members, remove_member, rename, leave, transfer_owner or dissolve", nil)
 	}
 	if action == "rename" && !s.featureEnabled(ctx, pc, "conv_rename") {
 		return nil, domain.NewError(http.StatusNotFound, domain.ErrNotFound, "feature disabled: conv_rename", nil)
+	}
+	if action == "dissolve" && !s.featureEnabled(ctx, pc, "conv_delete") {
+		return nil, domain.NewError(http.StatusNotFound, domain.ErrNotFound, "feature disabled: conv_delete", nil)
+	}
+	if action == "transfer_owner" {
+		spec, ok := parseConversationMemberSpec(in.Member)
+		if !ok || spec.Type != "human" {
+			return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "member is required (human:<uuid>)", nil)
+		}
+		if strings.EqualFold(spec.ID, pc.EffectiveUserID().String()) {
+			return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "cannot transfer ownership to yourself", nil)
+		}
 	}
 	if s.appPool == nil {
 		return nil, domain.NewError(http.StatusServiceUnavailable, domain.ErrInternal, "db unavailable", nil)
@@ -337,8 +353,244 @@ func (s *Server) handleConversationManage(ctx context.Context, pc *domain.Princi
 		return s.conversationManageRemoveMember(ctx, pc, in.ConversationID, in.Room, agent, in.Member)
 	case "rename":
 		return s.conversationManageRename(ctx, pc, in.ConversationID, in.Room, agent, in.Title)
+	case "leave":
+		return s.conversationManageLeave(ctx, pc, in.ConversationID, in.Room)
+	case "transfer_owner":
+		return s.conversationManageTransferOwner(ctx, pc, in.ConversationID, in.Room, in.Member)
+	case "dissolve":
+		return s.conversationManageDissolve(ctx, pc, in.ConversationID, in.Room)
 	}
-	return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "action must be create, add_members, remove_member or rename", nil)
+	return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "action must be create, add_members, remove_member, rename, leave, transfer_owner or dissolve", nil)
+}
+
+// humanConversationMembershipRole returns the calling human's own active role in a conversation,
+// independent of any from_agent membership. Lifecycle actions (leave / transfer_owner / dissolve)
+// follow the REST handlers and act on the human principal, so they check this role rather than
+// the best role across human and agent memberships.
+func humanConversationMembershipRole(ctx context.Context, tx pgx.Tx, tenantID, convID, humanID uuid.UUID) (string, error) {
+	var role string
+	err := tx.QueryRow(ctx, `
+		SELECT COALESCE(NULLIF(role, ''), 'member') FROM agent_conversation_members
+		WHERE tenant_id = $1 AND conversation_id = $2 AND member_type = 'human'
+		  AND LOWER(member_id) = LOWER($3) AND left_at IS NULL
+	`, tenantID, convID, humanID.String()).Scan(&role)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", domain.NewError(http.StatusNotFound, domain.ErrNotFound, "conversation not found", nil)
+	}
+	if err != nil {
+		return "", err
+	}
+	return strings.ToLower(strings.TrimSpace(role)), nil
+}
+
+// conversationManageLeave makes the calling human leave a group (left_at = NOW()), mirroring
+// REST POST /conversations/{id}/leave. DMs are not leavable and the owner must transfer first.
+// Recipients are resolved before the membership row closes so the leaver also gets the event.
+func (s *Server) conversationManageLeave(ctx context.Context, pc *domain.PrincipalContext, rawConvID, room string) (any, error) {
+	convID, err := s.resolveManageTargetID(ctx, pc, rawConvID, room)
+	if err != nil {
+		return nil, err
+	}
+	actor := pc.EffectiveUserID().String()
+	var (
+		target     conversationManageTarget
+		recipients map[uuid.UUID]struct{}
+	)
+	err = s.appPool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
+		var role string
+		if role, err = humanConversationMembershipRole(ctx, tx, pc.TenantID, convID, pc.EffectiveUserID()); err != nil {
+			return err
+		}
+		t, lerr := loadConversationManageTarget(ctx, tx, pc.TenantID, convID, pc.EffectiveUserID(), "")
+		if lerr != nil {
+			return lerr
+		}
+		target = *t
+		if t.Kind != "group" {
+			return domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "leave is only supported for group conversations", nil)
+		}
+		if role == "owner" {
+			return domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "group owner must transfer ownership before leaving", nil)
+		}
+		if recipients, err = conversationRecipientIDsTx(ctx, tx, pc.TenantID, convID); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `
+			UPDATE agent_conversation_members SET left_at = NOW()
+			WHERE tenant_id = $1 AND conversation_id = $2 AND member_type = 'human' AND LOWER(member_id) = LOWER($3) AND left_at IS NULL
+		`, pc.TenantID, convID, actor); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `UPDATE agent_conversations SET updated_at = NOW() WHERE tenant_id = $1 AND id = $2`, pc.TenantID, convID); err != nil {
+			return err
+		}
+		recordMCPConversationEvent(ctx, tx, pc, convID, "member.left", "human", actor, map[string]any{"via": "mcp"})
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	if s.sse != nil && recipients != nil {
+		s.sse.BroadcastScoped(pc.TenantID, "conversation.updated", map[string]any{
+			"conversation_id": convID.String(),
+			"left":            true,
+			"member_id":       actor,
+		}, recipients)
+	}
+	return map[string]any{"conversation_id": convID.String(), "room": target.Room, "left": true, "member_id": actor, "via": "mcp"}, nil
+}
+
+// conversationManageTransferOwner hands group ownership to another active human member,
+// mirroring REST POST /conversations/{id}/transfer-owner: owner only, target must be a human
+// member other than the caller, and the previous owner is demoted to admin.
+func (s *Server) conversationManageTransferOwner(ctx context.Context, pc *domain.PrincipalContext, rawConvID, room, rawMember string) (any, error) {
+	convID, err := s.resolveManageTargetID(ctx, pc, rawConvID, room)
+	if err != nil {
+		return nil, err
+	}
+	spec, ok := parseConversationMemberSpec(rawMember)
+	if !ok || spec.Type != "human" {
+		return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "member is required (human:<uuid>)", nil)
+	}
+	actor := pc.EffectiveUserID().String()
+	if strings.EqualFold(spec.ID, actor) {
+		return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "cannot transfer ownership to yourself", nil)
+	}
+	var target conversationManageTarget
+	var targetID string
+	err = s.appPool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
+		role, rerr := humanConversationMembershipRole(ctx, tx, pc.TenantID, convID, pc.EffectiveUserID())
+		if rerr != nil {
+			return rerr
+		}
+		t, lerr := loadConversationManageTarget(ctx, tx, pc.TenantID, convID, pc.EffectiveUserID(), "")
+		if lerr != nil {
+			return lerr
+		}
+		target = *t
+		if t.Kind != "group" {
+			return domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "ownership transfer is only supported in group conversations", nil)
+		}
+		if role != "owner" {
+			return domain.NewError(http.StatusForbidden, domain.ErrForbiddenACL, "only the group owner can transfer ownership", nil)
+		}
+		var currentRole string
+		qerr := tx.QueryRow(ctx, `
+			SELECT member_id, COALESCE(NULLIF(role, ''), 'member') FROM agent_conversation_members
+			WHERE tenant_id = $1 AND conversation_id = $2 AND member_type = 'human' AND LOWER(member_id) = LOWER($3) AND left_at IS NULL
+			FOR UPDATE
+		`, pc.TenantID, convID, spec.ID).Scan(&targetID, &currentRole)
+		if errors.Is(qerr, pgx.ErrNoRows) {
+			return domain.NewError(http.StatusNotFound, domain.ErrNotFound, "member not found", nil)
+		}
+		if qerr != nil {
+			return qerr
+		}
+		if strings.EqualFold(currentRole, "owner") {
+			return domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "member is already the group owner", nil)
+		}
+		if _, err := tx.Exec(ctx, `
+			UPDATE agent_conversation_members SET role = 'owner'
+			WHERE tenant_id = $1 AND conversation_id = $2 AND member_type = 'human' AND LOWER(member_id) = LOWER($3) AND left_at IS NULL
+		`, pc.TenantID, convID, targetID); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `
+			UPDATE agent_conversation_members SET role = 'admin'
+			WHERE tenant_id = $1 AND conversation_id = $2 AND member_type = 'human' AND LOWER(member_id) = LOWER($3) AND left_at IS NULL
+		`, pc.TenantID, convID, actor); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `UPDATE agent_conversations SET updated_at = NOW() WHERE tenant_id = $1 AND id = $2`, pc.TenantID, convID); err != nil {
+			return err
+		}
+		recordMCPConversationEvent(ctx, tx, pc, convID, "owner.transferred", "human", targetID, map[string]any{"previous_owner_id": actor, "via": "mcp"})
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	s.broadcastConversationEvent(ctx, pc, convID, "conversation.updated", map[string]any{
+		"conversation_id":   convID.String(),
+		"owner_id":          targetID,
+		"previous_owner_id": actor,
+		"member":            map[string]any{"member_type": "human", "member_id": targetID, "role": "owner"},
+	})
+	return map[string]any{"conversation_id": convID.String(), "room": target.Room, "owner_id": targetID, "previous_owner_id": actor, "via": "mcp"}, nil
+}
+
+// conversationManageDissolve closes a group for every member, mirroring REST
+// POST /conversations/{id}/dissolve (gated by conv_delete, owner only): the conversation row is
+// soft-deleted so history stays for audit, all memberships close and pending invites are revoked.
+func (s *Server) conversationManageDissolve(ctx context.Context, pc *domain.PrincipalContext, rawConvID, room string) (any, error) {
+	convID, err := s.resolveManageTargetID(ctx, pc, rawConvID, room)
+	if err != nil {
+		return nil, err
+	}
+	actor := pc.EffectiveUserID().String()
+	var (
+		target     conversationManageTarget
+		recipients map[uuid.UUID]struct{}
+	)
+	err = s.appPool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
+		role, rerr := humanConversationMembershipRole(ctx, tx, pc.TenantID, convID, pc.EffectiveUserID())
+		if rerr != nil {
+			return rerr
+		}
+		t, lerr := loadConversationManageTarget(ctx, tx, pc.TenantID, convID, pc.EffectiveUserID(), "")
+		if lerr != nil {
+			return lerr
+		}
+		target = *t
+		if t.Kind != "group" {
+			return domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "dissolve is only supported for group conversations", nil)
+		}
+		if role != "owner" {
+			return domain.NewError(http.StatusForbidden, domain.ErrForbiddenACL, "only the group owner can dissolve the group", nil)
+		}
+		// Resolve recipients before all membership rows are closed so every member receives the event.
+		if recipients, err = conversationRecipientIDsTx(ctx, tx, pc.TenantID, convID); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `
+			UPDATE agent_conversations
+			SET deleted_at = NOW(),
+			    updated_at = NOW(),
+			    metadata = COALESCE(metadata, '{}'::jsonb) || jsonb_build_object(
+			      'dissolved_at', NOW()::text,
+			      'dissolved_by', $3::text,
+			      'deleted_by', $3::text
+			    )
+			WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL
+		`, pc.TenantID, convID, actor); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `
+			UPDATE agent_conversation_members SET left_at = COALESCE(left_at, NOW())
+			WHERE tenant_id = $1 AND conversation_id = $2
+		`, pc.TenantID, convID); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `
+			UPDATE agent_conversation_invites SET revoked_at = NOW()
+			WHERE tenant_id = $1 AND conversation_id = $2 AND revoked_at IS NULL
+		`, pc.TenantID, convID); err != nil {
+			return err
+		}
+		recordMCPConversationEvent(ctx, tx, pc, convID, "conversation.dissolved", "conversation", convID.String(), map[string]any{"dissolved_by": actor, "via": "mcp"})
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	if s.sse != nil && recipients != nil {
+		s.sse.BroadcastScoped(pc.TenantID, "conversation.deleted", map[string]any{
+			"conversation_id": convID.String(),
+			"dissolved":       true,
+			"dissolved_by":    actor,
+		}, recipients)
+	}
+	return map[string]any{"conversation_id": convID.String(), "room": target.Room, "dissolved": true, "dissolved_by": actor, "via": "mcp"}, nil
 }
 
 // conversationManageCreate creates a group (default) or a one-to-one DM. The calling human is

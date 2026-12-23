@@ -45,7 +45,7 @@ func TestConversationManageToolAdvertisedInRoomsToolset(t *testing.T) {
 	props, _ := manage.InputSchema["properties"].(map[string]any)
 	actionProp, _ := props["action"].(map[string]any)
 	enumVals, _ := actionProp["enum"].([]string)
-	if strings.Join(enumVals, ",") != "create,add_members,remove_member,rename" {
+	if strings.Join(enumVals, ",") != "create,add_members,remove_member,rename,leave,transfer_owner,dissolve" {
 		t.Fatalf("conversation_manage action enum = %v", actionProp["enum"])
 	}
 	req, _ := manage.InputSchema["required"].([]string)
@@ -77,21 +77,48 @@ func TestConversationManageValidationWithoutDB(t *testing.T) {
 			Params: []byte(`{"name":"conversation_manage","arguments":` + args + `}`),
 		})
 	}
-	if r := call(`{}`); r.Error == nil || !strings.Contains(r.Error.Message, "action must be create, add_members, remove_member or rename") {
+	if r := call(`{}`); r.Error == nil || !strings.Contains(r.Error.Message, "action must be create, add_members, remove_member, rename, leave, transfer_owner or dissolve") {
 		t.Fatalf("expected action validation error, got %+v", r.Error)
 	}
-	if r := call(`{"action":"dissolve"}`); r.Error == nil || !strings.Contains(r.Error.Message, "action must be") {
-		t.Fatalf("expected action validation error for dissolve, got %+v", r.Error)
+	if r := call(`{"action":"explode"}`); r.Error == nil || !strings.Contains(r.Error.Message, "action must be") {
+		t.Fatalf("expected action validation error for unknown action, got %+v", r.Error)
 	}
 	for _, args := range []string{
 		`{"action":"create","members":["agent:agy-app"]}`,
 		`{"action":"add_members","conversation_id":"` + uuid.NewString() + `","members":["agy-app"]}`,
 		`{"action":"remove_member","conversation_id":"` + uuid.NewString() + `","member":"agent:agy-app"}`,
 		`{"action":"rename","conversation_id":"` + uuid.NewString() + `","title":"x"}`,
+		`{"action":"leave","conversation_id":"` + uuid.NewString() + `"}`,
+		`{"action":"transfer_owner","conversation_id":"` + uuid.NewString() + `","member":"human:` + uuid.NewString() + `"}`,
+		`{"action":"dissolve","conversation_id":"` + uuid.NewString() + `"}`,
 	} {
 		if r := call(args); r.Error == nil || !strings.Contains(r.Error.Message, "db unavailable") {
 			t.Fatalf("expected db unavailable for %s, got %+v", args, r.Error)
 		}
+	}
+
+	self := pc.EffectiveUserID().String()
+	if self == uuid.Nil.String() || self == "00000000-0000-0000-0000-000000000000" {
+		t.Fatalf("test principal needs an actor id, got %s", self)
+	}
+	if r := call(`{"action":"transfer_owner","conversation_id":"` + uuid.NewString() + `","member":"agent:agy-app"}`); r.Error == nil || !strings.Contains(r.Error.Message, "member is required (human:<uuid>)") {
+		t.Fatalf("expected human member validation for transfer_owner, got %+v", r.Error)
+	}
+	if r := call(`{"action":"transfer_owner","conversation_id":"` + uuid.NewString() + `","member":"human:` + self + `"}`); r.Error == nil || !strings.Contains(r.Error.Message, "cannot transfer ownership to yourself") {
+		t.Fatalf("expected self-transfer validation, got %+v", r.Error)
+	}
+}
+
+func TestConversationManageDissolveRespectsFeatureFlag(t *testing.T) {
+	srv := NewServer(nil, nil, nil, nil, nil, nil, nil, nil)
+	srv.SetFeatures(map[string]bool{"conv_delete": false})
+	pc := &domain.PrincipalContext{TenantID: uuid.New(), ActorID: uuid.New(), ToolProfiles: []string{"reader", "writer"}}
+	resp := srv.Dispatch(context.Background(), pc, RPCRequest{
+		JSONRPC: "2.0", ID: []byte("1"), Method: "tools/call",
+		Params: []byte(`{"name":"conversation_manage","arguments":{"action":"dissolve","conversation_id":"` + uuid.NewString() + `"}}`),
+	})
+	if resp.Error == nil || !strings.Contains(resp.Error.Message, "feature disabled: conv_delete") {
+		t.Fatalf("expected feature disabled error, got %+v", resp.Error)
 	}
 }
 
