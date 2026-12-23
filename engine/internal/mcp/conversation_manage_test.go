@@ -46,7 +46,7 @@ func TestConversationManageToolAdvertisedInRoomsToolset(t *testing.T) {
 	props, _ := manage.InputSchema["properties"].(map[string]any)
 	actionProp, _ := props["action"].(map[string]any)
 	enumVals, _ := actionProp["enum"].([]string)
-	if strings.Join(enumVals, ",") != "create,add_members,remove_member,rename,update_member,update_settings,leave,transfer_owner,dissolve,set_preferences,edit_message,retract_message,create_invite,list_invites,revoke_invite,list_join_requests,approve_join_request,reject_join_request" {
+	if strings.Join(enumVals, ",") != "create,add_members,remove_member,rename,update_member,update_settings,leave,transfer_owner,dissolve,set_preferences,edit_message,retract_message,create_invite,list_invites,revoke_invite,list_join_requests,approve_join_request,reject_join_request,pin_message,unpin_message" {
 		t.Fatalf("conversation_manage action enum = %v", actionProp["enum"])
 	}
 	for _, prop := range []string{"message_id", "body", "reason", "announcement", "description", "avatar_url", "model", "auto_digest", "muted_all", "muted_all_until", "slow_mode_seconds", "archived", "invite_id", "request_id", "requires_approval", "expires_in_seconds", "max_uses", "status"} {
@@ -83,7 +83,7 @@ func TestConversationManageValidationWithoutDB(t *testing.T) {
 			Params: []byte(`{"name":"conversation_manage","arguments":` + args + `}`),
 		})
 	}
-	if r := call(`{}`); r.Error == nil || !strings.Contains(r.Error.Message, "action must be create, add_members, remove_member, rename, update_member, update_settings, leave, transfer_owner, dissolve, set_preferences, edit_message, retract_message, create_invite, list_invites, revoke_invite, list_join_requests, approve_join_request or reject_join_request") {
+	if r := call(`{}`); r.Error == nil || !strings.Contains(r.Error.Message, "action must be create, add_members, remove_member, rename, update_member, update_settings, leave, transfer_owner, dissolve, set_preferences, edit_message, retract_message, create_invite, list_invites, revoke_invite, list_join_requests, approve_join_request, reject_join_request, pin_message or unpin_message") {
 		t.Fatalf("expected action validation error, got %+v", r.Error)
 	}
 	if r := call(`{"action":"explode"}`); r.Error == nil || !strings.Contains(r.Error.Message, "action must be") {
@@ -173,6 +173,30 @@ func TestConversationManageValidationWithoutDB(t *testing.T) {
 	}
 	if r := call(`{"action":"retract_message","conversation_id":"` + conv + `","message_id":"` + msg + `","reason":"dup"}`); r.Error == nil || !strings.Contains(r.Error.Message, "db unavailable") {
 		t.Fatalf("expected db unavailable for retract_message, got %+v", r.Error)
+	}
+	// pin_message / unpin_message pre-DB validation then db unavailable dispatch.
+	for _, tc := range []struct {
+		args string
+		want string
+	}{
+		{`{"action":"pin_message","conversation_id":"` + conv + `"}`, "message_id must be a uuid"},
+		{`{"action":"pin_message","conversation_id":"` + conv + `","message_id":"bad"}`, "message_id must be a uuid"},
+		{`{"action":"pin_message","conversation_id":"` + conv + `","message_id":"` + uuid.Nil.String() + `"}`, "message_id must be a uuid"},
+		{`{"action":"unpin_message","room":"group:` + conv + `"}`, "message_id must be a uuid"},
+		{`{"action":"unpin_message","conversation_id":"` + conv + `","message_id":"nope"}`, "message_id must be a uuid"},
+	} {
+		if r := call(tc.args); r.Error == nil || !strings.Contains(r.Error.Message, tc.want) {
+			t.Fatalf("expected %q for %s, got %+v", tc.want, tc.args, r.Error)
+		}
+	}
+	for _, args := range []string{
+		`{"action":"pin_message","conversation_id":"` + conv + `","message_id":"` + msg + `"}`,
+		`{"action":"pin_message","conversation_id":"` + conv + `","message_id":"` + msg + `","from_agent":"Owner-Bot"}`,
+		`{"action":"unpin_message","room":"group:` + conv + `","message_id":"` + msg + `"}`,
+	} {
+		if r := call(args); r.Error == nil || !strings.Contains(r.Error.Message, "db unavailable") {
+			t.Fatalf("expected db unavailable for %s, got %+v", args, r.Error)
+		}
 	}
 	// update_settings pre-DB validation (mirrors REST PATCH /conversations/{id}).
 	settingsCases := []struct {
@@ -283,6 +307,48 @@ func TestConversationInviteHelpers(t *testing.T) {
 		if err := requireConversationGroupAdmin(target, "invites", "create invites"); err != nil {
 			t.Fatalf("%s gate = %v, want nil", role, err)
 		}
+	}
+}
+
+func TestConversationPinGate(t *testing.T) {
+	// DM: any member role may pin/unpin.
+	for _, role := range []string{"", "readonly", "member"} {
+		if err := conversationPinGate(&conversationManageTarget{Kind: "dm", Role: role}, "pin"); err != nil {
+			t.Fatalf("dm %q pin gate = %v, want nil", role, err)
+		}
+		if err := conversationPinGate(&conversationManageTarget{Kind: "dm", Role: role}, "unpin"); err != nil {
+			t.Fatalf("dm %q unpin gate = %v, want nil", role, err)
+		}
+	}
+	// Group: member/readonly/none are rejected with the REST message.
+	for _, role := range []string{"", "readonly", "member"} {
+		err := conversationPinGate(&conversationManageTarget{Kind: "group", Role: role}, "pin")
+		if err == nil || !strings.Contains(err.Error(), "only group owner or admin can pin messages") {
+			t.Fatalf("group %q pin gate = %v", role, err)
+		}
+		ae, ok := err.(*domain.AppError)
+		if !ok || ae.HTTPStatus != 403 {
+			t.Fatalf("group %q pin gate err = %v, want 403 AppError", role, err)
+		}
+		err = conversationPinGate(&conversationManageTarget{Kind: "group", Role: role}, "unpin")
+		if err == nil || !strings.Contains(err.Error(), "only group owner or admin can unpin messages") {
+			t.Fatalf("group %q unpin gate = %v", role, err)
+		}
+	}
+	for _, role := range []string{"owner", "admin", "OWNER", " Admin "} {
+		if err := conversationPinGate(&conversationManageTarget{Kind: "group", Role: strings.ToLower(strings.TrimSpace(role))}, "pin"); err != nil {
+			t.Fatalf("group %q pin gate = %v, want nil", role, err)
+		}
+	}
+	// The tool advertises both new actions in its description and the manual documents them.
+	td := conversationManageTool()
+	for _, want := range []string{"action=pin_message", "action=unpin_message", "conversation.updated", "message is not pinned"} {
+		if !strings.Contains(td.Description, want) {
+			t.Fatalf("conversation_manage description missing %q", want)
+		}
+	}
+	if !strings.Contains(productManualMarkdown, "action=pin_message") || !strings.Contains(productManualMarkdown, "action=unpin_message") {
+		t.Fatal("product manual missing pin_message/unpin_message documentation")
 	}
 }
 
