@@ -107,11 +107,37 @@ func TestMCPToolEnumValidation(t *testing.T) {
 		}
 	}
 
+	// publication_preview / publication_apply visibility: unknown values are rejected
+	// before any DB access (no silent echo in preview, no CHECK constraint 500 on publish).
+	pubPC := &domain.PrincipalContext{
+		TenantID:     uuid.New(),
+		ActorID:      uuid.New(),
+		ToolProfiles: []string{"reader", "writer", "publisher"},
+		Scopes:       map[string]bool{"knowledge:read": true},
+	}
+	pubCall := func(tool, args string) RPCResponse {
+		return srv.Dispatch(context.Background(), pubPC, RPCRequest{
+			JSONRPC: "2.0", ID: []byte("1"), Method: "tools/call",
+			Params: []byte(`{"name":"` + tool + `","arguments":` + args + `}`),
+		})
+	}
+	pubDoc := `{"site_id":"` + uuid.NewString() + `","document_id":"` + uuid.NewString() + `","document_version_id":"` + uuid.NewString() + `","slug":"x"`
+	const pubVisErr = "visibility must be one of public, unlisted, members_only, password"
+	for _, vis := range []string{"private", "draft", "members-only", "public,unlisted"} {
+		if r := pubCall("publication_preview", pubDoc+`,"visibility":"`+vis+`"}`); r.Error == nil || !strings.Contains(r.Error.Message, pubVisErr) {
+			t.Errorf("publication_preview visibility=%q: got %+v, want 400 visibility error", vis, r.Error)
+		}
+		if r := pubCall("publication_apply", `{"action":"publish",`+pubDoc[len(`{`):]+`,"visibility":"`+vis+`"}`); r.Error == nil || !strings.Contains(r.Error.Message, pubVisErr) {
+			t.Errorf("publication_apply visibility=%q: got %+v, want 400 visibility error", vis, r.Error)
+		}
+	}
+
 	// Tool descriptions document the rejection contract.
 	for _, phrase := range []string{
 		"detail is one of auto, brief, compact, full (anything else is rejected with 400)",
 		"format is json or markdown (anything else is rejected with 400)",
 		"action must be acquire, renew or release (anything else is rejected with 400)",
+		"visibility is one of public, unlisted, members_only, password (default public; anything else is rejected with 400)",
 	} {
 		found := false
 		for _, td := range srv.tools {

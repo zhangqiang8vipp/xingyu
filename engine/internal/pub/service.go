@@ -160,11 +160,33 @@ type PreviewResult struct {
 	RequiresApproval  bool                 `json:"requires_approval"`
 }
 
+// NormalizeVisibility trims/lower-cases the requested visibility and
+// defaults an omitted value to "public". Anything outside the values accepted by
+// the publications.visibility CHECK constraint is rejected with 400 up front so
+// callers (REST publish and MCP publication_preview/publication_apply) never hit
+// a database constraint error.
+func NormalizeVisibility(v string) (string, error) {
+	vis := strings.ToLower(strings.TrimSpace(v))
+	switch vis {
+	case "":
+		return "public", nil
+	case "public", "unlisted", "members_only", "password":
+		return vis, nil
+	default:
+		return "", domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "visibility must be one of public, unlisted, members_only, password", nil)
+	}
+}
+
 // Preview performs a read-only dry-run of publishing a specific immutable document version.
 func (s *Service) Preview(ctx context.Context, pc *domain.PrincipalContext, in PublishInput) (*PreviewResult, error) {
+	vis, err := NormalizeVisibility(in.Visibility)
+	if err != nil {
+		return nil, err
+	}
+	in.Visibility = vis
 	var spaceID uuid.UUID
 	var title, md, siteHandle string
-	err := s.appPool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
+	err = s.appPool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
 		if err := tx.QueryRow(ctx, `SELECT handle FROM publication_sites WHERE id = $1 AND status = 'active'`, in.SiteID).Scan(&siteHandle); err != nil {
 			return domain.WrapError(http.StatusNotFound, domain.ErrNotFound, "publication site not found", err)
 		}
@@ -182,10 +204,6 @@ func (s *Service) Preview(ctx context.Context, pc *domain.PrincipalContext, in P
 		return nil, err
 	}
 	_, warnings := s.catalog.ParseAndValidate(md)
-	vis := in.Visibility
-	if vis == "" {
-		vis = "public"
-	}
 	slug := strings.TrimSpace(in.Slug)
 	if slug == "" {
 		slug = "post-" + domain.RandomHex(3)
@@ -202,14 +220,16 @@ func (s *Service) Preview(ctx context.Context, pc *domain.PrincipalContext, in P
 
 // Publish freezes an explicit immutable document_version into a Publication Snapshot and indexes public chunks.
 func (s *Service) Publish(ctx context.Context, pc *domain.PrincipalContext, in PublishInput) (*Publication, error) {
-	if in.Visibility == "" {
-		in.Visibility = "public"
+	vis, err := NormalizeVisibility(in.Visibility)
+	if err != nil {
+		return nil, err
 	}
+	in.Visibility = vis
 	var spaceID, workspaceID uuid.UUID
 	var title, summary, md string
 	var tags []string
 	var e2eeEnabled bool
-	err := s.appPool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
+	err = s.appPool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
 		return tx.QueryRow(ctx, `
 			SELECT d.workspace_id, d.space_id, dv.title, d.summary, COALESCE(dv.snapshot_markdown, d.content_markdown), d.tags, d.e2ee_enabled
 			FROM documents d

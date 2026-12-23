@@ -291,8 +291,8 @@ func registerCoreTools() []ToolDef {
 		{Name: "room_lease", Profile: "writer", Toolset: "rooms", Description: "Acquire, renew or release an advisory lease on a file or resource in a room. Use before concurrent edits; returns lease state. action must be acquire, renew or release (anything else is rejected with 400).", InputSchema: obj(map[string]any{"room": str, "resource_key": str, "agent_name": str, "action": enum("acquire", "renew", "release"), "ttl_minutes": num, "note": str}, "resource_key", "agent_name")},
 
 		// Publish (2)
-		{Name: "publication_preview", Profile: "publisher", Toolset: "publish", Description: "Dry-run publish preview with secret/PII scan. Use before publication_apply(action='publish'); returns preview and security findings.", InputSchema: obj(map[string]any{"site_id": str, "document_id": str, "document_version_id": str, "slug": str, "visibility": str})},
-		{Name: "publication_apply", Profile: "publisher", Toolset: "publish", Description: "Apply a publication action: action=publish creates an immutable public snapshot (auto_redact=true sanitizes secrets/private IPs); action=retract withdraws it. Use preview first; returns publication or retraction receipt.", InputSchema: obj(map[string]any{"action": enum("publish", "retract"), "site_id": str, "document_id": str, "document_version_id": str, "slug": str, "visibility": str, "canonical_url": str, "auto_redact": boolT, "logical_publication_id": str, "idempotency_key": str})},
+		{Name: "publication_preview", Profile: "publisher", Toolset: "publish", Description: "Dry-run publish preview with secret/PII scan. Use before publication_apply(action='publish'); returns preview and security findings. visibility is one of public, unlisted, members_only, password (default public; anything else is rejected with 400).", InputSchema: obj(map[string]any{"site_id": str, "document_id": str, "document_version_id": str, "slug": str, "visibility": str})},
+		{Name: "publication_apply", Profile: "publisher", Toolset: "publish", Description: "Apply a publication action: action=publish creates an immutable public snapshot (auto_redact=true sanitizes secrets/private IPs); action=retract withdraws it. Use preview first; returns publication or retraction receipt. visibility must be one of public, unlisted, members_only, password (default public; anything else is rejected with 400).", InputSchema: obj(map[string]any{"action": enum("publish", "retract"), "site_id": str, "document_id": str, "document_version_id": str, "slug": str, "visibility": str, "canonical_url": str, "auto_redact": boolT, "logical_publication_id": str, "idempotency_key": str})},
 
 		// Admin (6)
 		{Name: "space_manage", Profile: "writer", Toolset: "admin", Description: "Manage spaces: action=create|update|invite. Use for space metadata, write_policy (direct/ai_propose_only/all_propose), or invite URL; returns space or invite token.", InputSchema: obj(map[string]any{"action": enum("create", "update", "invite"), "space_id": str, "name": str, "slug": str, "parent_space_id": str, "description": str, "write_policy": str, "role": str, "max_uses": num, "ttl_hours": num}, "action")},
@@ -1216,6 +1216,11 @@ func (s *Server) callTool(ctx context.Context, pc *domain.PrincipalContext, name
 		if err := json.Unmarshal(raw, &in); err != nil {
 			return nil, err
 		}
+		vis, verr := pub.NormalizeVisibility(in.Visibility)
+		if verr != nil {
+			return nil, verr
+		}
+		in.PublishInput.Visibility = vis
 		// Security Sanitize Guard: scan before publishing to public web
 		var findings []SanitizeFinding
 		if d, derr := s.docSvc.Get(ctx, pc, in.DocumentID); derr == nil {
