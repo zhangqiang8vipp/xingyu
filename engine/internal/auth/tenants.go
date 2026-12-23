@@ -34,36 +34,66 @@ func (s *Service) ListMyTenants(ctx context.Context, pc *domain.PrincipalContext
 			SELECT id, LOWER(COALESCE(email, '')) AS email FROM principals WHERE id = $1
 		),
 		raw AS (
+			SELECT tm.tenant_id, tm.role AS role, 0 AS prio
+			FROM tenant_members tm
+			WHERE tm.principal_id = $1 AND tm.status = 'active'
+			UNION ALL
 			SELECT c.tenant_id, 'owner' AS role, 1 AS prio
 			FROM principal_credentials c
-			WHERE c.principal_id = $1 AND c.revoked_at IS NULL AND c.tenant_id IS NOT NULL
+			WHERE c.principal_id = $1 AND c.revoked_at IS NULL AND c.credential_type IN ('password', 'external_oidc') AND c.tenant_id IS NOT NULL
 			UNION ALL
 			SELECT g.tenant_id,
-			       CASE WHEN g.role IN ('owner', 'admin') THEN 'admin' ELSE 'member' END,
+			       CASE LOWER(g.role)
+			         WHEN 'owner' THEN 'owner'
+			         WHEN 'admin' THEN 'admin'
+			         WHEN 'viewer' THEN 'readonly'
+			         WHEN 'readonly' THEN 'readonly'
+			         WHEN 'commenter' THEN 'readonly'
+			         ELSE 'member'
+			       END,
 			       2
 			FROM acl_grants g
 			WHERE g.subject_type = 'user' AND g.subject_id = $1
 			  AND g.effect = 'allow' AND g.grant_status = 'active' AND g.revoked_at IS NULL
 			  AND (g.expires_at IS NULL OR g.expires_at > NOW())
 			UNION ALL
-			SELECT o.tenant_id, COALESCE(NULLIF(om.role, ''), 'member'), 3
+			SELECT o.tenant_id,
+			       CASE LOWER(COALESCE(om.role, ''))
+			         WHEN 'owner' THEN 'owner'
+			         WHEN 'admin' THEN 'admin'
+			         WHEN 'viewer' THEN 'readonly'
+			         WHEN 'readonly' THEN 'readonly'
+			         ELSE 'member'
+			       END,
+			       3
 			FROM organization_members om
 			JOIN organizations o ON o.id = om.organization_id
 			CROSS JOIN me
 			WHERE om.status = 'active' AND me.email <> '' AND LOWER(om.email) = me.email
 		),
-		agg AS (
-			SELECT tenant_id,
-			       MIN(prio) AS prio,
-			       CASE MIN(CASE role WHEN 'owner' THEN 0 WHEN 'admin' THEN 1 ELSE 2 END)
-			         WHEN 0 THEN 'owner' WHEN 1 THEN 'admin' ELSE 'member' END AS role
+		ranked AS (
+			SELECT tenant_id, prio,
+			       CASE role WHEN 'owner' THEN 0 WHEN 'admin' THEN 1 WHEN 'member' THEN 2 ELSE 3 END AS rk
 			FROM raw
-			GROUP BY tenant_id
+		),
+		numbered AS (
+			SELECT tenant_id, prio, rk,
+			       ROW_NUMBER() OVER (PARTITION BY tenant_id ORDER BY prio ASC, rk ASC) AS rn
+			FROM ranked
+		),
+		agg AS (
+			SELECT tenant_id, prio,
+			       CASE rk WHEN 0 THEN 'owner' WHEN 1 THEN 'admin' WHEN 2 THEN 'member' ELSE 'readonly' END AS role
+			FROM numbered WHERE rn = 1
 		)
 		SELECT t.id, t.slug, t.name, t.tenant_type, agg.role, (t.id = $2) AS current
 		FROM agg
 		JOIN tenants t ON t.id = agg.tenant_id
 		WHERE t.status = 'active'
+		  AND NOT EXISTS (
+		      SELECT 1 FROM tenant_members sx
+		      WHERE sx.tenant_id = agg.tenant_id AND sx.principal_id = $1 AND sx.status = 'suspended'
+		  )
 		ORDER BY current DESC, agg.prio ASC, t.name ASC
 	`, pc.ActorID, pc.TenantID)
 	if err != nil {
@@ -122,10 +152,14 @@ func (s *Service) SwitchTenant(ctx context.Context, pc *domain.PrincipalContext,
 	// Validate membership in the target tenant.
 	var isMember bool
 	if err := s.adminPool.QueryRow(ctx, `
-		SELECT
+		SELECT (
 			EXISTS (
 				SELECT 1 FROM principal_credentials c
-				WHERE c.principal_id = $1 AND c.tenant_id = $2 AND c.revoked_at IS NULL
+				WHERE c.principal_id = $1 AND c.tenant_id = $2 AND c.credential_type IN ('password', 'external_oidc') AND c.revoked_at IS NULL
+			)
+			OR EXISTS (
+				SELECT 1 FROM tenant_members tm
+				WHERE tm.tenant_id = $2 AND tm.principal_id = $1 AND tm.status = 'active'
 			)
 			OR EXISTS (
 				SELECT 1 FROM acl_grants g
@@ -141,6 +175,11 @@ func (s *Service) SwitchTenant(ctx context.Context, pc *domain.PrincipalContext,
 				WHERE o.tenant_id = $2 AND om.status = 'active'
 				  AND LOWER(om.email) = LOWER(COALESCE(p.email, ''))
 			)
+		)
+		AND NOT EXISTS (
+			SELECT 1 FROM tenant_members sx
+			WHERE sx.tenant_id = $2 AND sx.principal_id = $1 AND sx.status = 'suspended'
+		)
 	`, pc.ActorID, target.ID).Scan(&isMember); err != nil {
 		return nil, err
 	}

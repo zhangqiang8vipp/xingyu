@@ -32,6 +32,7 @@ var RoleRank = map[string]int{
 type cachedSession struct {
 	tenantID    uuid.UUID
 	principalID uuid.UUID
+	role        string
 	expiresAt   time.Time
 	lastTouch   time.Time
 }

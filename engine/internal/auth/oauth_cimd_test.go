@@ -9,7 +9,7 @@ import (
 )
 
 func TestSessionPrincipalAuthMethod(t *testing.T) {
-	pc := buildUserPrincipalContext(uuid.New(), uuid.New())
+	pc := buildUserPrincipalContext(uuid.New(), uuid.New(), TenantRoleOwner)
 	if pc.AuthMethod != "session" {
 		t.Fatalf("session auth method = %q, want session", pc.AuthMethod)
 	}

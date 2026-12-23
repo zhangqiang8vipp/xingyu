@@ -59,6 +59,12 @@ func OpenAPISpec(baseURL string) map[string]any {
 			},
 			"/api/v1/features":    p("get", "Get effective feature-flag snapshot for the caller", "agents", true),
 			"/api/v1/ops/metrics": p("get", "Get structured in-process latency metrics (per-route template P50/P95 bucket estimates, status classes, error rates, MCP/SSE/WS gauges, DB pool; admin scope only)", "agents", true),
+			"/api/v1/tenant/roles": p("get", "Get the static tenant role -> permission matrix (owner/admin/member/readonly scopes and tool profiles) plus the caller's current tenant role", "agents", true),
+			"/api/v1/tenant/members": p("get", "List tenant members with effective role (implicit base role + explicit override), status and scopes; admin scope only", "agents", true),
+			"/api/v1/tenant/members/{principalID}": map[string]any{
+				"put":    p("put", "Set an explicit tenant member role override (role=owner|admin|member|readonly, status=active|suspended); owner-role changes and last-owner protection require an owner session or admin PAT", "agents", true)["put"],
+				"delete": p("delete", "Remove a tenant member role override so the principal falls back to the implicit base role; admin scope only", "agents", true)["delete"],
+			},
 			"/api/v1/workflow-templates": map[string]any{
 				"get":  p("get", "List workflow templates: built-in official catalog plus visible tenant templates (scope=all|mine|org|official, q, category, limit, offset)", "agents", true)["get"],
 				"post": p("post", "Publish a custom workflow template owned by the caller (name, description, category, icon, tags, definition, visibility=org|private)", "agents", true)["post"],

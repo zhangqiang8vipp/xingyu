@@ -102,6 +102,11 @@ func (r *Router) registerExtendedRoutes() {
 		}
 		domain.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "tenant": tenant})
 	}))
+	// V5 fine-grained tenant membership & permissions.
+	r.mux.HandleFunc("GET /api/v1/tenant/roles", r.withAuth(r.getTenantRoles))
+	r.mux.HandleFunc("GET /api/v1/tenant/members", r.withAuth(r.listTenantMembers))
+	r.mux.HandleFunc("PUT /api/v1/tenant/members/{principalID}", r.withAuth(r.upsertTenantMember))
+	r.mux.HandleFunc("DELETE /api/v1/tenant/members/{principalID}", r.withAuth(r.deleteTenantMemberOverride))
 	r.mux.HandleFunc("GET /api/v1/pats", r.withAuth(func(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
 		pats, err := r.svc.Auth.ListPATs(req.Context(), pc)
 		if err != nil {

@@ -1065,3 +1065,17 @@
 - 测试：`templates_test.go` 覆盖定义校验与变量推断、渲染/缺失变量、meta 与 visibility/scope 归一化、过滤排序、内置目录完整性、无 DB 下的 400/403/503 与官方列表/查询/分页；`templates_live_test.go` 覆盖真实 DB 的创建/可见性隔离/越权 403 与 admin 覆盖/apply 渲染与计数/会话绑定/软删与恢复（本地 live 跳过，生产已按下述冒烟验证）。
 - 部署与验证：`go vet`、`go build ./...`、`go test ./internal/httpapi ./internal/mcp ./internal/doc` 通过；生产备份 `xingyu-engine.bak-20261223-templates`，执行 migrator 应用 0027 并重建引擎容器（healthy）；生产冒烟（PAT）验证：官方列表 total=5、内置详情、创建 201、查询命中、PATCH 更新、缺变量 400（missing: env）、带变量 apply 200 且渲染「Deploy engine to prod」、内置 apply uses 累加、软删 200、非所有者不可见；冒烟产生的模板与使用记录已物理清理（`workflow_templates` 0 / `workflow_template_uses` 0）。
 - 未覆盖：MCP 工具封装（后续可补 `template_list`/`template_apply`）、跨租户公开市场（当前为租户内组织共享 + 官方内置）、Web/桌面端入口按用户口径暂不做。
+
+### 2026-12-23 V5 多租户细分权限（§12 待定 Backlog 第 4 项）
+
+- 用户口径「页面暂时不需要处理」→ 只做引擎功能，不改桌面端 / Web 页面。
+- 迁移 `engine/migrations/0028_tenant_members.sql`：`tenant_members`（显式租户角色覆盖：`role IN (owner, admin, member, readonly)`、`status IN (active, suspended)`、唯一 `(tenant_id, principal_id)`、`invited_by`），FORCE RLS 租户隔离并授权 `xingyu_app, xingyu_worker`；回滚注释随迁移。
+- 角色解析（`internal/auth/tenant_roles.go`）：会话按租户解析有效角色——`tenant_members` 显式覆盖优先（`suspended` 直接 403 拒绝会话）→ 否则取隐式最高角色（`principal_credentials` 的 password/external_oidc 凭据（PAT 不算成员资格）、`acl_grants` 的 tenant/workspace/space 授予、`organization_members` 按邮箱匹配）；无法解析时 fail-closed 为 `readonly`。会话 scope 由角色映射：`owner/admin` → `knowledge:read/knowledge:write/publication:publish/admin:manage`；`member` → 去 `admin:manage`；`readonly` → 仅 `knowledge:read`；ToolProfiles 同步（admin→4、member→3、readonly→reader）。PAT 保持自身显式 scope 不变。会话角色写入 15s 缓存，变更成员时按 `(tenant_id, principal_id)` 立即失效；`ListMyTenants`/`SwitchTenant` 同步纳入显式覆盖与 suspended 过滤；`acl_grants` 的 owner 授予映射为 `owner`（不再降级为 admin）。`/api/v1/me` 的 `role` 返回会话有效租户角色。
+- 接口（`internal/httpapi/tenant_members.go`，路由在 `router_v2.go`，OpenAPI 同步）：
+  - `GET /api/v1/tenant/roles`：静态角色→权限矩阵（含 scopes/tool_profiles/manage_members/manage_owners）与 `current_role`。
+  - `GET /api/v1/tenant/members`：admin:manage 才能访问；合并隐式成员来源 + 显式覆盖，返回每人的 `role/base_role/override/status/scopes`，支持 `q` 过滤，按角色高低→姓名排序，`Cache-Control: no-store`。
+  - `PUT /api/v1/tenant/members/{principalID}`：设置显式 `role`（owner/admin/member/readonly，兼容 editor/viewer 等旧名）与 `status`（active/suspended）；仅 `owner` 会话或 `admin/*` PAT 可授予/变更 owner 角色；保护最后一个 owner（降级/挂起返回 409）；写 `audit_events`（`tenant.member.role_set`）并失效会话缓存。
+  - `DELETE /api/v1/tenant/members/{principalID}`：移除显式覆盖回退隐式角色（同样受 owner 授权与最后 owner 保护），无覆盖返回 404；写 `tenant.member.override_removed` 审计。
+- 测试：`internal/auth/tenant_roles_test.go`（角色归一化、scope/tool profile 映射与 fail-closed、权限矩阵顺序与标志、会话上下文按角色、缓存失效、无连接池兜底）；`internal/httpapi/tenant_members_test.go`（覆盖合并、视图 scopes、排序与查询、owner 判定、无 DB 下 403/400/503 与角色矩阵）；`tenant_members_live_test.go`（live 用例：角色解析/覆盖授权/越权 403/最后 owner 409/挂起 403/删除回退/缓存即时失效/审计计数，本地无 Postgres 跳过）。
+- 部署与验证：`go vet ./internal/auth ./internal/httpapi`、`go build ./...`、`go test ./internal/httpapi ./internal/mcp ./internal/doc ./internal/auth -count=1` 全过；arm64 引擎已发布（备份 `xingyu-engine.bak-20261223-tenantmembers`），migrator 应用 0028 成功，容器 healthy；OpenAPI 已含新路由、未鉴权 401。生产冒烟（临时 principal + 临时会话 + 真实 owner 会话，35 项全过）：真实 owner 由 `acl_grants owner:tenant` 解析为 owner 且具备完整 scopes；最后 owner 降级/挂起均 409 且未被改动；临时会话依次经历 readonly→member→owner→suspended(403)→admin→移除覆盖回 readonly；成员列表/查询过滤/角色 scopes/参数校验 400/未知 principal 404/重复删除 404 均符合预期；冒烟会话、审计、临时 principal 与覆盖记录已物理清理（`tenant_members` 0）。
+- 未覆盖：Web/桌面端成员管理界面（按用户口径暂不做）；跨租户成员邀请流程（当前由管理员按 principalID 显式设置）；live 测试本地未连 Postgres 实跑（已在生产按同路径冒烟覆盖）。

@@ -79,19 +79,16 @@ const (
 	sessionCacheMaxSize = 2048
 )
 
-func buildUserPrincipalContext(tenantID, principalID uuid.UUID) *domain.PrincipalContext {
+func buildUserPrincipalContext(tenantID, principalID uuid.UUID, role string) *domain.PrincipalContext {
+	role = sessionRoleFor(role)
 	return &domain.PrincipalContext{
 		TenantID:     tenantID,
 		ActorID:      principalID,
 		ActorType:    "user",
-		ToolProfiles: []string{"reader", "writer", "publisher", "admin"},
+		ToolProfiles: ToolProfilesForTenantRole(role),
 		AuthMethod:   "session",
-		Scopes: map[string]bool{
-			"knowledge:read":      true,
-			"knowledge:write":     true,
-			"publication:publish": true,
-			"admin:manage":        true,
-		},
+		TenantRole:   role,
+		Scopes:       ScopesForTenantRole(role),
 	}
 }
 
@@ -107,7 +104,7 @@ func (s *Service) AuthenticateSession(ctx context.Context, sessionToken string) 
 		entry, ok := s.sessCache[hash]
 		s.sessMu.RUnlock()
 		if ok && now.Before(entry.expiresAt) {
-			return buildUserPrincipalContext(entry.tenantID, entry.principalID), nil
+			return buildUserPrincipalContext(entry.tenantID, entry.principalID, entry.role), nil
 		}
 	}
 
@@ -129,6 +126,16 @@ func (s *Service) AuthenticateSession(ctx context.Context, sessionToken string) 
 	if status != "active" {
 		return nil, domain.NewError(http.StatusForbidden, domain.ErrForbiddenACL, "account is disabled", nil)
 	}
+
+	// Effective tenant role decides the session's scopes (fail-closed: unknown -> readonly).
+	resolvedRole, err := s.ResolveTenantRole(ctx, tenantID, principalID)
+	if err != nil {
+		return nil, err
+	}
+	if resolvedRole == TenantRoleSuspended {
+		return nil, domain.NewError(http.StatusForbidden, domain.ErrForbiddenACL, "membership is suspended in this tenant", nil)
+	}
+	role := sessionRoleFor(resolvedRole)
 
 	shouldTouch := true
 	s.sessMu.Lock()
@@ -155,6 +162,7 @@ func (s *Service) AuthenticateSession(ctx context.Context, sessionToken string) 
 	s.sessCache[hash] = cachedSession{
 		tenantID:    tenantID,
 		principalID: principalID,
+		role:        role,
 		expiresAt:   now.Add(sessionCacheTTL),
 		lastTouch:   lastTouch,
 	}
@@ -167,7 +175,7 @@ func (s *Service) AuthenticateSession(ctx context.Context, sessionToken string) 
 			_, _ = s.adminPool.Exec(tctx, `UPDATE auth_sessions SET last_seen_at = NOW() WHERE session_hash = $1`, h)
 		}(hash)
 	}
-	return buildUserPrincipalContext(tenantID, principalID), nil
+	return buildUserPrincipalContext(tenantID, principalID, role), nil
 }
 
 // LogoutSession revokes a human session token and immediately evicts it from RAM cache.

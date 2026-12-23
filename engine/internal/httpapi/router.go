@@ -383,7 +383,9 @@ func (r *Router) registerRoutes() {
 		}
 		profile.PrincipalContext = pc
 		profile.Role = "member"
-		if pc.HasScope("admin:manage") {
+		if pc.TenantRole != "" {
+			profile.Role = pc.TenantRole
+		} else if pc.HasScope("admin:manage") {
 			profile.Role = "admin"
 		}
 		if err := r.svc.AdminPool.QueryRow(req.Context(), "SELECT display_name,COALESCE(email,''),COALESCE(handle,'') FROM principals WHERE id=$1", pc.ActorID).Scan(&profile.Name, &profile.Email, &profile.Handle); err != nil {
