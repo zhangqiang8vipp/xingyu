@@ -154,6 +154,14 @@ html[data-theme="dark"] .xm-chat {
 .xm-empty-thread p { margin: 0; max-width: 320px; }
 
 .xm-msg-row { content-visibility: auto; contain-intrinsic-size: auto 72px; }
+/* Virtualized long histories: only rows around the viewport are mounted, absolutely placed inside .xm-msg-vlist. */
+.xm-msg-vlist { position: relative; width: 100%; flex: none; }
+/* Virtualized history scrolls with the virtualizer (it measures rows as they mount);
+   CSS smooth scrolling would animate jumps through unmeasured rows and stall halfway. */
+.xm-msgs.is-virtual { scroll-behavior: auto; }
+.xm-msg-vrow { position: absolute; top: 0; left: 0; width: 100%; }
+.xm-msg-vlist .xm-msg-row { content-visibility: visible; padding-bottom: 2px; }
+.xm-msg-vrow .xm-older { display: block; margin: 2px auto 8px; }
 .xm-msg { display: flex; align-items: flex-start; gap: 8px; margin: 6px 0; max-width: 82%; }
 .xm-msg.is-mine { flex-direction: row-reverse; margin-left: auto; }
 .xm-bubble-wrap { min-width: 0; display: flex; flex-direction: column; gap: 3px; }

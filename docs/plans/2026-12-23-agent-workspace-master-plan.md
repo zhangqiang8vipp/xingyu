@@ -995,3 +995,11 @@
 - Agent 档案：`POST /agents` 创建 `e2e-smoke-12231352`（201）→ `scope=mine` 可见且 `counts.mine=1` → `PATCH` 改显示名与 `visibility=workspace`（200）→ `DELETE` 停用（200）→ `scope=mine` 归零，`scope=all` 不再出现。
 - 清理：验证后在生产库按租户 + handle + `status='disabled'` 删除测试档案（`DELETE 1`）；复核 `e2e_agents_left=0`、`overrides_left=0`、`agents_total=0`，与验证前一致。
 - 结论：关闭 Phase 4 两项遗留验收（生产 Feature Flag 按用户覆盖端到端、生产 Agent 档案创建/编辑/停用端到端）。剩余未闭环：10k 条消息前端滚动 P50/P95/P99 对照、双端真实登录态完整核心路径截图走查。
+
+### 2026-12-23 10k 条消息前端滚动 P50/P95/P99 前后对照（Web 消息列表虚拟化）
+
+- Web 作战室聊天区消息列表虚拟化（`site/features/islands/chat/index.tsx` + `chat.css`）：≥120 条消息启用 `useVirtualizer`（`@tanstack/react-virtual`，`overscan 8`，`anchorTo:"end"`，`followOnAppend:"instant"`，按消息 id 作 key；`estimateSize` 消息 86 / 「加载更早」46）；少于 120 条保留原全量路径。虚拟化列表加 `.is-virtual`（`scroll-behavior: auto`，避免平滑滚动穿过未测量行中途卡住）。
+- 修复与适配：`scrollToBottom` 改为最多 5 帧 rAF 收敛（原单次 `scrollIntoView` 在打开会话首帧是空操作，会停在顶部）；引用跳转在虚拟模式下 `scrollToOffset` 瞬时居中 + 6 帧 DOM 微调，未挂载行先 `scrollToIndex` 再等挂载；「加载更早」记录首个可见行，前置提交后在 effect 里按 `getOffsetForIndex` 回写并 6 帧微调（锚点位置差 0px）；demo 增加 `&perf=N` 合成消息种子（上限 20,000，含 `reply_to_id` 与 2 页合成历史）与 `buildPerfDemoMessages`。
+- 基准（`site/scripts/chat-msg-scroll-bench.cjs`，本地 wrangler dev + headless Chrome 1280×900，`perf=10000` 合成会话，3 轮×（90 帧上滚 + 90 帧下滚），步进 520px，531 样本）：帧间隔 P50 50.0→16.7ms、P95 83.3→16.8ms、P99 100.0→16.8ms、最长帧 100.1→16.8ms、>33.4ms 帧 391→0、Long Task 287（最大 115ms）→0；DOM 节点 111,210→426（消息行 10,000→15）；打开会话到最新消息可见 248→35ms；打开后贴底 19,426px 偏差→0px。
+- 功能区验收（`site/scripts/chat-msg-virt-check.cjs`）：桌面 `perf=1000` 虚拟启用/贴底/发送追加贴底/引用跳转高亮命中/加载更早锚点差 0px/回到底部贴底；移动端 390×844 `perf=200` 虚拟启用、贴底、无横向溢出；`perf=60` 非虚拟路径行为不变。`npm run typecheck`、`npm run build` 通过。
+- 报告：`docs/performance/2026-12-23-chat-message-virtualization.md`（含口径、边界：本地沙箱非生产公网、合成数据、桌面端消息列表未虚拟化、未在 10k 真实库数据复测）。关闭 Phase 4 遗留验收「10k 条消息前端滚动 P50/P95/P99 对照」；剩余未闭环仅「双端真实登录态完整核心路径截图走查」。

@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { useVirtualizer } from "@tanstack/react-virtual";
 import { Icon } from "../icons";
 import type { StudioProps } from "../studio-kit";
 import { qrSvg } from "./qr";
@@ -68,6 +69,12 @@ const DEMO_AGENTS: AgentProfile[] = [
   { handle: "codex", display_name: "codex", runtime_kind: "relay", visibility: "workspace", status: "active", scope: "org", owner_name: "林晓", online: true, nodes: ["公司电脑"] },
   { handle: "grok", display_name: "grok", runtime_kind: "relay", visibility: "workspace", status: "active", scope: "org", online: false, source: "history" },
 ];
+
+// Message-list virtualization: below this many loaded messages everything is rendered as before;
+// above it only the rows around the viewport are mounted (10k-message conversations stay smooth).
+const MSG_VIRT_THRESHOLD = 120;
+const MSG_ROW_ESTIMATE = 86;
+const MSG_OLDER_ESTIMATE = 46;
 
 function InviteQr({ text, caption, size = 168 }: { text: string; caption: string; size?: number }) {
   const svg = useMemo(() => {
@@ -145,6 +152,37 @@ function renderBody(body: string, mentionRegex: RegExp = buildBodyMentionRegex()
     }
     return nodes;
   });
+}
+
+/** Demo-only synthetic history for the large-conversation scroll benchmark: /studio?view=chat&demo=1&perf=10000 */
+function buildPerfDemoMessages(n: number): ChatMessage[] {
+  const now = Date.now();
+  const authors = ["human", "agy", "codex"];
+  const samples = [
+    "@agy 检查一下前端构建，确认 Chat 岛的类型检查通过。",
+    "已完成本轮会话接口回归，分页游标与未读游标一致，可以进入下一步。",
+    "收到，我把变更整理成提交说明，稍后推送到 beta-fork/main。",
+    "构建已经通过，我看下类型检查结果，预计 2 分钟后回报。",
+    "群里同步一下：生产端到端冒烟已完成，测试数据已清理，feature flag 恢复正常。",
+    "这条消息稍长一些，用来模拟真实群聊中较长的说明文本：本轮主要核对消息列表在万级数据量下的滚动表现，包括首次渲染、连续滚动和加载更早消息三个场景，结果会记录到性能文档中。",
+  ];
+  const out: ChatMessage[] = [];
+  for (let i = 0; i < n; i++) {
+    const author = authors[i % authors.length];
+    out.push({
+      id: "perf-" + i,
+      conversation_id: "demo-group",
+      room: "demo-group",
+      kind: i % 7 === 0 ? "result" : "chat",
+      status: "open",
+      from_agent: author,
+      ...(author === "human" ? { to_agents: ["agy"], mentions: ["agy"] } : {}),
+      ...(i >= 5 && i % 13 === 0 ? { reply_to_id: "perf-" + (i - 5) } : {}),
+      body: samples[i % samples.length] + " #" + (i + 1),
+      at: new Date(now - (n - i) * 60000).toISOString(),
+    });
+  }
+  return out;
 }
 
 function Snippet({ text, q }: { text: string; q: string }) {
@@ -321,6 +359,7 @@ export default function AgentChat({ demo, locale }: StudioProps) {
   const [auditErr, setAuditErr] = useState("");
   const [replyTarget, setReplyTarget] = useState<{ id: string; author: string; body: string } | null>(null);
   const demoMore = useRef<Record<string, ChatMessage[]>>({});
+  const demoOlderPagesRef = useRef(0);
   const listRef = useRef<HTMLDivElement | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
@@ -330,6 +369,26 @@ export default function AgentChat({ demo, locale }: StudioProps) {
   const stickBottomRef = useRef(true);
   const msgCacheRef = useRef(new Map<string, { messages: ChatMessage[]; cursor: string; hasMore: boolean }>());
   const msgOwnerRef = useRef("");
+
+  // Virtualized message rows for long conversations. The "load earlier" button becomes row 0
+  // while more history exists so the list still starts at the top of the scroll container.
+  const useVirtualMsgs = messages.length >= MSG_VIRT_THRESHOLD;
+  const hasOlderRow = useVirtualMsgs && msgHasMore;
+  const msgVirtualizer = useVirtualizer({
+    count: useVirtualMsgs ? messages.length + (msgHasMore ? 1 : 0) : 0,
+    getScrollElement: () => listRef.current,
+    estimateSize: i => (hasOlderRow && i === 0 ? MSG_OLDER_ESTIMATE : MSG_ROW_ESTIMATE),
+    overscan: 8,
+    anchorTo: "end",
+    followOnAppend: "instant",
+    getItemKey: i => (msgHasMore ? (i === 0 ? "__older__" : messages[i - 1]?.id ?? i) : messages[i]?.id ?? i),
+  });
+  const virtualActiveRef = useRef(false);
+  virtualActiveRef.current = useVirtualMsgs;
+  const virtualizerRef = useRef(msgVirtualizer);
+  virtualizerRef.current = msgVirtualizer;
+  const pendingHitRef = useRef("");
+  const olderAnchorRef = useRef<{ id: string; top: number } | null>(null);
 
   const putMsgCache = useCallback((id: string, msgs: ChatMessage[], cursor: string, hasMore: boolean) => {
     if (!id) return;
@@ -478,6 +537,13 @@ export default function AgentChat({ demo, locale }: StudioProps) {
           { id: "d2", conversation_id: "demo-group", room: "demo-group", kind: "result", status: "done", from_agent: "agy", body: "构建已经通过，我看下类型检查", at: new Date(Date.now() - 60000).toISOString() },
         ],
       };
+      if (typeof window !== "undefined") {
+        const perfN = Math.floor(Number(new URLSearchParams(window.location.search).get("perf") || 0));
+        if (Number.isFinite(perfN) && perfN > 0) {
+          demoMore.current["demo-group"] = buildPerfDemoMessages(Math.min(perfN, 20000));
+          demoOlderPagesRef.current = 2; // two synthetic "load earlier" pages on top of the seed
+        }
+      }
       setConvLoading(false);
       return;
     }
@@ -595,10 +661,25 @@ export default function AgentChat({ demo, locale }: StudioProps) {
     }
   }, [convCursor, convHasMore, convMoreLoading]);
 
+  // Pin to the newest message. Row layout settles a frame or two after React commits (especially
+  // with content-visibility rows), so re-check for a few frames instead of trusting one scrollIntoView.
   const scrollToBottom = useCallback((smooth = false) => {
-    requestAnimationFrame(() => {
-      bottomRef.current?.scrollIntoView({ block: "end", behavior: smooth ? "smooth" : "auto" });
-    });
+    const ATTEMPTS = 5;
+    const settle = (attempt: number) => {
+      requestAnimationFrame(() => {
+        const el = listRef.current;
+        if (!el) return;
+        if (attempt > 0 && !stickBottomRef.current) return;
+        const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 4;
+        if (!atBottom) {
+          const behavior: ScrollBehavior = smooth && attempt === ATTEMPTS - 1 ? "smooth" : "instant";
+          if (virtualActiveRef.current) virtualizerRef.current.scrollToEnd({ behavior });
+          else el.scrollTo({ top: el.scrollHeight, behavior });
+        }
+        if (attempt < ATTEMPTS - 1) settle(attempt + 1);
+      });
+    };
+    settle(0);
   }, []);
 
   const msgById = useMemo(() => {
@@ -616,15 +697,63 @@ export default function AgentChat({ demo, locale }: StudioProps) {
   }, [t]);
 
   const scrollToMessage = useCallback((id: string) => {
+    const highlight = (el: HTMLElement) => {
+      el.classList.add("is-quote-hit");
+      window.setTimeout(() => el.classList.remove("is-quote-hit"), 1600);
+    };
+    // Virtualized history: smooth scrolling fights row measurement, so jump with the virtualizer
+    // (instant) and nudge the offset for a few frames while the surrounding rows measure in.
+    const centerVirtual = (el: HTMLElement) => {
+      const box = listRef.current;
+      if (!box) return;
+      const b = el.getBoundingClientRect();
+      const c = box.getBoundingClientRect();
+      const target = box.scrollTop + (b.top - c.top) - (c.height - b.height) / 2;
+      virtualizerRef.current.scrollToOffset(Math.max(0, target), { align: "start", behavior: "instant" });
+      let frames = 0;
+      const fix = () => {
+        const cur = document.getElementById("xm-msg-" + id);
+        const bx = listRef.current;
+        if (cur && bx) {
+          const r = cur.getBoundingClientRect();
+          const cb = bx.getBoundingClientRect();
+          const off = (r.top - cb.top) - (cb.height - r.height) / 2;
+          if (Math.abs(off) > 4) bx.scrollTop += off;
+        }
+        if (++frames < 6) requestAnimationFrame(fix);
+      };
+      requestAnimationFrame(fix);
+    };
     const el = document.getElementById("xm-msg-" + id);
-    if (!el) {
+    if (el) {
+      if (virtualActiveRef.current) centerVirtual(el);
+      else el.scrollIntoView({ block: "center", behavior: "smooth" });
+      highlight(el);
+      return;
+    }
+    const idx = messages.findIndex(m => m.id === id);
+    if (idx < 0) {
       setError(t("原消息不在当前已加载的消息中", "The quoted message is not in the loaded history yet"));
       return;
     }
-    el.scrollIntoView({ block: "center", behavior: "smooth" });
-    el.classList.add("is-quote-hit");
-    window.setTimeout(() => el.classList.remove("is-quote-hit"), 1600);
-  }, [t]);
+    // Virtualized history: the target row may not be mounted yet — scroll the virtualizer to it,
+    // then flash it as soon as the row appears.
+    if (virtualActiveRef.current) {
+      const rowIndex = idx + (msgHasMore ? 1 : 0);
+      virtualizerRef.current.scrollToIndex(rowIndex, { align: "center", behavior: "instant" });
+      pendingHitRef.current = id;
+      let frames = 0;
+      const wait = () => {
+        if (pendingHitRef.current !== id) return;
+        const hit = document.getElementById("xm-msg-" + id);
+        if (hit) { pendingHitRef.current = ""; centerVirtual(hit); highlight(hit); return; }
+        if (++frames < 60) requestAnimationFrame(wait);
+      };
+      requestAnimationFrame(wait);
+      return;
+    }
+    setError(t("原消息不在当前已加载的消息中", "The quoted message is not in the loaded history yet"));
+  }, [messages, msgHasMore, t]);
 
   const selectConversation = useCallback(async (id: string) => {
     activeIdRef.current = id;
@@ -635,10 +764,12 @@ export default function AgentChat({ demo, locale }: StudioProps) {
     setSearchQuery("");
     setError("");
     setMentionOpen(false);
+    pendingHitRef.current = "";
     stickBottomRef.current = true;
     if (demo) {
-      setMsgHasMore(false);
-      setMsgCursor("");
+      const olderLeft = demoOlderPagesRef.current > 0;
+      setMsgHasMore(olderLeft);
+      setMsgCursor(olderLeft ? "perf-older" : "");
       setMessages(demoMore.current[id] ?? []);
       setConversations(prev => prev.map(c => (c.id === id ? { ...c, unread: 0 } : c)));
       scrollToBottom();
@@ -724,27 +855,96 @@ export default function AgentChat({ demo, locale }: StudioProps) {
   }, [activeId, demo, mentionOnly, msgLoading, scrollToBottom, selectConversation]);
 
   const loadOlderMessages = useCallback(async () => {
-    if (demo || !activeId || !msgHasMore || !msgCursor || msgOlderLoading) return;
+    if (!activeId || !msgHasMore || !msgCursor || msgOlderLoading) return;
+    if (demo && demoOlderPagesRef.current <= 0) return;
     setMsgOlderLoading(true);
     const el = listRef.current;
     const prevHeight = el?.scrollHeight ?? 0;
+    // Virtualized history: remember the first visible row so prepending an older page
+    // keeps what the reader is looking at in place (restored after React commits the prepend).
+    let anchorId = "";
+    let anchorTop = 0;
+    if (virtualActiveRef.current && el) {
+      const boxTop = el.getBoundingClientRect().top;
+      for (const row of el.querySelectorAll<HTMLElement>(".xm-msg-row")) {
+        const r = row.getBoundingClientRect();
+        if (r.bottom > boxTop + 1) { anchorId = row.id; anchorTop = r.top; break; }
+      }
+    }
+    olderAnchorRef.current = anchorId ? { id: anchorId.replace(/^xm-msg-/, ""), top: anchorTop } : null;
     try {
-      const page = await listMessages(activeId, { before: msgCursor, limit: 50, ...(mentionOnly ? { mention: "me" as const } : {}) });
-      setMessages(prev => {
+      let older: ChatMessage[];
+      let hasMore = false;
+      if (demo) {
+        // Demo-only synthetic history (perf benchmark): prepend one more page of older messages.
+        const cur = demoMore.current[activeId] ?? [];
+        const base = cur.length ? Date.parse(cur[0].at) : Date.now();
+        older = [];
+        for (let i = 50; i >= 1; i--) {
+          older.push({
+            id: "perf-old-" + (base - i),
+            conversation_id: activeId, room: activeId,
+            kind: "chat", status: "open",
+            from_agent: i % 3 === 1 ? "human" : i % 2 ? "agy" : "codex",
+            body: "更早的历史消息 #" + (base - i),
+            at: new Date(base - i * 60000).toISOString(),
+          });
+        }
+        demoOlderPagesRef.current -= 1;
+        hasMore = demoOlderPagesRef.current > 0;
+        setMsgCursor(hasMore ? "perf-older" : "");
+      } else {
+        const page = await listMessages(activeId, { before: msgCursor, limit: 50, ...(mentionOnly ? { mention: "me" as const } : {}) });
+        older = [...page.data].reverse();
+        hasMore = page.has_more;
+        setMsgCursor(page.next_cursor);
+      }
+      const prepend = (prev: ChatMessage[]) => {
         const ids = new Set(prev.map(m => m.id));
-        return [...page.data.filter(m => !ids.has(m.id)).reverse(), ...prev];
-      });
-      setMsgHasMore(page.has_more);
-      setMsgCursor(page.next_cursor);
-      requestAnimationFrame(() => {
-        if (el) el.scrollTop = el.scrollHeight - prevHeight;
-      });
+        const add = older.filter(m => !ids.has(m.id));
+        return add.length ? [...add, ...prev] : prev;
+      };
+      if (demo) demoMore.current[activeId] = prepend(demoMore.current[activeId] ?? []);
+      setMessages(prepend);
+      setMsgHasMore(hasMore);
+      if (!anchorId) {
+        requestAnimationFrame(() => {
+          if (el) el.scrollTop = el.scrollHeight - prevHeight;
+        });
+      }
     } catch (e) {
       setError(errText(e));
     } finally {
       setMsgOlderLoading(false);
     }
   }, [activeId, demo, mentionOnly, msgCursor, msgHasMore, msgOlderLoading]);
+
+  // Virtualized history: once a prepended page has been committed, put the row the reader was
+  // looking at back where it was (the list anchors to its end, so the raw scrollTop would stay at 0).
+  useEffect(() => {
+    const anchor = olderAnchorRef.current;
+    olderAnchorRef.current = null;
+    if (!anchor || !virtualActiveRef.current) return;
+    const box = listRef.current;
+    const idx = messages.findIndex(m => m.id === anchor.id);
+    if (!box || idx < 0) return;
+    const visTop = Math.max(0, anchor.top - box.getBoundingClientRect().top);
+    const offset = virtualizerRef.current.getOffsetForIndex(idx + (msgHasMore ? 1 : 0), "start")?.[0];
+    if (typeof offset === "number") {
+      virtualizerRef.current.scrollToOffset(Math.max(0, offset - visTop), { align: "start", behavior: "instant" });
+    }
+    let frames = 0;
+    const keep = () => {
+      const cur = document.getElementById("xm-msg-" + anchor.id);
+      const bx = listRef.current;
+      if (cur && bx) {
+        const delta = cur.getBoundingClientRect().top - anchor.top;
+        if (Math.abs(delta) > 0.5) bx.scrollTop += delta;
+      }
+      if (++frames < 6) requestAnimationFrame(keep);
+    };
+    requestAnimationFrame(keep);
+  }, [messages, msgHasMore]);
 
   const syncLatest = useCallback(async (id: string) => {
     if (!id) return;
@@ -1543,6 +1743,71 @@ export default function AgentChat({ demo, locale }: StudioProps) {
     }
   }
 
+  function renderMessageRow(m: ChatMessage, idx: number) {
+    const mine = m.from_agent === "human";
+    const retracted = m.retracted === true;
+    const rec = recipientList(m);
+    const kindText = msgKindLabel(m.kind, t);
+    const isTaskCard = !retracted && (m.kind === "dispatch" || m.kind === "handoff" || m.kind === "question" || m.kind === "result");
+    const taskStatus = (m.status || "open").toLowerCase();
+    const statusText = taskStatus === "done" ? t("已完成", "Done") : taskStatus === "claimed" ? t("处理中", "Claimed") : t("待认领", "Open");
+    const prev = messages[idx - 1];
+    const showDay = !prev || new Date(prev.at).toDateString() !== new Date(m.at).toDateString();
+    return <div key={m.id} id={"xm-msg-" + m.id} className="xm-msg-row">
+      {showDay && <div className="xm-day"><span>{new Date(m.at).toLocaleDateString(locale.lang === "en" ? "en-US" : "zh-CN", { month: "short", day: "numeric", weekday: "short" })}</span></div>}
+      <div className={"xm-msg" + (mine ? " is-mine" : "") + (retracted ? " is-retracted" : "")}>
+        {!mine && <Avatar name={m.from_agent} size={30} />}
+        <div className="xm-bubble-wrap">
+          <div className="xm-msg-meta">
+            {!mine && <strong>@{m.from_agent}</strong>}
+            {kindText && !retracted && <span className={"xm-kchip is-" + m.kind}>{kindText}</span>}
+            {!mine && !retracted && (isBroadcast(m) ? <span className="xm-route">{t("广播", "Broadcast")}</span> : rec.length > 0 && <span className="xm-route">→ {rec.join("、")}</span>)}
+            <time>{clock(m.at)}</time>
+            {retracted && <span className="xm-retracted-tag">{t("已撤回", "Retracted")}</span>}
+            {!retracted && <button type="button" className="xm-retract-btn" onClick={() => beginReply(m)}>{t("回复", "Reply")}</button>}
+            {mine && !retracted && <button type="button" className="xm-retract-btn" disabled={demo} onClick={() => void retractMessage(m.id)}>{t("撤回", "Retract")}</button>}
+            {!retracted && (active?.kind !== "group" || canManageGroup) && (active?.pinned_message_id === m.id
+              ? <button type="button" className="xm-retract-btn" disabled={demo} onClick={() => void togglePin(m.id, true)}>{t("取消置顶", "Unpin")}</button>
+              : <button type="button" className="xm-retract-btn" disabled={demo} onClick={() => void togglePin(m.id, false)}>{t("置顶", "Pin")}</button>)}
+          </div>
+          {!retracted && m.reply_to_id ? (() => {
+            const orig = msgById.get(m.reply_to_id);
+            return orig
+              ? <button type="button" className="xm-quote" onClick={() => scrollToMessage(orig.id)} title={t("点击跳转到原消息", "Jump to the original message")}>
+                  <span className="xm-quote-author">{authorLabel(orig.from_agent)}</span>
+                  <span className="xm-quote-text">{orig.retracted ? t("此消息已撤回", "This message was retracted") : String(orig.body || "").replace(/\s+/g, " ").slice(0, 120)}</span>
+                </button>
+              : <div className="xm-quote is-missing">
+                  <span className="xm-quote-author">{t("引用", "Reply")}</span>
+                  <span className="xm-quote-text">{t("原消息不在当前已加载的消息中", "The quoted message is not in the loaded history yet")}</span>
+                </div>;
+          })() : null}
+          <div className={"xm-bubble" + (isTaskCard ? " is-task" : "") + (retracted ? " is-retracted" : "")}>
+            {retracted ? t("此消息已撤回", "This message was retracted") : renderBody(m.body, bodyMentionRegex)}
+          </div>
+          {!retracted && (m.references?.length || m.sources?.length) ? <div className="xm-cites">
+            {m.references?.length ? <div className="xm-cite-row">
+              <span className="xm-cite-label">{t("引用", "Refs")}</span>
+              {m.references.map((r, i) => <span key={"r" + i} className="xm-cite-item" title={r}>{r}</span>)}
+            </div> : null}
+            {m.sources?.length ? <div className="xm-cite-row">
+              <span className="xm-cite-label">{t("来源", "Sources")}</span>
+              {m.sources.map((s, i) => <span key={"s" + i} className="xm-cite-item" title={s}>{s}</span>)}
+            </div> : null}
+          </div> : null}
+          {isTaskCard && <div className={"xm-task-foot is-" + taskStatus}>
+            <span className="xm-task-status">{statusText}</span>
+            {m.kind !== "result" && <div className="xm-task-actions">
+              {taskStatus === "open" && <button disabled={Boolean(taskBusy)} onClick={() => void runTask(m.id, "claim")}>{t("认领", "Claim")}</button>}
+              {taskStatus !== "done" && <button disabled={Boolean(taskBusy)} onClick={() => void runTask(m.id, "complete")}>{t("完成", "Complete")}</button>}
+              {taskStatus !== "open" && <button disabled={Boolean(taskBusy)} onClick={() => void runTask(m.id, "retry")}>{t("重试", "Retry")}</button>}
+            </div>}
+          </div>}
+        </div>
+      </div>
+    </div>;
+  }
+
   return <div className={"xm-chat" + (mobileThread ? " is-mobile-thread" : "")} data-view="chat">
     <aside className="xm-side">
       <div className="xm-side-head">
@@ -2007,11 +2272,11 @@ export default function AgentChat({ demo, locale }: StudioProps) {
             </>}
           </div>
         </>}
-        <div className="xm-msgs" style={(searchOpen || tasksOpen) ? { display: "none" } : undefined} ref={listRef} onScroll={e => {
+        <div className={"xm-msgs" + (useVirtualMsgs ? " is-virtual" : "")} style={(searchOpen || tasksOpen) ? { display: "none" } : undefined} ref={listRef} onScroll={e => {
           const el = e.currentTarget;
           stickBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
         }}>
-          {msgHasMore && <button className="xm-older" onClick={() => void loadOlderMessages()} disabled={msgOlderLoading}>{msgOlderLoading ? t("加载中…", "Loading…") : t("加载更早的消息", "Load earlier messages")}</button>}
+          {msgHasMore && !useVirtualMsgs && <button className="xm-older" onClick={() => void loadOlderMessages()} disabled={msgOlderLoading}>{msgOlderLoading ? t("加载中…", "Loading…") : t("加载更早的消息", "Load earlier messages")}</button>}
           {msgLoading && <div className="xm-msg-skel">{[0, 1, 2].map(i => <div key={i} className={"xm-skel-bubble" + (i % 2 ? " is-right" : "")}><i className="xm-skel-line" style={{ width: "70%" }} /><i className="xm-skel-line" style={{ width: "45%" }} /></div>)}</div>}
           {!msgLoading && messages.length === 0 && <div className="xm-empty-thread">
             <Icon name="chat" size={22} />
@@ -2019,70 +2284,25 @@ export default function AgentChat({ demo, locale }: StudioProps) {
               ? t("还没有 @你 或 @全体成员 的消息", "No messages mention you or everyone yet")
               : active.kind === "dm" ? t("给这个 Agent 发第一条消息", "Send the first message to this agent") : t("在下面输入 @Agent 派任务，或不 @ 直接广播", "Type @agent to dispatch, or send without @ to broadcast")}</p>
           </div>}
-          {!msgLoading && messages.map((m, idx) => {
-            const mine = m.from_agent === "human";
-            const retracted = m.retracted === true;
-            const rec = recipientList(m);
-            const kindText = msgKindLabel(m.kind, t);
-            const isTaskCard = !retracted && (m.kind === "dispatch" || m.kind === "handoff" || m.kind === "question" || m.kind === "result");
-            const taskStatus = (m.status || "open").toLowerCase();
-            const statusText = taskStatus === "done" ? t("已完成", "Done") : taskStatus === "claimed" ? t("处理中", "Claimed") : t("待认领", "Open");
-            const prev = messages[idx - 1];
-            const showDay = !prev || new Date(prev.at).toDateString() !== new Date(m.at).toDateString();
-            return <div key={m.id} id={"xm-msg-" + m.id} className="xm-msg-row">
-              {showDay && <div className="xm-day"><span>{new Date(m.at).toLocaleDateString(locale.lang === "en" ? "en-US" : "zh-CN", { month: "short", day: "numeric", weekday: "short" })}</span></div>}
-              <div className={"xm-msg" + (mine ? " is-mine" : "") + (retracted ? " is-retracted" : "")}>
-                {!mine && <Avatar name={m.from_agent} size={30} />}
-                <div className="xm-bubble-wrap">
-                  <div className="xm-msg-meta">
-                    {!mine && <strong>@{m.from_agent}</strong>}
-                    {kindText && !retracted && <span className={"xm-kchip is-" + m.kind}>{kindText}</span>}
-                    {!mine && !retracted && (isBroadcast(m) ? <span className="xm-route">{t("广播", "Broadcast")}</span> : rec.length > 0 && <span className="xm-route">→ {rec.join("、")}</span>)}
-                    <time>{clock(m.at)}</time>
-                    {retracted && <span className="xm-retracted-tag">{t("已撤回", "Retracted")}</span>}
-                    {!retracted && <button type="button" className="xm-retract-btn" onClick={() => beginReply(m)}>{t("回复", "Reply")}</button>}
-                    {mine && !retracted && <button type="button" className="xm-retract-btn" disabled={demo} onClick={() => void retractMessage(m.id)}>{t("撤回", "Retract")}</button>}
-                    {!retracted && (active.kind !== "group" || canManageGroup) && (active.pinned_message_id === m.id
-                      ? <button type="button" className="xm-retract-btn" disabled={demo} onClick={() => void togglePin(m.id, true)}>{t("取消置顶", "Unpin")}</button>
-                      : <button type="button" className="xm-retract-btn" disabled={demo} onClick={() => void togglePin(m.id, false)}>{t("置顶", "Pin")}</button>)}
-                  </div>
-                  {!retracted && m.reply_to_id ? (() => {
-                    const orig = msgById.get(m.reply_to_id);
-                    return orig
-                      ? <button type="button" className="xm-quote" onClick={() => scrollToMessage(orig.id)} title={t("点击跳转到原消息", "Jump to the original message")}>
-                          <span className="xm-quote-author">{authorLabel(orig.from_agent)}</span>
-                          <span className="xm-quote-text">{orig.retracted ? t("此消息已撤回", "This message was retracted") : String(orig.body || "").replace(/\s+/g, " ").slice(0, 120)}</span>
-                        </button>
-                      : <div className="xm-quote is-missing">
-                          <span className="xm-quote-author">{t("引用", "Reply")}</span>
-                          <span className="xm-quote-text">{t("原消息不在当前已加载的消息中", "The quoted message is not in the loaded history yet")}</span>
-                        </div>;
-                  })() : null}
-                  <div className={"xm-bubble" + (isTaskCard ? " is-task" : "") + (retracted ? " is-retracted" : "")}>
-                    {retracted ? t("此消息已撤回", "This message was retracted") : renderBody(m.body, bodyMentionRegex)}
-                  </div>
-                  {!retracted && (m.references?.length || m.sources?.length) ? <div className="xm-cites">
-                    {m.references?.length ? <div className="xm-cite-row">
-                      <span className="xm-cite-label">{t("引用", "Refs")}</span>
-                      {m.references.map((r, i) => <span key={"r" + i} className="xm-cite-item" title={r}>{r}</span>)}
-                    </div> : null}
-                    {m.sources?.length ? <div className="xm-cite-row">
-                      <span className="xm-cite-label">{t("来源", "Sources")}</span>
-                      {m.sources.map((s, i) => <span key={"s" + i} className="xm-cite-item" title={s}>{s}</span>)}
-                    </div> : null}
-                  </div> : null}
-                  {isTaskCard && <div className={"xm-task-foot is-" + taskStatus}>
-                    <span className="xm-task-status">{statusText}</span>
-                    {m.kind !== "result" && <div className="xm-task-actions">
-                      {taskStatus === "open" && <button disabled={Boolean(taskBusy)} onClick={() => void runTask(m.id, "claim")}>{t("认领", "Claim")}</button>}
-                      {taskStatus !== "done" && <button disabled={Boolean(taskBusy)} onClick={() => void runTask(m.id, "complete")}>{t("完成", "Complete")}</button>}
-                      {taskStatus !== "open" && <button disabled={Boolean(taskBusy)} onClick={() => void runTask(m.id, "retry")}>{t("重试", "Retry")}</button>}
-                    </div>}
-                  </div>}
-                </div>
-              </div>
-            </div>;
-          })}
+          {!msgLoading && (useVirtualMsgs ? (
+            <div className="xm-msg-vlist" style={{ height: msgVirtualizer.getTotalSize() }}>
+              {msgVirtualizer.getVirtualItems().map(vRow => {
+                const isOlder = hasOlderRow && vRow.index === 0;
+                const m = isOlder ? null : messages[vRow.index - (hasOlderRow ? 1 : 0)];
+                return <div
+                  key={vRow.key}
+                  data-index={vRow.index}
+                  ref={msgVirtualizer.measureElement}
+                  className="xm-msg-vrow"
+                  style={{ transform: `translateY(${vRow.start}px)` }}
+                >
+                  {isOlder
+                    ? <button className="xm-older" onClick={() => void loadOlderMessages()} disabled={msgOlderLoading}>{msgOlderLoading ? t("加载中…", "Loading…") : t("加载更早的消息", "Load earlier messages")}</button>
+                    : m ? renderMessageRow(m, vRow.index - (hasOlderRow ? 1 : 0)) : null}
+                </div>;
+              })}
+            </div>
+          ) : messages.map((m, idx) => renderMessageRow(m, idx)))}
           <div ref={bottomRef} />
         </div>
 
