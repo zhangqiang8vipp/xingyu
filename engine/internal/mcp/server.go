@@ -275,7 +275,7 @@ func registerCoreTools() []ToolDef {
 		{Name: "knowledge_check_contradictions", Profile: "reader", Toolset: "knowledge", Description: "Check whether a statement or decision contradicts existing documents or memories. Use before recording a decision. Returns possible conflicts with evidence. top_k is 1..8 (default 5).", InputSchema: obj(map[string]any{"statement": str, "space_id": str, "top_k": num}, "statement")},
 
 		// Memory (2)
-		{Name: "memory_recall", Profile: "reader", Toolset: "memory", Description: "Recall scoped long-term agent memories. Use before planning to load user/tenant preferences and rules. Returns matched memories; optional scope_type/scope_id/epistemic_filter; scope_type must be one of user, workspace, space, task (anything else is rejected with 400), scope_id must be a uuid (non-string or malformed is rejected with 400), epistemic_filter must be one of confirmed_only, all (anything else is rejected with 400); limit is 1..30 (default 20).", InputSchema: obj(map[string]any{"query": str, "scope_type": str, "scope_id": str, "epistemic_filter": str, "limit": num})},
+		{Name: "memory_recall", Profile: "reader", Toolset: "memory", Description: "Recall scoped long-term agent memories. Use before planning to load user/tenant preferences and rules. Returns matched memories; optional scope_type/scope_id/epistemic_filter; scope_type must be one of user, workspace, space, task (anything else is rejected with 400), scope_id must be a uuid (non-string or malformed is rejected with 400), epistemic_filter must be one of confirmed_only, all (anything else is rejected with 400); query is a free-text keyword filter of at most 200 characters (non-string or longer is rejected with 400); limit is 1..30 (default 20).", InputSchema: obj(map[string]any{"query": str, "scope_type": str, "scope_id": str, "epistemic_filter": str, "limit": num})},
 		{Name: "memory_remember", Profile: "writer", Toolset: "memory", Description: "Store a durable agent memory candidate. Use for reusable preferences/rules, not transient chat; requires canonical_key and content. memory_type is one of episodic, semantic, procedural, contextual (default semantic), scope_type is one of user, workspace, space, task (default user), source_type is one of user_explicit, agent_inferred, document_extract, task_event (default agent_inferred); any other enum value is rejected with 400. Returns stored memory.", InputSchema: obj(map[string]any{"memory_type": str, "scope_type": str, "scope_id": str, "source_type": str, "canonical_key": str, "content": map[string]any{"type": "object"}, "source_ref": str, "idempotency_key": str}, "canonical_key", "content")},
 
 		// Docs advanced (6)
@@ -946,6 +946,21 @@ func (s *Server) callTool(ctx context.Context, pc *domain.PrincipalContext, name
 			return nil, epistemicErr
 		}
 		in.EpistemicFilter = epistemicFilter
+		// query is a free-text keyword filter: a non-string must be rejected rather than dropped
+		// and the trimmed keyword is bounded to 200 runes, mirroring REST GET /api/v1/memories?q=.
+		var queryArg struct {
+			Query json.RawMessage `json:"query"`
+		}
+		_ = json.Unmarshal(raw, &queryArg)
+		queryRaw, queryRawErr := parseMCPStringArg("query", queryArg.Query)
+		if queryRawErr != nil {
+			return nil, queryRawErr
+		}
+		queryText, queryErr := parseMCPBoundedText("query", queryRaw, memoryRecallQueryMaxRunes)
+		if queryErr != nil {
+			return nil, queryErr
+		}
+		in.Query = queryText
 		if s.memSvc == nil {
 			return nil, domain.NewError(http.StatusServiceUnavailable, domain.ErrInternal, "memory service unavailable", nil)
 		}

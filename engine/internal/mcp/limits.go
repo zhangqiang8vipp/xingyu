@@ -5,9 +5,13 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/xingyu/engine/internal/domain"
 )
+
+// memoryRecallQueryMaxRunes bounds the free-text memory_recall keyword filter (matches REST ?q=).
+const memoryRecallQueryMaxRunes = 200
 
 func enumArgError(name string, allowed []string) error {
 	return domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, fmt.Sprintf("%s must be one of %s", name, strings.Join(allowed, ", ")), nil)
@@ -34,6 +38,31 @@ func parseMCPEnumArg(name string, raw json.RawMessage, allowed ...string) (strin
 		}
 	}
 	return "", enumArgError(name, allowed)
+}
+
+// parseMCPStringArg strictly decodes an optional free-text string argument from its raw JSON:
+// omitted, null, or blank means "not provided"; a non-string value is rejected with 400
+// <name> must be a string instead of being silently dropped by a lenient struct unmarshal.
+func parseMCPStringArg(name string, raw json.RawMessage) (string, error) {
+	if len(raw) == 0 || string(raw) == "null" {
+		return "", nil
+	}
+	var v string
+	if err := json.Unmarshal(raw, &v); err != nil {
+		return "", domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, name+" must be a string", nil)
+	}
+	return v, nil
+}
+
+// parseMCPBoundedText trims an optional free-text string argument and rejects values longer than
+// maxRunes (counted after trimming, multibyte-safe) with 400
+// <name> must be at most <maxRunes> characters before any DB access.
+func parseMCPBoundedText(name, rawValue string, maxRunes int) (string, error) {
+	v := strings.TrimSpace(rawValue)
+	if utf8.RuneCountInString(v) > maxRunes {
+		return "", domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, fmt.Sprintf("%s must be at most %d characters", name, maxRunes), nil)
+	}
+	return v, nil
 }
 
 // parseMCPLimit validates an optional limit argument strictly: omitted (nil) falls back to def;

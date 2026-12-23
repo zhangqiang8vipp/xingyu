@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"sort"
 	"strings"
 	"testing"
@@ -274,6 +275,10 @@ func TestWorkflowTemplateHandlersWithoutDB(t *testing.T) {
 		{"limit=abc", "limit must be between 1 and 100"},
 		{"offset=-1", "offset must be greater than or equal to 0"},
 		{"offset=abc", "offset must be greater than or equal to 0"},
+		{"q=" + strings.Repeat("a", 201), "q must be at most 200 characters"},
+		{"q=" + url.QueryEscape("  "+strings.Repeat("评", 201)+"  "), "q must be at most 200 characters"},
+		{"limit=0&q=" + strings.Repeat("a", 201), "limit must be between 1 and 100"},
+		{"offset=-1&q=" + strings.Repeat("a", 201), "offset must be greater than or equal to 0"},
 	} {
 		rec = httptest.NewRecorder()
 		r.listTemplates(rec, httptest.NewRequest(http.MethodGet, "/api/v1/workflow-templates?"+tc.query, nil), pcRead)
@@ -282,7 +287,7 @@ func TestWorkflowTemplateHandlersWithoutDB(t *testing.T) {
 		}
 	}
 	// Boundary values still accepted (limit=100, offset=0, trimmed whitespace).
-	for _, query := range []string{"limit=1", "limit=100", "offset=0", "limit=%2010%20", "offset=%205%20"} {
+	for _, query := range []string{"limit=1", "limit=100", "offset=0", "limit=%2010%20", "offset=%205%20", "q=" + url.QueryEscape("  "+strings.Repeat("评", 200)+"  ")} {
 		rec = httptest.NewRecorder()
 		r.listTemplates(rec, httptest.NewRequest(http.MethodGet, "/api/v1/workflow-templates?scope=official&"+query, nil), pcRead)
 		if rec.Code != http.StatusOK {

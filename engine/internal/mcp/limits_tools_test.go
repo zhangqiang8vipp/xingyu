@@ -1581,3 +1581,129 @@ func TestMemoryRememberEnumValidation(t *testing.T) {
 		}
 	}
 }
+
+// memory_recall query and template_list q are free-text keyword filters bounded to 200 runes
+// after trimming (multibyte-safe), mirroring REST ?q=: non-string values are rejected with 400
+// instead of being silently dropped, overlong values are rejected before any DB/service access,
+// and valid values still reach the nil memory service guard / official catalog listing.
+func TestMemoryRecallQueryAndTemplateListQValidation(t *testing.T) {
+	srv := NewServer(nil, nil, nil, nil, nil, nil, nil, nil)
+	pc := &domain.PrincipalContext{
+		TenantID:     uuid.New(),
+		ActorID:      uuid.New(),
+		ToolProfiles: []string{"reader", "writer"},
+		Scopes:       map[string]bool{"knowledge:read": true, "knowledge:write": true},
+	}
+	call := func(name, args string) RPCResponse {
+		return srv.Dispatch(context.Background(), pc, RPCRequest{
+			JSONRPC: "2.0", ID: []byte("1"), Method: "tools/call",
+			Params: []byte(`{"name":"` + name + `","arguments":` + args + `}`),
+		})
+	}
+	exact := strings.Repeat("记", 200)
+	over := strings.Repeat("a", 201)
+	wantQueryStr := "query must be a string"
+	wantQueryLen := "query must be at most 200 characters"
+	wantQStr := "q must be a string"
+	wantQLen := "q must be at most 200 characters"
+
+	// memory_recall: non-string query is rejected instead of silently dropped.
+	for _, args := range []string{`{"query":123}`, `{"query":true}`, `{"query":["x"]}`, `{"query":{"a":1}}`} {
+		if r := call("memory_recall", args); r.Error == nil || !strings.Contains(r.Error.Message, wantQueryStr) {
+			t.Errorf("memory_recall %s: got %+v, want %s", args, r.Error, wantQueryStr)
+		}
+	}
+	// Overlong after trimming (bytes vs runes, multibyte, padded) is rejected with 400.
+	for _, args := range []string{
+		`{"query":"` + over + `"}`,
+		`{"query":"  ` + over + `  "}`,
+		`{"query":"` + exact + `x"}`,
+		`{"query":"  ` + exact + `x  "}`,
+		`{"query":"` + strings.Repeat("记", 201) + `"}`,
+	} {
+		if r := call("memory_recall", args); r.Error == nil || !strings.Contains(r.Error.Message, wantQueryLen) {
+			t.Errorf("memory_recall %s: got %+v, want %s", args, r.Error, wantQueryLen)
+		}
+	}
+	// Precedence: limit > scope_id > scope_type > epistemic_filter > query type > query length.
+	if r := call("memory_recall", `{"limit":0,"query":"`+over+`"}`); r.Error == nil || !strings.Contains(r.Error.Message, "limit must be between 1 and 30") {
+		t.Errorf("memory_recall limit precedence: got %+v", r.Error)
+	}
+	if r := call("memory_recall", `{"scope_type":"bad","query":"`+over+`"}`); r.Error == nil || !strings.Contains(r.Error.Message, "scope_type must be one of") {
+		t.Errorf("memory_recall scope_type precedence: got %+v", r.Error)
+	}
+	if r := call("memory_recall", `{"epistemic_filter":"bad","query":123}`); r.Error == nil || !strings.Contains(r.Error.Message, "epistemic_filter must be one of") {
+		t.Errorf("memory_recall epistemic_filter precedence: got %+v", r.Error)
+	}
+	if r := call("memory_recall", `{"query":123}`); r.Error == nil || !strings.Contains(r.Error.Message, wantQueryStr) {
+		t.Errorf("memory_recall query type precedence: got %+v", r.Error)
+	}
+	// Valid, blank, null and exactly 200 runes (after trim) pass and hit the nil service guard.
+	for _, args := range []string{
+		`{}`,
+		`{"query":null}`,
+		`{"query":""}`,
+		`{"query":"   "}`,
+		`{"query":"deploy"}`,
+		`{"query":"  ` + exact + `  "}`,
+		`{"query":"  ` + exact + `  ","limit":30}`,
+	} {
+		if r := call("memory_recall", args); r.Error == nil || !strings.Contains(r.Error.Message, "memory service unavailable") {
+			t.Errorf("memory_recall %s: got %+v, want memory service unavailable", args, r.Error)
+		}
+	}
+
+	// template_list: same strict q handling, validated after scope/limit/offset.
+	for _, args := range []string{
+		`{"scope":"official","q":123}`,
+		`{"scope":"official","q":true}`,
+		`{"scope":"official","q":["x"]}`,
+	} {
+		if r := call("template_list", args); r.Error == nil || !strings.Contains(r.Error.Message, wantQStr) {
+			t.Errorf("template_list %s: got %+v, want %s", args, r.Error, wantQStr)
+		}
+	}
+	for _, args := range []string{
+		`{"scope":"official","q":"` + over + `"}`,
+		`{"scope":"official","q":"  ` + exact + `x  "}`,
+		`{"scope":"official","q":"` + strings.Repeat("评", 201) + `"}`,
+	} {
+		if r := call("template_list", args); r.Error == nil || !strings.Contains(r.Error.Message, wantQLen) {
+			t.Errorf("template_list %s: got %+v, want %s", args, r.Error, wantQLen)
+		}
+	}
+	if r := call("template_list", `{"scope":"bogus","q":"`+over+`"}`); r.Error == nil || !strings.Contains(r.Error.Message, "scope must be all, mine, org, or official") {
+		t.Errorf("template_list scope precedence: got %+v", r.Error)
+	}
+	if r := call("template_list", `{"scope":"official","limit":0,"q":"`+over+`"}`); r.Error == nil || !strings.Contains(r.Error.Message, "limit must be between 1 and 100") {
+		t.Errorf("template_list limit precedence: got %+v", r.Error)
+	}
+	if r := call("template_list", `{"scope":"official","offset":-1,"q":"`+over+`"}`); r.Error == nil || !strings.Contains(r.Error.Message, "offset must be greater than or equal to 0") {
+		t.Errorf("template_list offset precedence: got %+v", r.Error)
+	}
+	for _, args := range []string{
+		`{"scope":"official"}`,
+		`{"scope":"official","q":null}`,
+		`{"scope":"official","q":""}`,
+		`{"scope":"official","q":"   "}`,
+		`{"scope":"official","q":"评审"}`,
+		`{"scope":"official","q":"  ` + exact + `  "}`,
+	} {
+		if r := call("template_list", args); r.Error != nil {
+			t.Errorf("template_list %s: unexpected error %+v", args, r.Error)
+		}
+	}
+
+	for _, td := range srv.tools {
+		switch td.Name {
+		case "memory_recall":
+			if want := "query is a free-text keyword filter of at most 200 characters (non-string or longer is rejected with 400)"; !strings.Contains(td.Description, want) {
+				t.Errorf("memory_recall description missing %q: %s", want, td.Description)
+			}
+		case "template_list":
+			if want := "q is a free-text keyword filter of at most 200 characters (non-string or longer is rejected with 400)"; !strings.Contains(td.Description, want) {
+				t.Errorf("template_list description missing %q: %s", want, td.Description)
+			}
+		}
+	}
+}

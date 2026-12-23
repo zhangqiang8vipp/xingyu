@@ -68,7 +68,7 @@ func OpenAPISpec(baseURL string) map[string]any {
 				"delete": p("delete", "Remove a tenant member role override so the principal falls back to the implicit base role; admin scope only", "agents", true)["delete"],
 			},
 			"/api/v1/workflow-templates": map[string]any{
-				"get":  p("get", "List workflow templates: built-in official catalog plus visible tenant templates (scope=all|mine|org|official, q, category, limit 1..100 default 50, offset >= 0; out-of-range limit/offset rejected with 400)", "agents", true)["get"],
+				"get":  p("get", "List workflow templates: built-in official catalog plus visible tenant templates (scope=all|mine|org|official, q up to 200 chars, category, limit 1..100 default 50, offset >= 0; out-of-range limit/offset or overlong q rejected with 400)", "agents", true)["get"],
 				"post": p("post", "Publish a custom workflow template owned by the caller (name, description, category, icon, tags, definition, visibility=org|private)", "agents", true)["post"],
 			},
 			"/api/v1/workflow-templates/{id}": map[string]any{
@@ -130,7 +130,7 @@ func OpenAPISpec(baseURL string) map[string]any {
 			"/api/v1/chat/sessions/{id}/messages":                          map[string]any{"get": p("get", "List chat messages", "rag", true)["get"], "post": p("post", "Grounded Q&A (JSON)", "rag", true)["post"]},
 			"/api/v1/chat/sessions/{id}/stream":                            p("post", "Grounded Q&A (SSE streaming)", "rag", true),
 			"/api/v1/analytics/search-misses":                              p("get", "Search misses analytics", "rag", true),
-			"/api/v1/memories":                                             map[string]any{"get": p("get", "Recall memories (limit 1..30, default 20; q passthrough, scope_type user|workspace|space|task, scope_id uuid, epistemic_filter confirmed_only|all strictly validated like memory_recall)", "memory", true)["get"], "post": p("post", "Remember memory (ADR-03)", "memory", true)["post"]},
+			"/api/v1/memories":                                             map[string]any{"get": p("get", "Recall memories (limit 1..30, default 20; q up to 200 chars, scope_type user|workspace|space|task, scope_id uuid, epistemic_filter confirmed_only|all strictly validated like memory_recall)", "memory", true)["get"], "post": p("post", "Remember memory (ADR-03)", "memory", true)["post"]},
 			"/api/v1/memories/{id}/confirm":                                p("post", "Human-confirm inferred memory", "memory", true),
 			"/api/v1/sites":                                                p("get", "List publication sites", "publishing", true),
 			"/api/v1/publications/publish":                                 p("post", "Publish immutable snapshot", "publishing", true),

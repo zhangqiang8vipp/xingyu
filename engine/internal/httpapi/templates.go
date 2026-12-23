@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -101,6 +102,19 @@ func templateParseOffset(raw string) (int, error) {
 	return n, nil
 }
 
+const templateListQueryMaxRunes = 200
+
+// templateParseListQuery trims and length-checks the free-text q filter: more than 200 runes
+// (counted after trimming, multibyte-safe) is rejected with 400 "q must be at most 200
+// characters", mirroring conversation lists/search. Previously q was passed through unbounded.
+func templateParseListQuery(raw string) (string, error) {
+	v := strings.TrimSpace(raw)
+	if utf8.RuneCountInString(v) > templateListQueryMaxRunes {
+		return "", templateValidationErr("q must be at most 200 characters")
+	}
+	return v, nil
+}
+
 // listTemplates lists official built-ins plus tenant custom templates visible to the caller.
 func (r *Router) listTemplates(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
 	if !r.tenantReadOK(w, pc, "knowledge:read") {
@@ -120,6 +134,11 @@ func (r *Router) listTemplates(w http.ResponseWriter, req *http.Request, pc *dom
 	offset, offsetErr := templateParseOffset(q.Get("offset"))
 	if offsetErr != nil {
 		domain.WriteError(w, pc.RequestID, offsetErr)
+		return
+	}
+	query, queryErr := templateParseListQuery(q.Get("q"))
+	if queryErr != nil {
+		domain.WriteError(w, pc.RequestID, queryErr)
 		return
 	}
 	me := pc.EffectiveUserID()
@@ -195,7 +214,7 @@ func (r *Router) listTemplates(w http.ResponseWriter, req *http.Request, pc *dom
 		custom[i].Uses = uses[custom[i].ID]
 		items = append(items, custom[i])
 	}
-	filtered := filterTemplates(items, scope, q.Get("q"), q.Get("category"))
+	filtered := filterTemplates(items, scope, query, q.Get("category"))
 	total := len(filtered)
 	if offset > total {
 		offset = total

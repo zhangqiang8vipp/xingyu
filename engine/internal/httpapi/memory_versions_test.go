@@ -107,7 +107,7 @@ func TestParseMemoryRecallQuery(t *testing.T) {
 			t.Errorf("epistemic_filter=%q: err=%#v, want 400 epistemic_filter must be one of confirmed_only, all", raw, err)
 		}
 	}
-	// Validation precedence: limit first, then scope_id, then scope_type, then epistemic_filter.
+	// Validation precedence: limit first, then scope_id, then scope_type, then epistemic_filter, then q.
 	if _, err := parseMemoryRecallQuery(url.Values{"limit": {"0"}, "scope_id": {"bad"}, "scope_type": {"bad"}, "epistemic_filter": {"bad"}}); err == nil || !strings.Contains(err.Error(), "limit must be between 1 and 30") {
 		t.Errorf("limit precedence: err=%v", err)
 	}
@@ -116,6 +116,24 @@ func TestParseMemoryRecallQuery(t *testing.T) {
 	}
 	if _, err := parseMemoryRecallQuery(url.Values{"scope_type": {"bad"}, "epistemic_filter": {"bad"}}); err == nil || !strings.Contains(err.Error(), "scope_type must be one of") {
 		t.Errorf("scope_type precedence: err=%v", err)
+	}
+	if _, err := parseMemoryRecallQuery(url.Values{"epistemic_filter": {"bad"}, "q": {strings.Repeat("a", 201)}}); err == nil || !strings.Contains(err.Error(), "epistemic_filter must be one of") {
+		t.Errorf("epistemic_filter precedence: err=%v", err)
+	}
+
+	// q is bounded to 200 runes after trimming (multibyte-safe); longer values are a strict 400
+	// instead of being passed through unbounded to ILIKE patterns.
+	exact := strings.Repeat("记", 200)
+	in, err = parseMemoryRecallQuery(url.Values{"q": {"  " + exact + "  "}})
+	if err != nil || in.Query != "  "+exact+"  " {
+		t.Errorf("q 200 runes: got %+v err=%v", in, err)
+	}
+	for _, raw := range []string{strings.Repeat("a", 201), "  " + strings.Repeat("记", 201) + "  ", strings.Repeat("a", 5000)} {
+		_, err := parseMemoryRecallQuery(url.Values{"q": {raw}})
+		appErr, ok := err.(*domain.AppError)
+		if !ok || appErr.HTTPStatus != http.StatusBadRequest || appErr.Message != "q must be at most 200 characters" {
+			t.Errorf("q len=%d: err=%#v, want 400 q must be at most 200 characters", len([]rune(raw)), err)
+		}
 	}
 }
 
@@ -194,7 +212,7 @@ func TestMemoryAndVersionsOpenAPISummaries(t *testing.T) {
 	spec := string(raw)
 	want := map[string]string{
 		"/api/v1/documents/{id}/versions": "List document version history (limit 1..50, default 50)",
-		"/api/v1/memories":                "Recall memories (limit 1..30, default 20; q passthrough, scope_type user|workspace|space|task, scope_id uuid, epistemic_filter confirmed_only|all strictly validated like memory_recall)",
+		"/api/v1/memories":                "Recall memories (limit 1..30, default 20; q up to 200 chars, scope_type user|workspace|space|task, scope_id uuid, epistemic_filter confirmed_only|all strictly validated like memory_recall)",
 	}
 	for path, summary := range want {
 		if !strings.Contains(spec, path) {

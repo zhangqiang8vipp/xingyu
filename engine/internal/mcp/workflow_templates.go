@@ -20,6 +20,9 @@ import (
 // can discover official/tenant templates and apply one with variables to get
 // rendered prompts, without going through the REST endpoints.
 
+// templateListQueryMaxRunes bounds the template_list q keyword filter (matches REST ?q=).
+const templateListQueryMaxRunes = 200
+
 func workflowTemplateTools() []ToolDef {
 	return []ToolDef{
 		{
@@ -28,7 +31,7 @@ func workflowTemplateTools() []ToolDef {
 			Profile: "reader",
 			Toolset: "templates",
 			Description: "Use to browse workflow templates (official built-ins plus your tenant's shared/private templates) before applying one. " +
-				"Pass scope=all|official|org|mine, optional q/category, limit is 1..100 (default 50), offset is >= 0 (out-of-range limit or offset is rejected with 400). Returns id/kind/name/description/category/tags/variables/uses; call template_get for the full definition.",
+				"Pass scope=all|official|org|mine, optional q/category, limit is 1..100 (default 50), offset is >= 0 (out-of-range limit or offset is rejected with 400); q is a free-text keyword filter of at most 200 characters (non-string or longer is rejected with 400). Returns id/kind/name/description/category/tags/variables/uses; call template_get for the full definition.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -178,6 +181,20 @@ func (s *Server) handleTemplateList(ctx context.Context, pc *domain.PrincipalCon
 		return nil, workflowtpl.ValidationErr("offset must be greater than or equal to 0")
 	}
 	offset := in.Offset
+	// q is a free-text keyword filter: reject non-string values instead of silently dropping
+	// them and bound the trimmed keyword to 200 runes, mirroring REST GET /api/v1/workflow-templates.
+	var qArg struct {
+		Q json.RawMessage `json:"q"`
+	}
+	_ = json.Unmarshal(raw, &qArg)
+	queryRaw, qRawErr := parseMCPStringArg("q", qArg.Q)
+	if qRawErr != nil {
+		return nil, qRawErr
+	}
+	query, qErr := parseMCPBoundedText("q", queryRaw, templateListQueryMaxRunes)
+	if qErr != nil {
+		return nil, qErr
+	}
 	me := pc.EffectiveUserID()
 	isAdmin := workflowtpl.IsAdmin(pc)
 
@@ -248,7 +265,7 @@ func (s *Server) handleTemplateList(ctx context.Context, pc *domain.PrincipalCon
 		custom[i].Uses = uses[custom[i].ID]
 		items = append(items, custom[i])
 	}
-	filtered := workflowtpl.Filter(items, scope, in.Q, in.Category)
+	filtered := workflowtpl.Filter(items, scope, query, in.Category)
 	total := len(filtered)
 	if offset > total {
 		offset = total

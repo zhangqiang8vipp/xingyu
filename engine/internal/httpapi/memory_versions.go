@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/xingyu/engine/internal/domain"
@@ -16,6 +17,8 @@ const (
 
 	documentVersionsDefaultLimit = 50
 	documentVersionsMaxLimit     = 50
+
+	memoryRecallQueryMaxRunes = 200
 )
 
 // listMemories implements GET /api/v1/memories. limit is validated strictly (1..30, default 20)
@@ -66,8 +69,14 @@ func parseMemoryRecallQuery(q url.Values) (memory.RecallInput, error) {
 	default:
 		return memory.RecallInput{}, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "epistemic_filter must be one of confirmed_only, all", nil)
 	}
+	// q is a free-text keyword filter bounded to 200 runes (after trimming, multibyte-safe),
+	// mirroring conversation lists/search; longer values used to be passed through unbounded.
+	query := q.Get("q")
+	if utf8.RuneCountInString(strings.TrimSpace(query)) > memoryRecallQueryMaxRunes {
+		return memory.RecallInput{}, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "q must be at most 200 characters", nil)
+	}
 	return memory.RecallInput{
-		Query:           q.Get("q"),
+		Query:           query,
 		ScopeType:       scopeType,
 		ScopeID:         scopeID,
 		EpistemicFilter: epistemicFilter,
