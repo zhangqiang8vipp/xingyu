@@ -673,6 +673,10 @@ func (s *Server) handleRoomRead(ctx context.Context, pc *domain.PrincipalContext
 	if mention != "" && mention != "me" {
 		return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "mention must be me", nil)
 	}
+	kindFilter := strings.ToLower(strings.TrimSpace(in.Kind))
+	if kindFilter != "" && !conversationSearchMessageKinds[kindFilter] {
+		return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "kind must be chat, handoff, decision, question, status, review, dispatch, result, or checkpoint", nil)
+	}
 	if s.appPool == nil {
 		return map[string]any{"room": "default", "messages": []any{}, "active_leases": []any{}}, nil
 	}
@@ -688,7 +692,6 @@ func (s *Server) handleRoomRead(ctx context.Context, pc *domain.PrincipalContext
 		maxBody = 4000
 	}
 	forAgent := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(in.ForAgent), "@"))
-	kindFilter := strings.ToLower(strings.TrimSpace(in.Kind))
 	claimFor := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(in.ClaimFor), "@"))
 	nodeID := strings.TrimSpace(in.NodeID)
 	if nodeID == "" && claimFor != "" {

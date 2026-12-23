@@ -1223,6 +1223,16 @@ func (r *Router) listConversationMessages(w http.ResponseWriter, req *http.Reque
 		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "mention must be me", nil))
 		return
 	}
+	kindFilter, kerr := parseConversationSearchKind(q.Get("kind"))
+	if kerr != nil {
+		domain.WriteError(w, pc.RequestID, kerr)
+		return
+	}
+	onlyOpen, oerr := parseConversationOnlyOpen(q.Get("only_open"))
+	if oerr != nil {
+		domain.WriteError(w, pc.RequestID, oerr)
+		return
+	}
 	limit := 50
 	if raw := strings.TrimSpace(q.Get("limit")); raw != "" {
 		var n int
@@ -1278,6 +1288,14 @@ func (r *Router) listConversationMessages(w http.ResponseWriter, req *http.Reque
 			// @me view: messages that mention all members or explicitly name the caller.
 			args = append(args, fmt.Sprintf(`["%s"]`, pc.EffectiveUserID().String()))
 			where += fmt.Sprintf(" AND (COALESCE((metadata->>'mention_all')::boolean, FALSE) = TRUE OR COALESCE(metadata->'mention_users', '[]'::jsonb) @> $%d::jsonb)", len(args))
+		}
+		if kindFilter != "" {
+			args = append(args, kindFilter)
+			where += fmt.Sprintf(" AND kind = $%d", len(args))
+		}
+		if onlyOpen {
+			// Mirror MCP room_read/conversation_read: only_open keeps messages whose task status is open.
+			where += " AND status = 'open'"
 		}
 		order := "DESC"
 		if ascMode {
@@ -1338,7 +1356,7 @@ func (r *Router) listConversationMessages(w http.ResponseWriter, req *http.Reque
 	}
 	domain.WriteJSON(w, http.StatusOK, map[string]any{
 		"data": messages, "messages": messages, "has_more": hasMore, "next_cursor": nextCursor,
-		"order": "desc", "unread": unread,
+		"order": "desc", "unread": unread, "kind": kindFilter, "only_open": onlyOpen,
 	})
 }
 
@@ -1419,6 +1437,18 @@ func parseConversationSearchKind(raw string) (string, error) {
 		return "", domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, conversationSearchKindError, nil)
 	}
 	return kind, nil
+}
+
+// parseConversationOnlyOpen parses the optional only_open filter of conversation message
+// lists: true/1 keeps only messages whose task status is open; false/0/empty disables it.
+func parseConversationOnlyOpen(raw string) (bool, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", "false", "0":
+		return false, nil
+	case "true", "1":
+		return true, nil
+	}
+	return false, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "only_open must be true or false", nil)
 }
 
 // parseConversationSearchSender normalizes the optional from_agent (message sender) filter:
