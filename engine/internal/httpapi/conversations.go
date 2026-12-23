@@ -604,6 +604,8 @@ type conversationMessage struct {
 	Model          *string   `json:"model,omitempty"`
 	Effort         *string   `json:"effort,omitempty"`
 	Retracted      bool      `json:"retracted,omitempty"`
+	EditedAt       string    `json:"edited_at,omitempty"`
+	EditCount      int       `json:"edit_count,omitempty"`
 }
 
 func normalizeMemberID(kind, id string) (string, bool) {
@@ -1192,13 +1194,14 @@ const conversationMessageCols = `
 	COALESCE((metadata->>'retracted')::boolean, FALSE),
 	ARRAY(SELECT jsonb_array_elements_text(COALESCE(metadata->'references', '[]'::jsonb))),
 	ARRAY(SELECT jsonb_array_elements_text(COALESCE(metadata->'sources', '[]'::jsonb))),
-	COALESCE(client_msg_id, '')`
+	COALESCE(client_msg_id, ''),
+	COALESCE(metadata->>'edited_at', ''), COALESCE((metadata->>'edit_count')::int, 0)`
 
 func scanConversationMessage(row pgx.Row) (conversationMessage, error) {
 	var m conversationMessage
 	err := row.Scan(&m.ID, &m.ConversationID, &m.Room, &m.Kind, &m.Status, &m.From, &m.To, &m.ToAgents, &m.Mentions, &m.Body,
 		&m.TargetNode, &m.ClaimedBy, &m.At, &m.ReplyTo, &m.Session, &m.Title, &m.Model, &m.Effort, &m.Retracted,
-		&m.References, &m.Sources, &m.ClientMsgID)
+		&m.References, &m.Sources, &m.ClientMsgID, &m.EditedAt, &m.EditCount)
 	if err == nil {
 		if m.To == "" && len(m.ToAgents) == 0 {
 			m.Broadcast = true
@@ -1544,6 +1547,7 @@ func (r *Router) searchAllConversationMessages(w http.ResponseWriter, req *http.
 			       m.target_node, m.claimed_by_node, m.created_at,
 			       m.metadata->>'reply_to_id', m.metadata->>'session', m.metadata->>'session_title', m.metadata->>'model', m.metadata->>'effort',
 			       COALESCE((m.metadata->>'retracted')::boolean, FALSE),
+			       COALESCE(m.metadata->>'edited_at', ''), COALESCE((m.metadata->>'edit_count')::int, 0),
 			       COALESCE(c.title, ''), c.kind
 			FROM agent_room_messages m
 			JOIN agent_conversations c ON c.id = m.conversation_id AND c.tenant_id = m.tenant_id AND c.deleted_at IS NULL
@@ -1561,7 +1565,7 @@ func (r *Router) searchAllConversationMessages(w http.ResponseWriter, req *http.
 			var m conversationMessage
 			var title, convKind string
 			if err := rows.Scan(&m.ID, &m.ConversationID, &m.Room, &m.Kind, &m.Status, &m.From, &m.To, &m.ToAgents, &m.Mentions, &m.Body,
-				&m.TargetNode, &m.ClaimedBy, &m.At, &m.ReplyTo, &m.Session, &m.Title, &m.Model, &m.Effort, &m.Retracted, &title, &convKind); err != nil {
+				&m.TargetNode, &m.ClaimedBy, &m.At, &m.ReplyTo, &m.Session, &m.Title, &m.Model, &m.Effort, &m.Retracted, &m.EditedAt, &m.EditCount, &title, &convKind); err != nil {
 				return err
 			}
 			if m.To == "" && len(m.ToAgents) == 0 {
@@ -2348,6 +2352,137 @@ func (r *Router) retractConversationMessage(w http.ResponseWriter, req *http.Req
 		})
 	}
 	domain.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "id": msgID.String(), "retracted": true})
+}
+
+// normalizeEditedMessageBody trims and validates a replacement body for a message edit. It
+// mirrors the send path limits: non-empty after trimming, at most 64000 bytes.
+func normalizeEditedMessageBody(raw string) (string, error) {
+	body := strings.TrimSpace(raw)
+	if body == "" {
+		return "", domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "body is required", nil)
+	}
+	if len(body) > 64000 {
+		return "", domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "body too long", nil)
+	}
+	return body, nil
+}
+
+// editConversationMessage replaces the body of a message the caller originally sent. Only the
+// human sender may edit; retracted messages are rejected (409), archived groups and readonly
+// members are rejected (403). Editing keeps created_at, client_msg_id and the routing/mention
+// metadata untouched (mentions are not re-parsed, so no notification or webhook is re-emitted),
+// stamps metadata.edited_at/edit_count and broadcasts a lightweight SSE conversation.message
+// event with edited=true. Re-sending the stored body is a no-op (200, edited=false).
+func (r *Router) editConversationMessage(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
+	w.Header().Set("Cache-Control", "no-store")
+	if !r.tenantReadOK(w, pc, "knowledge:read") {
+		return
+	}
+	if !pc.HasProfile("writer") {
+		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusForbidden, domain.ErrScopeInsufficient, "writer profile required", nil))
+		return
+	}
+	msgID, err := uuid.Parse(strings.TrimSpace(req.PathValue("messageID")))
+	if err != nil {
+		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid message id", nil))
+		return
+	}
+	var in struct {
+		Body string `json:"body"`
+	}
+	if err := json.NewDecoder(io.LimitReader(req.Body, 256*1024)).Decode(&in); err != nil {
+		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid JSON", nil))
+		return
+	}
+	body, nerr := normalizeEditedMessageBody(in.Body)
+	if nerr != nil {
+		domain.WriteError(w, pc.RequestID, nerr)
+		return
+	}
+	var convID uuid.UUID
+	var updated conversationMessage
+	changed := false
+	err = r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
+		c, err := r.requireConversationMember(req, tx, pc, req.PathValue("id"))
+		if err != nil {
+			return err
+		}
+		convID = c.ID
+		if c.Kind == "group" && c.Archived {
+			return domain.NewError(http.StatusForbidden, domain.ErrForbiddenACL, "group is archived", nil)
+		}
+		if c.Role == "readonly" {
+			return domain.NewError(http.StatusForbidden, domain.ErrForbiddenACL, "readonly members cannot edit messages", nil)
+		}
+		var fromAgent, currentBody string
+		var actorID *uuid.UUID
+		var retracted bool
+		var editCount int
+		err = tx.QueryRow(req.Context(), `
+			SELECT from_agent, actor_id, COALESCE((metadata->>'retracted')::boolean, FALSE), body,
+			       COALESCE((metadata->>'edit_count')::int, 0)
+			FROM agent_room_messages
+			WHERE tenant_id = $1 AND conversation_id = $2 AND id = $3
+			FOR UPDATE
+		`, pc.TenantID, c.ID, msgID).Scan(&fromAgent, &actorID, &retracted, &currentBody, &editCount)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return domain.NewError(http.StatusNotFound, domain.ErrNotFound, "message not found", nil)
+		}
+		if err != nil {
+			return err
+		}
+		userID := pc.EffectiveUserID()
+		self := fromAgent == "human" && actorID != nil && *actorID == userID
+		if !self {
+			return domain.NewError(http.StatusForbidden, domain.ErrForbiddenACL, "only the sender can edit this message", nil)
+		}
+		if retracted {
+			return domain.NewError(http.StatusConflict, domain.ErrConflict, "retracted message cannot be edited", nil)
+		}
+		if currentBody != body {
+			editedAt := time.Now().UTC().Format(time.RFC3339)
+			if _, err := tx.Exec(req.Context(), `
+				UPDATE agent_room_messages
+				SET body = $4,
+				    metadata = COALESCE(metadata, '{}'::jsonb) || jsonb_build_object(
+				        'edited', true,
+				        'edited_at', $5::text,
+				        'edit_count', $6::int
+				    ),
+				    updated_at = NOW()
+				WHERE tenant_id = $1 AND conversation_id = $2 AND id = $3
+			`, pc.TenantID, c.ID, msgID, body, editedAt, editCount+1); err != nil {
+				return err
+			}
+			changed = true
+			r.recordConversationEvent(req.Context(), tx, pc.TenantID, c.ID, pc, "message.edited", "message", msgID.String(), map[string]any{"edit_count": editCount + 1})
+		}
+		updated, err = scanConversationMessage(tx.QueryRow(req.Context(), `
+			SELECT `+conversationMessageCols+` FROM agent_room_messages WHERE id = $1 AND tenant_id = $2
+		`, msgID, pc.TenantID))
+		return err
+	})
+	if err != nil {
+		domain.WriteError(w, pc.RequestID, err)
+		return
+	}
+	if changed && r.svc.SSE != nil {
+		r.broadcastConversationEvent(req.Context(), pc.TenantID, convID, "conversation.message", map[string]any{
+			"conversation_id": convID.String(),
+			"message_id":      msgID.String(),
+			"edited":          true,
+			"edit_count":      updated.EditCount,
+			"edited_at":       updated.EditedAt,
+		})
+	}
+	domain.WriteJSON(w, http.StatusOK, map[string]any{
+		"data":       updated,
+		"id":         updated.ID,
+		"at":         updated.At,
+		"edited":     changed,
+		"edited_at":  updated.EditedAt,
+		"edit_count": updated.EditCount,
+	})
 }
 
 // pinConversationMessage pins one message in a conversation (stored in conversation metadata).

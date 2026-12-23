@@ -899,6 +899,12 @@ func (s *Server) handleRoomRead(ctx context.Context, pc *domain.PrincipalContext
 				if rtr, ok := metaMap["retracted"].(bool); ok && rtr {
 					item["retracted"] = true
 				}
+				if ea, ok := metaMap["edited_at"].(string); ok && ea != "" {
+					item["edited_at"] = ea
+				}
+				if ec, ok := metaMap["edit_count"].(float64); ok && int(ec) > 0 {
+					item["edit_count"] = int(ec)
+				}
 				if rbid, ok := metaMap["retract_batch_id"].(string); ok && rbid != "" {
 					item["retract_batch_id"] = rbid
 				}

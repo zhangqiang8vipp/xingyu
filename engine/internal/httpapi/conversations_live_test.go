@@ -892,6 +892,59 @@ func TestConversationLoopLive(t *testing.T) {
 	if code != 200 || len(retractSearch["data"].([]any)) != 0 {
 		t.Fatalf("retracted messages must not appear in search: %d %v", code, retractSearch)
 	}
+	// 12b2. Message editing: only the sender edits; retracted messages 409; flags stamped; search sees the new body.
+	code, editMsg := liveJSON(t, srv, "POST", "/api/v1/conversations/"+retractGroupID+"/messages", colleagueToken, map[string]any{"body": "edit draft original"})
+	if code != 201 {
+		t.Fatalf("post edit target = %d %v", code, editMsg)
+	}
+	editMsgID, _ := editMsg["id"].(string)
+	editPath := "/api/v1/conversations/" + retractGroupID + "/messages/" + editMsgID
+	if code, _ := liveJSON(t, srv, "PATCH", editPath, token, map[string]any{"body": "hijack"}); code != 403 {
+		t.Fatalf("non-sender edit = %d, want 403", code)
+	}
+	code, edited := liveJSON(t, srv, "PATCH", editPath, colleagueToken, map[string]any{"body": "  edit final text  "})
+	if code != 200 || edited["edited"] != true {
+		t.Fatalf("sender edit = %d %v", code, edited)
+	}
+	if editedMsg, _ := edited["data"].(map[string]any); editedMsg == nil || editedMsg["body"] != "edit final text" || editedMsg["edit_count"] != float64(1) || editedMsg["edited_at"] == "" {
+		t.Fatalf("edited message payload = %v", edited["data"])
+	}
+	if code, same := liveJSON(t, srv, "PATCH", editPath, colleagueToken, map[string]any{"body": "edit final text"}); code != 200 || same["edited"] != false {
+		t.Fatalf("no-op edit = %d %v", code, same)
+	} else if m, _ := same["data"].(map[string]any); m == nil || m["edit_count"] != float64(1) {
+		t.Fatalf("no-op edit bumped count: %v", same["data"])
+	}
+	if code, _ := liveJSON(t, srv, "PATCH", editPath, colleagueToken, map[string]any{"body": strings.Repeat("x", 64001)}); code != 400 {
+		t.Fatalf("too long edit = %d, want 400", code)
+	}
+	if code, _ := liveJSON(t, srv, "PATCH", "/api/v1/conversations/"+retractGroupID+"/messages/"+uuid.NewString(), colleagueToken, map[string]any{"body": "x"}); code != 404 {
+		t.Fatalf("missing message edit = %d, want 404", code)
+	}
+	if code, page := liveJSON(t, srv, "GET", "/api/v1/conversations/"+retractGroupID+"/messages?limit=10", token, nil); code != 200 {
+		t.Fatalf("list after edit = %d", code)
+	} else {
+		found := false
+		for _, raw := range page["data"].([]any) {
+			if m, _ := raw.(map[string]any); m != nil && m["id"] == editMsgID && m["body"] == "edit final text" && m["edit_count"] == float64(1) && m["edited_at"] != "" {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("edited message missing in list: %v", page["data"])
+		}
+	}
+	if code, oldSearch := liveJSON(t, srv, "GET", "/api/v1/conversations/"+retractGroupID+"/messages/search?q="+url.QueryEscape("edit draft original"), colleagueToken, nil); code != 200 || len(oldSearch["data"].([]any)) != 0 {
+		t.Fatalf("old body must not match search: %d %v", code, oldSearch)
+	}
+	if code, newSearch := liveJSON(t, srv, "GET", "/api/v1/conversations/"+retractGroupID+"/messages/search?q="+url.QueryEscape("edit final text"), colleagueToken, nil); code != 200 || len(newSearch["data"].([]any)) != 1 {
+		t.Fatalf("new body must match search: %d %v", code, newSearch)
+	}
+	if code, _ := liveJSON(t, srv, "POST", editPath+"/retract", colleagueToken, nil); code != 200 {
+		t.Fatalf("retract edited message = %d", code)
+	}
+	if code, _ := liveJSON(t, srv, "PATCH", editPath, colleagueToken, map[string]any{"body": "too late"}); code != 409 {
+		t.Fatalf("edit retracted message = %d, want 409", code)
+	}
 	code, _ = liveJSON(t, srv, "DELETE", "/api/v1/conversations/"+retractGroupID, token, nil)
 	if code != 200 {
 		t.Fatalf("cleanup retract group = %d", code)
