@@ -1004,3 +1004,12 @@
 - 功能区验收（`site/scripts/chat-msg-virt-check.cjs`）：桌面 `perf=1000` 虚拟启用/贴底/发送追加贴底/引用跳转高亮命中/加载更早锚点差 0px/回到底部贴底；移动端 390×844 `perf=200` 虚拟启用、贴底、无横向溢出；`perf=60` 非虚拟路径行为不变。`npm run typecheck`、`npm run build` 通过。
 - 报告：`docs/performance/2026-12-23-chat-message-virtualization.md`（含口径、边界：本地沙箱非生产公网、合成数据、桌面端消息列表未虚拟化、未在 10k 真实库数据复测）。关闭 Phase 4 遗留验收「10k 条消息前端滚动 P50/P95/P99 对照」；剩余未闭环仅「双端真实登录态完整核心路径截图走查」。
 - 提交与部署：`4816832` 已推送 `beta-fork/main`（基线 `1683e99`）；站点已发布 Version ID `7d98c693-a470-4b93-a15e-38bb82741de4`（`/studio?view=chat` 200）。生产冒烟 `…/studio?view=chat&demo=1&perf=10000`（1 轮 30+30 帧，57 样本）：`virtual=true`、挂载 15 行、DOM 429 节点、贴底 0px、P50 16.7 / P95 16.8 / P99 16.8ms、>33ms 0、Long Task 0、无异常。
+
+### 2026-12-23 双端真实登录态核心路径走查 + 3 项缺陷修复（Phase 4 验收收口）
+
+- 走查：Web（生产，真实 PAT 写入 `xingyu_session` Cookie，headless Chrome/CDP）与桌面端（Tauri `xingyu-node`，真实 PAT，`WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=9311` 直连 WebView2）在同一真实账号下走查生产临时群聊（人 1 + @agy/@claude/@codex，含广播、@、引用回复、派单卡片）与单聊：会话列表、未读、消息、成员面板、任务视图、搜索、@ 候选、新建群聊弹窗全部一致；API 新消息 → Web 未读 1 → 桌面端未读 1 → 桌面端点开已读 → Web 刷新未读 0，双端共享已读游标。报告 `docs/reviews/2026-12-23-agent-desk-real-login-walkthrough.md`，截图 20 张存 `docs/reviews/evidence/2026-12-23-agent-desk-real-login/`。
+- 修复 1（Web）：群聊头部 14 个操作按钮在 1280 宽下以 `margin-top:-28px` 压住标题并溢出侧栏 → `.xm-main-actions` 改为独立换行行；生产复测 `overlapTitle=0`、`outsideHead=0`，移动端 390px 无横向溢出。站点已发布 Version ID `027334ca-3874-4c4e-a01d-c6bb845e6282`。
+- 修复 2（桌面端）：打开会话 `/read` 成功后侧栏未读角标不清除 → `openConversation` 本地置 0 并 `renderSideConvs()`；重编 release 并重启，实测未读 1 → 打开即清除，Web 刷新同为 0。
+- 修复 3（引擎）：已软删除单聊无法重建（按 `dm_key` 命中软删行后返回 404 会话）→ `createConversation` 就地恢复软删 DM（清 `deleted_at`、成员 `left_at` 置空、记 `conversation.restored` 审计事件、201 `created=true`），查询错误仅忽略 `ErrNoRows`；live 测试新增第 14 步，`go test ./internal/httpapi -count=1`（含 live）与 `go vet` 通过；引擎已发布（备份 `xingyu-engine.bak-20261223-dmrevive`），生产实测创建→删除→重建同 id→发消息 201。
+- 清理：生产临时会话（群聊 + 单聊 + 验证用 gemini 单聊）按 ID 物理删除 `agent_room_messages` / `agent_room_read_state` / `agent_conversations`（级联成员与事件），`agent_conversations` 恢复为走查前的 3 条历史软删行。
+- 关闭 Phase 4 遗留验收「桌面端与 Web 核心路径截图对照通过」；计划内 Phase 0–4 与 §9 关键验收指标均已闭环。遗留边界：真实 Agent 被 @ 后自动回复/任务回传未在走查中触发；桌面端消息列表未虚拟化；§12 5 项待定范围需求与历史 3 条软删单聊/1 个 open 任务是否清理仍待用户决定。

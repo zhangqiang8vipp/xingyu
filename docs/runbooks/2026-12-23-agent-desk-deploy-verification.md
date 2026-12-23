@@ -67,3 +67,9 @@ Start-Process D:\ai\xingyu\desktop\src-tauri\target\release\xingyu-node.exe
 - 引擎二进制回滚：远端 `cp xingyu-engine.bak-<tag> xingyu-engine && chmod +x xingyu-engine`，重新 `build engine migrator` 与 `up -d --force-recreate engine`。
 - 站点回滚：`npx wrangler deployments list --config wrangler.production.jsonc` 查看历史版本后回滚到上一版本。
 - 桌面端回滚：重新构建上一提交的 `ui/` 并重启 `xingyu-node`。
+## 7. 双端真实登录态走查（WebView2 CDP）
+
+- Web：headless Chrome 通过 CDP `Network.setCookie` 写入 `xingyu_session=<PAT>`（域 `zhangwansen.click`，HttpOnly/Secure/Lax），访问 `https://zhangwansen.click/studio?view=chat` 即真实登录态；不要用 `demo=1` 冒充。
+- 桌面端：Tauri release 未开 devtools，但 WebView2 读取 `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS`。结束现有 `xingyu-node.exe` 后带 `--remote-debugging-port=9311 --remote-allow-origins=*` 启动（仅该次启动生效），`http://127.0.0.1:9311/json/list` 可取到 `http://tauri.localhost/` 页面，用 CDP `Runtime.evaluate` + `Page.captureScreenshot` 驱动与截图；走查完务必去掉该环境变量正常重启并确认 9311 关闭。
+- 走查数据：用用户 PAT 调生产 API 建临时群聊/单聊（`room` 为会话 UUID，不会被 relay 轮询），结束后按会话 ID 物理删除 `agent_room_messages`、`agent_room_read_state`、`agent_conversations`（成员/事件/邀请级联），不要把临时会话留在生产。
+- 示例报告与脚本思路见 `docs/reviews/2026-12-23-agent-desk-real-login-walkthrough.md`。
