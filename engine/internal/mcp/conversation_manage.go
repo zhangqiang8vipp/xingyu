@@ -38,7 +38,7 @@ func (m conversationMemberSpec) key() string {
 func conversationManageTool() ToolDef {
 	return ToolDef{
 		Name:    "conversation_manage",
-		Title:   "管理会话（建群/建单聊、加人、移人、改标题/群设置、改角色/禁言、退群/转让群主/解散、置顶/免打扰、编辑/撤回/置顶消息、群邀请与入群审批）",
+		Title:   "管理会话（建群/建单聊、加人、移人、改标题/群设置、改角色/禁言、退群/转让群主/解散、置顶/免打扰、编辑/撤回/置顶消息、群邀请与入群审批、审计事件）",
 		Profile: "writer",
 		Toolset: "rooms",
 		Description: "Use to create an Agent Desk group or DM and manage its members without the Web UI. " +
@@ -52,12 +52,13 @@ func conversationManageTool() ToolDef {
 			"action=retract_message (conversation_id or room, message_id, optional reason <=200 chars) withdraws a message as a tombstone: allowed for the sender (calling human for human messages, or the calling agent handle via from_agent) or a group owner/admin; gated by conv_delete; idempotent; broadcasts SSE conversation.message with retracted=true. " +
 			"action=pin_message (conversation_id or room, message_id, from_agent) pins one message in the conversation the same way as REST POST /api/v1/conversations/{id}/messages/{messageID}/pin: in a group the caller (human or from_agent role) must be owner/admin, in a DM any member may pin; the message must exist (404 message not found) and not be retracted (400 retracted message cannot be pinned); stores pinned_message_id/pinned_by/pinned_at in conversation metadata, audits message.pinned and broadcasts SSE conversation.updated. " +
 			"action=unpin_message (conversation_id or room, message_id) clears the pin when message_id matches the current pinned message (404 message is not pinned otherwise; same group role gate), audits message.unpinned and broadcasts SSE conversation.updated. " +
+			"action=list_events (conversation_id or room, optional limit 1..200 default 50, optional before RFC3339) reads the conversation audit log like REST GET /api/v1/conversations/{id}/events: newest first rows {id, conversation_id, actor_type, actor_id, actor_name?, action, target_type?, target_id?, detail?, created_at} covering role/mute changes, invites, join-request decisions, message edits/retractions/pins and settings updates; in a group the caller (human or from_agent role) must be owner/admin (403 only group owner or admin can view audit events), in a DM any member may read; returns events, count, has_more and next_before (RFC3339 cursor for the next older page when has_more is true). " +
 			"Group invites and join requests (group only, owner/admin required, human caller or from_agent role): action=create_invite (conversation_id or room; optional requires_approval=true|false, expires_in_seconds 0..2592000 with 0 = never expires, max_uses 0..10000 with 0 = unlimited) mints an invite token and returns ok + invite {id, conversation_id, token, requires_approval, expires_at, max_uses, uses, created_at, join_path} (audited as invite.created; join_path is the /studio?view=chat&invite=<token> link to hand to a human); action=list_invites lists up to 50 newest invites (tokens included, revoked ones show revoked_at); action=revoke_invite (invite_id) marks the invite revoked (404 invite not found, audited as invite.revoked); action=list_join_requests (optional status=pending|approved|rejected|all, default pending) lists up to 100 newest join requests with display_name; action=approve_join_request (request_id) adds the requester as an active human member (role member; an active owner/admin keeps their role and is never demoted), consumes one use of the originating invite when present, and broadcasts SSE conversation.updated (+ lifecycle webhook); action=reject_join_request (request_id) marks the request rejected; both decisions are audited (join_request.approved / join_request.rejected), already-decided requests are 400 and missing ones 404. " +
 			"Group owner/admin may add, remove and rename; for agents pass from_agent (its agent role counts too); non-members get conversation not found. Returns conversation_id, room and the active members.",
 		InputSchema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
-				"action":             map[string]any{"type": "string", "enum": []string{"create", "add_members", "remove_member", "rename", "update_member", "update_settings", "leave", "transfer_owner", "dissolve", "set_preferences", "edit_message", "retract_message", "create_invite", "list_invites", "revoke_invite", "list_join_requests", "approve_join_request", "reject_join_request", "pin_message", "unpin_message"}},
+				"action":             map[string]any{"type": "string", "enum": []string{"create", "add_members", "remove_member", "rename", "update_member", "update_settings", "leave", "transfer_owner", "dissolve", "set_preferences", "edit_message", "retract_message", "create_invite", "list_invites", "revoke_invite", "list_join_requests", "approve_join_request", "reject_join_request", "pin_message", "unpin_message", "list_events"}},
 				"kind":               map[string]any{"type": "string", "enum": []string{"group", "dm"}},
 				"title":              map[string]any{"type": "string"},
 				"conversation_id":    map[string]any{"type": "string"},
@@ -88,6 +89,8 @@ func conversationManageTool() ToolDef {
 				"expires_in_seconds": map[string]any{"type": "integer"},
 				"max_uses":           map[string]any{"type": "integer"},
 				"status":             map[string]any{"type": "string", "enum": []string{"pending", "approved", "rejected", "all"}},
+				"before":             map[string]any{"type": "string"},
+				"limit":              map[string]any{"type": "integer"},
 			},
 			"required": []string{"action"},
 		},
@@ -372,15 +375,17 @@ func (s *Server) handleConversationManage(ctx context.Context, pc *domain.Princi
 		ExpiresInSeconds int      `json:"expires_in_seconds"`
 		MaxUses          int      `json:"max_uses"`
 		Status           string   `json:"status"`
+		Before           string   `json:"before"`
+		Limit            *int     `json:"limit"`
 	}
 	if err := json.Unmarshal(raw, &in); err != nil {
 		return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid arguments", nil)
 	}
-	const actionList = "action must be create, add_members, remove_member, rename, update_member, update_settings, leave, transfer_owner, dissolve, set_preferences, edit_message, retract_message, create_invite, list_invites, revoke_invite, list_join_requests, approve_join_request, reject_join_request, pin_message or unpin_message"
+	const actionList = "action must be create, add_members, remove_member, rename, update_member, update_settings, leave, transfer_owner, dissolve, set_preferences, edit_message, retract_message, create_invite, list_invites, revoke_invite, list_join_requests, approve_join_request, reject_join_request, pin_message, unpin_message or list_events"
 	action := strings.ToLower(strings.TrimSpace(in.Action))
 	switch action {
 	case "create", "add_members", "remove_member", "rename", "update_member", "update_settings", "leave", "transfer_owner", "dissolve", "set_preferences", "edit_message", "retract_message",
-		"create_invite", "list_invites", "revoke_invite", "list_join_requests", "approve_join_request", "reject_join_request", "pin_message", "unpin_message":
+		"create_invite", "list_invites", "revoke_invite", "list_join_requests", "approve_join_request", "reject_join_request", "pin_message", "unpin_message", "list_events":
 	default:
 		return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, actionList, nil)
 	}
@@ -441,6 +446,11 @@ func (s *Server) handleConversationManage(ctx context.Context, pc *domain.Princi
 	}
 	if action == "pin_message" || action == "unpin_message" {
 		if _, perr := parseConversationMessageTarget(in.MessageID); perr != nil {
+			return nil, perr
+		}
+	}
+	if action == "list_events" {
+		if _, _, perr := parseConversationEventsArgs(in.Before, in.Limit); perr != nil {
 			return nil, perr
 		}
 	}
@@ -517,6 +527,8 @@ func (s *Server) handleConversationManage(ctx context.Context, pc *domain.Princi
 		return s.conversationManagePinMessage(ctx, pc, in.ConversationID, in.Room, agent, in.MessageID)
 	case "unpin_message":
 		return s.conversationManageUnpinMessage(ctx, pc, in.ConversationID, in.Room, agent, in.MessageID)
+	case "list_events":
+		return s.conversationManageListEvents(ctx, pc, in.ConversationID, in.Room, agent, in.Before, in.Limit)
 	}
 	return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, actionList, nil)
 }
