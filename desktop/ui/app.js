@@ -1988,7 +1988,7 @@
     lib: { loaded: false, spaces: [], spaceId: "", docs: [], docId: "", openDocId: "", query: "" },
     search: { open: false, global: false, q: "", timer: null, seq: 0 },
     tasks: { open: false, status: "", items: [] },
-    members: { open: false, invitesLoaded: false, invites: [], joinRequests: [] },
+    members: { open: false, invitesLoaded: false, invites: [], joinRequests: [], auditLoaded: false, auditEvents: [], auditHasMore: false },
     features: { conv_tasks: true, conv_search: true, conv_sse: true, conv_rename: true, conv_delete: true, conv_mention_guard: true },
     picked: new Set(),
   };
@@ -2908,6 +2908,29 @@
     if (r === "readonly") return "只读";
     return "成员";
   }
+  function auditActionLabel(a) {
+    const map = {
+      "conversation.created": "创建群聊",
+      "conversation.updated": "修改群设置",
+      "member.added": "添加成员",
+      "member.joined": "通过邀请加入",
+      "member.removed": "移出成员",
+      "member.left": "退出群聊",
+      "member.role_changed": "调整成员角色",
+      "member.muted": "禁言成员",
+      "member.unmuted": "解除禁言",
+      "message.retracted": "撤回消息",
+      "message.pinned": "置顶消息",
+      "message.unpinned": "取消置顶",
+      "owner.transferred": "转让群主",
+      "invite.created": "创建邀请链接",
+      "invite.revoked": "撤销邀请链接",
+      "join_request.created": "提交入群申请",
+      "join_request.approved": "同意入群申请",
+      "join_request.rejected": "拒绝入群申请",
+    };
+    return map[a] || a;
+  }
   function renderMembersPane() {
     const pane = W.chatMembersPane;
     const c = ws.activeConv;
@@ -3241,6 +3264,50 @@
         });
       }
       pane.appendChild(invSec);
+
+      const audSec = document.createElement("div");
+      audSec.className = "cm-section";
+      const audLabel = document.createElement("div");
+      audLabel.className = "cm-label";
+      audLabel.textContent = "群管理操作日志";
+      audSec.appendChild(audLabel);
+      const audHint = document.createElement("div");
+      audHint.className = "cm-hint";
+      if (!ws.members.auditLoaded) {
+        audHint.textContent = "正在加载操作日志…";
+      } else if (!(ws.members.auditEvents || []).length) {
+        audHint.textContent = "暂无操作记录。";
+      }
+      if (audHint.textContent) audSec.appendChild(audHint);
+      (ws.members.auditEvents || []).forEach((ev) => {
+        const row = document.createElement("div");
+        row.className = "cm-row";
+        row.style.flexWrap = "wrap";
+        const main = document.createElement("span");
+        main.style.flex = "1 1 140px";
+        const tid = ev.target_id ? String(ev.target_id).slice(0, 8) : "";
+        main.textContent = auditActionLabel(ev.action) + (tid ? " · " + tid : "");
+        const meta = document.createElement("span");
+        meta.className = "cm-hint";
+        const who = ev.actor_name || String(ev.actor_id || "").slice(0, 8);
+        const t = ev.created_at ? new Date(ev.created_at) : null;
+        meta.textContent = who + (t && !isNaN(t.getTime()) ? " · " + t.toLocaleString() : "");
+        row.appendChild(main);
+        row.appendChild(meta);
+        audSec.appendChild(row);
+      });
+      if (ws.members.auditHasMore) {
+        const more = document.createElement("button");
+        more.type = "button";
+        more.className = "mini";
+        more.textContent = "加载更多";
+        more.addEventListener("click", async () => {
+          more.disabled = true;
+          try { await loadMoreMembersAudit(c); } catch (e) { showWsToast(wsErr(e)); more.disabled = false; }
+        });
+        audSec.appendChild(more);
+      }
+      pane.appendChild(audSec);
     }
 
     if (c.kind === "group" && c.my_role === "owner") {
@@ -3596,17 +3663,29 @@
   async function loadMembersInvites(c) {
     if (!c || c.kind !== "group") return;
     try {
-      const [iv, rq] = await Promise.all([
+      const [iv, rq, ev] = await Promise.all([
         studio("GET", "/conversations/" + encodeURIComponent(c.id) + "/invites"),
         studio("GET", "/conversations/" + encodeURIComponent(c.id) + "/join-requests?status=pending"),
+        studio("GET", "/conversations/" + encodeURIComponent(c.id) + "/events?limit=50"),
       ]);
       ws.members.invites = (iv && iv.data) || [];
       ws.members.joinRequests = (rq && rq.data) || [];
+      ws.members.auditEvents = (ev && ev.data) || [];
+      ws.members.auditHasMore = !!(ev && ev.has_more);
       ws.members.invitesLoaded = true;
+      ws.members.auditLoaded = true;
       if (ws.members.open && ws.activeConv && ws.activeConv.id === c.id) renderMembersPane();
     } catch (e) {
       showWsToast(wsErr(e));
     }
+  }
+  async function loadMoreMembersAudit(c) {
+    if (!c || c.kind !== "group" || !(ws.members.auditEvents || []).length) return;
+    const before = ws.members.auditEvents[ws.members.auditEvents.length - 1].created_at || "";
+    const ev = await studio("GET", "/conversations/" + encodeURIComponent(c.id) + "/events?limit=50&before=" + encodeURIComponent(before));
+    ws.members.auditEvents = ws.members.auditEvents.concat((ev && ev.data) || []);
+    ws.members.auditHasMore = !!(ev && ev.has_more);
+    if (ws.members.open && ws.activeConv && ws.activeConv.id === c.id) renderMembersPane();
   }
   function openChatMembers() {
     if (!ws.activeConv || !W.chatMembersPane) return;
@@ -3617,6 +3696,9 @@
     ws.members.invitesLoaded = false;
     ws.members.invites = [];
     ws.members.joinRequests = [];
+    ws.members.auditLoaded = false;
+    ws.members.auditEvents = [];
+    ws.members.auditHasMore = false;
     if (W.btnChatMembers) W.btnChatMembers.classList.add("strong");
     W.chatMembersPane.hidden = false;
     W.chatMessages.hidden = true;

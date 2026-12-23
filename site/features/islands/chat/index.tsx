@@ -13,6 +13,7 @@ import {
   joinInvite,
   listJoinRequests,
   decideJoinRequest,
+  listAuditEvents,
   deleteConversation,
   digestConversation,
   getConversation,
@@ -42,6 +43,7 @@ import {
   taskAction,
   updateMember,
   type AgentProfile,
+  type AuditEvent,
   type ChatMessage,
   type Conversation,
   type FeatureFlags,
@@ -128,6 +130,30 @@ function roleLabel(role: string, t: (zh: string, en: string) => string): string 
   if (role === "admin") return t("管理员", "Admin");
   if (role === "readonly") return t("只读", "Read-only");
   return t("成员", "Member");
+}
+
+function auditLabel(action: string, t: (zh: string, en: string) => string): string {
+  switch (action) {
+    case "conversation.created": return t("创建群聊", "Group created");
+    case "conversation.updated": return t("修改群设置", "Group settings updated");
+    case "member.added": return t("添加成员", "Member added");
+    case "member.joined": return t("通过邀请加入", "Joined via invite");
+    case "member.removed": return t("移出成员", "Member removed");
+    case "member.left": return t("退出群聊", "Member left");
+    case "member.role_changed": return t("调整成员角色", "Member role changed");
+    case "member.muted": return t("禁言成员", "Member muted");
+    case "member.unmuted": return t("解除禁言", "Member unmuted");
+    case "message.retracted": return t("撤回消息", "Message retracted");
+    case "message.pinned": return t("置顶消息", "Message pinned");
+    case "message.unpinned": return t("取消置顶", "Message unpinned");
+    case "owner.transferred": return t("转让群主", "Ownership transferred");
+    case "invite.created": return t("创建邀请链接", "Invite created");
+    case "invite.revoked": return t("撤销邀请链接", "Invite revoked");
+    case "join_request.created": return t("提交入群申请", "Join request created");
+    case "join_request.approved": return t("同意入群申请", "Join request approved");
+    case "join_request.rejected": return t("拒绝入群申请", "Join request rejected");
+    default: return action;
+  }
 }
 
 function kindLabel(kind: string, t: (zh: string, en: string) => string): string {
@@ -221,6 +247,11 @@ export default function AgentChat({ demo, locale }: StudioProps) {
   const [invitePreview, setInvitePreview] = useState<InvitePreview | null>(null);
   const [inviteToken, setInviteToken] = useState("");
   const [inviteJoinBusy, setInviteJoinBusy] = useState(false);
+  const [auditOpen, setAuditOpen] = useState(false);
+  const [auditEvents, setAuditEvents] = useState<AuditEvent[]>([]);
+  const [auditHasMore, setAuditHasMore] = useState(false);
+  const [auditBusy, setAuditBusy] = useState(false);
+  const [auditErr, setAuditErr] = useState("");
   const demoMore = useRef<Record<string, ChatMessage[]>>({});
   const listRef = useRef<HTMLDivElement | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
@@ -1005,6 +1036,45 @@ export default function AgentChat({ demo, locale }: StudioProps) {
     if (next) await loadInvites(active.id);
   }
 
+  useEffect(() => {
+    setAuditOpen(false);
+    setAuditEvents([]);
+    setAuditHasMore(false);
+    setAuditErr("");
+  }, [activeId]);
+
+  async function loadAudit(id: string, before = "") {
+    if (!id) return;
+    setAuditBusy(true);
+    setAuditErr("");
+    try {
+      const res = await listAuditEvents(id, 50, before);
+      setAuditEvents(prev => before ? [...prev, ...res.data] : res.data);
+      setAuditHasMore(res.has_more);
+    } catch (e) {
+      setAuditErr(errText(e));
+    } finally {
+      setAuditBusy(false);
+    }
+  }
+
+  async function toggleAudit() {
+    if (!active || demo) return;
+    const next = !auditOpen;
+    setAuditOpen(next);
+    setAuditErr("");
+    if (next) {
+      setAuditEvents([]);
+      setAuditHasMore(false);
+      await loadAudit(active.id);
+    }
+  }
+
+  async function loadMoreAudit() {
+    if (!active || demo || auditBusy || auditEvents.length === 0) return;
+    await loadAudit(active.id, auditEvents[auditEvents.length - 1].created_at);
+  }
+
   async function onCreateInvite() {
     if (!active || demo || inviteBusy) return;
     setInviteBusy(true);
@@ -1211,6 +1281,12 @@ export default function AgentChat({ demo, locale }: StudioProps) {
               title={t("邀请链接与入群审批", "Invite links and join requests")}
               onClick={() => void toggleInvites()}
             >{invitesOpen ? t("关闭邀请", "Close invites") : t("邀请", "Invite")}</button>}
+            {active.kind === "group" && canManageGroup && <button
+              className={"xm-digest-btn" + (auditOpen ? " is-on" : "")}
+              disabled={demo}
+              title={t("查看群管理操作日志", "View group management audit log")}
+              onClick={() => void toggleAudit()}
+            >{auditOpen ? t("关闭日志", "Close log") : t("操作日志", "Audit log")}</button>}
             {active.kind === "group" && canManageGroup && <select
               className="xm-slow-select"
               value={String(active.slow_mode_seconds || 0)}
@@ -1346,6 +1422,23 @@ export default function AgentChat({ demo, locale }: StudioProps) {
               <button type="button" className="xm-chip-textbtn" disabled={demo} onClick={() => void onDecideJoinRequest(r.id, true)}>{t("同意", "Approve")}</button>
               <button type="button" className="xm-chip-textbtn" disabled={demo} onClick={() => void onDecideJoinRequest(r.id, false)}>{t("拒绝", "Reject")}</button>
             </div>)}
+          </div>
+        </div>}
+        {active.kind === "group" && canManageGroup && auditOpen && <div className="xm-invite-panel">
+          <div className="xm-invite-list">
+            <strong>{t("群管理操作日志", "Group audit log")}</strong>
+            {auditErr && <div className="xm-invite-err">{auditErr}</div>}
+            {auditBusy && auditEvents.length === 0 && <span className="xm-chip-hint">{t("加载中…", "Loading…")}</span>}
+            {!auditBusy && !auditErr && auditEvents.length === 0 && <span className="xm-chip-hint">{t("暂无操作记录。", "No audit events yet.")}</span>}
+            {auditEvents.map(ev => {
+              const who = (ev.actor_name || "").trim() || (ev.actor_id || "").slice(0, 8);
+              const target = ev.target_type === "human" ? (ev.detail && typeof ev.detail.user_id === "string" ? ev.detail.user_id.slice(0, 8) : (ev.target_id || "").slice(0, 8)) : ev.target_type === "message" || ev.target_type === "invite" || ev.target_type === "join_request" ? (ev.target_id || "").slice(0, 8) : "";
+              return <div key={ev.id} className="xm-invite-row">
+                <span>{auditLabel(ev.action, t)}{target ? " · " + target : ""}</span>
+                <span className="xm-chip-hint">{who} · {new Date(ev.created_at).toLocaleString()}</span>
+              </div>;
+            })}
+            {auditHasMore && <button type="button" className="xm-chip-textbtn" disabled={auditBusy} onClick={() => void loadMoreAudit()}>{auditBusy ? t("加载中…", "Loading…") : t("加载更多", "Load more")}</button>}
           </div>
         </div>}
         {active.kind === "group" && canManageGroup && <button

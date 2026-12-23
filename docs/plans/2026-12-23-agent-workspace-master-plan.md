@@ -890,3 +890,12 @@
 - 测试：`TestConversationLoopLive` 新增邀请链接段，覆盖创建、预览、直接加入、次数用尽、成员无权创建、审批申请/列表/同意后入群、撤销预览与撤销后加入 400、重复撤销 404；`go test ./...` 与 live 测试全绿。
 - 双端：Web Agent 台新增「邀请」面板（生成/复制/撤销邀请链接、审批开关与次数上限、待审批列表同意/拒绝），并支持 `/studio?view=chat&invite=<token>` 打开邀请横幅一键加入或申请；桌面群管面板新增同套邀请链接与入群审批管理区。
 - 部署验证：arm64 引擎与 migrator 重建部署（备份 `.bak-invites`），生产已应用迁移 0025，容器 healthy；Web Version ID `dd6c9871-ba10-4a86-b950-be9a78149518`，`/studio?view=chat` 200；桌面 release 重建并重启（PID 33140）。
+
+### 2026-12-23 群管理操作日志
+
+- 迁移 `0026_conversation_events.sql`：新增 `agent_conversation_events`（actor_type/actor_id、action、target_type/target_id、detail jsonb、created_at），索引 `(tenant_id, conversation_id, created_at DESC, id DESC)` 与 `(tenant_id, conversation_id, action)`，带 RLS 与 `xingyu_app, xingyu_worker` 授权。
+- 引擎：新增 `engine/internal/httpapi/conversation_events.go`，`recordConversationEvent` 在治理动作事务内以 best-effort 方式落审计记录；`GET /api/v1/conversations/{id}/events?limit=&before=`（群聊仅群主/管理员可读，普通成员 403，单聊任意成员；按时间倒序游标分页返回 `data` 与 `has_more`）。
+- 已埋点动作：`conversation.created`、`conversation.updated`（改名/公告/全员禁言/慢速模式/归档等字段详情）、`member.added`、`member.joined`（邀请直入）、`member.removed`、`member.left`、`member.role_changed`、`member.muted`/`member.unmuted`、`message.retracted`、`message.pinned`/`message.unpinned`、`owner.transferred`、`invite.created`/`invite.revoked`、`join_request.created`/`join_request.approved`/`join_request.rejected`。`router.go` 与 `openapi.go` 已同步。
+- 测试：`TestConversationLoopLive` 新增审计段：群主可拉取日志并包含 invite/join_request/member.joined/conversation.updated 等动作、`limit=1` 返回 `has_more=true`、普通成员访问 403；`go test ./...` 与 live 测试全绿。
+- 双端：Web Agent 台头部新增「操作日志」按钮与面板（动作中文/英文映射、操作人、目标、时间、加载更多）；桌面群管面板新增「群管理操作日志」区（与邀请/待审批一同加载，支持加载更多）。
+- 部署验证：arm64 引擎与 migrator 重建部署（备份 `.bak-events`），生产已应用迁移 0026，容器 healthy；Web Version ID `6bf317b8-4435-4ecd-8867-024378e9821d`，`/studio?view=chat` 200；桌面 release 重建并重启（PID 33724）。

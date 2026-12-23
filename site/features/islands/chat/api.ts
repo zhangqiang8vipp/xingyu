@@ -264,6 +264,27 @@ export async function decideJoinRequest(id: string, requestId: string, approve: 
   );
 }
 
+export type AuditEvent = {
+  id: string;
+  conversation_id: string;
+  actor_type: string;
+  actor_id: string;
+  actor_name?: string;
+  action: string;
+  target_type?: string;
+  target_id?: string;
+  detail?: Record<string, unknown>;
+  created_at: string;
+};
+
+export async function listAuditEvents(id: string, limit = 50, before = ""): Promise<{ data: AuditEvent[]; has_more: boolean }> {
+  const qs = "?limit=" + encodeURIComponent(String(limit)) + (before ? "&before=" + encodeURIComponent(before) : "");
+  const res = await request<{ data?: AuditEvent[]; has_more?: boolean }>(
+    "/api/v1/conversations/" + encodeURIComponent(id) + "/events" + qs,
+  );
+  return { data: res.data ?? [], has_more: !!res.has_more };
+}
+
 export async function retractMessage(id: string, messageId: string, reason = ""): Promise<void> {
   await request(
     "/api/v1/conversations/" + encodeURIComponent(id) + "/messages/" + encodeURIComponent(messageId) + "/retract",

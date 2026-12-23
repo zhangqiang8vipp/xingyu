@@ -100,7 +100,11 @@ func (r *Router) createConversationInvite(w http.ResponseWriter, req *http.Reque
 			VALUES ($1, $2, $3, $4, $5, $6, $7)
 			RETURNING id, expires_at, created_at
 		`, pc.TenantID, c.ID, token, pc.EffectiveUserID(), in.RequiresApproval, expires, in.MaxUses).Scan(&out.ID, &out.ExpiresAt, &out.CreatedAt)
-		return err
+		if err != nil {
+			return err
+		}
+		r.recordConversationEvent(req.Context(), tx, pc.TenantID, c.ID, pc, "invite.created", "invite", out.ID.String(), map[string]any{"requires_approval": in.RequiresApproval, "max_uses": in.MaxUses})
+		return nil
 	})
 	if err != nil {
 		domain.WriteError(w, pc.RequestID, err)
@@ -192,6 +196,7 @@ func (r *Router) revokeConversationInvite(w http.ResponseWriter, req *http.Reque
 		if tag.RowsAffected() == 0 {
 			return domain.NewError(http.StatusNotFound, domain.ErrNotFound, "invite not found", nil)
 		}
+		r.recordConversationEvent(req.Context(), tx, pc.TenantID, c.ID, pc, "invite.revoked", "invite", inviteID.String(), nil)
 		return nil
 	})
 	if err != nil {
@@ -365,6 +370,7 @@ func (r *Router) joinConversationByInvite(w http.ResponseWriter, req *http.Reque
 				return err
 			}
 			pending = true
+			r.recordConversationEvent(req.Context(), tx, pc.TenantID, convID, pc, "join_request.created", "join_request", requestID.String(), map[string]any{"invite_id": inviteID.String()})
 			return nil
 		}
 		if _, err := tx.Exec(req.Context(), `
@@ -382,6 +388,7 @@ func (r *Router) joinConversationByInvite(w http.ResponseWriter, req *http.Reque
 		if _, err := tx.Exec(req.Context(), `UPDATE agent_conversations SET updated_at = NOW() WHERE tenant_id = $1 AND id = $2`, pc.TenantID, convID); err != nil {
 			return err
 		}
+		r.recordConversationEvent(req.Context(), tx, pc.TenantID, convID, pc, "member.joined", "human", userID, map[string]any{"invite_id": inviteID.String()})
 		joined = true
 		return nil
 	})
@@ -553,8 +560,15 @@ func (r *Router) decideConversationJoinRequest(approve bool) func(http.ResponseW
 			`, pc.TenantID, c.ID, requestID, newStatus, pc.EffectiveUserID()); err != nil {
 				return err
 			}
-			_, err = tx.Exec(req.Context(), `UPDATE agent_conversations SET updated_at = NOW() WHERE tenant_id = $1 AND id = $2`, pc.TenantID, c.ID)
-			return err
+			if _, err := tx.Exec(req.Context(), `UPDATE agent_conversations SET updated_at = NOW() WHERE tenant_id = $1 AND id = $2`, pc.TenantID, c.ID); err != nil {
+				return err
+			}
+			action := "join_request.rejected"
+			if approve {
+				action = "join_request.approved"
+			}
+			r.recordConversationEvent(req.Context(), tx, pc.TenantID, c.ID, pc, action, "join_request", requestID.String(), map[string]any{"user_id": targetUser})
+			return nil
 		})
 		if err != nil {
 			domain.WriteError(w, pc.RequestID, err)

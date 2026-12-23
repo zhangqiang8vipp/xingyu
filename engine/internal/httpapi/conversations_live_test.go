@@ -1182,6 +1182,32 @@ func TestConversationLoopLive(t *testing.T) {
 	if code, _ := liveJSON(t, srv, "DELETE", "/api/v1/conversations/"+roleGroupID+"/invites/"+revID, colleagueToken, nil); code != 404 {
 		t.Fatalf("revoke already revoked invite = %d, want 404", code)
 	}
+	// Group audit log: owner/admin can read paginated events; plain members get 403.
+	code, evResp := liveJSON(t, srv, "GET", "/api/v1/conversations/"+roleGroupID+"/events?limit=100", colleagueToken, nil)
+	if code != 200 {
+		t.Fatalf("owner list audit events = %d, want 200", code)
+	}
+	evSeen := map[string]bool{}
+	if evs, _ := evResp["data"].([]any); evs != nil {
+		for _, raw := range evs {
+			if m, _ := raw.(map[string]any); m != nil {
+				if a, _ := m["action"].(string); a != "" {
+					evSeen[a] = true
+				}
+			}
+		}
+	}
+	for _, want := range []string{"invite.created", "invite.revoked", "join_request.created", "join_request.approved", "member.joined", "conversation.updated"} {
+		if !evSeen[want] {
+			t.Fatalf("audit events missing %q: %v", want, evSeen)
+		}
+	}
+	if code, page1 := liveJSON(t, srv, "GET", "/api/v1/conversations/"+roleGroupID+"/events?limit=1", colleagueToken, nil); code != 200 || page1["has_more"] != true {
+		t.Fatalf("audit events limit=1 = %d %v, want has_more=true", code, page1)
+	}
+	if code, _ := liveJSON(t, srv, "GET", "/api/v1/conversations/"+roleGroupID+"/events", token, nil); code != 403 {
+		t.Fatalf("plain member list audit events = %d, want 403", code)
+	}
 
 	// 13. Soft delete: conversation disappears from lists/search and rejects further access.
 	code, _ = liveJSON(t, srv, "DELETE", "/api/v1/conversations/"+groupID, token, nil)

@@ -964,6 +964,7 @@ func (r *Router) createConversation(w http.ResponseWriter, req *http.Request, pc
 				return err
 			}
 		}
+		r.recordConversationEvent(req.Context(), tx, pc.TenantID, conversationID, pc, "conversation.created", "conversation", conversationID.String(), map[string]any{"kind": in.Kind, "title": title})
 		return nil
 	})
 	if err != nil {
@@ -1984,6 +1985,11 @@ func (r *Router) retractConversationMessage(w http.ResponseWriter, req *http.Req
 		`, pc.TenantID, c.ID, msgID, userID.String(), reason); err != nil {
 			return err
 		}
+		detail := map[string]any{}
+		if reason != "" {
+			detail["reason"] = reason
+		}
+		r.recordConversationEvent(req.Context(), tx, pc.TenantID, c.ID, pc, "message.retracted", "message", msgID.String(), detail)
 		return nil
 	})
 	if err != nil {
@@ -2052,7 +2058,11 @@ func (r *Router) pinConversationMessage(w http.ResponseWriter, req *http.Request
 			), updated_at = NOW()
 			WHERE tenant_id = $1 AND id = $2
 		`, pc.TenantID, c.ID, msgID.String(), pc.EffectiveUserID().String(), pinnedAt)
-		return err
+		if err != nil {
+			return err
+		}
+		r.recordConversationEvent(req.Context(), tx, pc.TenantID, c.ID, pc, "message.pinned", "message", msgID.String(), nil)
+		return nil
 	})
 	if err != nil {
 		domain.WriteError(w, pc.RequestID, err)
@@ -2119,7 +2129,11 @@ func (r *Router) unpinConversationMessage(w http.ResponseWriter, req *http.Reque
 			), updated_at = NOW()
 			WHERE tenant_id = $1 AND id = $2
 		`, pc.TenantID, c.ID)
-		return err
+		if err != nil {
+			return err
+		}
+		r.recordConversationEvent(req.Context(), tx, pc.TenantID, c.ID, pc, "message.unpinned", "message", msgID.String(), nil)
+		return nil
 	})
 	if err != nil {
 		domain.WriteError(w, pc.RequestID, err)
@@ -2447,6 +2461,7 @@ func (r *Router) addConversationMembers(w http.ResponseWriter, req *http.Request
 			`, pc.TenantID, c.ID, m.Type, m.ID); err != nil {
 				return err
 			}
+			r.recordConversationEvent(req.Context(), tx, pc.TenantID, c.ID, pc, "member.added", m.Type, m.ID, nil)
 		}
 		_, err = tx.Exec(req.Context(), `UPDATE agent_conversations SET updated_at = NOW() WHERE id = $1 AND tenant_id = $2`, c.ID, pc.TenantID)
 		return err
@@ -2503,11 +2518,14 @@ func (r *Router) removeConversationMember(w http.ResponseWriter, req *http.Reque
 				return domain.NewError(http.StatusForbidden, domain.ErrForbiddenACL, "admins cannot remove other admins", nil)
 			}
 		}
-		_, err = tx.Exec(req.Context(), `
+		if _, err := tx.Exec(req.Context(), `
 			UPDATE agent_conversation_members SET left_at = NOW()
 			WHERE tenant_id = $1 AND conversation_id = $2 AND member_type = $3 AND LOWER(member_id) = LOWER($4) AND left_at IS NULL
-		`, pc.TenantID, c.ID, typ, memberID)
-		return err
+		`, pc.TenantID, c.ID, typ, memberID); err != nil {
+			return err
+		}
+		r.recordConversationEvent(req.Context(), tx, pc.TenantID, c.ID, pc, "member.removed", typ, memberID, nil)
+		return nil
 	})
 	if err != nil {
 		domain.WriteError(w, pc.RequestID, err)
@@ -2640,11 +2658,27 @@ func (r *Router) changeConversationMemberRole(w http.ResponseWriter, req *http.R
 		if muteChange {
 			newMuted, newUntil = muted, until
 		}
-		_, err = tx.Exec(req.Context(), `
+		if _, err := tx.Exec(req.Context(), `
 			UPDATE agent_conversation_members SET role = $4, muted = $5, muted_until = $6
 			WHERE tenant_id = $1 AND conversation_id = $2 AND member_type = 'human' AND LOWER(member_id) = LOWER($3) AND left_at IS NULL
-		`, pc.TenantID, c.ID, memberID, newRole, newMuted, newUntil)
-		return err
+		`, pc.TenantID, c.ID, memberID, newRole, newMuted, newUntil); err != nil {
+			return err
+		}
+		if in.Role != nil && newRole != current {
+			r.recordConversationEvent(req.Context(), tx, pc.TenantID, c.ID, pc, "member.role_changed", "human", memberID, map[string]any{"from": current, "to": newRole})
+		}
+		if muteChange {
+			action := "member.unmuted"
+			detail := map[string]any{}
+			if newMuted {
+				action = "member.muted"
+				if newUntil != nil {
+					detail["muted_until"] = newUntil.UTC().Format(time.RFC3339)
+				}
+			}
+			r.recordConversationEvent(req.Context(), tx, pc.TenantID, c.ID, pc, action, "human", memberID, detail)
+		}
+		return nil
 	})
 	if err != nil {
 		domain.WriteError(w, pc.RequestID, err)
@@ -2819,6 +2853,29 @@ func (r *Router) renameConversation(w http.ResponseWriter, req *http.Request, pc
 				return err
 			}
 		}
+		detail := map[string]any{}
+		if in.Title != nil {
+			detail["title"] = title
+		}
+		if in.AutoDigest != nil {
+			detail["auto_digest"] = *in.AutoDigest
+		}
+		if in.Announcement != nil {
+			detail["announcement"] = announcement
+		}
+		if muteSet {
+			detail["muted_all"] = groupMuted
+			if groupMutedUntil != "" {
+				detail["muted_all_until"] = groupMutedUntil
+			}
+		}
+		if in.SlowModeSeconds != nil {
+			detail["slow_mode_seconds"] = *in.SlowModeSeconds
+		}
+		if in.Archived != nil {
+			detail["archived"] = *in.Archived
+		}
+		r.recordConversationEvent(req.Context(), tx, pc.TenantID, c.ID, pc, "conversation.updated", "conversation", c.ID.String(), detail)
 		return nil
 	})
 	if err != nil {
@@ -2938,8 +2995,11 @@ func (r *Router) transferConversationOwner(w http.ResponseWriter, req *http.Requ
 		`, pc.TenantID, c.ID, actor); err != nil {
 			return err
 		}
-		_, err = tx.Exec(req.Context(), `UPDATE agent_conversations SET updated_at = NOW() WHERE tenant_id = $1 AND id = $2`, pc.TenantID, c.ID)
-		return err
+		if _, err := tx.Exec(req.Context(), `UPDATE agent_conversations SET updated_at = NOW() WHERE tenant_id = $1 AND id = $2`, pc.TenantID, c.ID); err != nil {
+			return err
+		}
+		r.recordConversationEvent(req.Context(), tx, pc.TenantID, c.ID, pc, "owner.transferred", "human", targetID, map[string]any{"previous_owner_id": actor})
+		return nil
 	})
 	if err != nil {
 		domain.WriteError(w, pc.RequestID, err)
@@ -2985,8 +3045,11 @@ func (r *Router) leaveConversation(w http.ResponseWriter, req *http.Request, pc 
 		`, pc.TenantID, c.ID, actor); err != nil {
 			return err
 		}
-		_, err = tx.Exec(req.Context(), `UPDATE agent_conversations SET updated_at = NOW() WHERE tenant_id = $1 AND id = $2`, pc.TenantID, c.ID)
-		return err
+		if _, err := tx.Exec(req.Context(), `UPDATE agent_conversations SET updated_at = NOW() WHERE tenant_id = $1 AND id = $2`, pc.TenantID, c.ID); err != nil {
+			return err
+		}
+		r.recordConversationEvent(req.Context(), tx, pc.TenantID, c.ID, pc, "member.left", "human", actor, nil)
+		return nil
 	})
 	if err != nil {
 		domain.WriteError(w, pc.RequestID, err)
