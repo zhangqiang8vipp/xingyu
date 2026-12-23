@@ -2587,7 +2587,16 @@
     await loadMessages(id, cached || silent);
     startPoll();
     const newest = ws.messages.length ? ws.messages[ws.messages.length - 1].id : "";
-    try { await studio("POST", "/conversations/" + encodeURIComponent(id) + "/read", newest ? { message_id: newest } : {}); } catch (_) {}
+    try {
+      await studio("POST", "/conversations/" + encodeURIComponent(id) + "/read", newest ? { message_id: newest } : {});
+      // Clear the local unread badge right away; otherwise the sidebar keeps showing the old count
+      // until the next conversation-list refresh.
+      const cur = ws.convs.find((c) => c.id === id);
+      if (cur && Number(cur.unread || 0) > 0) {
+        cur.unread = 0;
+        renderSideConvs();
+      }
+    } catch (_) {}
     if (!silent) setTimeout(() => W.chatInput.focus(), 30);
   }
   function updateChatMentionButton() {
