@@ -717,3 +717,132 @@ func TestDocumentGetBatchAndSectionValidation(t *testing.T) {
 		}
 	}
 }
+
+// document_get(mode="section") validates start_line/end_line strictly: line arguments are
+// rejected outside section mode, out-of-range or inverted lines are 400 before any DB access,
+// and the requested range must fit the actual document line count instead of being clamped.
+func TestDocumentGetSectionLineValidation(t *testing.T) {
+	srv := NewServer(nil, nil, nil, nil, nil, nil, nil, nil)
+	pc := &domain.PrincipalContext{
+		TenantID:     uuid.New(),
+		ActorID:      uuid.New(),
+		ToolProfiles: []string{"reader", "writer"},
+		Scopes:       map[string]bool{"knowledge:read": true},
+	}
+	call := func(args string) RPCResponse {
+		return srv.Dispatch(context.Background(), pc, RPCRequest{
+			JSONRPC: "2.0", ID: []byte("1"), Method: "tools/call",
+			Params: []byte(`{"name":"document_get","arguments":` + args + `}`),
+		})
+	}
+
+	for _, args := range []string{
+		`{"mode":"outline","start_line":1}`,
+		`{"mode":"full","end_line":2}`,
+		`{"mode":"hit","start_line":1,"chunk_id":"` + uuid.NewString() + `"}`,
+		`{"mode":"history","end_line":1}`,
+		`{"mode":"relations","start_line":1}`,
+		`{"start_line":1}`,
+		`{"end_line":1}`,
+	} {
+		r := call(args)
+		if r.Error == nil || !strings.Contains(r.Error.Message, "start_line and end_line are only valid with mode=section") {
+			t.Errorf("document_get %s: got %+v, want line-arguments-only error", args, r.Error)
+		}
+	}
+	for _, args := range []string{
+		`{"mode":"section","start_line":0}`,
+		`{"mode":"section","start_line":-1}`,
+		`{"mode":"section","start_line":100001}`,
+	} {
+		r := call(args)
+		if r.Error == nil || !strings.Contains(r.Error.Message, "start_line must be between 1 and 100000") {
+			t.Errorf("document_get %s: got %+v, want start_line range error", args, r.Error)
+		}
+	}
+	for _, args := range []string{
+		`{"mode":"section","end_line":0}`,
+		`{"mode":"section","end_line":-1}`,
+		`{"mode":"section","end_line":100001}`,
+	} {
+		r := call(args)
+		if r.Error == nil || !strings.Contains(r.Error.Message, "end_line must be between 1 and 100000") {
+			t.Errorf("document_get %s: got %+v, want end_line range error", args, r.Error)
+		}
+	}
+	for _, args := range []string{
+		`{"mode":"section","start_line":5,"end_line":4}`,
+		`{"mode":"section","start_line":100000,"end_line":1}`,
+	} {
+		r := call(args)
+		if r.Error == nil || !strings.Contains(r.Error.Message, "end_line must be greater than or equal to start_line") {
+			t.Errorf("document_get %s: got %+v, want inverted range error", args, r.Error)
+		}
+	}
+	if r := call(`{"mode":"section","start_line":0,"max_chars":0}`); r.Error == nil || !strings.Contains(r.Error.Message, "start_line must be between 1 and 100000") {
+		t.Errorf("start_line error should come before max_chars: got %+v", r.Error)
+	}
+	// Valid line arguments pass validation and reach document resolution.
+	for _, args := range []string{
+		`{"mode":"section","start_line":1}`,
+		`{"mode":"section","end_line":1}`,
+		`{"mode":"section","start_line":1,"end_line":1}`,
+		`{"mode":"section","start_line":5,"end_line":10}`,
+		`{"mode":"section","start_line":100000}`,
+	} {
+		r := call(args)
+		if r.Error == nil || !strings.Contains(r.Error.Message, "document_id is required") {
+			t.Errorf("document_get %s: got %+v, want document_id is required after validation", args, r.Error)
+		}
+	}
+
+	intPtr := func(v int) *int { return &v }
+	if got := docLineCount("a\nb\n"); got != 3 {
+		t.Errorf("docLineCount trailing newline = %d, want 3", got)
+	}
+	if got := docLineCount(""); got != 1 {
+		t.Errorf("docLineCount empty = %d, want 1", got)
+	}
+	if got := docLineCount("a\nb"); got != 2 {
+		t.Errorf("docLineCount = %d, want 2", got)
+	}
+	if s, e, err := resolveDocSectionRange(10, 1, nil); err != nil || s != 1 || e != 10 {
+		t.Errorf("range 1..end = (%d,%d,%v), want (1,10,nil)", s, e, err)
+	}
+	if s, e, err := resolveDocSectionRange(10, 3, nil); err != nil || s != 3 || e != 10 {
+		t.Errorf("range 3..end = (%d,%d,%v), want (3,10,nil)", s, e, err)
+	}
+	if s, e, err := resolveDocSectionRange(10, 3, intPtr(5)); err != nil || s != 3 || e != 5 {
+		t.Errorf("range 3..5 = (%d,%d,%v), want (3,5,nil)", s, e, err)
+	}
+	if s, e, err := resolveDocSectionRange(10, 10, intPtr(10)); err != nil || s != 10 || e != 10 {
+		t.Errorf("range 10..10 = (%d,%d,%v), want (10,10,nil)", s, e, err)
+	}
+	if _, _, err := resolveDocSectionRange(10, 0, nil); err == nil || !strings.Contains(err.Error(), "start_line must be between 1 and 10") {
+		t.Errorf("start 0 on 10 lines: got %v", err)
+	}
+	if _, _, err := resolveDocSectionRange(10, 11, nil); err == nil || !strings.Contains(err.Error(), "start_line must be between 1 and 10") {
+		t.Errorf("start 11 on 10 lines: got %v", err)
+	}
+	if _, _, err := resolveDocSectionRange(10, 3, intPtr(2)); err == nil || !strings.Contains(err.Error(), "end_line must be greater than or equal to start_line") {
+		t.Errorf("inverted doc range: got %v", err)
+	}
+	if _, _, err := resolveDocSectionRange(10, 3, intPtr(11)); err == nil || !strings.Contains(err.Error(), "end_line must be between 1 and 10") {
+		t.Errorf("end past doc length: got %v", err)
+	}
+
+	for _, td := range srv.tools {
+		if td.Name == "document_get" {
+			for _, phrase := range []string{"start_line 1..100000 default 1", "line arguments are only accepted with mode=section"} {
+				if !strings.Contains(td.Description, phrase) {
+					t.Errorf("document_get description missing %q", phrase)
+				}
+			}
+		}
+	}
+	for _, phrase := range []string{"mode='section' accepts optional start_line/end_line 1..100000 within document lines", "line arguments are only accepted with mode=section (out-of-range is rejected with 400); mode='section' accepts optional max_chars 1..6000, omitted = unlimited"} {
+		if !strings.Contains(productManualMarkdown, phrase) {
+			t.Errorf("product manual missing %q", phrase)
+		}
+	}
+}

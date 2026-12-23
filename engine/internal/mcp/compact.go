@@ -3,6 +3,7 @@ package mcp
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 
@@ -221,6 +222,38 @@ const (
 )
 
 const maxHitBatchChunks = 10
+
+// maxDocSectionLine bounds start_line/end_line for document_get(mode="section"); values above
+// this are rejected with 400 before the document is loaded.
+const maxDocSectionLine = 100000
+
+// docLineCount returns the line count used by SliceLines (strings.Split on "\n", so a trailing
+// newline yields one final empty line); callers only use it for bounds checks.
+func docLineCount(markdown string) int {
+	return len(strings.Split(markdown, "\n"))
+}
+
+// resolveDocSectionRange validates a section request against the real document line count.
+// startLine is required to be >= 1; a nil endLine means "to the end of the document". Both must
+// be within 1..totalLines, and endLine (when present) must be >= startLine.
+func resolveDocSectionRange(totalLines, startLine int, endLine *int) (int, int, error) {
+	if totalLines < 1 {
+		totalLines = 1
+	}
+	if startLine < 1 || startLine > totalLines {
+		return 0, 0, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, fmt.Sprintf("start_line must be between 1 and %d", totalLines), nil)
+	}
+	if endLine == nil {
+		return startLine, totalLines, nil
+	}
+	if *endLine < startLine {
+		return 0, 0, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "end_line must be greater than or equal to start_line", nil)
+	}
+	if *endLine > totalLines {
+		return 0, 0, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, fmt.Sprintf("end_line must be between 1 and %d", totalLines), nil)
+	}
+	return startLine, *endLine, nil
+}
 
 // readDocumentHit implements document_get(mode="hit") for a single chunk_id.
 func (s *Server) readDocumentHit(ctx context.Context, pc *domain.PrincipalContext, chunkRef string, beforePtr, afterPtr *int, maxChars int, explicitKey string, revealVaults *bool) (any, error) {
