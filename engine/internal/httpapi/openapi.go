@@ -66,7 +66,7 @@ func OpenAPISpec(baseURL string) map[string]any {
 			"/api/v1/conversations/{id}/messages":                      map[string]any{"get": p("get", "List messages (before/after cursor)", "agents", true)["get"], "post": p("post", "Send message (@handle target or broadcast; optional references/sources citations)", "agents", true)["post"]},
 			"/api/v1/conversations/{id}/messages/search":               p("get", "Search message bodies within a conversation (q, before, limit)", "agents", true),
 			"/api/v1/conversations/{id}/messages/{messageID}/retract":  p("post", "Retract a message (sender or group owner; optional reason)", "agents", true),
-		"/api/v1/conversations/{id}/messages/{messageID}/pin":      map[string]any{"post": p("post", "Pin a message (group owner/admin or DM member)", "agents", true)["post"], "delete": p("delete", "Unpin the pinned message (group owner/admin or DM member)", "agents", true)["delete"]},
+			"/api/v1/conversations/{id}/messages/{messageID}/pin":      map[string]any{"post": p("post", "Pin a message (group owner/admin or DM member)", "agents", true)["post"], "delete": p("delete", "Unpin the pinned message (group owner/admin or DM member)", "agents", true)["delete"]},
 			"/api/v1/conversations/{id}/messages/{messageID}/claim":    p("post", "Claim an open task card (dispatch/handoff/question)", "agents", true),
 			"/api/v1/conversations/{id}/messages/{messageID}/complete": p("post", "Mark a task card done", "agents", true),
 			"/api/v1/conversations/{id}/messages/{messageID}/retry":    p("post", "Reopen a claimed/done task card as open", "agents", true),
@@ -76,6 +76,8 @@ func OpenAPISpec(baseURL string) map[string]any {
 			"/api/v1/conversations/{id}/digest":                        p("post", "Sediment conversation into a searchable, redacted knowledge document", "agents", true),
 			"/api/v1/conversations/{id}/members":                       p("post", "Add conversation members", "agents", true),
 			"/api/v1/conversations/{id}/members/{memberID}":            map[string]any{"patch": p("patch", "Change human group member role or mute state (owner/admin/member/readonly)", "agents", true)["patch"], "delete": p("delete", "Remove conversation member", "agents", true)["delete"]},
+			"/api/v1/conversations/{id}/transfer-owner":                p("post", "Transfer group ownership to another human member (current owner only)", "agents", true),
+			"/api/v1/conversations/{id}/leave":                         p("post", "Leave a group conversation (owner must transfer ownership first)", "agents", true),
 			"/api/v1/documents/{id}":                                   map[string]any{"get": p("get", "Get document", "documents", true)["get"], "patch": p("patch", "CAS + 3-way merge update", "documents", true)["patch"], "delete": p("delete", "Withdraw/archive document", "documents", true)["delete"]},
 			"/api/v1/documents/{id}/versions":                          p("get", "List document version history", "documents", true),
 			"/api/v1/documents/{id}/rollback":                          p("post", "Rollback document to target version", "documents", true),
@@ -137,4 +139,3 @@ func OpenAPISpec(baseURL string) map[string]any {
 		},
 	}
 }
-

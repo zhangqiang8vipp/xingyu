@@ -2460,8 +2460,18 @@
     }
     if (W.chatAnnounce) {
       const note = String(c.announcement || "").trim();
+      const archived = c.kind === "group" && c.archived === true;
       W.chatAnnounce.innerHTML = "";
-      W.chatAnnounce.hidden = !note;
+      W.chatAnnounce.hidden = !note && !archived;
+      if (archived) {
+        const tag = document.createElement("b");
+        tag.textContent = "已归档";
+        const body = document.createElement("span");
+        body.className = "chat-announce-body";
+        body.textContent = "本群已归档，当前为只读状态，不能发送消息。";
+        W.chatAnnounce.appendChild(tag);
+        W.chatAnnounce.appendChild(body);
+      }
       if (note) {
         const tag = document.createElement("b");
         tag.textContent = "群公告";
@@ -3058,6 +3068,91 @@
       slowSec.appendChild(slowLabel);
       slowSec.appendChild(slowSel);
       pane.appendChild(slowSec);
+
+      const archSec = document.createElement("div");
+      archSec.className = "cm-section";
+      const archLabel = document.createElement("div");
+      archLabel.className = "cm-label";
+      archLabel.textContent = "群归档" + (c.archived ? " · 已归档（只读）" : "");
+      const archBtn = document.createElement("button");
+      archBtn.type = "button";
+      archBtn.className = "mini" + (c.archived ? " strong" : "");
+      archBtn.textContent = c.archived ? "取消归档" : "归档群聊";
+      archBtn.addEventListener("click", async () => {
+        const next = !c.archived;
+        if (!confirm(next ? "归档群聊？归档后所有成员都不能发言，可随时取消归档。" : "取消归档？成员将恢复发言。")) return;
+        archBtn.disabled = true;
+        try {
+          const res = await studio("PATCH", "/conversations/" + encodeURIComponent(c.id), { archived: next });
+          const d = res && res.data ? res.data : {};
+          c.archived = d.archived !== undefined ? !!d.archived : next;
+          ws.convs.forEach((x) => { if (x.id === c.id) x.archived = c.archived; });
+          renderChatHeader();
+          renderMembersPane();
+          showWsToast(c.archived ? "群聊已归档" : "已取消归档");
+        } catch (e) { showWsToast(wsErr(e)); }
+        finally { archBtn.disabled = false; }
+      });
+      archSec.appendChild(archLabel);
+      archSec.appendChild(archBtn);
+      pane.appendChild(archSec);
+    }
+
+    if (c.kind === "group" && c.my_role === "owner") {
+      const transferSec = document.createElement("div");
+      transferSec.className = "cm-section";
+      const transferLabel = document.createElement("div");
+      transferLabel.className = "cm-label";
+      transferLabel.textContent = "转让群主（转让后你将成为管理员）";
+      const humanTargets = (c.members || []).filter((m) => m.member_type === "human" && String(m.member_id || "").toLowerCase() !== String(c.my_member_id || "").toLowerCase());
+      if (!humanTargets.length) {
+        const hint = document.createElement("div");
+        hint.className = "cm-hint";
+        hint.textContent = "群内暂无其他人类成员可转让。";
+        transferSec.appendChild(transferLabel);
+        transferSec.appendChild(hint);
+      } else {
+        const trow = document.createElement("div");
+        trow.className = "cm-row";
+        const tsel = document.createElement("select");
+        tsel.className = "cm-input";
+        humanTargets.forEach((m) => {
+          const opt = document.createElement("option");
+          opt.value = m.member_id;
+          opt.textContent = (String(m.display_name || "").trim() || String(m.member_id).slice(0, 8)) + (m.role && m.role !== "member" ? " · " + memberRoleLabel(m.role) : "");
+          tsel.appendChild(opt);
+        });
+        const tbtn = document.createElement("button");
+        tbtn.type = "button";
+        tbtn.className = "mini strong";
+        tbtn.textContent = "转让";
+        tbtn.disabled = !!ws.members.busy;
+        tbtn.addEventListener("click", () => {
+          if (!tsel.value) return;
+          const label = tsel.options[tsel.selectedIndex] ? tsel.options[tsel.selectedIndex].textContent : tsel.value;
+          void transferGroupOwner(tsel.value, label);
+        });
+        trow.appendChild(tsel);
+        trow.appendChild(tbtn);
+        transferSec.appendChild(transferLabel);
+        transferSec.appendChild(trow);
+      }
+      pane.appendChild(transferSec);
+    } else if (c.kind === "group") {
+      const leaveSec = document.createElement("div");
+      leaveSec.className = "cm-section";
+      const leaveLabel = document.createElement("div");
+      leaveLabel.className = "cm-label";
+      leaveLabel.textContent = "退出群聊";
+      const leaveBtn = document.createElement("button");
+      leaveBtn.type = "button";
+      leaveBtn.className = "mini cm-remove";
+      leaveBtn.textContent = "退出群聊";
+      leaveBtn.disabled = !!ws.members.busy;
+      leaveBtn.addEventListener("click", () => { void leaveGroupConversation(); });
+      leaveSec.appendChild(leaveLabel);
+      leaveSec.appendChild(leaveBtn);
+      pane.appendChild(leaveSec);
     }
 
     const members = Array.isArray(c.members) ? c.members.slice() : [];
@@ -3213,6 +3308,7 @@
         if (fresh.title !== undefined) ws.activeConv.title = fresh.title;
         if (fresh.auto_digest !== undefined) ws.activeConv.auto_digest = fresh.auto_digest;
         if (fresh.announcement !== undefined) ws.activeConv.announcement = fresh.announcement;
+        if (fresh.archived !== undefined) ws.activeConv.archived = !!fresh.archived;
         if (fresh.my_role !== undefined) ws.activeConv.my_role = fresh.my_role;
         if (fresh.my_member_id !== undefined) ws.activeConv.my_member_id = fresh.my_member_id;
         ["pinned_message_id", "pinned_by", "pinned_at", "pinned_body", "pinned_from"].forEach((k) => {
@@ -3302,6 +3398,55 @@
       renderMembersPane();
       showWsToast(wsErr(e));
     }
+  }
+  async function transferGroupOwner(memberID, label) {
+    const c = ws.activeConv;
+    if (!c || c.kind !== "group" || ws.members.busy) return;
+    if (!window.confirm("将群主转让给 " + label + "？转让后你将成为管理员。")) return;
+    ws.members.busy = true;
+    renderMembersPane();
+    try {
+      await studio("POST", "/conversations/" + encodeURIComponent(c.id) + "/transfer-owner", { member_id: memberID });
+      ws.members.busy = false;
+      await reloadActiveConvMembers();
+      renderMembersPane();
+      renderChatHeader();
+      renderSideConvs();
+      showWsToast("已转让群主给 " + label);
+    } catch (e) {
+      ws.members.busy = false;
+      renderMembersPane();
+      showWsToast(wsErr(e));
+    }
+  }
+  async function leaveGroupConversation() {
+    const c = ws.activeConv;
+    if (!c || c.kind !== "group" || ws.members.busy) return;
+    if (!window.confirm("退出群聊「" + convTitle(c) + "」？退出后将不再收到该群消息。")) return;
+    ws.members.busy = true;
+    try {
+      await studio("POST", "/conversations/" + encodeURIComponent(c.id) + "/leave", {});
+    } catch (e) {
+      ws.members.busy = false;
+      renderMembersPane();
+      showWsToast(wsErr(e));
+      return;
+    }
+    ws.members.busy = false;
+    ws.members.open = false;
+    if (W.chatMembersPane) W.chatMembersPane.hidden = true;
+    ws.msgCache.delete(c.id);
+    if (ws.activeConv && ws.activeConv.id === c.id) {
+      ws.activeConv = null;
+      stopPoll();
+      closeChatSearch();
+      W.chatThread.hidden = true;
+      W.chatEmpty.hidden = false;
+    }
+    ws.convs = ws.convs.filter((x) => x.id !== c.id);
+    renderSideConvs();
+    void loadConversations(true);
+    showWsToast("已退出群聊");
   }
   function openChatMembers() {
     if (!ws.activeConv || !W.chatMembersPane) return;
@@ -3443,6 +3588,10 @@
   });
 
   async function sendChat() {
+    if (ws.activeConv && ws.activeConv.kind === "group" && ws.activeConv.archived) {
+      showWsToast("群聊已归档，不能发送消息");
+      return;
+    }
     const text = W.chatInput.value.trim();
     if (!text || !ws.activeConv || ws.sending) return;
     ws.sending = true;

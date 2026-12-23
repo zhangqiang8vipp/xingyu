@@ -28,6 +28,9 @@ import {
   setConversationAnnouncement,
   setGroupMutedAll,
   setConversationSlowMode,
+  setConversationArchived,
+  transferConversationOwner,
+  leaveConversation,
   setConversationAutoDigest,
   taskAction,
   updateMember,
@@ -604,6 +607,10 @@ export default function AgentChat({ demo, locale }: StudioProps) {
   const send = useCallback(async () => {
     const text = input.trim();
     if (!text || !activeId || sending) return;
+    if (active && active.kind === "group" && active.archived) {
+      setError(t("群聊已归档，当前为只读状态，不能发送消息。", "This group is archived and read-only."));
+      return;
+    }
     setSending(true);
     setError("");
     try {
@@ -629,7 +636,7 @@ export default function AgentChat({ demo, locale }: StudioProps) {
     } finally {
       setSending(false);
     }
-  }, [activeId, demo, input, refreshConversations, scrollToBottom, sending]);
+  }, [active, activeId, demo, input, refreshConversations, scrollToBottom, sending]);
 
   const runTask = useCallback(async (messageId: string, action: TaskAction) => {
     if (!activeId || taskBusy) return;
@@ -909,6 +916,48 @@ export default function AgentChat({ demo, locale }: StudioProps) {
     }
   }
 
+  async function onToggleArchive() {
+    if (!active || demo) return;
+    const next = !active.archived;
+    if (!window.confirm(next ? t("归档群聊？归档后所有成员都不能发言，可随时取消归档。", "Archive this group? All members will be read-only until unarchived.") : t("取消归档？成员将恢复发言。", "Unarchive this group?"))) return;
+    setError("");
+    try {
+      const res = await setConversationArchived(active.id, next);
+      const val = typeof res.archived === "boolean" ? res.archived : next;
+      setConversations(prev => prev.map(c => (c.id === active.id ? { ...c, archived: val } : c)));
+      setDigestNote(val ? t("群聊已归档，当前为只读。", "Group archived (read-only).") : t("已取消归档。", "Group unarchived."));
+    } catch (e) {
+      setError(errText(e));
+    }
+  }
+
+  async function onTransferOwner(memberId: string) {
+    if (!active || demo || !memberId) return;
+    if (!window.confirm(t("确认转让群主？转让后你将成为管理员。", "Transfer group ownership? You will become an admin."))) return;
+    setError("");
+    try {
+      await transferConversationOwner(active.id, memberId);
+      await refreshConversations();
+      setDigestNote(t("已转让群主。", "Group ownership transferred."));
+    } catch (e) {
+      setError(errText(e));
+    }
+  }
+
+  async function onLeaveGroup() {
+    if (!active || demo) return;
+    if (!window.confirm(t("退出该群聊？退出后将不再收到群消息。", "Leave this group? You will stop receiving its messages."))) return;
+    setError("");
+    try {
+      await leaveConversation(active.id);
+      msgCacheRef.current.delete(active.id);
+      setConversations(prev => prev.filter(c => c.id !== active.id));
+      if (activeId === active.id) { setActiveId(""); msgOwnerRef.current = ""; setMessages([]); }
+    } catch (e) {
+      setError(errText(e));
+    }
+  }
+
   async function retractMessage(messageId: string) {
     if (!active || demo) return;
     if (!window.confirm(t("撤回这条消息？撤回后仅显示「此消息已撤回」。", "Retract this message? It will only show as retracted."))) return;
@@ -1113,6 +1162,34 @@ export default function AgentChat({ demo, locale }: StudioProps) {
             <button type="button" className="xm-digest-btn is-on" disabled={announceBusy || demo} onClick={() => void saveAnnouncement()}>{announceBusy ? t("保存中…", "Saving…") : t("保存公告", "Save announcement")}</button>
             <button type="button" className="xm-digest-btn" onClick={() => setAnnounceOpen(false)}>{t("取消", "Cancel")}</button>
           </div>
+        </div>}
+        {active.kind === "group" && canManageGroup && <button
+              className={"xm-digest-btn" + (active.archived ? " is-on" : "")}
+              disabled={demo}
+              title={t("归档群聊：开启后全群只读", "Archive group: make the chat read-only")}
+              onClick={() => void onToggleArchive()}
+            >{active.archived ? t("取消归档", "Unarchive") : t("归档", "Archive")}</button>}
+            {active.kind === "group" && active.my_role === "owner" && activeHumans.filter(m => String(m.member_id).toLowerCase() !== String(active.my_member_id || "").toLowerCase()).length > 0 && <select
+              className="xm-slow-select"
+              value=""
+              disabled={demo}
+              title={t("转让群主给其他成员", "Transfer group ownership")}
+              onChange={e => { const v = e.target.value; e.target.value = ""; if (v) void onTransferOwner(v); }}
+            >
+              <option value="">{t("转让群主…", "Transfer owner…")}</option>
+              {activeHumans.filter(m => String(m.member_id).toLowerCase() !== String(active.my_member_id || "").toLowerCase()).map(m => (
+                <option key={m.member_id} value={m.member_id}>{String(m.display_name || "").trim() || String(m.member_id).slice(0, 8)}</option>
+              ))}
+            </select>}
+            {active.kind === "group" && active.my_role !== "owner" && <button
+              className="xm-digest-btn"
+              disabled={demo}
+              title={t("退出群聊", "Leave group")}
+              onClick={() => void onLeaveGroup()}
+            >{t("退群", "Leave")}</button>}
+            {active.kind === "group" && active.archived && <div className="xm-announce-banner" role="note">
+          <b>{t("已归档", "Archived")}</b>
+          <span>{t("本群已归档，当前为只读状态，不能发送消息。", "This group is archived and read-only. Sending is disabled.")}</span>
         </div>}
         {active.kind === "group" && active.muted_all && (!active.muted_all_until || new Date(active.muted_all_until).getTime() > Date.now()) && <div className="xm-announce-banner" role="note">
           <b>{t("全员禁言中", "Group muted")}</b>

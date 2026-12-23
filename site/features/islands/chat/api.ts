@@ -32,6 +32,7 @@ export type Conversation = {
   pinned_at?: string;
   pinned_body?: string;
   pinned_from?: string;
+  archived?: boolean;
   my_role?: string;
   my_member_id?: string;
 };
@@ -161,6 +162,28 @@ export async function setConversationSlowMode(id: string, seconds: number): Prom
     { method: "PATCH", body: JSON.stringify({ slow_mode_seconds: seconds }) },
   );
   return res.data;
+}
+
+export async function setConversationArchived(id: string, archived: boolean): Promise<{ id: string; archived: boolean }> {
+  const res = await request<{ data: { id: string; archived: boolean } }>(
+    "/api/v1/conversations/" + encodeURIComponent(id),
+    { method: "PATCH", body: JSON.stringify({ archived }) },
+  );
+  return res.data;
+}
+
+export async function transferConversationOwner(id: string, memberId: string): Promise<{ owner_id: string; previous_owner_id: string }> {
+  return request(
+    "/api/v1/conversations/" + encodeURIComponent(id) + "/transfer-owner",
+    { method: "POST", body: JSON.stringify({ member_id: memberId }) },
+  );
+}
+
+export async function leaveConversation(id: string): Promise<{ left: boolean }> {
+  return request(
+    "/api/v1/conversations/" + encodeURIComponent(id) + "/leave",
+    { method: "POST", body: JSON.stringify({}) },
+  );
 }
 
 export async function retractMessage(id: string, messageId: string, reason = ""): Promise<void> {

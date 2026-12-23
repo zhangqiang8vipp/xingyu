@@ -874,3 +874,11 @@
 - 测试：`TestConversationLoopLive` 覆盖普通成员置顶 403、群主置顶 200、详情回显置顶正文、置顶不存在消息 404、取消非置顶消息 404、普通成员取消置顶 403、群主取消置顶 200、置顶已撤回消息 400；`go test ./...` 与 live 测试全绿。
 - 双端：桌面端聊天顶部新增置顶条（显示发送者与正文预览、点击定位到原消息、取消置顶按钮），消息元信息新增「置顶 / 取消置顶」按钮；Web Agent 台新增置顶提示条与消息置顶/取消置顶按钮，仅群主/管理员（或单聊成员）可见。
 - 部署验证：arm64 引擎重建部署（备份 `.bak-pin`、`.bak-pin2`），容器 healthy；桌面 release 重建重启；Web 部署 Version ID `5cd92297-f88d-4b3e-a4d9-49b60942bfa7`，`/studio?view=chat` 返回 200。
+
+### 2026-12-23 群归档、退群与群主转让
+
+- 引擎：`PATCH /api/v1/conversations/{id}` 新增 `archived`（仅群聊，群主/管理员可设置），会话返回 `archived`，群归档后所有成员发言返回 403 "group is archived"（SSE 广播 `conversation.updated` 带 `archived`）。
+- 引擎：新增 `POST /api/v1/conversations/{id}/transfer-owner`（仅群主，`member_id` 为群内其他人类成员；转让后原群主变为管理员；响应 `owner_id` / `previous_owner_id`）与 `POST /api/v1/conversations/{id}/leave`（仅群聊，非群主可退群；群主需先转让群主，否则 400）。重新添加成员时重置为 `member`、解除禁言与禁言到期时间。
+- 测试：`TestConversationLoopLive` 覆盖归档后群主与成员发言 403、取消归档恢复发言、群主退群 400、非群主转让 403、转让给自己 400、成员不存在 404、成功转让后新旧群主 `my_role` 分别为 owner/admin、新群主退群 400、原群主退群 200 且再访问 404；`go test ./...` 与 live 测试全绿。
+- 双端：桌面端群管面板新增群归档/取消归档、转让群主（群主可见）与退出群聊（非群主可见），归档状态在聊天顶部提示并拦截发送；Web Agent 台新增归档/取消归档按钮、群主转让下拉、非群主退群按钮及归档只读提示。
+- 部署验证：arm64 引擎与 migrator 重建部署（备份 `.bak-gov`），容器 healthy；Web 部署 Version ID `0d8116c6-0511-4683-a5b3-6400565e670e`，`/studio?view=chat` 返回 200；桌面 release 重建并重启（PID 20584）。

@@ -565,6 +565,7 @@ type conversationRow struct {
 	PinnedAt        string                  `json:"pinned_at,omitempty"`
 	PinnedBody      string                  `json:"pinned_body,omitempty"`
 	PinnedFrom      string                  `json:"pinned_from,omitempty"`
+	Archived        bool                    `json:"archived,omitempty"`
 }
 
 type conversationMessage struct {
@@ -673,6 +674,7 @@ const conversationSelectCols = `
 	COALESCE(c.metadata->>'pinned_at', ''),
 	COALESCE(pm.body, ''),
 	COALESCE(pm.from_agent, ''),
+	COALESCE((c.metadata->>'archived')::boolean, FALSE),
 	COALESCE(NULLIF(m.role, ''), 'member'),
 	m.member_id`
 
@@ -710,7 +712,7 @@ func (r *Router) loadConversations(req *http.Request, tx pgx.Tx, tenantID uuid.U
 		var createdAt, updatedAt time.Time
 		if err := rows.Scan(&c.ID, &c.Kind, &c.Room, &c.ProjectID, &c.Title, &createdAt, &updatedAt,
 			&c.LastBody, &c.LastFrom, &c.LastAt, &c.Unread, &c.AutoDigest, &c.Announcement, &c.MutedAll, &c.MutedAllUntil, &c.SlowModeSeconds,
-			&c.PinnedMessageID, &c.PinnedBy, &c.PinnedAt, &c.PinnedBody, &c.PinnedFrom, &c.MyRole, &c.MyMemberID); err != nil {
+			&c.PinnedMessageID, &c.PinnedBy, &c.PinnedAt, &c.PinnedBody, &c.PinnedFrom, &c.Archived, &c.MyRole, &c.MyMemberID); err != nil {
 			return nil, err
 		}
 		c.CreatedAt = createdAt.UTC().Format(time.RFC3339)
@@ -1001,6 +1003,7 @@ type conversationScope struct {
 	MutedAll        bool
 	MutedAllUntil   *time.Time
 	SlowModeSeconds int
+	Archived        bool
 	// Role is the caller's membership role: owner, admin, member, or readonly.
 	Role       string
 	Muted      bool
@@ -1045,13 +1048,14 @@ func (r *Router) requireConversationMemberByID(ctx context.Context, tx pgx.Tx, p
 		       COALESCE(c.metadata->>'announcement', ''),
 		       COALESCE((c.metadata->>'muted_all')::boolean, FALSE), NULLIF(c.metadata->>'muted_all_until', '')::timestamptz,
 		       COALESCE((c.metadata->>'slow_mode_seconds')::int, 0),
+		       COALESCE((c.metadata->>'archived')::boolean, FALSE),
 		       COALESCE(NULLIF(m.role, ''), 'member'), m.muted, m.muted_until
 		FROM agent_conversations c
 		JOIN agent_conversation_members m
 		  ON m.conversation_id = c.id AND m.tenant_id = c.tenant_id
 		 AND m.member_type = 'human' AND m.member_id = $3 AND m.left_at IS NULL
 		WHERE c.tenant_id = $1 AND c.id = $2 AND c.deleted_at IS NULL
-	`, pc.TenantID, id, pc.EffectiveUserID().String()).Scan(&c.ID, &c.Kind, &c.Room, &c.Title, &c.AutoDigest, &c.Announcement, &c.MutedAll, &c.MutedAllUntil, &c.SlowModeSeconds, &c.Role, &c.Muted, &c.MutedUntil)
+	`, pc.TenantID, id, pc.EffectiveUserID().String()).Scan(&c.ID, &c.Kind, &c.Room, &c.Title, &c.AutoDigest, &c.Announcement, &c.MutedAll, &c.MutedAllUntil, &c.SlowModeSeconds, &c.Archived, &c.Role, &c.Muted, &c.MutedUntil)
 	if err == pgx.ErrNoRows {
 		return nil, domain.NewError(http.StatusNotFound, domain.ErrNotFound, "conversation not found", nil)
 	}
@@ -1726,6 +1730,9 @@ func (r *Router) postConversationMessage(w http.ResponseWriter, req *http.Reques
 			return err
 		}
 		autoDigest = c.AutoDigest
+		if c.Kind == "group" && c.Archived {
+			return domain.NewError(http.StatusForbidden, domain.ErrForbiddenACL, "group is archived", nil)
+		}
 		if c.Role == "readonly" {
 			return domain.NewError(http.StatusForbidden, domain.ErrForbiddenACL, "readonly members cannot send messages", nil)
 		}
@@ -2436,7 +2443,7 @@ func (r *Router) addConversationMembers(w http.ResponseWriter, req *http.Request
 			if _, err := tx.Exec(req.Context(), `
 				INSERT INTO agent_conversation_members (tenant_id, conversation_id, member_type, member_id, role)
 				VALUES ($1, $2, $3, $4, 'member')
-				ON CONFLICT (conversation_id, member_type, member_id) DO UPDATE SET left_at = NULL
+				ON CONFLICT (conversation_id, member_type, member_id) DO UPDATE SET left_at = NULL, role = 'member', muted = FALSE, muted_until = NULL
 			`, pc.TenantID, c.ID, m.Type, m.ID); err != nil {
 				return err
 			}
@@ -2678,13 +2685,14 @@ func (r *Router) renameConversation(w http.ResponseWriter, req *http.Request, pc
 		MutedAll        *bool   `json:"muted_all"`
 		MutedAllUntil   *string `json:"muted_all_until"`
 		SlowModeSeconds *int    `json:"slow_mode_seconds"`
+		Archived        *bool   `json:"archived"`
 	}
 	if err := json.NewDecoder(io.LimitReader(req.Body, 16*1024)).Decode(&in); err != nil {
 		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid JSON", nil))
 		return
 	}
-	if in.Title == nil && in.AutoDigest == nil && in.Announcement == nil && in.MutedAll == nil && in.MutedAllUntil == nil && in.SlowModeSeconds == nil {
-		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "title, auto_digest, announcement, muted_all, or slow_mode_seconds is required", nil))
+	if in.Title == nil && in.AutoDigest == nil && in.Announcement == nil && in.MutedAll == nil && in.MutedAllUntil == nil && in.SlowModeSeconds == nil && in.Archived == nil {
+		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "title, auto_digest, announcement, muted_all, slow_mode_seconds, or archived is required", nil))
 		return
 	}
 	if in.SlowModeSeconds != nil && (*in.SlowModeSeconds < 0 || *in.SlowModeSeconds > 300) {
@@ -2754,6 +2762,9 @@ func (r *Router) renameConversation(w http.ResponseWriter, req *http.Request, pc
 		if in.SlowModeSeconds != nil && c.Kind != "group" {
 			return domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "slow_mode_seconds is only supported for group conversations", nil)
 		}
+		if in.Archived != nil && c.Kind != "group" {
+			return domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "archived is only supported for group conversations", nil)
+		}
 		convID = c.ID
 		if in.Title != nil {
 			if _, err := tx.Exec(req.Context(), `
@@ -2799,6 +2810,15 @@ func (r *Router) renameConversation(w http.ResponseWriter, req *http.Request, pc
 				return err
 			}
 		}
+		if in.Archived != nil {
+			if _, err := tx.Exec(req.Context(), `
+				UPDATE agent_conversations
+				SET metadata = COALESCE(metadata, '{}'::jsonb) || jsonb_build_object('archived', $3::boolean, 'archived_at', CASE WHEN $3::boolean THEN NOW()::text ELSE '' END)
+				WHERE tenant_id = $1 AND id = $2
+			`, pc.TenantID, c.ID, *in.Archived); err != nil {
+				return err
+			}
+		}
 		return nil
 	})
 	if err != nil {
@@ -2822,6 +2842,9 @@ func (r *Router) renameConversation(w http.ResponseWriter, req *http.Request, pc
 	if in.SlowModeSeconds != nil {
 		data["slow_mode_seconds"] = *in.SlowModeSeconds
 	}
+	if in.Archived != nil {
+		data["archived"] = *in.Archived
+	}
 	if r.svc.SSE != nil {
 		payload := map[string]any{"conversation_id": convID.String()}
 		if in.Title != nil {
@@ -2840,9 +2863,143 @@ func (r *Router) renameConversation(w http.ResponseWriter, req *http.Request, pc
 		if in.SlowModeSeconds != nil {
 			payload["slow_mode_seconds"] = *in.SlowModeSeconds
 		}
+		if in.Archived != nil {
+			payload["archived"] = *in.Archived
+		}
 		r.svc.SSE.Broadcast(pc.TenantID, "conversation.updated", payload)
 	}
 	domain.WriteJSON(w, http.StatusOK, map[string]any{"data": data})
+}
+
+func (r *Router) transferConversationOwner(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
+	w.Header().Set("Cache-Control", "no-store")
+	if !r.tenantReadOK(w, pc, "knowledge:read") {
+		return
+	}
+	if !pc.HasProfile("writer") {
+		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusForbidden, domain.ErrScopeInsufficient, "writer profile required", nil))
+		return
+	}
+	var in struct {
+		MemberID string `json:"member_id"`
+	}
+	if err := json.NewDecoder(io.LimitReader(req.Body, 4*1024)).Decode(&in); err != nil {
+		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid JSON", nil))
+		return
+	}
+	target, ok := normalizeMemberID("human:", in.MemberID)
+	if !ok {
+		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "member_id is required", nil))
+		return
+	}
+	actor := pc.EffectiveUserID().String()
+	if strings.EqualFold(target, actor) {
+		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "cannot transfer ownership to yourself", nil))
+		return
+	}
+	var convID uuid.UUID
+	var targetID string
+	err := r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
+		c, err := r.requireConversationMember(req, tx, pc, req.PathValue("id"))
+		if err != nil {
+			return err
+		}
+		if c.Kind != "group" {
+			return domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "ownership transfer is only supported in group conversations", nil)
+		}
+		if c.Role != "owner" {
+			return domain.NewError(http.StatusForbidden, domain.ErrForbiddenACL, "only the group owner can transfer ownership", nil)
+		}
+		convID = c.ID
+		var currentRole string
+		err = tx.QueryRow(req.Context(), `
+			SELECT member_id, COALESCE(NULLIF(role, ''), 'member') FROM agent_conversation_members
+			WHERE tenant_id = $1 AND conversation_id = $2 AND member_type = 'human' AND LOWER(member_id) = LOWER($3) AND left_at IS NULL
+			FOR UPDATE
+		`, pc.TenantID, c.ID, target).Scan(&targetID, &currentRole)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return domain.NewError(http.StatusNotFound, domain.ErrNotFound, "member not found", nil)
+		}
+		if err != nil {
+			return err
+		}
+		if currentRole == "owner" {
+			return domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "member is already the group owner", nil)
+		}
+		if _, err := tx.Exec(req.Context(), `
+			UPDATE agent_conversation_members SET role = 'owner'
+			WHERE tenant_id = $1 AND conversation_id = $2 AND member_type = 'human' AND LOWER(member_id) = LOWER($3) AND left_at IS NULL
+		`, pc.TenantID, c.ID, targetID); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(req.Context(), `
+			UPDATE agent_conversation_members SET role = 'admin'
+			WHERE tenant_id = $1 AND conversation_id = $2 AND member_type = 'human' AND LOWER(member_id) = LOWER($3) AND left_at IS NULL
+		`, pc.TenantID, c.ID, actor); err != nil {
+			return err
+		}
+		_, err = tx.Exec(req.Context(), `UPDATE agent_conversations SET updated_at = NOW() WHERE tenant_id = $1 AND id = $2`, pc.TenantID, c.ID)
+		return err
+	})
+	if err != nil {
+		domain.WriteError(w, pc.RequestID, err)
+		return
+	}
+	if r.svc.SSE != nil {
+		r.svc.SSE.Broadcast(pc.TenantID, "conversation.updated", map[string]any{
+			"conversation_id":   convID.String(),
+			"owner_id":          targetID,
+			"previous_owner_id": actor,
+			"member":            map[string]any{"member_type": "human", "member_id": targetID, "role": "owner"},
+		})
+	}
+	domain.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "owner_id": targetID, "previous_owner_id": actor})
+}
+
+func (r *Router) leaveConversation(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
+	w.Header().Set("Cache-Control", "no-store")
+	if !r.tenantReadOK(w, pc, "knowledge:read") {
+		return
+	}
+	if !pc.HasProfile("writer") {
+		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusForbidden, domain.ErrScopeInsufficient, "writer profile required", nil))
+		return
+	}
+	actor := pc.EffectiveUserID().String()
+	var convID uuid.UUID
+	err := r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
+		c, err := r.requireConversationMember(req, tx, pc, req.PathValue("id"))
+		if err != nil {
+			return err
+		}
+		if c.Kind != "group" {
+			return domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "leave is only supported for group conversations", nil)
+		}
+		if c.Role == "owner" {
+			return domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "group owner must transfer ownership before leaving", nil)
+		}
+		convID = c.ID
+		if _, err := tx.Exec(req.Context(), `
+			UPDATE agent_conversation_members SET left_at = NOW()
+			WHERE tenant_id = $1 AND conversation_id = $2 AND member_type = 'human' AND LOWER(member_id) = LOWER($3) AND left_at IS NULL
+		`, pc.TenantID, c.ID, actor); err != nil {
+			return err
+		}
+		_, err = tx.Exec(req.Context(), `UPDATE agent_conversations SET updated_at = NOW() WHERE tenant_id = $1 AND id = $2`, pc.TenantID, c.ID)
+		return err
+	})
+	if err != nil {
+		domain.WriteError(w, pc.RequestID, err)
+		return
+	}
+	if r.svc.SSE != nil {
+		r.svc.SSE.Broadcast(pc.TenantID, "conversation.updated", map[string]any{
+			"conversation_id": convID.String(),
+			"left":            true,
+			"member_id":       actor,
+		})
+	}
+	domain.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "left": true, "conversation_id": convID.String()})
 }
 
 func (r *Router) deleteConversation(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {

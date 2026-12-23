@@ -1026,8 +1026,66 @@ func TestConversationLoopLive(t *testing.T) {
 	} else if data, _ := convRead["data"].(map[string]any); data == nil || data["my_role"] != "owner" {
 		t.Fatalf("expected my_role owner, got %v", convRead["data"])
 	}
-	if code, _ := liveJSON(t, srv, "DELETE", "/api/v1/conversations/"+roleGroupID, token, nil); code != 200 {
-		t.Fatalf("cleanup role group = %d", code)
+	// Archive: only group, blocks posting for everyone until unarchived.
+	if code, _ := liveJSON(t, srv, "PATCH", "/api/v1/conversations/"+roleGroupID, token, map[string]any{"archived": true}); code != 200 {
+		t.Fatalf("owner archive group = %d", code)
+	}
+	if code, convRead := liveJSON(t, srv, "GET", "/api/v1/conversations/"+roleGroupID, token, nil); code != 200 {
+		t.Fatalf("get archived group = %d", code)
+	} else if data, _ := convRead["data"].(map[string]any); data == nil || data["archived"] != true {
+		t.Fatalf("expected archived=true, got %v", convRead["data"])
+	}
+	if code, _ := liveJSON(t, srv, "POST", "/api/v1/conversations/"+roleGroupID+"/messages", token, map[string]any{"body": "blocked while archived"}); code != 403 {
+		t.Fatalf("owner post in archived group = %d, want 403", code)
+	}
+	if code, _ := liveJSON(t, srv, "POST", "/api/v1/conversations/"+roleGroupID+"/messages", colleagueToken, map[string]any{"body": "blocked while archived"}); code != 403 {
+		t.Fatalf("member post in archived group = %d, want 403", code)
+	}
+	if code, _ := liveJSON(t, srv, "PATCH", "/api/v1/conversations/"+roleGroupID, token, map[string]any{"archived": false}); code != 200 {
+		t.Fatalf("owner unarchive group = %d", code)
+	}
+	if code, _ := liveJSON(t, srv, "POST", "/api/v1/conversations/"+roleGroupID+"/messages", token, map[string]any{"body": "back after unarchive"}); code != 201 {
+		t.Fatalf("post after unarchive = %d, want 201", code)
+	}
+	// Leave + ownership transfer: owner must transfer first, then old owner becomes admin and can leave.
+	if code, _ := liveJSON(t, srv, "POST", "/api/v1/conversations/"+roleGroupID+"/leave", token, nil); code != 400 {
+		t.Fatalf("owner leave = %d, want 400", code)
+	}
+	if code, _ := liveJSON(t, srv, "POST", "/api/v1/conversations/"+roleGroupID+"/transfer-owner", colleagueToken, map[string]any{"member_id": userID.String()}); code != 403 {
+		t.Fatalf("member transfer-owner = %d, want 403", code)
+	}
+	if code, _ := liveJSON(t, srv, "POST", "/api/v1/conversations/"+roleGroupID+"/transfer-owner", token, map[string]any{"member_id": userID.String()}); code != 400 {
+		t.Fatalf("self transfer-owner = %d, want 400", code)
+	}
+	if code, _ := liveJSON(t, srv, "POST", "/api/v1/conversations/"+roleGroupID+"/transfer-owner", token, map[string]any{"member_id": uuid.NewString()}); code != 404 {
+		t.Fatalf("transfer-owner missing member = %d, want 404", code)
+	}
+	if code, tr := liveJSON(t, srv, "POST", "/api/v1/conversations/"+roleGroupID+"/transfer-owner", token, map[string]any{"member_id": colleagueID.String()}); code != 200 {
+		t.Fatalf("owner transfer-owner = %d %v", code, tr)
+	} else if tr["owner_id"] != colleagueID.String() || tr["previous_owner_id"] != userID.String() {
+		t.Fatalf("transfer-owner response mismatch: %v", tr)
+	}
+	if code, convRead := liveJSON(t, srv, "GET", "/api/v1/conversations/"+roleGroupID, colleagueToken, nil); code != 200 {
+		t.Fatalf("new owner get group = %d", code)
+	} else if data, _ := convRead["data"].(map[string]any); data == nil || data["my_role"] != "owner" {
+		t.Fatalf("expected new owner my_role=owner, got %v", convRead["data"])
+	}
+	if code, convRead := liveJSON(t, srv, "GET", "/api/v1/conversations/"+roleGroupID, token, nil); code != 200 {
+		t.Fatalf("previous owner get group = %d", code)
+	} else if data, _ := convRead["data"].(map[string]any); data == nil || data["my_role"] != "admin" {
+		t.Fatalf("expected previous owner my_role=admin, got %v", convRead["data"])
+	}
+	if code, _ := liveJSON(t, srv, "POST", "/api/v1/conversations/"+roleGroupID+"/leave", colleagueToken, nil); code != 400 {
+		t.Fatalf("new owner leave = %d, want 400", code)
+	}
+	if code, _ := liveJSON(t, srv, "POST", "/api/v1/conversations/"+roleGroupID+"/leave", token, nil); code != 200 {
+		t.Fatalf("admin leave group = %d", code)
+	}
+	if code, _ := liveJSON(t, srv, "GET", "/api/v1/conversations/"+roleGroupID, token, nil); code != 404 {
+		t.Fatalf("left member get group = %d, want 404", code)
+	}
+	if code, _ := liveJSON(t, srv, "GET", "/api/v1/conversations/"+roleGroupID, colleagueToken, nil); code != 200 {
+		t.Fatalf("remaining owner get group = %d, want 200", code)
 	}
 
 	// 13. Soft delete: conversation disappears from lists/search and rejects further access.
