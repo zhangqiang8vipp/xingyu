@@ -274,6 +274,7 @@ export default function AgentChat({ demo, locale }: StudioProps) {
   const [tasksErr, setTasksErr] = useState("");
   const [features, setFeatures] = useState<FeatureFlags>(DEFAULT_FEATURES);
   const [invitesOpen, setInvitesOpen] = useState(false);
+  const [membersOpen, setMembersOpen] = useState(false);
   const [qrInviteId, setQrInviteId] = useState("");
   const [invites, setInvites] = useState<GroupInvite[]>([]);
   const [joinRequests, setJoinRequests] = useState<JoinRequest[]>([]);
@@ -322,7 +323,7 @@ export default function AgentChat({ demo, locale }: StudioProps) {
   }, [activeId, messages, msgCursor, msgHasMore, putMsgCache]);
 
   const active = useMemo(() => conversations.find(c => c.id === activeId), [conversations, activeId]);
-  useEffect(() => { setAnnounceOpen(false); setAnnounceDraft(""); setInvitesOpen(false); setInviteNote(""); setInviteErr(""); setHumanQuery(""); setHumanResults([]); setHumanErr(""); }, [activeId]);
+  useEffect(() => { setAnnounceOpen(false); setAnnounceDraft(""); setInvitesOpen(false); setInviteNote(""); setInviteErr(""); setHumanQuery(""); setHumanResults([]); setHumanErr(""); setMembersOpen(false); setQrInviteId(""); }, [activeId]);
   useEffect(() => {
     if (demo || typeof window === "undefined") return;
     const tok = new URLSearchParams(window.location.search).get("invite") || "";
@@ -1441,6 +1442,12 @@ export default function AgentChat({ demo, locale }: StudioProps) {
             <span className="xm-kind-pill">{kindLabel(active.kind, t)}</span>
           </div>
           <div className="xm-main-actions">
+            <button
+              type="button"
+              className={"xm-digest-btn" + (membersOpen ? " is-on" : "")}
+              title={t("查看成员并管理角色、禁言与添加成员", "View members, manage roles, mute and add people")}
+              onClick={() => setMembersOpen(v => !v)}
+            ><Icon name="users" size={13} /> {t("成员", "Members")} ({activeMembers.length})</button>
             {active.kind === "group" && features.conv_rename && <button
               className={"xm-digest-btn" + (announceOpen ? " is-on" : "")}
               disabled={demo}
@@ -1501,6 +1508,11 @@ export default function AgentChat({ demo, locale }: StudioProps) {
               onClick={() => void runDigest()}
             >{digesting ? t("沉淀中…", "Digesting…") : t("沉淀为知识", "Save as knowledge")}</button>
           </div>
+          {membersOpen && <div className="xm-members-panel">
+            <div className="xm-members-head">
+              <strong>{t("会话成员", "Members")} · {t("人", "people")} {activeHumans.length} · Agent {activeAgents.length}</strong>
+              <button type="button" className="xm-chip-textbtn" onClick={() => setMembersOpen(false)}>{t("收起", "Collapse")}</button>
+            </div>
           <div className="xm-members">
             {activeHumans.map(m => {
               const isSelf = !!active?.my_member_id && m.member_id.toLowerCase() === active.my_member_id.toLowerCase();
@@ -1566,6 +1578,7 @@ export default function AgentChat({ demo, locale }: StudioProps) {
             </span>}
             {active.kind === "group" && activeHumans.length > 1 && !canManageGroup && <span className="xm-chip-hint">{t("仅群主和管理员可以管理成员角色与禁言。", "Only the group owner and admins can manage roles and mute.")}</span>}
           </div>
+          </div>}
         </header>
         {active.kind === "group" && announceOpen && <div className="xm-announce-edit">
           <textarea
