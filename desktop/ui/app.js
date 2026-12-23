@@ -2003,7 +2003,7 @@
     lib: { loaded: false, spaces: [], spaceId: "", docs: [], docId: "", openDocId: "", query: "" },
     search: { open: false, global: false, q: "", timer: null, seq: 0 },
     tasks: { open: false, status: "", items: [] },
-    members: { open: false, invitesLoaded: false, invites: [], joinRequests: [], auditLoaded: false, auditEvents: [], auditHasMore: false, humanQuery: "", humanResults: [], humanBusy: false, humanErr: "", humanTimer: null },
+    members: { open: false, invitesLoaded: false, invites: [], joinRequests: [], auditLoaded: false, auditEvents: [], auditHasMore: false, humanQuery: "", humanResults: [], humanBusy: false, humanErr: "", humanTimer: null, qrInviteId: "" },
     features: { conv_tasks: true, conv_search: true, conv_sse: true, conv_rename: true, conv_delete: true, conv_mention_guard: true },
     picked: new Set(),
     agentForm: { open: false, busy: false, editHandle: "" },
@@ -3020,6 +3020,7 @@
   function closeChatMembers() {
     ws.members.open = false;
     ws.members.busy = false;
+    ws.members.qrInviteId = "";
     if (W.chatMembersPane) {
       W.chatMembersPane.hidden = true;
       W.chatMembersPane.innerHTML = "";
@@ -3350,10 +3351,33 @@
               showWsToast("已撤销邀请链接");
             } catch (e) { showWsToast(wsErr(e)); rv.disabled = false; }
           });
+          const qrBtn = document.createElement("button");
+          qrBtn.type = "button";
+          qrBtn.className = "mini";
+          qrBtn.textContent = ws.members.qrInviteId === inv.id ? "收起二维码" : "二维码";
+          qrBtn.addEventListener("click", () => {
+            ws.members.qrInviteId = ws.members.qrInviteId === inv.id ? "" : inv.id;
+            renderMembersPane();
+          });
+          row.appendChild(qrBtn);
           row.appendChild(cp);
           row.appendChild(rv);
         }
         invSec.appendChild(row);
+        if (!dead && ws.members.qrInviteId === inv.id) {
+          const qrBox = document.createElement("div");
+          qrBox.className = "cm-qr";
+          try {
+            qrBox.appendChild(buildQrSvg(url, 4));
+            const qrCap = document.createElement("div");
+            qrCap.className = "cm-hint";
+            qrCap.textContent = "用手机扫码打开邀请链接";
+            qrBox.appendChild(qrCap);
+          } catch (e) {
+            qrBox.textContent = "二维码生成失败：" + (e && e.message ? e.message : String(e));
+          }
+          invSec.appendChild(qrBox);
+        }
       });
 
       if (ws.members.invitesLoaded && (ws.members.joinRequests || []).length) {
@@ -4111,6 +4135,28 @@
       W.btnDigest.textContent = prev;
     }
   }
+  function buildQrSvg(text, border) {
+    const m = window.XingyuQR.make(text);
+    const b = border == null ? 4 : border;
+    const dim = m.size + b * 2;
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    svg.setAttribute("viewBox", "0 0 " + dim + " " + dim);
+    svg.setAttribute("role", "img");
+    svg.setAttribute("aria-label", "邀请二维码");
+    svg.setAttribute("class", "cm-qr-svg");
+    let d = "";
+    for (let y = 0; y < m.size; y++) {
+      for (let x = 0; x < m.size; x++) {
+        if (m.modules[y][x]) d += "M" + (x + b) + " " + (y + b) + "h1v1h-1z";
+      }
+    }
+    const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+    path.setAttribute("d", d);
+    path.setAttribute("fill", "#111827");
+    svg.appendChild(path);
+    return svg;
+  }
+
   function showWsToast(msg) {
     if (typeof toast === "function") toast(msg);
     else { el.errBox.hidden = false; el.errBox.textContent = msg; }

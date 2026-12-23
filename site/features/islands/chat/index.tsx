@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { Icon } from "../icons";
 import type { StudioProps } from "../studio-kit";
+import { qrSvg } from "./qr";
 import {
   addMember,
   createConversation,
@@ -65,6 +66,23 @@ const DEMO_AGENTS: AgentProfile[] = [
   { handle: "codex", display_name: "codex", runtime_kind: "relay", visibility: "workspace", status: "active", scope: "org", owner_name: "林晓", online: true, nodes: ["公司电脑"] },
   { handle: "grok", display_name: "grok", runtime_kind: "relay", visibility: "workspace", status: "active", scope: "org", online: false, source: "history" },
 ];
+
+function InviteQr({ text, caption, size = 168 }: { text: string; caption: string; size?: number }) {
+  const svg = useMemo(() => {
+    try {
+      return qrSvg(text, 4);
+    } catch {
+      return null;
+    }
+  }, [text]);
+  if (!svg) return null;
+  return <div className="xm-qr">
+    <svg viewBox={svg.viewBox} width={size} height={size} role="img" aria-label={caption}>
+      <path d={svg.path} fill="#111827" />
+    </svg>
+    <span className="xm-chip-hint">{caption}</span>
+  </div>;
+}
 
 function errText(e: unknown): string {
   if (e instanceof Error) return e.message;
@@ -256,6 +274,7 @@ export default function AgentChat({ demo, locale }: StudioProps) {
   const [tasksErr, setTasksErr] = useState("");
   const [features, setFeatures] = useState<FeatureFlags>(DEFAULT_FEATURES);
   const [invitesOpen, setInvitesOpen] = useState(false);
+  const [qrInviteId, setQrInviteId] = useState("");
   const [invites, setInvites] = useState<GroupInvite[]>([]);
   const [joinRequests, setJoinRequests] = useState<JoinRequest[]>([]);
   const [inviteApproval, setInviteApproval] = useState(false);
@@ -1384,9 +1403,10 @@ export default function AgentChat({ demo, locale }: StudioProps) {
     </aside>
 
     <section className="xm-main">
-      {invitePreview && <div className="xm-invite-banner" role="note">
-        <div>
-          <b>{t("群聊邀请", "Group invite")}</b>
+      {invitePreview && <>
+        <div className="xm-invite-banner" role="note">
+          <div>
+            <b>{t("群聊邀请", "Group invite")}</b>
           <span>
             {invitePreview.title || invitePreview.conversation_id}
             {" · "}
@@ -1398,9 +1418,14 @@ export default function AgentChat({ demo, locale }: StudioProps) {
         <div className="xm-invite-actions">
           {invitePreview.valid && !invitePreview.already_member && <button type="button" className="xm-digest-btn is-on" disabled={inviteJoinBusy} onClick={() => void onJoinViaInvite()}>{inviteJoinBusy ? t("处理中…", "Working…") : invitePreview.requires_approval ? t("申请入群", "Request to join") : t("加入群聊", "Join group")}</button>}
           {invitePreview.already_member && activeId !== invitePreview.conversation_id && <button type="button" className="xm-digest-btn is-on" onClick={() => { setActiveId(invitePreview.conversation_id); setInvitePreview(null); setInviteToken(""); }}>{t("打开群聊", "Open group")}</button>}
-          <button type="button" className="xm-digest-btn" onClick={() => { setInvitePreview(null); setInviteToken(""); }}>{t("关闭", "Close")}</button>
+          {invitePreview.valid && inviteToken && <button type="button" className="xm-digest-btn" onClick={() => setQrInviteId(qrInviteId === "__preview__" ? "" : "__preview__")}>{qrInviteId === "__preview__" ? t("收起二维码", "Hide QR") : t("二维码", "QR code")}</button>}
+          <button type="button" className="xm-digest-btn" onClick={() => { setInvitePreview(null); setInviteToken(""); setQrInviteId(""); }}>{t("关闭", "Close")}</button>
         </div>
-      </div>}
+        </div>
+        {invitePreview.valid && inviteToken && qrInviteId === "__preview__" && <div className="xm-invite-qrwrap">
+          <InviteQr text={window.location.origin + "/studio?view=chat&invite=" + inviteToken} caption={t("用手机扫码打开邀请链接", "Scan with a phone to open the invite")} />
+        </div>}
+      </>}
       {!active ? <div className="xm-hero">
         <span className="xm-hero-ic"><Icon name="chat" size={26} /></span>
         <h3>{t("选择或新建一个会话", "Pick a conversation or start a new one")}</h3>
@@ -1570,11 +1595,15 @@ export default function AgentChat({ demo, locale }: StudioProps) {
               const expired = !!inv.expires_at && new Date(inv.expires_at).getTime() <= Date.now();
               const exhausted = inv.max_uses > 0 && inv.uses >= inv.max_uses;
               const dead = !!inv.revoked_at || expired || exhausted;
-              return <div key={inv.id} className={"xm-invite-row" + (dead ? " is-dead" : "")}>
-                <code>{"…/studio?view=chat&invite=" + inv.token}</code>
-                <span className="xm-chip-hint">{inv.requires_approval ? t("需审批", "Approval") : t("直接加入", "Direct")} · {inv.uses}/{inv.max_uses || "∞"}{inv.revoked_at ? " · " + t("已撤销", "revoked") : expired ? " · " + t("已过期", "expired") : exhausted ? " · " + t("已用完", "exhausted") : ""}</span>
-                {!dead && <button type="button" className="xm-chip-textbtn" onClick={() => void onCopyInvite(inv.token)}>{t("复制", "Copy")}</button>}
-                {!dead && <button type="button" className="xm-chip-textbtn" disabled={demo} onClick={() => void onRevokeInvite(inv.id)}>{t("撤销", "Revoke")}</button>}
+              return <div key={inv.id} className="xm-invite-wrap">
+                <div className={"xm-invite-row" + (dead ? " is-dead" : "")}>
+                  <code>{"…/studio?view=chat&invite=" + inv.token}</code>
+                  <span className="xm-chip-hint">{inv.requires_approval ? t("需审批", "Approval") : t("直接加入", "Direct")} · {inv.uses}/{inv.max_uses || "∞"}{inv.revoked_at ? " · " + t("已撤销", "revoked") : expired ? " · " + t("已过期", "expired") : exhausted ? " · " + t("已用完", "exhausted") : ""}</span>
+                  {!dead && <button type="button" className="xm-chip-textbtn" onClick={() => setQrInviteId(qrInviteId === inv.id ? "" : inv.id)}>{qrInviteId === inv.id ? t("收起二维码", "Hide QR") : t("二维码", "QR code")}</button>}
+                  {!dead && <button type="button" className="xm-chip-textbtn" onClick={() => void onCopyInvite(inv.token)}>{t("复制", "Copy")}</button>}
+                  {!dead && <button type="button" className="xm-chip-textbtn" disabled={demo} onClick={() => void onRevokeInvite(inv.id)}>{t("撤销", "Revoke")}</button>}
+                </div>
+                {!dead && qrInviteId === inv.id && <InviteQr text={window.location.origin + "/studio?view=chat&invite=" + inv.token} caption={t("用手机扫码打开邀请链接", "Scan with a phone to open the invite")} />}
               </div>;
             })}
           </div>

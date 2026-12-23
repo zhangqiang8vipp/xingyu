@@ -370,3 +370,10 @@ html[data-theme="dark"] .xm-err { color: #fca5a5; }
 .xm-form-err { margin: 6px 0 2px; font-size: 12px; color: #c0392b; }
 .xm-chip-textbtn.is-danger { color: #c0392b; }
 .xm-chip-textbtn.is-danger:hover { background: rgba(192, 57, 43, .1); color: #c0392b; }
+
+/* Invite QR */
+.xm-invite-wrap { display: contents; }
+.xm-qr { display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 10px; margin: 2px 0 8px; border: 1px solid var(--line, #e5e7eb); border-radius: 12px; background: #fff; width: fit-content; }
+.xm-qr svg { display: block; image-rendering: pixelated; }
+.xm-invite-qrwrap { padding: 10px 14px; border-bottom: 1px solid #fde68a; background: #fffbeb; display: flex; justify-content: center; }
+@media (max-width: 640px) { .xm-qr { max-width: 100%; } .xm-qr svg { width: 148px; height: 148px; } }

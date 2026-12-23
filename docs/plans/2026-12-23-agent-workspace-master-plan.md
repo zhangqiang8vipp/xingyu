@@ -913,3 +913,10 @@
 - Web：`api.ts` 新增 `createAgentProfile` / `updateAgentProfile` / `disableAgentProfile` 与 `AgentProfile.capabilities`；`index.tsx` 在「新建会话」弹窗 Agent 范围内新增「＋ 登记我的 Agent」入口与档案表单弹窗（handle、显示名称、运行方式 cli/remote/relay、可见范围 workspace/private、头像地址、能力 JSON），登记成功后自动勾选并回到「我的」范围；属于本人且 `source=profile` 的 Agent 增加「编辑」按钮，编辑弹窗内支持停用；保存/停用后刷新名册与计数。
 - 桌面：Agent 台顶部新增「＋ 登记我的 Agent」与提示；本人登记档案卡片旁新增「编辑」按钮；新增 `#agentModal` 弹窗（`#afHandle/#afDisplay/#afRuntime/#afVisibility/#afAvatar/#afCaps/#afErr/#afDisable` 等），支持新建、编辑、停用并刷新卡片；弹窗支持 Esc 与点击遮罩关闭。
 - 验证：Web `npm run typecheck` 与 `npm run build` 通过并部署，Version ID `90a572de-a618-4263-a332-63cd7b486665`，`/studio?view=chat` 200，生产 `GET /api/v1/agents?scope=all` 正常；桌面 `node --check` 与 release 重建通过，重启后 PID 31308。
+
+### 2026-12-23 邀请二维码（双端，纯本地二维码编码）
+
+- 新增零依赖 QR 编码器（字节模式、纠错等级 M、版本 1–10 自动选择、掩码 0）：Web `site/features/islands/chat/qr.ts`（`makeQr` / `qrSvg` + `InviteQr` 组件），桌面 `desktop/ui/qr.js`（`window.XingyuQR.make` + `buildQrSvg`）。与 python-qrcode 参考实现逐模块比对，v1–v10（含 v7+ 版本信息位与 UTF-8 中文）矩阵完全一致。
+- Web：邀请面板每条有效邀请新增「二维码 / 收起二维码」切换，内联 SVG 展示完整邀请链接二维码与扫码提示；群聊邀请预览条新增「二维码」按钮，可在横幅下方展开二维码。
+- 桌面：群成员面板邀请列表新增「二维码 / 收起二维码」按钮，展开后显示二维码卡片（白底深色码）与扫码提示；关闭成员面板时自动收起。
+- 验证：Web `npm run typecheck`、`npm run build` 通过并部署，Version ID `7b6883f8-1ace-46ed-b896-e95d1e653035`，`/studio?view=chat` 200；桌面 `node --check app.js qr.js` 通过，release 重建并重启（PID 36364）。
