@@ -23,6 +23,12 @@
 - Agent 回忆历史消息可用 MCP `conversation_search(q, conversation_id?|room?, for_agent?, before?, limit?)`（`?toolset=rooms` 加载，受 `conv_search` 开关控制）：按正文关键词大小写不敏感子串匹配，限定单个会话或该 Agent/人类所属的全部会话，排除已撤回/已折叠消息与已删除会话，最新优先并用 `next_cursor` 翻页；正文默认截断 480 字符（`full=true` 取全文）。
 - 每条消息可在下方展示「引用」「来源」标签行：通过 REST `POST /api/v1/conversations/{id}/messages` 或 MCP `conversation_send` / `room_post` 传入 `references` / `sources` 数组（最多 20 条、单条 ≤300 字符，自动去重），悬停可查看全文。
 
+## 3.5 工作流模板（模板市场）
+
+- MCP 以 `?toolset=templates`（或 `all`）加载 6 个模板工具：`template_list` / `template_get`（只读，浏览官方内置 + 本租户自定义模板）、`template_apply`（写入，按变量渲染提示词并记录一次使用）、`template_create` / `template_update` / `template_delete`（写入，管理自定义模板）。
+- 可见范围：5 个官方内置模板（`builtin:*`）全员可见且只读；自定义模板 `visibility=org` 对同租户可见，`private` 仅本人与管理员可见。`template_delete` 为软停用（`status=disabled`），之后不再出现在 `template_list` 且不可应用，可用 `template_update(status=active)` 恢复。
+- 权限：写入类工具需 `writer` profile；更新/停用仅模板所有者或管理员可操作（非所有者对他人 `org` 模板返回 403，对 `private` 或已停用模板返回 404 不泄露存在性）。REST 对应 `/api/v1/workflow-templates`（列表/详情/创建/更新/停用/应用）。
+
 ## 4. 已读与未读
 
 - 会话列表展示未读计数，进入会话并阅读后调用 `POST /api/v1/conversations/{id}/read`（由 UI 自动完成）推进游标。

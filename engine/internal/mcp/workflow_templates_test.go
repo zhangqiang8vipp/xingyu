@@ -37,8 +37,8 @@ func TestWorkflowTemplateToolsAdvertisedInTemplatesToolset(t *testing.T) {
 
 	resp := srv.Dispatch(WithToolset(context.Background(), "templates"), pc, RPCRequest{JSONRPC: "2.0", ID: []byte("2"), Method: "tools/list"})
 	tools := resp.Result.(map[string]any)["tools"].([]ToolDef)
-	if len(tools) != 3 {
-		t.Fatalf("expected 3 templates toolset tools, got %d", len(tools))
+	if len(tools) != 6 {
+		t.Fatalf("expected 6 templates toolset tools, got %d", len(tools))
 	}
 	byName := map[string]ToolDef{}
 	for _, td := range tools {
@@ -47,22 +47,98 @@ func TestWorkflowTemplateToolsAdvertisedInTemplatesToolset(t *testing.T) {
 			t.Fatalf("tool %q description should explain when to use it", td.Name)
 		}
 	}
-	if byName["template_list"].Profile != "reader" || byName["template_get"].Profile != "reader" || byName["template_apply"].Profile != "writer" {
-		t.Fatalf("unexpected profiles: %+v", byName)
+	if byName["template_list"].Profile != "reader" || byName["template_get"].Profile != "reader" {
+		t.Fatalf("unexpected reader profiles: %+v", byName)
+	}
+	for _, name := range []string{"template_apply", "template_create", "template_update", "template_delete"} {
+		if byName[name].Profile != "writer" {
+			t.Fatalf("%s should require writer profile, got %q", name, byName[name].Profile)
+		}
+		if ro, _ := byName[name].Annotations["readOnlyHint"].(bool); ro {
+			t.Fatalf("%s must not be readOnlyHint=true", name)
+		}
 	}
 	if ro, _ := byName["template_list"].Annotations["readOnlyHint"].(bool); !ro {
 		t.Fatal("template_list should be readOnlyHint=true")
 	}
-	if ro, _ := byName["template_apply"].Annotations["readOnlyHint"].(bool); ro {
-		t.Fatal("template_apply must not be readOnlyHint=true")
-	}
 
-	// Reader-only principal sees list/get but not apply.
+	// Reader-only principal sees list/get but no write tools.
 	reader := templateTestPC("reader")
 	rd := srv.Dispatch(WithToolset(context.Background(), "templates"), reader, RPCRequest{JSONRPC: "2.0", ID: []byte("3"), Method: "tools/list"})
 	rdTools := rd.Result.(map[string]any)["tools"].([]ToolDef)
 	if len(rdTools) != 2 {
 		t.Fatalf("reader should see 2 template tools, got %d", len(rdTools))
+	}
+}
+
+func TestTemplateWriteValidationWithoutDB(t *testing.T) {
+	srv := NewServer(nil, nil, nil, nil, nil, nil, nil, nil)
+	pc := templateTestPC()
+	call := func(id, params string) RPCResponse {
+		return srv.Dispatch(context.Background(), pc, RPCRequest{JSONRPC: "2.0", ID: []byte(id), Method: "tools/call", Params: []byte(params)})
+	}
+	// Reader-only principal is denied on every write tool.
+	reader := templateTestPC("reader")
+	for _, params := range []string{
+		`{"name":"template_create","arguments":{"name":"x","definition":{"steps":[{"title":"a","prompt":"b"}]}}}`,
+		`{"name":"template_update","arguments":{"id":"` + uuid.NewString() + `"}}`,
+		`{"name":"template_delete","arguments":{"id":"` + uuid.NewString() + `"}}`,
+	} {
+		denied := srv.Dispatch(context.Background(), reader, RPCRequest{JSONRPC: "2.0", ID: []byte("0"), Method: "tools/call", Params: []byte(params)})
+		if denied.Error == nil || !strings.Contains(denied.Error.Message, "writer profile required") {
+			t.Fatalf("expected writer profile error for %s, got %+v", params, denied.Error)
+		}
+	}
+
+	// template_create: meta, visibility and definition validation run before DB access.
+	cases := []struct {
+		args string
+		want string
+	}{
+		{`{"name":"","definition":{"system_prompt":"hi"}}`, "name is required"},
+		{`{"name":"x","visibility":"public","definition":{"system_prompt":"hi"}}`, "visibility must be org or private"},
+		{`{"name":"x"}`, "definition is required"},
+		{`{"name":"x","definition":{"steps":[]} }`, "definition requires system_prompt or at least one step"},
+		{`{"name":"x","definition":{"steps":[{"title":"a","prompt":""}]}}`, "step 1 prompt is required"},
+		{`{"name":"x","definition":{"system_prompt":"hi"}}`, "db unavailable"},
+	}
+	for i, c := range cases {
+		resp := call("c"+string(rune('0'+i)), `{"name":"template_create","arguments":`+c.args+`}`)
+		if resp.Error == nil || !strings.Contains(resp.Error.Message, c.want) {
+			t.Fatalf("template_create %s: want %q, got %+v", c.args, c.want, resp.Error)
+		}
+	}
+
+	// template_update: built-ins are read-only, id format and visibility/status validated.
+	for i, c := range []struct {
+		args string
+		want string
+	}{
+		{`{"id":"builtin:code-review","name":"x"}`, "built-in templates are read-only"},
+		{`{"id":"nope"}`, "template id must be a uuid"},
+		{`{}`, "id is required"},
+		{`{"id":"` + uuid.NewString() + `","visibility":"public"}`, "db unavailable"},
+	} {
+		resp := call("u"+string(rune('0'+i)), `{"name":"template_update","arguments":`+c.args+`}`)
+		if resp.Error == nil || !strings.Contains(resp.Error.Message, c.want) {
+			t.Fatalf("template_update %s: want %q, got %+v", c.args, c.want, resp.Error)
+		}
+	}
+
+	// template_delete: same read-only / validation rules.
+	for i, c := range []struct {
+		args string
+		want string
+	}{
+		{`{"id":"builtin:meeting-notes"}`, "built-in templates are read-only"},
+		{`{"id":"nope"}`, "template id must be a uuid"},
+		{`{}`, "id is required"},
+		{`{"id":"` + uuid.NewString() + `"}`, "db unavailable"},
+	} {
+		resp := call("d"+string(rune('0'+i)), `{"name":"template_delete","arguments":`+c.args+`}`)
+		if resp.Error == nil || !strings.Contains(resp.Error.Message, c.want) {
+			t.Fatalf("template_delete %s: want %q, got %+v", c.args, c.want, resp.Error)
+		}
 	}
 }
 

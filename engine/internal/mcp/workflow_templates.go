@@ -1,6 +1,7 @@
 package mcp
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -66,6 +67,62 @@ func workflowTemplateTools() []ToolDef {
 					"conversation_id": map[string]any{"type": "string"},
 				},
 				"required": []string{"id"},
+			},
+		},
+		{
+			Name:    "template_create",
+			Title:   "创建自定义工作流模板",
+			Profile: "writer",
+			Toolset: "templates",
+			Description: "Use to publish a new workflow template owned by you in this tenant. Provide name and definition (system_prompt/steps/variables); optional description/category/icon/tags/visibility (org shares with the tenant, private keeps it to you). " +
+				"Returns the created template with its uuid id, which members can read with template_get and apply with template_apply.",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"name":        map[string]any{"type": "string"},
+					"description": map[string]any{"type": "string"},
+					"category":    map[string]any{"type": "string"},
+					"icon":        map[string]any{"type": "string"},
+					"tags":        map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+					"definition":  map[string]any{"type": "object"},
+					"visibility":  map[string]any{"type": "string", "enum": []any{"org", "private"}},
+				},
+				"required": []string{"name", "definition"},
+			},
+		},
+		{
+			Name:    "template_update",
+			Title:   "更新自定义工作流模板",
+			Profile: "writer",
+			Toolset: "templates",
+			Description: "Use to edit a tenant workflow template you own (admins may edit any); built-in templates are read-only. Only the fields you pass are changed. " +
+				"visibility is org|private and status is active|disabled; returns the updated template.",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"id":          map[string]any{"type": "string"},
+					"name":        map[string]any{"type": "string"},
+					"description": map[string]any{"type": "string"},
+					"category":    map[string]any{"type": "string"},
+					"icon":        map[string]any{"type": "string"},
+					"tags":        map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+					"definition":  map[string]any{"type": "object"},
+					"visibility":  map[string]any{"type": "string", "enum": []any{"org", "private"}},
+					"status":      map[string]any{"type": "string", "enum": []any{"active", "disabled"}},
+				},
+				"required": []string{"id"},
+			},
+		},
+		{
+			Name:        "template_delete",
+			Title:       "停用自定义工作流模板",
+			Profile:     "writer",
+			Toolset:     "templates",
+			Description: "Use to disable (soft-delete) a tenant workflow template you own (admins may disable any); built-in templates are read-only. Disabled templates disappear from template_list and cannot be applied until re-enabled with template_update(status=active).",
+			InputSchema: map[string]any{
+				"type":       "object",
+				"properties": map[string]any{"id": map[string]any{"type": "string"}},
+				"required":   []string{"id"},
 			},
 		},
 	}
@@ -394,4 +451,255 @@ func (s *Server) handleTemplateApply(ctx context.Context, pc *domain.PrincipalCo
 		payload["conversation_id"] = convID.String()
 	}
 	return payload, nil
+}
+
+// handleTemplateCreate creates a tenant custom workflow template owned by the caller.
+func (s *Server) handleTemplateCreate(ctx context.Context, pc *domain.PrincipalContext, raw json.RawMessage) (any, error) {
+	if !pc.HasProfile("writer") {
+		return nil, domain.NewError(http.StatusForbidden, domain.ErrScopeInsufficient, "writer profile required", nil)
+	}
+	var in struct {
+		Name        string          `json:"name"`
+		Description string          `json:"description"`
+		Category    string          `json:"category"`
+		Icon        string          `json:"icon"`
+		Tags        []string        `json:"tags"`
+		Definition  json.RawMessage `json:"definition"`
+		Visibility  string          `json:"visibility"`
+	}
+	if err := json.Unmarshal(raw, &in); err != nil {
+		return nil, workflowtpl.ValidationErr("invalid arguments")
+	}
+	name, description, category, icon, tags, err := workflowtpl.NormalizeMeta(in.Name, in.Description, in.Category, in.Icon, in.Tags)
+	if err != nil {
+		return nil, err
+	}
+	vis, ok := workflowtpl.NormalizeVisibility(in.Visibility)
+	if !ok {
+		return nil, workflowtpl.ValidationErr("visibility must be org or private")
+	}
+	_, defJSON, err := workflowtpl.NormalizeDefinition(in.Definition)
+	if err != nil {
+		return nil, err
+	}
+	if s.appPool == nil {
+		return nil, templateDBUnavailable()
+	}
+	me := pc.EffectiveUserID()
+	var out workflowtpl.View
+	err = s.appPool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
+		var id uuid.UUID
+		var createdAt, updatedAt time.Time
+		if err := tx.QueryRow(ctx, `
+			INSERT INTO workflow_templates (tenant_id, owner_id, name, description, category, icon, tags, definition, visibility)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9)
+			RETURNING id, created_at, updated_at
+		`, pc.TenantID, me, name, description, category, icon, tags, defJSON, vis).Scan(&id, &createdAt, &updatedAt); err != nil {
+			return err
+		}
+		out = workflowtpl.ViewFromDefinitionRow(id, name, description, category, icon, tags, defJSON, vis, "active",
+			me.String(), "", createdAt, updatedAt, me.String())
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{
+		"template": out,
+		"hint":     "Share the template id so members can template_get it and template_apply it with variables.",
+	}, nil
+}
+
+// handleTemplateUpdate edits a custom template (owner or admin only); built-ins are read-only.
+func (s *Server) handleTemplateUpdate(ctx context.Context, pc *domain.PrincipalContext, raw json.RawMessage) (any, error) {
+	if !pc.HasProfile("writer") {
+		return nil, domain.NewError(http.StatusForbidden, domain.ErrScopeInsufficient, "writer profile required", nil)
+	}
+	var in struct {
+		ID          string          `json:"id"`
+		Name        *string         `json:"name"`
+		Description *string         `json:"description"`
+		Category    *string         `json:"category"`
+		Icon        *string         `json:"icon"`
+		Tags        *[]string       `json:"tags"`
+		Definition  json.RawMessage `json:"definition"`
+		Visibility  *string         `json:"visibility"`
+		Status      *string         `json:"status"`
+	}
+	if err := json.Unmarshal(raw, &in); err != nil {
+		return nil, workflowtpl.ValidationErr("invalid arguments")
+	}
+	id := strings.TrimSpace(in.ID)
+	if id == "" {
+		return nil, workflowtpl.ValidationErr("id is required")
+	}
+	if workflowtpl.BuiltinByID(id) != nil {
+		return nil, domain.NewError(http.StatusForbidden, domain.ErrForbiddenACL, "built-in templates are read-only", nil)
+	}
+	tid, err := uuid.Parse(id)
+	if err != nil {
+		return nil, workflowtpl.ValidationErr("template id must be a uuid")
+	}
+	if len(bytes.TrimSpace(in.Definition)) == 0 {
+		in.Definition = nil
+	}
+	if s.appPool == nil {
+		return nil, templateDBUnavailable()
+	}
+	me := pc.EffectiveUserID()
+	isAdmin := workflowtpl.IsAdmin(pc)
+	var out workflowtpl.View
+	err = s.appPool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
+		row, err := workflowtpl.ScanTemplateRow(tx.QueryRow(ctx, `
+			SELECT `+workflowtpl.SelectColumns+`
+			WHERE t.tenant_id = $1 AND t.id = $2
+		`, pc.TenantID, tid), me.String())
+		if errors.Is(err, pgx.ErrNoRows) {
+			return domain.NewError(http.StatusNotFound, domain.ErrNotFound, "template not found", nil)
+		}
+		if err != nil {
+			return err
+		}
+		canManage := row.IsOwner || isAdmin
+		if !canManage {
+			if row.Visibility == "private" || row.Status != "active" {
+				return domain.NewError(http.StatusNotFound, domain.ErrNotFound, "template not found", nil)
+			}
+			return domain.NewError(http.StatusForbidden, domain.ErrForbiddenACL, "only the owner or an admin can update this template", nil)
+		}
+		name, description, category, icon := row.Name, row.Description, row.Category, row.Icon
+		if in.Name != nil {
+			name = *in.Name
+		}
+		if in.Description != nil {
+			description = *in.Description
+		}
+		if in.Category != nil {
+			category = *in.Category
+		}
+		if in.Icon != nil {
+			icon = *in.Icon
+		}
+		tags := row.Tags
+		if in.Tags != nil {
+			tags = *in.Tags
+		}
+		name, description, category, icon, tags, err = workflowtpl.NormalizeMeta(name, description, category, icon, tags)
+		if err != nil {
+			return err
+		}
+		vis, status := row.Visibility, row.Status
+		if in.Visibility != nil {
+			v, ok := workflowtpl.NormalizeVisibility(*in.Visibility)
+			if !ok {
+				return workflowtpl.ValidationErr("visibility must be org or private")
+			}
+			vis = v
+		}
+		if in.Status != nil {
+			st := strings.ToLower(strings.TrimSpace(*in.Status))
+			if st != "active" && st != "disabled" {
+				return workflowtpl.ValidationErr("status must be active or disabled")
+			}
+			status = st
+		}
+		defJSON, err := json.Marshal(row.Definition)
+		if err != nil {
+			return err
+		}
+		if in.Definition != nil {
+			_, normJSON, err := workflowtpl.NormalizeDefinition(in.Definition)
+			if err != nil {
+				return err
+			}
+			defJSON = normJSON
+		}
+		var updatedAt time.Time
+		if err := tx.QueryRow(ctx, `
+			UPDATE workflow_templates
+			SET name = $3, description = $4, category = $5, icon = $6, tags = $7, definition = $8::jsonb,
+			    visibility = $9, status = $10, updated_at = NOW()
+			WHERE tenant_id = $1 AND id = $2
+			RETURNING updated_at
+		`, pc.TenantID, tid, name, description, category, icon, tags, defJSON, vis, status).Scan(&updatedAt); err != nil {
+			return err
+		}
+		n, err := workflowtpl.UsesCount(ctx, tx, pc.TenantID, tid.String())
+		if err != nil {
+			return err
+		}
+		createdAt := updatedAt
+		if row.CreatedAt != nil {
+			createdAt = *row.CreatedAt
+		}
+		out = workflowtpl.ViewFromDefinitionRow(tid, name, description, category, icon, tags, defJSON, vis, status,
+			row.OwnerID, row.OwnerName, createdAt, updatedAt, me.String())
+		out.Uses = n
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"template": out}, nil
+}
+
+// handleTemplateDelete soft-disables a custom template (owner or admin only).
+func (s *Server) handleTemplateDelete(ctx context.Context, pc *domain.PrincipalContext, raw json.RawMessage) (any, error) {
+	if !pc.HasProfile("writer") {
+		return nil, domain.NewError(http.StatusForbidden, domain.ErrScopeInsufficient, "writer profile required", nil)
+	}
+	var in struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(raw, &in); err != nil {
+		return nil, workflowtpl.ValidationErr("invalid arguments")
+	}
+	id := strings.TrimSpace(in.ID)
+	if id == "" {
+		return nil, workflowtpl.ValidationErr("id is required")
+	}
+	if workflowtpl.BuiltinByID(id) != nil {
+		return nil, domain.NewError(http.StatusForbidden, domain.ErrForbiddenACL, "built-in templates are read-only", nil)
+	}
+	tid, err := uuid.Parse(id)
+	if err != nil {
+		return nil, workflowtpl.ValidationErr("template id must be a uuid")
+	}
+	if s.appPool == nil {
+		return nil, templateDBUnavailable()
+	}
+	me := pc.EffectiveUserID()
+	isAdmin := workflowtpl.IsAdmin(pc)
+	err = s.appPool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
+		var ownerID, visibility string
+		err := tx.QueryRow(ctx, `
+			SELECT COALESCE(owner_id::text, ''), visibility FROM workflow_templates WHERE tenant_id = $1 AND id = $2
+		`, pc.TenantID, tid).Scan(&ownerID, &visibility)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return domain.NewError(http.StatusNotFound, domain.ErrNotFound, "template not found", nil)
+		}
+		if err != nil {
+			return err
+		}
+		canManage := ownerID != "" && strings.EqualFold(ownerID, me.String()) || isAdmin
+		if !canManage {
+			if visibility == "private" {
+				return domain.NewError(http.StatusNotFound, domain.ErrNotFound, "template not found", nil)
+			}
+			return domain.NewError(http.StatusForbidden, domain.ErrForbiddenACL, "only the owner or an admin can disable this template", nil)
+		}
+		_, err = tx.Exec(ctx, `
+			UPDATE workflow_templates SET status = 'disabled', updated_at = NOW() WHERE tenant_id = $1 AND id = $2
+		`, pc.TenantID, tid)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{
+		"ok":     true,
+		"id":     tid.String(),
+		"status": "disabled",
+		"hint":   "Re-enable with template_update(status=active) if this was a mistake.",
+	}, nil
 }
