@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -44,6 +45,21 @@ func roomUserReaderKey(pc *domain.PrincipalContext) string {
 	return "user:" + pc.EffectiveUserID().String()
 }
 
+// parseWarRoomLimit parses the optional limit query value of the war-room activity and room
+// list endpoints strictly: empty falls back to 50; any explicit value must be a base-10
+// integer between 1 and 100, otherwise 400 limit must be between 1 and 100.
+func parseWarRoomLimit(raw string) (int, error) {
+	v := strings.TrimSpace(raw)
+	if v == "" {
+		return 50, nil
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil || n < 1 || n > 100 {
+		return 0, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "limit must be between 1 and 100", nil)
+	}
+	return n, nil
+}
+
 // roomActivity 汇总已离线项目和在线项目的近期动态。读路径与 MCP 的单房间领取操作分离。
 // 支持 before=<message id> 向更早消息游标分页，并返回当前用户每个房间的阅读游标与未读数。
 func (r *Router) roomActivity(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
@@ -54,15 +70,10 @@ func (r *Router) roomActivity(w http.ResponseWriter, req *http.Request, pc *doma
 	}
 	room := strings.TrimSpace(req.URL.Query().Get("room"))
 	before := strings.TrimSpace(req.URL.Query().Get("before"))
-	limit := 50
-	if raw := strings.TrimSpace(req.URL.Query().Get("limit")); raw != "" {
-		var n int
-		if _, err := fmt.Sscanf(raw, "%d", &n); err == nil && n > 0 {
-			if n > 100 {
-				n = 100
-			}
-			limit = n
-		}
+	limit, err := parseWarRoomLimit(req.URL.Query().Get("limit"))
+	if err != nil {
+		domain.WriteError(w, pc.RequestID, err)
+		return
 	}
 	rooms := make([]string, 0)
 	messages := make([]roomEvent, 0)
@@ -71,7 +82,7 @@ func (r *Router) roomActivity(w http.ResponseWriter, req *http.Request, pc *doma
 	unreadDirected := map[string]int{}
 	hasMore := false
 	nextCursor := ""
-	err := r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
+	err = r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
 		if err := tx.QueryRow(req.Context(), `
 			SELECT ARRAY(SELECT DISTINCT room FROM agent_room_messages WHERE tenant_id = $1 ORDER BY room)
 		`, pc.TenantID).Scan(&rooms); err != nil {
@@ -290,15 +301,10 @@ func (r *Router) roomList(w http.ResponseWriter, req *http.Request, pc *domain.P
 	if cursor == "" {
 		cursor = strings.TrimSpace(req.URL.Query().Get("after"))
 	}
-	limit := 50
-	if raw := strings.TrimSpace(req.URL.Query().Get("limit")); raw != "" {
-		var n int
-		if _, err := fmt.Sscanf(raw, "%d", &n); err == nil && n > 0 {
-			if n > 100 {
-				n = 100
-			}
-			limit = n
-		}
+	limit, err := parseWarRoomLimit(req.URL.Query().Get("limit"))
+	if err != nil {
+		domain.WriteError(w, pc.RequestID, err)
+		return
 	}
 	type roomSummary struct {
 		Room      string `json:"room"`
@@ -309,7 +315,7 @@ func (r *Router) roomList(w http.ResponseWriter, req *http.Request, pc *domain.P
 	items := make([]roomSummary, 0)
 	hasMore := false
 	nextCursor := ""
-	err := r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
+	err = r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
 		rows, err := tx.Query(req.Context(), `
 			SELECT room, MAX(created_at)::text, COUNT(*)::int
 			FROM agent_room_messages
