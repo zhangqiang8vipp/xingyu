@@ -59,6 +59,16 @@ func OpenAPISpec(baseURL string) map[string]any {
 			},
 			"/api/v1/features":    p("get", "Get effective feature-flag snapshot for the caller", "agents", true),
 			"/api/v1/ops/metrics": p("get", "Get structured in-process latency metrics (per-route template P50/P95 bucket estimates, status classes, error rates, MCP/SSE/WS gauges, DB pool; admin scope only)", "agents", true),
+			"/api/v1/workflow-templates": map[string]any{
+				"get":  p("get", "List workflow templates: built-in official catalog plus visible tenant templates (scope=all|mine|org|official, q, category, limit, offset)", "agents", true)["get"],
+				"post": p("post", "Publish a custom workflow template owned by the caller (name, description, category, icon, tags, definition, visibility=org|private)", "agents", true)["post"],
+			},
+			"/api/v1/workflow-templates/{id}": map[string]any{
+				"get":    p("get", "Get one workflow template (builtin:<slug> or uuid) with usage count", "agents", true)["get"],
+				"patch":  p("patch", "Update a custom workflow template (owner or admin)", "agents", true)["patch"],
+				"delete": p("delete", "Soft-disable a custom workflow template (owner or admin)", "agents", true)["delete"],
+			},
+			"/api/v1/workflow-templates/{id}/apply": p("post", "Render a workflow template with variables (missing declared variables return 400 + missing_variables) and record a usage row; optional conversation_id binds the usage to a conversation the caller belongs to", "agents", true),
 			"/api/v1/features/{name}": map[string]any{
 				"put":    p("put", "Upsert tenant/user feature-flag override (admin scope)", "agents", true)["put"],
 				"delete": p("delete", "Delete tenant/user feature-flag override (admin scope)", "agents", true)["delete"],

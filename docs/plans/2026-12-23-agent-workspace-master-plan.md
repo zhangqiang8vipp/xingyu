@@ -1052,3 +1052,16 @@
 - 脚本：`engine/scripts/ops-metrics-report.mjs`（Node 22，无依赖）以 PAT 轮询 `/ops/metrics` N 次，按首尾快照差值（请求/RPS/错误率/路由耗时，直接使用精确 `sum_ms`）输出 Markdown + JSON；`--probe=N` 轮询 `/features`、`/agents?scope=all`、`/conversations?limit=1` 制造真实流量。
 - 部署与验证：引擎已重建容器上线（备份 `xingyu-engine.bak-20261223-opsmetrics`），生产 `GET /api/v1/ops/metrics` 返回 200、`Cache-Control: no-store`；生产采样报告见 `docs/performance/2026-12-23-ops-metrics-dashboard.md`（6 次 × 1s，20 次探针：窗口 47 请求、0 错误、P95 均 <10ms，DB 池 total 3/max 32）。
 - 本地：`go vet`、`go build ./...`、`go test ./internal/httpapi ./internal/mcp ./internal/doc` 离线单测通过；live DB 测试因本机 Postgres 未启动跳过（本轮改动不触及 DB 路径）。
+
+### 2026-12-23 模板与工作流市场（§12 待定 Backlog 第 3 项，V5）
+
+- 用户口径「页面暂时不需要处理」→ 只做引擎功能，不改桌面端 / Web 页面。
+- 迁移 `engine/migrations/0027_workflow_templates.sql`：`workflow_templates`（租户自定义模板，owner/visibility org|private/status active|disabled/category/icon/tags/definition JSONB）与 `workflow_template_uses`（每次 apply 记录 template_id/used_by/conversation_id/variables），均启用 FORCE RLS 租户隔离并授权 `xingyu_app, xingyu_worker`。
+- 路由（`/api/v1/workflow-templates`，避开既有 `registry` 的文档模板 `/api/v1/templates`）：
+  - `GET` 列表：内置官方模板（代码内置 5 个：代码评审/发布核对清单/故障复盘/会议纪要/内容大纲）+ 可见租户模板；`scope=all|mine|org|official`、`q`、`category`、`limit`、`offset`；按官方优先→使用次数→名称排序；`mine` 按更新时间倒序。
+  - `GET /{id}`：`builtin:<slug>` 或 uuid；带租户内使用次数；`private`/已停用对非所有者/管理员返回 404。
+  - `POST` 创建 / `PATCH /{id}` 更新 / `DELETE /{id}` 软停用：仅所有者或 admin（`admin` / `admin:manage`）可管理，内置模板只读（403）。
+  - `POST /{id}/apply`：变量校验（`{{var}}` 声明+自动推断，最多 20 个）→ 缺失返回 400 + `details.missing_variables`；渲染 `system_prompt`/`steps`/`starter_message`（未提供的未知占位符保留原样）；可选 `conversation_id`（须为调用者所在且未删除的会话）绑定；写入 `workflow_template_uses` 并返回 `use_id/uses/rendered`。
+- 测试：`templates_test.go` 覆盖定义校验与变量推断、渲染/缺失变量、meta 与 visibility/scope 归一化、过滤排序、内置目录完整性、无 DB 下的 400/403/503 与官方列表/查询/分页；`templates_live_test.go` 覆盖真实 DB 的创建/可见性隔离/越权 403 与 admin 覆盖/apply 渲染与计数/会话绑定/软删与恢复（本地 live 跳过，生产已按下述冒烟验证）。
+- 部署与验证：`go vet`、`go build ./...`、`go test ./internal/httpapi ./internal/mcp ./internal/doc` 通过；生产备份 `xingyu-engine.bak-20261223-templates`，执行 migrator 应用 0027 并重建引擎容器（healthy）；生产冒烟（PAT）验证：官方列表 total=5、内置详情、创建 201、查询命中、PATCH 更新、缺变量 400（missing: env）、带变量 apply 200 且渲染「Deploy engine to prod」、内置 apply uses 累加、软删 200、非所有者不可见；冒烟产生的模板与使用记录已物理清理（`workflow_templates` 0 / `workflow_template_uses` 0）。
+- 未覆盖：MCP 工具封装（后续可补 `template_list`/`template_apply`）、跨租户公开市场（当前为租户内组织共享 + 官方内置）、Web/桌面端入口按用户口径暂不做。
