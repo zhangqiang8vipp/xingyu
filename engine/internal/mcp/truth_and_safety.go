@@ -91,7 +91,7 @@ func (s *Server) handleCheckContradictions(ctx context.Context, pc *domain.Princ
 	var in struct {
 		Statement string `json:"statement"`
 		SpaceID   string `json:"space_id"`
-		TopK      int    `json:"top_k"`
+		TopK      *int   `json:"top_k"`
 	}
 	if err := json.Unmarshal(raw, &in); err != nil {
 		return nil, err
@@ -100,9 +100,9 @@ func (s *Server) handleCheckContradictions(ctx context.Context, pc *domain.Princ
 	if stmt == "" {
 		return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "statement is required", nil)
 	}
-	topK := in.TopK
-	if topK <= 0 || topK > 8 {
-		topK = 5
+	topK, topKErr := parseMCPBound("top_k", in.TopK, 5, 8)
+	if topKErr != nil {
+		return nil, topKErr
 	}
 	var spaceIDs []uuid.UUID
 	if strings.TrimSpace(in.SpaceID) != "" {

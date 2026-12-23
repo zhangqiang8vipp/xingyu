@@ -10,12 +10,19 @@ import (
 // parseMCPLimit validates an optional limit argument strictly: omitted (nil) falls back to def;
 // an explicit value must be between 1 and max, otherwise 400
 // limit must be between 1 and <max> before any DB access.
-func parseMCPLimit(limit *int, def, max int) (int, error) {
-	if limit == nil {
+// parseMCPBound validates an optional bounded integer argument strictly: omitted (nil) falls
+// back to def; an explicit value must be between 1 and max, otherwise 400
+// <name> must be between 1 and <max> before any DB access.
+func parseMCPBound(name string, v *int, def, max int) (int, error) {
+	if v == nil {
 		return def, nil
 	}
-	if *limit < 1 || *limit > max {
-		return 0, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, fmt.Sprintf("limit must be between 1 and %d", max), nil)
+	if *v < 1 || *v > max {
+		return 0, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, fmt.Sprintf("%s must be between 1 and %d", name, max), nil)
 	}
-	return *limit, nil
+	return *v, nil
+}
+
+func parseMCPLimit(limit *int, def, max int) (int, error) {
+	return parseMCPBound("limit", limit, def, max)
 }

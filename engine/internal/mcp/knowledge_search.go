@@ -33,7 +33,7 @@ type knowledgeSearchInput struct {
 	Query           string   `json:"query"`
 	SpaceID         spaceRef `json:"space_id"` // accepts a single space reference or an array
 	Tier            string   `json:"tier"`
-	TopK            int      `json:"top_k"`
+	TopK            *int     `json:"top_k"`
 	Detail          string   `json:"detail"` // auto (default) | brief | compact | full
 	MaxSnippetChars int      `json:"max_snippet_chars"`
 	MinScoreRatio   float64  `json:"min_score_ratio"`
@@ -107,18 +107,14 @@ func (s *Server) handleKnowledgeSearch(ctx context.Context, pc *domain.Principal
 	if strings.TrimSpace(in.Query) == "" {
 		return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "query is required", nil)
 	}
+	topK, err := parseMCPBound("top_k", in.TopK, defaultSearchTopK, maxSearchTopK)
+	if err != nil {
+		return nil, err
+	}
 	if s.ragSvc == nil {
 		return nil, domain.NewError(http.StatusServiceUnavailable, domain.ErrBadRequest, "search service unavailable", nil)
 	}
 	searchStart := time.Now()
-
-	topK := in.TopK
-	if topK <= 0 {
-		topK = defaultSearchTopK
-	}
-	if topK > maxSearchTopK {
-		topK = maxSearchTopK
-	}
 
 	spaceIDs, err := s.resolveSearchSpaceIDs(ctx, pc, in.SpaceID.Refs)
 	if err != nil {

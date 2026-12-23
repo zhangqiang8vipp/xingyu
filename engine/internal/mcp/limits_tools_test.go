@@ -247,3 +247,77 @@ func TestDocumentHistoryLimitValidation(t *testing.T) {
 		t.Error("product manual missing document history limit range")
 	}
 }
+
+// knowledge_search and knowledge_check_contradictions validate an explicit top_k strictly
+// (1..20 default 5, and 1..8 default 5) instead of silently clamping / falling back.
+func TestKnowledgeTopKLimitValidation(t *testing.T) {
+	srv := NewServer(nil, nil, nil, nil, nil, nil, nil, nil)
+	pc := &domain.PrincipalContext{
+		TenantID:     uuid.New(),
+		ActorID:      uuid.New(),
+		ToolProfiles: []string{"reader", "writer"},
+		Scopes:       map[string]bool{"knowledge:read": true},
+	}
+	call := func(tool, args string) RPCResponse {
+		return srv.Dispatch(context.Background(), pc, RPCRequest{
+			JSONRPC: "2.0", ID: []byte("1"), Method: "tools/call",
+			Params: []byte(`{"name":"` + tool + `","arguments":` + args + `}`),
+		})
+	}
+
+	bad := []struct{ tool, args, want string }{
+		{"knowledge_search", `{"query":"x","top_k":0}`, "top_k must be between 1 and 20"},
+		{"knowledge_search", `{"query":"x","top_k":-1}`, "top_k must be between 1 and 20"},
+		{"knowledge_search", `{"query":"x","top_k":21}`, "top_k must be between 1 and 20"},
+		{"knowledge_search", `{"top_k":0}`, "query is required"},
+		{"knowledge_check_contradictions", `{"statement":"x","top_k":0}`, "top_k must be between 1 and 8"},
+		{"knowledge_check_contradictions", `{"statement":"x","top_k":-2}`, "top_k must be between 1 and 8"},
+		{"knowledge_check_contradictions", `{"statement":"x","top_k":9}`, "top_k must be between 1 and 8"},
+		{"knowledge_check_contradictions", `{"top_k":0}`, "statement is required"},
+	}
+	for _, tc := range bad {
+		r := call(tc.tool, tc.args)
+		if r.Error == nil || !strings.Contains(r.Error.Message, tc.want) {
+			t.Errorf("%s %s: got %+v, want %q", tc.tool, tc.args, r.Error, tc.want)
+		}
+	}
+
+	// Valid top_k values pass validation and reach the service layer (search unavailable without a DB).
+	for _, args := range []string{`{"query":"x"}`, `{"query":"x","top_k":1}`, `{"query":"x","top_k":20}`} {
+		r := call("knowledge_search", args)
+		if r.Error == nil || !strings.Contains(r.Error.Message, "search service unavailable") {
+			t.Errorf("knowledge_search %s: got %+v, want search service unavailable", args, r)
+		}
+	}
+	// Contradiction checks without any backing services return a clean consistent result.
+	for _, args := range []string{`{"statement":"x"}`, `{"statement":"x","top_k":1}`, `{"statement":"x","top_k":8}`} {
+		if r := call("knowledge_check_contradictions", args); r.Error != nil || r.Result == nil {
+			t.Errorf("knowledge_check_contradictions %s: got %+v", args, r)
+		}
+	}
+
+	want := map[string]string{
+		"knowledge_search":               "top_k is 1..20 (default 5)",
+		"knowledge_check_contradictions": "top_k is 1..8 (default 5)",
+	}
+	seen := map[string]bool{}
+	for _, td := range srv.tools {
+		if phrase, ok := want[td.Name]; ok {
+			seen[td.Name] = true
+			if !strings.Contains(td.Description, phrase) {
+				t.Errorf("%s description missing %q", td.Name, phrase)
+			}
+		}
+	}
+	for name := range want {
+		if !seen[name] {
+			t.Errorf("tool %s not found in registry", name)
+		}
+	}
+	if !strings.Contains(productManualMarkdown, "knowledge_search(query, space_id?, top_k 1..20 default 5; keep <=5)") {
+		t.Error("product manual missing knowledge_search top_k range")
+	}
+	if !strings.Contains(productManualMarkdown, "knowledge_check_contradictions(statement, top_k 1..8 default 5)") {
+		t.Error("product manual missing knowledge_check_contradictions top_k range")
+	}
+}
