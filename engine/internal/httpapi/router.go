@@ -425,6 +425,8 @@ func (r *Router) registerRoutes() {
 	r.mux.HandleFunc("DELETE /api/v1/agents/{handle}", r.withAuth(r.disableAgentProfile))
 	r.mux.HandleFunc("GET /api/v1/features", r.withAuth(r.listFeatures))
 	r.mux.HandleFunc("GET /api/v1/ops/metrics", r.withAuth(r.getOpsMetrics))
+	r.mux.HandleFunc("GET /api/v1/ops/outbox/dead-letters", r.withAuth(r.listOutboxDeadLetters))
+	r.mux.HandleFunc("POST /api/v1/ops/outbox/dead-letters/{id}/requeue", r.withAuth(r.requeueOutboxDeadLetter))
 	r.mux.HandleFunc("GET /api/v1/workflow-templates", r.withAuth(r.listTemplates))
 	r.mux.HandleFunc("POST /api/v1/workflow-templates", r.withAuth(r.createTemplate))
 	r.mux.HandleFunc("GET /api/v1/workflow-templates/{id}", r.withAuth(r.getTemplate))
