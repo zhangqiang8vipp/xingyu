@@ -555,3 +555,76 @@ func TestKnowledgeHealthProposalConflictListLimits(t *testing.T) {
 		t.Error("product manual missing knowledge_health proposals/conflicts limit forwarding note")
 	}
 }
+
+// public_get validates slug, mode and section line bounds strictly before touching the DB:
+// unknown modes no longer fall through to a full-text dump and line bounds are no longer
+// silently clamped.
+func TestPublicGetArgumentValidation(t *testing.T) {
+	srv := NewServer(nil, nil, nil, nil, nil, nil, nil, nil)
+	call := func(args string) RPCResponse {
+		return srv.dispatchPublic(context.Background(), "xingyu", RPCRequest{
+			JSONRPC: "2.0", ID: []byte("1"), Method: "tools/call",
+			Params: []byte(`{"name":"public_get","arguments":` + args + `}`),
+		})
+	}
+
+	bad := []struct{ args, want string }{
+		{`{}`, "slug is required"},
+		{`{"slug":"  "}`, "slug is required"},
+		{`{"slug":"x","mode":"bogus"}`, "mode must be one of outline, section, full"},
+		{`{"slug":"x","mode":"bogus","start_line":0}`, "mode must be one of outline, section, full"},
+		{`{"slug":"x","mode":"section","start_line":0}`, "start_line must be between 1 and 100000"},
+		{`{"slug":"x","mode":"section","start_line":-1}`, "start_line must be between 1 and 100000"},
+		{`{"slug":"x","mode":"section","start_line":100001}`, "start_line must be between 1 and 100000"},
+		{`{"slug":"x","mode":"section","end_line":0}`, "end_line must be between 1 and 100000"},
+		{`{"slug":"x","mode":"section","end_line":100001}`, "end_line must be between 1 and 100000"},
+		{`{"slug":"x","mode":"section","start_line":5,"end_line":4}`, "end_line must be greater than or equal to start_line"},
+		{`{"slug":"x","mode":"section","start_line":5,"end_line":1}`, "end_line must be greater than or equal to start_line"},
+		{`{"slug":"x","mode":"outline","start_line":1}`, "start_line and end_line are only valid with mode=section"},
+		{`{"slug":"x","mode":"full","end_line":10}`, "start_line and end_line are only valid with mode=section"},
+		{`{"slug":"x","start_line":1}`, "start_line and end_line are only valid with mode=section"},
+	}
+	for _, tc := range bad {
+		r := call(tc.args)
+		if r.Error == nil || !strings.Contains(r.Error.Message, tc.want) {
+			t.Errorf("public_get %s: got %+v, want %q", tc.args, r.Error, tc.want)
+		}
+	}
+
+	ok := []string{
+		`{"slug":"x"}`,
+		`{"slug":"x","mode":"outline"}`,
+		`{"slug":"x","mode":"full"}`,
+		`{"slug":"x","mode":" SECTION "}`,
+		`{"slug":"x","mode":"section"}`,
+		`{"slug":"x","mode":"section","start_line":1}`,
+		`{"slug":"x","mode":"section","start_line":1,"end_line":1}`,
+		`{"slug":"x","mode":"section","start_line":100000,"end_line":100000}`,
+		`{"slug":"x","mode":"section","end_line":5}`,
+	}
+	for _, args := range ok {
+		r := call(args)
+		if r.Error == nil || !strings.Contains(r.Error.Message, "public service unavailable") {
+			t.Errorf("public_get %s: got %+v, want public service unavailable", args, r.Error)
+		}
+	}
+
+	list := srv.dispatchPublic(context.Background(), "xingyu", RPCRequest{JSONRPC: "2.0", ID: []byte("2"), Method: "tools/list"})
+	res, _ := list.Result.(map[string]any)
+	tools, _ := res["tools"].([]ToolDef)
+	found := false
+	for _, td := range tools {
+		if td.Name != "public_get" {
+			continue
+		}
+		found = true
+		for _, phrase := range []string{"outline|section|full", "1..100000", "only accepted with mode='section'"} {
+			if !strings.Contains(td.Description, phrase) {
+				t.Errorf("public_get description missing %q", phrase)
+			}
+		}
+	}
+	if !found {
+		t.Error("public_get tool not listed")
+	}
+}

@@ -292,7 +292,7 @@ func (s *Server) dispatchPublic(ctx context.Context, siteHandle string, req RPCR
 		},
 		{
 			Name:        "public_get",
-			Description: "Read a published public article by slug (defaults to outline; pass mode='section' or mode='full')",
+			Description: "Read a published public article by slug (slug required; defaults to outline; mode is outline|section|full, anything else is rejected with 400; mode='section' accepts optional start_line/end_line, both 1..100000, default start_line 1 and end_line end of article, end_line must be >= start_line; line arguments are only accepted with mode='section')",
 			InputSchema: map[string]any{"type": "object", "properties": map[string]any{"slug": str, "mode": str, "start_line": num, "end_line": num}, "required": []string{"slug"}},
 		},
 	}
@@ -343,6 +343,10 @@ func (s *Server) dispatchPublic(ctx context.Context, siteHandle string, req RPCR
 		return RPCResponse{JSONRPC: "2.0", ID: req.ID, Error: &RPCError{Code: -32601, Message: "method not found: " + req.Method}}
 	}
 }
+
+// maxPublicGetLine bounds start_line/end_line for public_get(mode='section'); values above
+// the article length are still clamped to the last line when slicing.
+const maxPublicGetLine = 100000
 
 func (s *Server) callPublicTool(ctx context.Context, siteHandle, name string, raw json.RawMessage) (any, error) {
 	unavailable := func() error {
@@ -416,23 +420,49 @@ func (s *Server) callPublicTool(ctx context.Context, siteHandle, name string, ra
 		return map[string]any{"site": siteHandle, "query": in.Query, "total": len(hits), "hits": hits}, nil
 
 	case "public_get":
-		if s.pubSvc == nil {
-			return nil, unavailable()
-		}
 		var in struct {
 			Slug      string `json:"slug"`
 			Mode      string `json:"mode"`
-			StartLine int    `json:"start_line"`
-			EndLine   int    `json:"end_line"`
+			StartLine *int   `json:"start_line"`
+			EndLine   *int   `json:"end_line"`
 		}
 		_ = json.Unmarshal(raw, &in)
-		_, pubPost, err := s.pubSvc.GetPublicPost(ctx, siteHandle, strings.TrimSpace(in.Slug))
-		if err != nil {
-			return nil, err
+		slug := strings.TrimSpace(in.Slug)
+		if slug == "" {
+			return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "slug is required", nil)
 		}
 		mode := strings.ToLower(strings.TrimSpace(in.Mode))
 		if mode == "" {
 			mode = "outline"
+		}
+		if mode != "outline" && mode != "section" && mode != "full" {
+			return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "mode must be one of outline, section, full", nil)
+		}
+		startLine, endLine := 1, 0
+		if mode == "section" {
+			var err error
+			startLine, err = parseMCPRange("start_line", in.StartLine, 1, 1, maxPublicGetLine)
+			if err != nil {
+				return nil, err
+			}
+			if in.EndLine != nil {
+				endLine, err = parseMCPRange("end_line", in.EndLine, maxPublicGetLine, 1, maxPublicGetLine)
+				if err != nil {
+					return nil, err
+				}
+				if endLine < startLine {
+					return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "end_line must be greater than or equal to start_line", nil)
+				}
+			}
+		} else if in.StartLine != nil || in.EndLine != nil {
+			return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "start_line and end_line are only valid with mode=section", nil)
+		}
+		if s.pubSvc == nil {
+			return nil, unavailable()
+		}
+		_, pubPost, err := s.pubSvc.GetPublicPost(ctx, siteHandle, slug)
+		if err != nil {
+			return nil, err
 		}
 		md := pubPost.SnapshotMarkdown
 		lines := strings.Split(md, "\n")
@@ -453,7 +483,7 @@ func (s *Server) callPublicTool(ctx context.Context, siteHandle, name string, ra
 				"slug":        pubPost.Slug,
 				"title":       pubPost.Title,
 				"total_lines": len(lines),
-				"content":     doc.SliceLines(md, in.StartLine, in.EndLine),
+				"content":     doc.SliceLines(md, startLine, endLine),
 			}, nil
 		default:
 			return map[string]any{
