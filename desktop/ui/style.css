@@ -1035,6 +1035,10 @@ body { font-size: 13px; }
 .chat-msg.is-retracted { opacity:.72; }
 .chat-retract-btn { margin-left:6px; border:0; background:none; padding:0 2px; color:var(--ink3); font-size:10.5px; text-decoration:underline; cursor:pointer; }
 .chat-retract-btn:hover { color:var(--ink); }
+.chat-pinned { border-color:var(--sel); }
+.chat-pinned-body { cursor:pointer; }
+.chat-pinned-body:hover { color:var(--ink); }
+.chat-msg.is-pinned-flash .chat-bubble { outline:2px solid var(--sel); outline-offset:2px; }
 .chat-msg-kind { font-size:9.5px; padding:1px 5px; border-radius:4px; background:var(--chip); color:var(--ink3); margin-left:4px; }
 .chat-cites { display:flex; flex-direction:column; gap:3px; margin-top:2px; max-width:100%; }
 .chat-cite-row { display:flex; align-items:center; flex-wrap:wrap; gap:4px; }

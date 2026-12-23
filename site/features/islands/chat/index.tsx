@@ -20,6 +20,8 @@ import {
   recipientList,
   removeMember,
   renameConversation,
+  pinMessage as pinMessageApi,
+  unpinMessage as unpinMessageApi,
   retractMessage as retractMessageApi,
   searchAllMessages,
   searchConversationMessages,
@@ -920,6 +922,25 @@ export default function AgentChat({ demo, locale }: StudioProps) {
     }
   }
 
+  async function togglePin(messageId: string, unpin: boolean) {
+    if (!active || demo) return;
+    setError("");
+    try {
+      if (unpin) {
+        await unpinMessageApi(active.id, messageId);
+        setConversations(prev => prev.map(c => (c.id === active.id ? { ...c, pinned_message_id: "", pinned_by: "", pinned_at: "", pinned_body: "", pinned_from: "" } : c)));
+        setDigestNote(t("已取消置顶。", "Message unpinned."));
+      } else {
+        const res = await pinMessageApi(active.id, messageId);
+        void refreshConversations();
+        setDigestNote(t("已置顶消息，显示在群聊顶部。", "Message pinned at the top."));
+        void res;
+      }
+    } catch (e) {
+      setError(errText(e));
+    }
+  }
+
   return <div className={"xm-chat" + (mobileThread ? " is-mobile-thread" : "")} data-view="chat">
     <aside className="xm-side">
       <div className="xm-side-head">
@@ -1101,6 +1122,11 @@ export default function AgentChat({ demo, locale }: StudioProps) {
           <b>{t("群公告", "Announcement")}</b>
           <span>{active.announcement}</span>
         </div>}
+        {active.pinned_message_id && <div className="xm-announce-banner is-pinned" role="note">
+          <b>{t("置顶", "Pinned")}</b>
+          <span>{(active.pinned_from === "human" ? t("我：", "Me: ") : active.pinned_from ? "@" + active.pinned_from + "：" : "") + (active.pinned_body || t("已置顶消息", "Pinned message"))}</span>
+          {(active.kind !== "group" || canManageGroup) && <button type="button" className="xm-retract-btn" disabled={demo} onClick={() => void togglePin(active.pinned_message_id || "", true)}>{t("取消置顶", "Unpin")}</button>}
+        </div>}
         {digestNote && <div className="xm-digest-note" role="status">
           <Icon name="check" size={14} />
           <span>{digestNote}</span>
@@ -1214,6 +1240,9 @@ export default function AgentChat({ demo, locale }: StudioProps) {
                     <time>{clock(m.at)}</time>
                     {retracted && <span className="xm-retracted-tag">{t("已撤回", "Retracted")}</span>}
                     {mine && !retracted && <button type="button" className="xm-retract-btn" disabled={demo} onClick={() => void retractMessage(m.id)}>{t("撤回", "Retract")}</button>}
+                    {!retracted && (active.kind !== "group" || canManageGroup) && (active.pinned_message_id === m.id
+                      ? <button type="button" className="xm-retract-btn" disabled={demo} onClick={() => void togglePin(m.id, true)}>{t("取消置顶", "Unpin")}</button>
+                      : <button type="button" className="xm-retract-btn" disabled={demo} onClick={() => void togglePin(m.id, false)}>{t("置顶", "Pin")}</button>)}
                   </div>
                   <div className={"xm-bubble" + (isTaskCard ? " is-task" : "") + (retracted ? " is-retracted" : "")}>
                     {retracted ? t("此消息已撤回", "This message was retracted") : renderBody(m.body)}

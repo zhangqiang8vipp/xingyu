@@ -433,6 +433,8 @@ func (r *Router) registerRoutes() {
 	r.mux.HandleFunc("GET /api/v1/conversations/messages/search", r.withAuth(r.searchAllConversationMessages))
 	r.mux.HandleFunc("POST /api/v1/conversations/{id}/messages", r.withAuth(r.postConversationMessage))
 	r.mux.HandleFunc("POST /api/v1/conversations/{id}/messages/{messageID}/retract", r.withAuth(r.retractConversationMessage))
+	r.mux.HandleFunc("POST /api/v1/conversations/{id}/messages/{messageID}/pin", r.withAuth(r.pinConversationMessage))
+	r.mux.HandleFunc("DELETE /api/v1/conversations/{id}/messages/{messageID}/pin", r.withAuth(r.unpinConversationMessage))
 	r.mux.HandleFunc("POST /api/v1/conversations/{id}/messages/{messageID}/claim", r.withAuth(r.claimConversationTask))
 	r.mux.HandleFunc("POST /api/v1/conversations/{id}/messages/{messageID}/complete", r.withAuth(r.completeConversationTask))
 	r.mux.HandleFunc("POST /api/v1/conversations/{id}/messages/{messageID}/retry", r.withAuth(r.retryConversationTask))

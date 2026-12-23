@@ -560,6 +560,11 @@ type conversationRow struct {
 	MutedAll        bool                    `json:"muted_all,omitempty"`
 	MutedAllUntil   string                  `json:"muted_all_until,omitempty"`
 	SlowModeSeconds int                     `json:"slow_mode_seconds,omitempty"`
+	PinnedMessageID string                  `json:"pinned_message_id,omitempty"`
+	PinnedBy        string                  `json:"pinned_by,omitempty"`
+	PinnedAt        string                  `json:"pinned_at,omitempty"`
+	PinnedBody      string                  `json:"pinned_body,omitempty"`
+	PinnedFrom      string                  `json:"pinned_from,omitempty"`
 }
 
 type conversationMessage struct {
@@ -663,6 +668,11 @@ const conversationSelectCols = `
 	COALESCE((c.metadata->>'muted_all')::boolean, FALSE),
 	COALESCE(c.metadata->>'muted_all_until', ''),
 	COALESCE((c.metadata->>'slow_mode_seconds')::int, 0),
+	COALESCE(c.metadata->>'pinned_message_id', ''),
+	COALESCE(c.metadata->>'pinned_by', ''),
+	COALESCE(c.metadata->>'pinned_at', ''),
+	COALESCE(pm.body, ''),
+	COALESCE(pm.from_agent, ''),
 	COALESCE(NULLIF(m.role, ''), 'member'),
 	m.member_id`
 
@@ -680,6 +690,12 @@ func (r *Router) loadConversations(req *http.Request, tx pgx.Tx, tenantID uuid.U
 			  AND COALESCE((metadata->>'retracted')::boolean, FALSE) = FALSE
 			ORDER BY created_at DESC, id DESC LIMIT 1
 		) lm ON TRUE
+		LEFT JOIN LATERAL (
+			SELECT body, from_agent FROM agent_room_messages
+			WHERE tenant_id = c.tenant_id AND conversation_id = c.id
+			  AND id::text = COALESCE(c.metadata->>'pinned_message_id', '')
+			LIMIT 1
+		) pm ON TRUE
 		WHERE c.tenant_id = $1 AND c.deleted_at IS NULL %s
 	`, conversationSelectCols, extraWhere)
 	rows, err := tx.Query(req.Context(), query, allArgs...)
@@ -693,7 +709,8 @@ func (r *Router) loadConversations(req *http.Request, tx pgx.Tx, tenantID uuid.U
 		var c conversationRow
 		var createdAt, updatedAt time.Time
 		if err := rows.Scan(&c.ID, &c.Kind, &c.Room, &c.ProjectID, &c.Title, &createdAt, &updatedAt,
-			&c.LastBody, &c.LastFrom, &c.LastAt, &c.Unread, &c.AutoDigest, &c.Announcement, &c.MutedAll, &c.MutedAllUntil, &c.SlowModeSeconds, &c.MyRole, &c.MyMemberID); err != nil {
+			&c.LastBody, &c.LastFrom, &c.LastAt, &c.Unread, &c.AutoDigest, &c.Announcement, &c.MutedAll, &c.MutedAllUntil, &c.SlowModeSeconds,
+			&c.PinnedMessageID, &c.PinnedBy, &c.PinnedAt, &c.PinnedBody, &c.PinnedFrom, &c.MyRole, &c.MyMemberID); err != nil {
 			return nil, err
 		}
 		c.CreatedAt = createdAt.UTC().Format(time.RFC3339)
@@ -1974,6 +1991,142 @@ func (r *Router) retractConversationMessage(w http.ResponseWriter, req *http.Req
 		})
 	}
 	domain.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "id": msgID.String(), "retracted": true})
+}
+
+// pinConversationMessage pins one message in a conversation (stored in conversation metadata).
+// Group owner/admin may pin; in a DM any member may pin. The message must exist and not be retracted.
+func (r *Router) pinConversationMessage(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
+	w.Header().Set("Cache-Control", "no-store")
+	if !r.tenantReadOK(w, pc, "knowledge:read") {
+		return
+	}
+	if !pc.HasProfile("writer") {
+		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusForbidden, domain.ErrScopeInsufficient, "writer profile required", nil))
+		return
+	}
+	msgID, err := uuid.Parse(strings.TrimSpace(req.PathValue("messageID")))
+	if err != nil {
+		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid message id", nil))
+		return
+	}
+	var convID uuid.UUID
+	pinnedAt := time.Now().UTC().Format(time.RFC3339)
+	err = r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
+		c, err := r.requireConversationMember(req, tx, pc, req.PathValue("id"))
+		if err != nil {
+			return err
+		}
+		if c.Kind == "group" && !c.canManageGroup() {
+			return domain.NewError(http.StatusForbidden, domain.ErrForbiddenACL, "only group owner or admin can pin messages", nil)
+		}
+		convID = c.ID
+		var retracted bool
+		err = tx.QueryRow(req.Context(), `
+			SELECT COALESCE((metadata->>'retracted')::boolean, FALSE)
+			FROM agent_room_messages
+			WHERE tenant_id = $1 AND conversation_id = $2 AND id = $3
+			FOR UPDATE
+		`, pc.TenantID, c.ID, msgID).Scan(&retracted)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return domain.NewError(http.StatusNotFound, domain.ErrNotFound, "message not found", nil)
+		}
+		if err != nil {
+			return err
+		}
+		if retracted {
+			return domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "retracted message cannot be pinned", nil)
+		}
+		_, err = tx.Exec(req.Context(), `
+			UPDATE agent_conversations
+			SET metadata = COALESCE(metadata, '{}'::jsonb) || jsonb_build_object(
+				'pinned_message_id', $3::text,
+				'pinned_by', $4::text,
+				'pinned_at', $5::text
+			), updated_at = NOW()
+			WHERE tenant_id = $1 AND id = $2
+		`, pc.TenantID, c.ID, msgID.String(), pc.EffectiveUserID().String(), pinnedAt)
+		return err
+	})
+	if err != nil {
+		domain.WriteError(w, pc.RequestID, err)
+		return
+	}
+	if r.svc.SSE != nil {
+		r.svc.SSE.Broadcast(pc.TenantID, "conversation.updated", map[string]any{
+			"conversation_id":   convID.String(),
+			"pinned_message_id": msgID.String(),
+			"pinned_by":         pc.EffectiveUserID().String(),
+			"pinned_at":         pinnedAt,
+		})
+	}
+	domain.WriteJSON(w, http.StatusOK, map[string]any{
+		"ok": true, "pinned_message_id": msgID.String(),
+		"pinned_by": pc.EffectiveUserID().String(), "pinned_at": pinnedAt,
+	})
+}
+
+// unpinConversationMessage clears the pinned message when it matches the current pin.
+func (r *Router) unpinConversationMessage(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
+	w.Header().Set("Cache-Control", "no-store")
+	if !r.tenantReadOK(w, pc, "knowledge:read") {
+		return
+	}
+	if !pc.HasProfile("writer") {
+		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusForbidden, domain.ErrScopeInsufficient, "writer profile required", nil))
+		return
+	}
+	msgID, err := uuid.Parse(strings.TrimSpace(req.PathValue("messageID")))
+	if err != nil {
+		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid message id", nil))
+		return
+	}
+	var convID uuid.UUID
+	err = r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
+		c, err := r.requireConversationMember(req, tx, pc, req.PathValue("id"))
+		if err != nil {
+			return err
+		}
+		if c.Kind == "group" && !c.canManageGroup() {
+			return domain.NewError(http.StatusForbidden, domain.ErrForbiddenACL, "only group owner or admin can unpin messages", nil)
+		}
+		convID = c.ID
+		var current string
+		err = tx.QueryRow(req.Context(), `
+			SELECT COALESCE(metadata->>'pinned_message_id', '')
+			FROM agent_conversations
+			WHERE tenant_id = $1 AND id = $2
+			FOR UPDATE
+		`, pc.TenantID, c.ID).Scan(&current)
+		if err != nil {
+			return err
+		}
+		if current == "" || !strings.EqualFold(current, msgID.String()) {
+			return domain.NewError(http.StatusNotFound, domain.ErrNotFound, "message is not pinned", nil)
+		}
+		_, err = tx.Exec(req.Context(), `
+			UPDATE agent_conversations
+			SET metadata = COALESCE(metadata, '{}'::jsonb) || jsonb_build_object(
+				'pinned_message_id', '',
+				'pinned_by', '',
+				'pinned_at', ''
+			), updated_at = NOW()
+			WHERE tenant_id = $1 AND id = $2
+		`, pc.TenantID, c.ID)
+		return err
+	})
+	if err != nil {
+		domain.WriteError(w, pc.RequestID, err)
+		return
+	}
+	if r.svc.SSE != nil {
+		r.svc.SSE.Broadcast(pc.TenantID, "conversation.updated", map[string]any{
+			"conversation_id":   convID.String(),
+			"pinned_message_id": "",
+			"pinned_by":         "",
+			"pinned_at":         "",
+		})
+	}
+	domain.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "pinned_message_id": ""})
 }
 
 // conversationTaskKinds are the message kinds that participate in the claim → done → retry lifecycle.

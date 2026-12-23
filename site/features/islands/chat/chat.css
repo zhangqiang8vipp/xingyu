@@ -272,6 +272,9 @@ html[data-theme="dark"] .xm-err { color: #fca5a5; }
 .xm-announce-banner { display: flex; align-items: flex-start; gap: 8px; padding: 8px 18px; font-size: 12.5px; line-height: 1.5; color: var(--xm-text); background: color-mix(in srgb, var(--xm-accent) 7%, transparent); border-bottom: 1px solid var(--xm-line); }
 .xm-announce-banner b { flex: none; color: var(--xm-accent); }
 .xm-announce-banner span { flex: 1; min-width: 0; white-space: pre-wrap; word-break: break-word; }
+.xm-announce-banner.is-pinned { background: color-mix(in srgb, #d97706 8%, transparent); }
+.xm-announce-banner.is-pinned b { color: #b45309; }
+.xm-announce-banner .xm-retract-btn { flex: none; }
 .xm-announce-edit { padding: 10px 18px; border-bottom: 1px solid var(--xm-line); background: color-mix(in srgb, var(--xm-accent) 5%, transparent); }
 .xm-announce-edit textarea { width: 100%; box-sizing: border-box; resize: vertical; padding: 8px 10px; border: 1px solid var(--xm-line); border-radius: 8px; background: var(--xm-bg); color: var(--xm-text); font: inherit; font-size: 13px; line-height: 1.5; }
 .xm-announce-actions { display: flex; gap: 8px; margin-top: 8px; }

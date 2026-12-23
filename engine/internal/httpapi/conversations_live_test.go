@@ -967,6 +967,59 @@ func TestConversationLoopLive(t *testing.T) {
 	if code, _ := liveJSON(t, srv, "PATCH", "/api/v1/conversations/"+roleGroupID, token, map[string]any{"slow_mode_seconds": 0}); code != 200 {
 		t.Fatalf("owner disable slow mode = %d", code)
 	}
+	// Pinned message: owner/admin pin or unpin; members cannot; retracted messages cannot be pinned.
+	if code, _ := liveJSON(t, srv, "POST", "/api/v1/conversations/"+roleGroupID+"/messages", colleagueToken, map[string]any{"body": "pin target"}); code != 201 {
+		t.Fatalf("member post for pin = %d", code)
+	}
+	code, pinMsg := liveJSON(t, srv, "POST", "/api/v1/conversations/"+roleGroupID+"/messages", token, map[string]any{"body": "重要公告置顶候选"})
+	if code != 201 {
+		t.Fatalf("owner post for pin = %d", code)
+	}
+	pinMsgID, _ := pinMsg["data"].(map[string]any)["id"].(string)
+	if pinMsgID == "" {
+		t.Fatalf("pin target missing id: %v", pinMsg)
+	}
+	if code, _ := liveJSON(t, srv, "POST", "/api/v1/conversations/"+roleGroupID+"/messages/"+pinMsgID+"/pin", colleagueToken, nil); code != 403 {
+		t.Fatalf("member pin = %d, want 403", code)
+	}
+	if code, pinResp := liveJSON(t, srv, "POST", "/api/v1/conversations/"+roleGroupID+"/messages/"+pinMsgID+"/pin", token, nil); code != 200 {
+		t.Fatalf("owner pin = %d %v", code, pinResp)
+	} else if pinResp["pinned_message_id"] != pinMsgID {
+		t.Fatalf("pin response id mismatch: %v", pinResp)
+	}
+	if code, convRead := liveJSON(t, srv, "GET", "/api/v1/conversations/"+roleGroupID, token, nil); code != 200 {
+		t.Fatalf("get group after pin = %d", code)
+	} else if data, _ := convRead["data"].(map[string]any); data == nil || data["pinned_message_id"] != pinMsgID || data["pinned_body"] != "重要公告置顶候选" {
+		t.Fatalf("pinned fields not exposed: %v", convRead["data"])
+	}
+	if code, _ := liveJSON(t, srv, "POST", "/api/v1/conversations/"+roleGroupID+"/messages/"+uuid.NewString()+"/pin", token, nil); code != 404 {
+		t.Fatalf("pin missing message = %d, want 404", code)
+	}
+	if code, _ := liveJSON(t, srv, "DELETE", "/api/v1/conversations/"+roleGroupID+"/messages/"+uuid.NewString()+"/pin", token, nil); code != 404 {
+		t.Fatalf("unpin non-pinned message = %d, want 404", code)
+	}
+	if code, _ := liveJSON(t, srv, "DELETE", "/api/v1/conversations/"+roleGroupID+"/messages/"+pinMsgID+"/pin", colleagueToken, nil); code != 403 {
+		t.Fatalf("member unpin = %d, want 403", code)
+	}
+	if code, _ := liveJSON(t, srv, "DELETE", "/api/v1/conversations/"+roleGroupID+"/messages/"+pinMsgID+"/pin", token, nil); code != 200 {
+		t.Fatalf("owner unpin = %d", code)
+	}
+	if code, convRead := liveJSON(t, srv, "GET", "/api/v1/conversations/"+roleGroupID, token, nil); code != 200 {
+		t.Fatalf("get group after unpin = %d", code)
+	} else if data, _ := convRead["data"].(map[string]any); data == nil || data["pinned_message_id"] != nil && data["pinned_message_id"] != "" {
+		t.Fatalf("pinned_message_id should be cleared: %v", convRead["data"])
+	}
+	code, retractPinMsg := liveJSON(t, srv, "POST", "/api/v1/conversations/"+roleGroupID+"/messages", token, map[string]any{"body": "retract then pin"})
+	if code != 201 {
+		t.Fatalf("post retracted pin candidate = %d", code)
+	}
+	retractPinID, _ := retractPinMsg["data"].(map[string]any)["id"].(string)
+	if code, _ := liveJSON(t, srv, "POST", "/api/v1/conversations/"+roleGroupID+"/messages/"+retractPinID+"/retract", token, nil); code != 200 {
+		t.Fatalf("retract pin candidate = %d", code)
+	}
+	if code, _ := liveJSON(t, srv, "POST", "/api/v1/conversations/"+roleGroupID+"/messages/"+retractPinID+"/pin", token, nil); code != 400 {
+		t.Fatalf("pin retracted message = %d, want 400", code)
+	}
 	// my_role is exposed on conversation reads.
 	if code, convRead := liveJSON(t, srv, "GET", "/api/v1/conversations/"+roleGroupID, token, nil); code != 200 {
 		t.Fatalf("get role group = %d", code)

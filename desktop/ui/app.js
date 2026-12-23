@@ -1926,6 +1926,7 @@
     chatMentionPop: $("chatMentionPop"),
     chatDigestNote: $("chatDigestNote"),
     chatAnnounce: $("chatAnnounce"),
+    chatPinned: $("chatPinned"),
     btnDigest: $("btnDigest"),
     btnAutoDigest: $("btnAutoDigest"),
     btnChatMembers: $("btnChatMembers"),
@@ -2077,6 +2078,7 @@
           if (name === "conversation.updated" && ws.activeConv && d.conversation_id === ws.activeConv.id) {
             if (d.title) ws.activeConv.title = d.title;
             if (typeof d.announcement === "string") ws.activeConv.announcement = d.announcement;
+            if ("pinned_message_id" in d) { void reloadActiveConvMembers().then(() => renderMessages()); }
             renderChatHeader();
             if (ws.members.open) renderMembersPane();
           }
@@ -2478,6 +2480,41 @@
         }
       }
     }
+    if (W.chatPinned) {
+      const pid = String(c.pinned_message_id || "");
+      const canPin = c.kind !== "group" || c.my_role === "owner" || c.my_role === "admin";
+      W.chatPinned.innerHTML = "";
+      W.chatPinned.hidden = !pid;
+      if (pid) {
+        const tag = document.createElement("b");
+        tag.textContent = "置顶";
+        const body = document.createElement("span");
+        body.className = "chat-announce-body chat-pinned-body";
+        const from = c.pinned_from === "human" ? "我" : (c.pinned_from ? "@" + c.pinned_from : "");
+        body.textContent = (from ? from + "：" : "") + String(c.pinned_body || "已置顶消息");
+        body.title = "点击定位到原消息";
+        body.addEventListener("click", () => {
+          const target = W.chatMessages && W.chatMessages.querySelector('[data-msg-id="' + pid + '"]');
+          if (target) {
+            target.scrollIntoView({ block: "center", behavior: "smooth" });
+            target.classList.add("is-pinned-flash");
+            setTimeout(() => target.classList.remove("is-pinned-flash"), 1200);
+          } else {
+            showWsToast("置顶消息不在当前已加载的消息中");
+          }
+        });
+        W.chatPinned.appendChild(tag);
+        W.chatPinned.appendChild(body);
+        if (canPin) {
+          const off = document.createElement("button");
+          off.type = "button";
+          off.className = "mini";
+          off.textContent = "取消置顶";
+          off.addEventListener("click", () => { void pinChatMessage(pid, true); });
+          W.chatPinned.appendChild(off);
+        }
+      }
+    }
   }
   async function toggleAutoDigest() {
     const c = ws.activeConv;
@@ -2628,6 +2665,15 @@
         retractBtn.addEventListener("click", () => { void retractChatMessage(m.id); });
         meta.appendChild(retractBtn);
       }
+      if (!retracted && m.id && (ws.activeConv.kind !== "group" || ws.activeConv.my_role === "owner" || ws.activeConv.my_role === "admin")) {
+        const isPinned = String(ws.activeConv.pinned_message_id || "") === String(m.id);
+        const pinBtn = document.createElement("button");
+        pinBtn.type = "button";
+        pinBtn.className = "chat-retract-btn chat-pin-btn";
+        pinBtn.textContent = isPinned ? "取消置顶" : "置顶";
+        pinBtn.addEventListener("click", () => { void pinChatMessage(m.id, isPinned); });
+        meta.appendChild(pinBtn);
+      }
       const bubble = document.createElement("div");
       const isTask = !retracted && (m.kind === "dispatch" || m.kind === "handoff" || m.kind === "question" || m.kind === "result");
       bubble.className = "chat-bubble" + (isTask ? " is-task" : "") + (retracted ? " is-retracted" : "");
@@ -2694,6 +2740,20 @@
       row.appendChild(wrap);
       W.chatMessages.appendChild(row);
     });
+  }
+  async function pinChatMessage(messageID, unpin) {
+    const c = ws.activeConv;
+    if (!c || !messageID) return;
+    try {
+      if (unpin) {
+        await studio("DELETE", "/conversations/" + encodeURIComponent(c.id) + "/messages/" + encodeURIComponent(messageID) + "/pin");
+      } else {
+        await studio("POST", "/conversations/" + encodeURIComponent(c.id) + "/messages/" + encodeURIComponent(messageID) + "/pin", {});
+      }
+      await reloadActiveConvMembers();
+      renderMessages();
+      showWsToast(unpin ? "已取消置顶" : "已置顶消息");
+    } catch (e) { showWsToast(wsErr(e)); }
   }
   async function retractChatMessage(messageID) {
     const c = ws.activeConv;
@@ -3155,6 +3215,9 @@
         if (fresh.announcement !== undefined) ws.activeConv.announcement = fresh.announcement;
         if (fresh.my_role !== undefined) ws.activeConv.my_role = fresh.my_role;
         if (fresh.my_member_id !== undefined) ws.activeConv.my_member_id = fresh.my_member_id;
+        ["pinned_message_id", "pinned_by", "pinned_at", "pinned_body", "pinned_from"].forEach((k) => {
+          if (fresh[k] !== undefined) ws.activeConv[k] = fresh[k];
+        });
         ws.convs.forEach((x) => {
           if (x.id === c.id) {
             if (Array.isArray(fresh.members)) x.members = fresh.members;

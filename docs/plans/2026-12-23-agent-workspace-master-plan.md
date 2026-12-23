@@ -867,3 +867,10 @@
 - 测试：`TestConversationLoopLive` 覆盖普通成员设置 403、越界 301 400、开启 1 秒后立即发言 429、群主仍可发言 201、等待 1.1 秒后普通成员恢复 201、关闭慢速 200；`go test ./...` 与 live 测试全绿。
 - 双端：桌面端群聊管理面板新增慢速模式下拉（关闭 / 5 / 10 / 30 / 60 秒）；Web Agent 台群聊头部对群主/管理员新增慢速模式下拉选择。
 - 部署验证：arm64 引擎重建部署（备份 `.bak-slow`），容器 healthy；桌面 release 重建重启；Web 部署 Version ID `45106051-c558-449b-ad6a-64ecc61b0ad7`，`/studio?view=chat` 返回 200。
+
+### 2026-12-23 消息置顶（群主/管理员，单聊成员可置顶）
+
+- 引擎：新增 `POST /api/v1/conversations/{id}/messages/{messageID}/pin` 与 `DELETE .../pin`。群聊仅群主/管理员可置顶或取消置顶，单聊任意成员可操作；消息必须存在且未撤回（不存在 404，已撤回 400，取消置顶时若当前置顶不是该消息返回 404）。置顶信息写入会话 `metadata`（`pinned_message_id` / `pinned_by` / `pinned_at`），会话列表与详情返回 `pinned_message_id`、`pinned_by`、`pinned_at`、`pinned_body`、`pinned_from`，SSE 广播 `conversation.updated`。
+- 测试：`TestConversationLoopLive` 覆盖普通成员置顶 403、群主置顶 200、详情回显置顶正文、置顶不存在消息 404、取消非置顶消息 404、普通成员取消置顶 403、群主取消置顶 200、置顶已撤回消息 400；`go test ./...` 与 live 测试全绿。
+- 双端：桌面端聊天顶部新增置顶条（显示发送者与正文预览、点击定位到原消息、取消置顶按钮），消息元信息新增「置顶 / 取消置顶」按钮；Web Agent 台新增置顶提示条与消息置顶/取消置顶按钮，仅群主/管理员（或单聊成员）可见。
+- 部署验证：arm64 引擎重建部署（备份 `.bak-pin`、`.bak-pin2`），容器 healthy；桌面 release 重建重启；Web 部署 Version ID `5cd92297-f88d-4b3e-a4d9-49b60942bfa7`，`/studio?view=chat` 返回 200。

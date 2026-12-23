@@ -66,6 +66,7 @@ func OpenAPISpec(baseURL string) map[string]any {
 			"/api/v1/conversations/{id}/messages":                      map[string]any{"get": p("get", "List messages (before/after cursor)", "agents", true)["get"], "post": p("post", "Send message (@handle target or broadcast; optional references/sources citations)", "agents", true)["post"]},
 			"/api/v1/conversations/{id}/messages/search":               p("get", "Search message bodies within a conversation (q, before, limit)", "agents", true),
 			"/api/v1/conversations/{id}/messages/{messageID}/retract":  p("post", "Retract a message (sender or group owner; optional reason)", "agents", true),
+		"/api/v1/conversations/{id}/messages/{messageID}/pin":      map[string]any{"post": p("post", "Pin a message (group owner/admin or DM member)", "agents", true)["post"], "delete": p("delete", "Unpin the pinned message (group owner/admin or DM member)", "agents", true)["delete"]},
 			"/api/v1/conversations/{id}/messages/{messageID}/claim":    p("post", "Claim an open task card (dispatch/handoff/question)", "agents", true),
 			"/api/v1/conversations/{id}/messages/{messageID}/complete": p("post", "Mark a task card done", "agents", true),
 			"/api/v1/conversations/{id}/messages/{messageID}/retry":    p("post", "Reopen a claimed/done task card as open", "agents", true),

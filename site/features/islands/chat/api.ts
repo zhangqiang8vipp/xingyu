@@ -27,6 +27,11 @@ export type Conversation = {
   muted_all?: boolean;
   muted_all_until?: string;
   slow_mode_seconds?: number;
+  pinned_message_id?: string;
+  pinned_by?: string;
+  pinned_at?: string;
+  pinned_body?: string;
+  pinned_from?: string;
   my_role?: string;
   my_member_id?: string;
 };
@@ -162,6 +167,20 @@ export async function retractMessage(id: string, messageId: string, reason = "")
   await request(
     "/api/v1/conversations/" + encodeURIComponent(id) + "/messages/" + encodeURIComponent(messageId) + "/retract",
     { method: "POST", body: JSON.stringify({ reason }) },
+  );
+}
+
+export async function pinMessage(id: string, messageId: string): Promise<{ pinned_message_id: string; pinned_by?: string; pinned_at?: string }> {
+  return request(
+    "/api/v1/conversations/" + encodeURIComponent(id) + "/messages/" + encodeURIComponent(messageId) + "/pin",
+    { method: "POST" },
+  );
+}
+
+export async function unpinMessage(id: string, messageId: string): Promise<void> {
+  await request(
+    "/api/v1/conversations/" + encodeURIComponent(id) + "/messages/" + encodeURIComponent(messageId) + "/pin",
+    { method: "DELETE" },
   );
 }
 
