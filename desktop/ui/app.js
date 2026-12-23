@@ -4393,16 +4393,40 @@
   }
 
   /* ---- mentions ---- */
+  function mentionCandidatesFor(q) {
+    const c = ws.activeConv;
+    const members = c && Array.isArray(c.members) ? c.members : [];
+    const profiles = new Map(ws.agents.map((a) => [String(a.handle || "").toLowerCase(), a]));
+    const out = [];
+    const seen = new Set();
+    const push = (kind, value, label, hint) => {
+      const key = kind + ":" + String(value).toLowerCase();
+      if (!value || seen.has(key)) return;
+      seen.add(key);
+      const hay = [value, label, hint].join(" ").toLowerCase();
+      if (q && !hay.includes(q)) return;
+      out.push({ kind, value: String(value), label, hint });
+    };
+    members.filter((m) => m.member_type === "human" && m.handle).forEach((m) => {
+      push("human", m.handle, "@" + m.handle, m.display_name ? "人类成员 · " + m.display_name : "人类成员");
+    });
+    members.filter((m) => m.member_type !== "human").forEach((m) => {
+      const h = String(m.member_id || "");
+      const p = profiles.get(h.toLowerCase());
+      push("agent", h, "@" + h, p && p.online ? "在线" : "Agent · 离线会按未读补偿");
+    });
+    return out.slice(0, 8);
+  }
   function updateMentionPop() {
     const input = W.chatInput;
     const caret = input.selectionStart || input.value.length;
-    const m = /@([A-Za-z0-9_.-]*)$/.exec(input.value.slice(0, caret));
+    const m = /@([^\s@]*)$/.exec(input.value.slice(0, caret));
     if (!m) { W.chatMentionPop.hidden = true; return; }
-    const q = m[1].toLowerCase();
+    const q = m[1].trim().toLowerCase();
     const group = ws.activeConv && ws.activeConv.kind === "group";
     const canAll = group && (ws.activeConv.my_role === "owner" || ws.activeConv.my_role === "admin")
-      && (!q || "all".startsWith(q));
-    const cands = ws.agents.map((a) => a.handle).filter((h) => h && (!q || h.toLowerCase().includes(q))).slice(0, 6);
+      && (!q || "all".startsWith(q) || "全体成员".startsWith(q) || "所有人".startsWith(q));
+    const cands = mentionCandidatesFor(q);
     if (!cands.length && !canAll) { W.chatMentionPop.hidden = true; return; }
     W.chatMentionPop.innerHTML = "";
     if (canAll) {
@@ -4413,12 +4437,19 @@
       b.addEventListener("click", () => insertMention("all"));
       W.chatMentionPop.appendChild(b);
     }
-    cands.forEach((h) => {
+    cands.forEach((candidate) => {
       const b = document.createElement("button");
       b.type = "button";
       b.className = "chat-mention-item";
-      b.textContent = "@" + h;
-      b.addEventListener("click", () => insertMention(h));
+      const label = document.createElement("span");
+      label.className = "chat-mention-label";
+      label.textContent = candidate.label;
+      const hint = document.createElement("small");
+      hint.className = "chat-mention-hint";
+      hint.textContent = candidate.hint;
+      b.appendChild(label);
+      b.appendChild(hint);
+      b.addEventListener("click", () => insertMention(candidate.value));
       W.chatMentionPop.appendChild(b);
     });
     W.chatMentionPop.hidden = false;
@@ -4426,7 +4457,7 @@
   function insertMention(handle) {
     const input = W.chatInput;
     const caret = input.selectionStart || input.value.length;
-    const before = input.value.slice(0, caret).replace(/@([A-Za-z0-9_.-]*)$/, "");
+    const before = input.value.slice(0, caret).replace(/@([^\s@]*)$/, "");
     const insert = "@" + handle + " ";
     input.value = before + insert + input.value.slice(caret);
     W.chatMentionPop.hidden = true;
@@ -4437,6 +4468,12 @@
   W.chatInput.addEventListener("input", updateMentionPop);
   W.chatInput.addEventListener("keydown", (e) => {
     if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
+      const mentionItem = W.chatMentionPop.hidden ? null : W.chatMentionPop.querySelector(".chat-mention-item");
+      if (mentionItem) {
+        e.preventDefault();
+        mentionItem.click();
+        return;
+      }
       e.preventDefault();
       void sendChat();
     }

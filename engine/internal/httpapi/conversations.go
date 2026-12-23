@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/google/uuid"
@@ -535,6 +536,7 @@ type conversationMemberRow struct {
 	ID          string     `json:"member_id"`
 	Role        string     `json:"role"`
 	DisplayName string     `json:"display_name,omitempty"`
+	Handle      string     `json:"handle,omitempty"`
 	Muted       bool       `json:"muted,omitempty"`
 	MutedUntil  *time.Time `json:"muted_until,omitempty"`
 }
@@ -739,7 +741,7 @@ func (r *Router) loadConversations(req *http.Request, tx pgx.Tx, tenantID uuid.U
 	}
 	mq, err := tx.Query(req.Context(), `
 		SELECT m.conversation_id, m.member_type, m.member_id, m.role,
-		       COALESCE(p.display_name, ''), m.muted, m.muted_until
+		       COALESCE(p.display_name, ''), COALESCE(p.handle, ''), m.muted, m.muted_until
 		FROM agent_conversation_members m
 		LEFT JOIN principals p ON m.member_type = 'human' AND p.id::text = m.member_id
 		WHERE m.tenant_id = $1 AND m.conversation_id = ANY($2) AND m.left_at IS NULL
@@ -752,7 +754,7 @@ func (r *Router) loadConversations(req *http.Request, tx pgx.Tx, tenantID uuid.U
 	for mq.Next() {
 		var cid uuid.UUID
 		var m conversationMemberRow
-		if err := mq.Scan(&cid, &m.Type, &m.ID, &m.Role, &m.DisplayName, &m.Muted, &m.MutedUntil); err != nil {
+		if err := mq.Scan(&cid, &m.Type, &m.ID, &m.Role, &m.DisplayName, &m.Handle, &m.Muted, &m.MutedUntil); err != nil {
 			return nil, err
 		}
 		if i, ok := index[cid]; ok {
@@ -1564,6 +1566,45 @@ func extractMentions(body string, handles []string) []string {
 	return out
 }
 
+// extractHumanDisplayNameMentions matches literal @显示名 tokens, including
+// non-ASCII names that the handle-only token parser cannot scan.
+func extractHumanDisplayNameMentions(body string, nameToIDs map[string][]string) []string {
+	if body == "" || len(nameToIDs) == 0 {
+		return nil
+	}
+	out := make([]string, 0)
+	for i := 0; i < len(body); i++ {
+		if body[i] != '@' {
+			continue
+		}
+		if i > 0 {
+			if prev, _ := utf8.DecodeLastRuneInString(body[:i]); isMentionWordRune(prev) {
+				continue
+			}
+		}
+		for name, ids := range nameToIDs {
+			if name == "" {
+				continue
+			}
+			end := i + 1 + len(name)
+			if end > len(body) || !strings.EqualFold(body[i+1:end], name) {
+				continue
+			}
+			if end < len(body) {
+				if next, _ := utf8.DecodeRuneInString(body[end:]); isMentionWordRune(next) {
+					continue
+				}
+			}
+			out = append(out, ids...)
+		}
+	}
+	return out
+}
+
+func isMentionWordRune(r rune) bool {
+	return unicode.IsLetter(r) || unicode.IsDigit(r)
+}
+
 // isMentionAllToken reports whether a mention token addresses every member.
 func isMentionAllToken(raw string) bool {
 	v := strings.ToLower(strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(raw), "@")))
@@ -1806,13 +1847,14 @@ func (r *Router) postConversationMessage(w http.ResponseWriter, req *http.Reques
 		if err := rows.Err(); err != nil {
 			return err
 		}
-		// Human members are addressable by @handle (e.g. @zhang) for the "@me" message filter.
+		// Human members are addressable by @handle or their display name for the "@me" filter.
 		humanHandles := make([]string, 0)
 		humanHandleToID := map[string]string{}
+		humanNameToIDs := map[string][]string{}
 		humanIDSet := map[string]bool{}
 		if len(humanIDs) > 0 {
 			hrows, herr := tx.Query(req.Context(), `
-				SELECT id, COALESCE(handle, '') FROM principals
+				SELECT id, COALESCE(handle, ''), COALESCE(display_name, '') FROM principals
 				WHERE id = ANY($1) AND principal_type = 'user' AND status = 'active'
 			`, humanIDs)
 			if herr != nil {
@@ -1820,8 +1862,8 @@ func (r *Router) postConversationMessage(w http.ResponseWriter, req *http.Reques
 			}
 			for hrows.Next() {
 				var hid uuid.UUID
-				var handle string
-				if err := hrows.Scan(&hid, &handle); err != nil {
+				var handle, displayName string
+				if err := hrows.Scan(&hid, &handle, &displayName); err != nil {
 					hrows.Close()
 					return err
 				}
@@ -1830,6 +1872,9 @@ func (r *Router) postConversationMessage(w http.ResponseWriter, req *http.Reques
 				if h := strings.ToLower(strings.TrimSpace(handle)); h != "" {
 					humanHandleToID[h] = id
 					humanHandles = append(humanHandles, h)
+				}
+				if n := strings.ToLower(strings.TrimSpace(displayName)); n != "" {
+					humanNameToIDs[n] = append(humanNameToIDs[n], id)
 				}
 			}
 			hrows.Close()
@@ -1868,6 +1913,9 @@ func (r *Router) postConversationMessage(w http.ResponseWriter, req *http.Reques
 			if id, ok := humanHandleToID[v]; ok {
 				addMentionUser(id)
 			}
+			for _, id := range humanNameToIDs[v] {
+				addMentionUser(id)
+			}
 			if humanIDSet[v] {
 				addMentionUser(v)
 			}
@@ -1876,6 +1924,9 @@ func (r *Router) postConversationMessage(w http.ResponseWriter, req *http.Reques
 			if id, ok := humanHandleToID[strings.ToLower(h)]; ok {
 				addMentionUser(id)
 			}
+		}
+		for _, id := range extractHumanDisplayNameMentions(body, humanNameToIDs) {
+			addMentionUser(id)
 		}
 		toAgent, toAgents := resolveConversationRecipients(c.Kind, in.ToAgent, in.ToAgents, in.Broadcast, mentions, members)
 		replyTo := strings.TrimSpace(in.ReplyToID)

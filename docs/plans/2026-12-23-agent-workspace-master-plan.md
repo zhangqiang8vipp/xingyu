@@ -971,3 +971,11 @@
 - Web：会话操作区新增「@我 / 查看全部」开关；过滤态独立拉取与分页，不覆盖普通消息缓存，SSE/轮询同步与发送后刷新均携带 `mention=me`，空态提示「还没有 @你 或 @全体成员 的消息」。`npm run typecheck`、`npm run build` 通过并发布 Version ID `f22fe480-a013-41b5-9ac1-fe9ef8f74afd`，`/studio?view=chat` 返回 200。
 - 桌面端：聊天头部新增 `#btnChatMentionOnly` 开关与过滤态空文案；`loadMessages` / `loadOlderChatMessages` 携带 `mention=me`，过滤态不写普通会话缓存，切会话自动复位。`node --check app.js` 与 `cargo build --release --offline` 通过，已重启 PID 34732（exe 13:27:42）。
 - 部署：生产引擎 arm64 交叉编译上传，旧二进制备份 `xingyu-engine.bak-mentionme`，容器重建后 `/readyz` healthy（迁移仍为 0001–0026），生产 OpenAPI 已包含 `mention=me` 描述。
+
+### 2026-12-23 人类成员 @ 候选与中文显示名解析（引擎 + Web + 桌面端）
+
+- 引擎：会话成员响应新增人类 `handle`；发送消息时除 `@handle`、用户 UUID 与显式 `mentions` 外，支持按会话内活跃人类成员的 `display_name` 字面量解析 `@中文名`，写入 `metadata.mention_users`；人类提及仍不进入 Agent `mentions` 收件人路由。匹配要求 @ 前后为非字词边界，避免邮箱前缀和长姓名前缀误匹配。OpenAPI 描述同步。
+- 测试：`go test ./... -count=1` 全绿；`XINGYU_LIVE_DB_TEST=1 go test ./internal/httpapi -run TestConversationLoopLive` 通过。live 用例把同事显示名改为「同事小星」，校验成员响应含 handle/display_name、`@中文名` 进入同事 `mention=me` 结果且不泄漏给群主。
+- Web：@ 弹层合并会话内人类成员与 Agent，支持按 handle、显示名和中文名过滤，展示「人类成员 · 姓名」/在线状态；输入识别从 ASCII handle 扩展为非空白 token，回车选择首个候选。
+- 桌面端：@ 弹层改为会话成员候选（人类 + Agent），同样支持中文显示名过滤、副文案与回车选择；补充候选文本省略样式。
+- 验证与部署：Web `npm run typecheck`、`npm run build` 通过并发布 Version ID `795071a0-dd4d-4551-9e44-0a73bbc6aa2c`，`/studio?view=chat` 200；桌面 `node --check app.js`、`cargo build --release --offline` 通过并重启 PID 263468（exe 13:38:21）；arm64 引擎已部署，旧二进制备份 `xingyu-engine.bak-mentionpick`，`/readyz` healthy（迁移仍为 0001–0026），生产 OpenAPI 含人类显示名说明。

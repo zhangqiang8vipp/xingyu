@@ -862,18 +862,45 @@ export default function AgentChat({ demo, locale }: StudioProps) {
   }, [activeId, demo, refreshConversations, taskBusy, taskFilter]);
 
   const mentionCandidates = useMemo(() => {
-    const q = mentionQuery.toLowerCase();
-    return activeAgents
-      .filter(h => !q || h.toLowerCase().includes(q))
-      .slice(0, 6);
-  }, [activeAgents, mentionQuery]);
+    type Candidate = { value: string; label: string; hint: string; avatar: string; online?: boolean; kind: "agent" | "human" };
+    const q = mentionQuery.trim().toLowerCase();
+    const agentCandidates: Candidate[] = activeAgents.map(h => {
+      const profile = agentByHandle.get(h.toLowerCase());
+      return {
+        value: h,
+        label: "@" + h,
+        hint: profile?.online ? t("在线", "online") : t("离线 · 上线后按未读补偿", "offline · catches up later"),
+        avatar: profile?.display_name || h,
+        online: profile?.online,
+        kind: "agent",
+      };
+    });
+    const humanCandidates: Candidate[] = activeHumans
+      .filter(m => !!m.handle)
+      .map(m => ({
+        value: m.handle!,
+        label: "@" + m.handle,
+        hint: m.display_name ? t("人类成员 · ", "Human · ") + m.display_name : t("人类成员", "Human"),
+        avatar: m.display_name || m.handle!,
+        kind: "human",
+      }));
+    const seen = new Set<string>();
+    return [...humanCandidates, ...agentCandidates]
+      .filter(c => {
+        const key = c.kind + ":" + c.value.toLowerCase();
+        if (seen.has(key)) return false;
+        seen.add(key);
+        return !q || c.value.toLowerCase().includes(q) || c.hint.toLowerCase().includes(q) || c.avatar.toLowerCase().includes(q);
+      })
+      .slice(0, 8);
+  }, [activeAgents, activeHumans, agentByHandle, mentionQuery, t]);
   const mentionAllVisible = mentionOpen && canManageGroup && (
     mentionQuery === "" || mentionQuery === "@全体成员 " || "all".startsWith(mentionQuery.toLowerCase()) || "全体成员".startsWith(mentionQuery)
   );
 
   function handleInput(value: string, caret: number) {
     setInput(value);
-    const m = /@([A-Za-z0-9_.-]*)$/.exec(value.slice(0, caret));
+    const m = /@([^\s@]*)$/.exec(value.slice(0, caret));
     if (m) {
       setMentionQuery(m[1]);
       setMentionOpen(true);
@@ -885,7 +912,7 @@ export default function AgentChat({ demo, locale }: StudioProps) {
   function insertMention(handle: string) {
     const el = textareaRef.current;
     const caret = el?.selectionStart ?? input.length;
-    const before = input.slice(0, caret).replace(/@([A-Za-z0-9_.-]*)$/, "");
+    const before = input.slice(0, caret).replace(/@([^\s@]*)$/, "");
     const insert = "@" + handle + " ";
     const next = before + insert + input.slice(caret);
     setInput(next);
@@ -905,7 +932,7 @@ export default function AgentChat({ demo, locale }: StudioProps) {
         return;
       }
       if (mentionOpen && mentionCandidates.length > 0) {
-        insertMention(mentionCandidates[0]);
+        insertMention(mentionCandidates[0].value);
         return;
       }
       void send();
@@ -2040,20 +2067,19 @@ export default function AgentChat({ demo, locale }: StudioProps) {
         {error && <div className="xm-err" role="alert">{error}</div>}
         <footer className="xm-composer">
           {mentionOpen && (mentionAllVisible || mentionCandidates.length > 0) && <div className="xm-mentions" role="listbox">
-            <div className="xm-mentions-head">{t("选择要 @ 的 Agent（只唤醒被 @ 的 Agent）", "Mention an agent (only mentioned agents are woken)")}</div>
+            <div className="xm-mentions-head">{t("选择要 @ 的成员或 Agent（Agent 只在被 @ 时唤醒）", "Mention a member or agent (agents are woken only when mentioned)")}</div>
             {mentionAllVisible && <button role="option" aria-selected="false" onClick={() => insertMention("all")}>
               <span className="xm-av xm-h0" style={{ width: 22, height: 22, fontSize: 10, display: "inline-flex", alignItems: "center", justifyContent: "center", borderRadius: "50%" }}>全</span>
               <span>@all · {t("全体成员", "Everyone")}</span>
               <small>{t("仅群主和管理员可用", "Owner/admin only")}</small>
             </button>}
-            {mentionCandidates.map(h => {
-              const a = agentByHandle.get(h.toLowerCase());
-              return <button key={h} role="option" aria-selected="false" onClick={() => insertMention(h)}>
-                <Avatar name={h} size={22} online={a?.online} />
-                <span>@{h}</span>
-                <small>{a?.online ? t("在线", "online") : t("离线 · 上线后按未读补偿", "offline · will catch up on unread")}</small>
-              </button>;
-            })}
+            {mentionCandidates.map(c => (
+              <button key={c.kind + ":" + c.value} role="option" aria-selected="false" onClick={() => insertMention(c.value)}>
+                <Avatar name={c.avatar} size={22} online={c.online} />
+                <span>{c.label}</span>
+                <small>{c.hint}</small>
+              </button>
+            ))}
           </div>}
           {replyTarget && <div className="xm-reply-bar">
             <span className="xm-reply-text">{t("回复", "Replying to")} <b>{replyTarget.author}</b>：{replyTarget.body || t("（无正文）", "(empty)")}</span>

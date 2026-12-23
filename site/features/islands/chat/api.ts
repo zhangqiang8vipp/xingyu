@@ -5,6 +5,7 @@ export type ChatMember = {
   member_id: string;
   role: string;
   display_name?: string;
+  handle?: string;
   muted?: boolean;
   muted_until?: string;
 };

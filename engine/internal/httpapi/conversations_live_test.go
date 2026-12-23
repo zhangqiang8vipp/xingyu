@@ -979,7 +979,25 @@ func TestConversationLoopLive(t *testing.T) {
 	if code, _ := liveJSON(t, srv, "PATCH", memberPath+"?type=human", token, map[string]any{"role": "member"}); code != 200 {
 		t.Fatalf("demote admin after @all = %d", code)
 	}
-	// @me filter: a human member named via @handle sees it in mention=me; @all messages count for everyone.
+	// @me filter: a human member named via @handle or Chinese display name sees it; @all counts for everyone.
+	if _, err := adminPool.Exec(ctx, `UPDATE principals SET display_name = $2 WHERE id = $1`, colleagueID, "同事小星"); err != nil {
+		t.Fatalf("update colleague display name: %v", err)
+	}
+	if code, detail := liveJSON(t, srv, "GET", "/api/v1/conversations/"+roleGroupID, token, nil); code != 200 {
+		t.Fatalf("get conversation members = %d %v", code, detail)
+	} else if conv, _ := detail["data"].(map[string]any); conv != nil {
+		members, _ := conv["members"].([]any)
+		foundHandle := false
+		for _, raw := range members {
+			m, _ := raw.(map[string]any)
+			if m["member_id"] == colleagueID.String() {
+				foundHandle = m["handle"] == "colleague-"+suffix && m["display_name"] == "同事小星"
+			}
+		}
+		if !foundHandle {
+			t.Fatalf("colleague handle/display_name missing from member payload: %v", conv)
+		}
+	}
 	pingBody := "ping-colleague " + suffix
 	code, pingResp := liveJSON(t, srv, "POST", "/api/v1/conversations/"+roleGroupID+"/messages", token, map[string]any{"body": "@colleague-" + suffix + " " + pingBody})
 	if code != 201 {
@@ -990,19 +1008,32 @@ func TestConversationLoopLive(t *testing.T) {
 	if pingID == "" {
 		t.Fatalf("human @mention response missing id: %v", pingResp)
 	}
+	displayBody := "display-ping " + suffix
+	code, displayPingResp := liveJSON(t, srv, "POST", "/api/v1/conversations/"+roleGroupID+"/messages", token, map[string]any{"body": "@同事小星 " + displayBody})
+	if code != 201 {
+		t.Fatalf("Chinese display-name @mention post = %d %v", code, displayPingResp)
+	}
+	displayPingData, _ := displayPingResp["data"].(map[string]any)
+	displayPingID, _ := displayPingData["id"].(string)
+	if displayPingID == "" {
+		t.Fatalf("display-name mention response missing id: %v", displayPingResp)
+	}
 	if code, _ := liveJSON(t, srv, "GET", "/api/v1/conversations/"+roleGroupID+"/messages?mention=all", token, nil); code != 400 {
 		t.Fatalf("invalid mention filter = %d, want 400", code)
 	}
 	if code, colPage := liveJSON(t, srv, "GET", "/api/v1/conversations/"+roleGroupID+"/messages?limit=100&mention=me", colleagueToken, nil); code != 200 {
 		t.Fatalf("colleague mention=me = %d %v", code, colPage)
 	} else {
-		foundPing, foundAll, leaked := false, false, false
+		foundPing, foundDisplayPing, foundAll, leaked := false, false, false, false
 		for _, raw := range colPage["data"].([]any) {
 			m := raw.(map[string]any)
 			id, _ := m["id"].(string)
 			body, _ := m["body"].(string)
 			if id == pingID || strings.Contains(body, pingBody) {
 				foundPing = true
+			}
+			if id == displayPingID || strings.Contains(body, displayBody) {
+				foundDisplayPing = true
 			}
 			if strings.Contains(body, "admin notice") || strings.Contains(body, "开会") {
 				foundAll = true
@@ -1011,8 +1042,8 @@ func TestConversationLoopLive(t *testing.T) {
 				leaked = true
 			}
 		}
-		if !foundPing || !foundAll || leaked {
-			t.Fatalf("colleague mention=me unexpected: ping=%v all=%v leaked=%v page=%v", foundPing, foundAll, leaked, colPage)
+		if !foundPing || !foundDisplayPing || !foundAll || leaked {
+			t.Fatalf("colleague mention=me unexpected: ping=%v displayPing=%v all=%v leaked=%v page=%v", foundPing, foundDisplayPing, foundAll, leaked, colPage)
 		}
 	}
 	if code, ownerPage := liveJSON(t, srv, "GET", "/api/v1/conversations/"+roleGroupID+"/messages?limit=100&mention=me", token, nil); code != 200 {
@@ -1020,7 +1051,7 @@ func TestConversationLoopLive(t *testing.T) {
 	} else {
 		for _, raw := range ownerPage["data"].([]any) {
 			m := raw.(map[string]any)
-			if id, _ := m["id"].(string); id == pingID {
+			if id, _ := m["id"].(string); id == pingID || id == displayPingID {
 				t.Fatalf("owner mention=me leaked colleague mention: %v", m)
 			}
 		}
