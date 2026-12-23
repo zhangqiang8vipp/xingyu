@@ -202,13 +202,17 @@ func (s *Server) handleConversationRead(ctx context.Context, pc *domain.Principa
 		Limit          *int   `json:"limit"`
 		Compact        bool   `json:"compact"`
 		Full           bool   `json:"full"`
-		MaxBodyChars   int    `json:"max_body_chars"`
+		MaxBodyChars   *int   `json:"max_body_chars"`
 	}
 	if err := json.Unmarshal(raw, &in); err != nil {
 		return nil, err
 	}
 	if _, err := parseMCPLimit(in.Limit, 15, 50); err != nil {
 		return nil, err
+	}
+	maxBody, maxBodyErr := parseMCPRange("max_body_chars", in.MaxBodyChars, 480, 1, 4000)
+	if maxBodyErr != nil {
+		return nil, maxBodyErr
 	}
 	room, convID, err := s.resolveConversationRoom(ctx, pc, in.ConversationID, in.Room)
 	if err != nil {
@@ -218,7 +222,7 @@ func (s *Server) handleConversationRead(ctx context.Context, pc *domain.Principa
 	forwardMap := map[string]any{
 		"room": room, "for_agent": in.ForAgent, "mention": in.Mention,
 		"kind": in.Kind, "only_open": in.OnlyOpen, "unread": in.Unread, "after": in.After, "before": in.Before,
-		"mark_read": in.MarkRead, "limit": in.Limit, "compact": in.Compact, "full": in.Full, "max_body_chars": in.MaxBodyChars,
+		"mark_read": in.MarkRead, "limit": in.Limit, "compact": in.Compact, "full": in.Full, "max_body_chars": maxBody,
 	}
 	if forAgent != "" {
 		forwardMap["reader"] = "agent:" + forAgent

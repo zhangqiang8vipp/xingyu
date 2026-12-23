@@ -699,7 +699,7 @@ func (s *Server) handleRoomRead(ctx context.Context, pc *domain.PrincipalContext
 		NodeID          string `json:"node_id"`          // machine identifier when claiming (prevents duplicate execution across multiple PCs)
 		Compact         bool   `json:"compact"`          // optional: fold older messages into a single checkpoint summary
 		Full            bool   `json:"full"`             // optional: return untruncated bodies & all rooms_meta
-		MaxBodyChars    int    `json:"max_body_chars"`   // optional: per-message rune cap when full=false (default 480)
+		MaxBodyChars    *int   `json:"max_body_chars"`   // optional: per-message rune cap when full=false (default 480)
 		IncludeArchived bool   `json:"include_archived"` // optional: include compacted/archived messages
 		Limit           *int   `json:"limit"`
 		Reader          string `json:"reader"`    // optional named read cursor, e.g. "codex-main"
@@ -721,6 +721,10 @@ func (s *Server) handleRoomRead(ctx context.Context, pc *domain.PrincipalContext
 	if limitErr != nil {
 		return nil, limitErr
 	}
+	maxBody, maxBodyErr := parseMCPRange("max_body_chars", in.MaxBodyChars, 480, 1, 4000)
+	if maxBodyErr != nil {
+		return nil, maxBodyErr
+	}
 	forAgent := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(in.ForAgent), "@"))
 	readerKey := resolveRoomReaderKey(pc, forAgent, in.Reader)
 	if s.appPool == nil {
@@ -728,12 +732,6 @@ func (s *Server) handleRoomRead(ctx context.Context, pc *domain.PrincipalContext
 	}
 	room := normalizeRoom(in.Room)
 	sessionFilter := strings.TrimSpace(in.Session)
-	maxBody := in.MaxBodyChars
-	if maxBody <= 0 {
-		maxBody = 480
-	} else if maxBody > 4000 {
-		maxBody = 4000
-	}
 	claimFor := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(in.ClaimFor), "@"))
 	nodeID := strings.TrimSpace(in.NodeID)
 	if nodeID == "" && claimFor != "" {

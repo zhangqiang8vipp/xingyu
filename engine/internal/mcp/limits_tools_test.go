@@ -982,3 +982,78 @@ func TestDocumentGetModeAndArgumentScoping(t *testing.T) {
 		}
 	}
 }
+
+// room_read, conversation_read and conversation_search validate max_body_chars strictly
+// (1..4000, default 480) instead of silently clamping out-of-range values.
+func TestRoomAndSearchMaxBodyCharsValidation(t *testing.T) {
+	srv := NewServer(nil, nil, nil, nil, nil, nil, nil, nil)
+	pc := &domain.PrincipalContext{
+		TenantID:     uuid.New(),
+		ActorID:      uuid.New(),
+		ToolProfiles: []string{"reader", "writer"},
+		Scopes:       map[string]bool{"knowledge:read": true},
+	}
+	call := func(tool, args string) RPCResponse {
+		return srv.Dispatch(context.Background(), pc, RPCRequest{
+			JSONRPC: "2.0", ID: []byte("1"), Method: "tools/call",
+			Params: []byte(`{"name":"` + tool + `","arguments":` + args + `}`),
+		})
+	}
+
+	bad := []struct{ tool, args string }{
+		{"room_read", `{"max_body_chars":0}`},
+		{"room_read", `{"max_body_chars":-1}`},
+		{"room_read", `{"max_body_chars":4001}`},
+		{"room_read", `{"full":true,"max_body_chars":0}`},
+		{"conversation_read", `{"max_body_chars":0}`},
+		{"conversation_read", `{"max_body_chars":-5}`},
+		{"conversation_read", `{"max_body_chars":5000}`},
+		{"conversation_search", `{"q":"x","max_body_chars":0}`},
+		{"conversation_search", `{"q":"x","max_body_chars":-1}`},
+		{"conversation_search", `{"q":"x","max_body_chars":4001}`},
+		{"conversation_search", `{"q":"x","full":true,"max_body_chars":0}`},
+	}
+	for _, tc := range bad {
+		r := call(tc.tool, tc.args)
+		if r.Error == nil || !strings.Contains(r.Error.Message, "max_body_chars must be between 1 and 4000") {
+			t.Errorf("%s %s: got %+v, want max_body_chars range error", tc.tool, tc.args, r.Error)
+		}
+	}
+
+	// Valid bounds pass validation: room_read returns an empty page without a DB.
+	for _, args := range []string{`{}`, `{"max_body_chars":1}`, `{"max_body_chars":4000}`, `{"full":true,"max_body_chars":4000}`} {
+		if r := call("room_read", args); r.Error != nil || r.Result == nil {
+			t.Errorf("room_read %s: got %+v, want empty page", args, r)
+		}
+	}
+	// conversation_search valid bounds reach the DB check instead of failing validation.
+	for _, args := range []string{`{"q":"x","max_body_chars":1}`, `{"q":"x","max_body_chars":4000}`, `{"q":"x","full":true,"max_body_chars":4000}`} {
+		r := call("conversation_search", args)
+		if r.Error == nil || !strings.Contains(r.Error.Message, "db unavailable") {
+			t.Errorf("conversation_search %s: got %+v, want db unavailable", args, r.Error)
+		}
+	}
+
+	want := map[string]string{
+		"room_read":           "max_body_chars is 1..4000 (default 480; anything else 400)",
+		"conversation_read":   "max_body_chars is 1..4000 (default 480; anything else 400)",
+		"conversation_search": "max_body_chars (1..4000, default 480; anything else is rejected with 400",
+	}
+	seen := map[string]bool{}
+	for _, td := range srv.tools {
+		if phrase, ok := want[td.Name]; ok {
+			seen[td.Name] = true
+			if !strings.Contains(td.Description, phrase) {
+				t.Errorf("%s description missing %q", td.Name, phrase)
+			}
+		}
+	}
+	for name := range want {
+		if !seen[name] {
+			t.Errorf("tool %s not found in registry", name)
+		}
+	}
+	if !strings.Contains(productManualMarkdown, "max_body_chars 1..4000 default 480") {
+		t.Error("product manual missing max_body_chars range")
+	}
+}

@@ -27,7 +27,7 @@ func conversationSearchTool() ToolDef {
 		Toolset: "rooms",
 		Description: "Use to find earlier Agent Desk messages by keyword (case-insensitive substring of the body) instead of paging whole threads. " +
 			"Pass q (required); optional conversation_id or room narrows to one conversation you belong to, conversation_ids (array of up to 50 conversation UUIDs, only conversations you belong to) narrows an all-conversations search and cannot be combined with conversation_id/room, for_agent scopes to conversations where that agent is a member (conversation membership only), kind filters message kind (chat|handoff|decision|question|status|review|dispatch|result|checkpoint), from_agent filters the message sender handle (case-insensitive, e.g. @claude or claude; human messages have no sender), before=<message_id> pages older matches, limit is 1..50 (default 20). " +
-			"Retracted/compacted messages and deleted conversations are excluded; bodies are truncated to max_body_chars (default 480, full=true lifts it).",
+			"Retracted/compacted messages and deleted conversations are excluded; bodies are truncated to max_body_chars (1..4000, default 480; anything else is rejected with 400; full=true lifts it).",
 		InputSchema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
@@ -110,7 +110,7 @@ func (s *Server) handleConversationSearch(ctx context.Context, pc *domain.Princi
 		FromAgent       string   `json:"from_agent"`
 		Limit           *int     `json:"limit"`
 		Before          string   `json:"before"`
-		MaxBodyChars    int      `json:"max_body_chars"`
+		MaxBodyChars    *int     `json:"max_body_chars"`
 		Full            bool     `json:"full"`
 	}
 	if err := json.Unmarshal(raw, &in); err != nil {
@@ -127,13 +127,12 @@ func (s *Server) handleConversationSearch(ctx context.Context, pc *domain.Princi
 	if err != nil {
 		return nil, err
 	}
-	maxBody := in.MaxBodyChars
+	maxBody, maxBodyErr := parseMCPRange("max_body_chars", in.MaxBodyChars, 480, 1, 4000)
+	if maxBodyErr != nil {
+		return nil, maxBodyErr
+	}
 	if in.Full {
 		maxBody = 0
-	} else if maxBody <= 0 {
-		maxBody = 480
-	} else if maxBody > 4000 {
-		maxBody = 4000
 	}
 	forAgent := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(in.ForAgent), "@"))
 	kind := strings.ToLower(strings.TrimSpace(in.Kind))
