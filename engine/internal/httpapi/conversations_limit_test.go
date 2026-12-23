@@ -3,6 +3,7 @@ package httpapi
 import (
 	"encoding/json"
 	"errors"
+	"net/http"
 	"strings"
 	"testing"
 
@@ -68,6 +69,39 @@ func TestConversationLimitOpenAPISummaries(t *testing.T) {
 	} {
 		if !strings.Contains(spec, want) {
 			t.Fatalf("OpenAPI spec missing summary fragment %q", want)
+		}
+	}
+}
+
+func TestParseConversationForAgent(t *testing.T) {
+	for _, tc := range []struct{ raw, want string }{
+		{"", ""},
+		{"   ", ""},
+		{"claude", "claude"},
+		{" @Claude ", "claude"},
+		{"Codex", "codex"},
+		{"agent.one-2", "agent.one-2"},
+	} {
+		got, err := parseConversationForAgent(tc.raw)
+		if err != nil || got != tc.want {
+			t.Fatalf("parseConversationForAgent(%q) = %q err=%v, want %q", tc.raw, got, err, tc.want)
+		}
+	}
+	for _, bad := range []string{"@", " @ ", "a b", "claude\tx", strings.Repeat("a", 65)} {
+		_, err := parseConversationForAgent(bad)
+		appErr, ok := err.(*domain.AppError)
+		if !ok || appErr.HTTPStatus != http.StatusBadRequest || appErr.Message != "for_agent must be an agent handle" {
+			t.Fatalf("parseConversationForAgent(%q) err = %v, want 400 for_agent must be an agent handle", bad, err)
+		}
+	}
+}
+
+func TestConversationForAgentOpenAPISummary(t *testing.T) {
+	raw, _ := json.Marshal(OpenAPISpec(""))
+	spec := string(raw)
+	for _, want := range []string{"for_agent=", "inbox view", "echoed as for_agent/reader"} {
+		if !strings.Contains(spec, want) {
+			t.Fatalf("OpenAPI message list summary missing %q", want)
 		}
 	}
 }

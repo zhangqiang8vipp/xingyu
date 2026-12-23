@@ -1229,10 +1229,19 @@ func (r *Router) listConversationMessages(w http.ResponseWriter, req *http.Reque
 		domain.WriteError(w, pc.RequestID, oerr)
 		return
 	}
+	forAgent, ferr := parseConversationForAgent(q.Get("for_agent"))
+	if ferr != nil {
+		domain.WriteError(w, pc.RequestID, ferr)
+		return
+	}
 	limit, lerr := parseConversationLimit(q.Get("limit"), 50)
 	if lerr != nil {
 		domain.WriteError(w, pc.RequestID, lerr)
 		return
+	}
+	readerKey := roomUserReaderKey(pc)
+	if forAgent != "" {
+		readerKey = "agent:" + forAgent
 	}
 	messages := make([]conversationMessage, 0)
 	hasMore := false
@@ -1275,10 +1284,21 @@ func (r *Router) listConversationMessages(w http.ResponseWriter, req *http.Reque
 			where += " AND (created_at, id) < ($3, $4)"
 			args = append(args, at, id)
 		}
+		if forAgent != "" {
+			// Agent inbox view: keep messages addressed to the agent (to_agent/to_agents) or broadcast.
+			args = append(args, forAgent)
+			where += fmt.Sprintf(" AND ((COALESCE(to_agent, '') = '' AND cardinality(to_agents) = 0) OR LOWER(to_agent) = $%[1]d OR EXISTS (SELECT 1 FROM unnest(to_agents) ta WHERE LOWER(ta) = $%[1]d))", len(args))
+		}
 		if mention == "me" {
-			// @me view: messages that mention all members or explicitly name the caller.
-			args = append(args, fmt.Sprintf(`["%s"]`, pc.EffectiveUserID().String()))
-			where += fmt.Sprintf(" AND (COALESCE((metadata->>'mention_all')::boolean, FALSE) = TRUE OR COALESCE(metadata->'mention_users', '[]'::jsonb) @> $%d::jsonb)", len(args))
+			if forAgent != "" {
+				// @me view for an agent: mention_all or the agent handle listed in mentions[].
+				args = append(args, forAgent)
+				where += fmt.Sprintf(" AND (COALESCE((metadata->>'mention_all')::boolean, FALSE) = TRUE OR EXISTS (SELECT 1 FROM unnest(mentions) mm WHERE LOWER(mm) = $%d))", len(args))
+			} else {
+				// @me view: messages that mention all members or explicitly name the caller.
+				args = append(args, fmt.Sprintf(`["%s"]`, pc.EffectiveUserID().String()))
+				where += fmt.Sprintf(" AND (COALESCE((metadata->>'mention_all')::boolean, FALSE) = TRUE OR COALESCE(metadata->'mention_users', '[]'::jsonb) @> $%d::jsonb)", len(args))
+			}
 		}
 		if kindFilter != "" {
 			args = append(args, kindFilter)
@@ -1329,16 +1349,34 @@ func (r *Router) listConversationMessages(w http.ResponseWriter, req *http.Reque
 				nextCursor = messages[0].ID.String()
 			}
 		}
-		// Unread count for this conversation under the caller's human read cursor.
-		_ = tx.QueryRow(req.Context(), `
+		// Unread count under the caller's read cursor (user:<uuid>), or agent:<handle> for the
+		// for_agent view where only messages addressed to the agent or broadcast are counted,
+		// narrowed by the same kind/only_open/mention=me filters applied to the page.
+		unreadSQL := `
 			SELECT COUNT(*) FROM agent_room_messages msg
 			LEFT JOIN agent_room_read_state rs
 			  ON rs.tenant_id = msg.tenant_id AND rs.room = $2 AND rs.reader = $3
 			WHERE msg.tenant_id = $1 AND msg.conversation_id = $4
 			  AND COALESCE((msg.metadata->>'compacted')::boolean, FALSE) = FALSE
 			  AND COALESCE((msg.metadata->>'retracted')::boolean, FALSE) = FALSE
-			  AND (rs.last_read_at IS NULL OR (msg.created_at, msg.id) > (rs.last_read_at, rs.last_read_id))
-		`, pc.TenantID, c.Room, roomUserReaderKey(pc), c.ID).Scan(&unread)
+			  AND (rs.last_read_at IS NULL OR (msg.created_at, msg.id) > (rs.last_read_at, rs.last_read_id))`
+		unreadArgs := []any{pc.TenantID, c.Room, readerKey, c.ID}
+		if forAgent != "" {
+			unreadArgs = append(unreadArgs, forAgent)
+			unreadSQL += fmt.Sprintf(" AND ((COALESCE(msg.to_agent, '') = '' AND cardinality(msg.to_agents) = 0) OR LOWER(msg.to_agent) = $%[1]d OR EXISTS (SELECT 1 FROM unnest(msg.to_agents) ta WHERE LOWER(ta) = $%[1]d))", len(unreadArgs))
+			if kindFilter != "" {
+				unreadArgs = append(unreadArgs, kindFilter)
+				unreadSQL += fmt.Sprintf(" AND msg.kind = $%d", len(unreadArgs))
+			}
+			if onlyOpen {
+				unreadSQL += " AND msg.status = 'open'"
+			}
+			if mention == "me" {
+				unreadArgs = append(unreadArgs, forAgent)
+				unreadSQL += fmt.Sprintf(" AND (COALESCE((msg.metadata->>'mention_all')::boolean, FALSE) = TRUE OR EXISTS (SELECT 1 FROM unnest(msg.mentions) mm WHERE LOWER(mm) = $%d))", len(unreadArgs))
+			}
+		}
+		_ = tx.QueryRow(req.Context(), unreadSQL, unreadArgs...).Scan(&unread)
 		return nil
 	})
 	if err != nil {
@@ -1348,6 +1386,7 @@ func (r *Router) listConversationMessages(w http.ResponseWriter, req *http.Reque
 	domain.WriteJSON(w, http.StatusOK, map[string]any{
 		"data": messages, "messages": messages, "has_more": hasMore, "next_cursor": nextCursor,
 		"order": "desc", "unread": unread, "kind": kindFilter, "only_open": onlyOpen,
+		"for_agent": forAgent, "reader": readerKey,
 	})
 }
 
@@ -1447,6 +1486,22 @@ func parseConversationOnlyOpen(raw string) (bool, error) {
 // trimmed, lowercase, leading '@' stripped (same handle form as for_agent). Empty = no filter.
 func parseConversationSearchSender(raw string) string {
 	return strings.ToLower(strings.TrimPrefix(strings.TrimSpace(raw), "@"))
+}
+
+// parseConversationForAgent normalizes the optional for_agent view of the message list: an
+// active agent handle (optional leading @, case-insensitive). Absent means the caller's human
+// view. Present-but-empty handles, oversized handles and handles with whitespace are 400 so a
+// typo cannot silently fall back to the human view.
+func parseConversationForAgent(raw string) (string, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return "", nil
+	}
+	h := strings.ToLower(strings.TrimPrefix(raw, "@"))
+	if h == "" || len(h) > 64 || strings.ContainsAny(h, " \t\r\n") {
+		return "", domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "for_agent must be an agent handle", nil)
+	}
+	return h, nil
 }
 
 func (r *Router) searchConversationMessages(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
