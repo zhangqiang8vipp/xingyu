@@ -21,6 +21,9 @@ import {
   getFeatures,
   isBroadcast,
   listAgents,
+  createAgentProfile,
+  updateAgentProfile,
+  disableAgentProfile,
   listConversations,
   listConversationTasks,
   listMessages,
@@ -230,6 +233,16 @@ export default function AgentChat({ demo, locale }: StudioProps) {
   const [newTitle, setNewTitle] = useState("");
   const [newPicked, setNewPicked] = useState<string[]>([]);
   const [newBusy, setNewBusy] = useState(false);
+  const [agentFormOpen, setAgentFormOpen] = useState(false);
+  const [agentEditHandle, setAgentEditHandle] = useState("");
+  const [agentHandle, setAgentHandle] = useState("");
+  const [agentDisplay, setAgentDisplay] = useState("");
+  const [agentRuntime, setAgentRuntime] = useState("cli");
+  const [agentVisibility, setAgentVisibility] = useState("workspace");
+  const [agentAvatar, setAgentAvatar] = useState("");
+  const [agentCaps, setAgentCaps] = useState("{}");
+  const [agentBusy, setAgentBusy] = useState(false);
+  const [agentErr, setAgentErr] = useState("");
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const [searchScope, setSearchScope] = useState<"conv" | "all">("conv");
@@ -901,6 +914,98 @@ export default function AgentChat({ demo, locale }: StudioProps) {
       setError(errText(e));
     } finally {
       setNewBusy(false);
+    }
+  }
+
+  async function reloadAgents() {
+    if (demo) return;
+    try {
+      setAgents(await listAgents());
+    } catch (e) {
+      setError(errText(e));
+    }
+  }
+
+  function openAgentForm(a?: AgentProfile) {
+    setAgentErr("");
+    if (a) {
+      setAgentEditHandle(a.handle);
+      setAgentHandle(a.handle);
+      setAgentDisplay(a.display_name || "");
+      setAgentRuntime(a.runtime_kind || "cli");
+      setAgentVisibility(a.visibility || "workspace");
+      setAgentAvatar(a.avatar_url || "");
+      setAgentCaps(JSON.stringify(a.capabilities || {}, null, 2));
+    } else {
+      setAgentEditHandle("");
+      setAgentHandle("");
+      setAgentDisplay("");
+      setAgentRuntime("cli");
+      setAgentVisibility("workspace");
+      setAgentAvatar("");
+      setAgentCaps("{}");
+    }
+    setAgentFormOpen(true);
+  }
+
+  async function submitAgentForm() {
+    if (agentBusy) return;
+    const handle = agentHandle.trim().replace(/^@/, "").toLowerCase();
+    if (!agentEditHandle && !/^[a-z0-9][a-z0-9._-]{0,31}$/.test(handle)) {
+      setAgentErr(t("标识需为 1–32 位小写字母、数字或 . _ -，且不能以符号开头", "Handle must be 1-32 lowercase letters, digits, or . _ - and not start with punctuation"));
+      return;
+    }
+    let caps: Record<string, unknown> = {};
+    const rawCaps = agentCaps.trim();
+    if (rawCaps) {
+      try {
+        const parsed = JSON.parse(rawCaps);
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("not object");
+        caps = parsed as Record<string, unknown>;
+      } catch {
+        setAgentErr(t("能力配置必须是合法的 JSON 对象", "Capabilities must be a valid JSON object"));
+        return;
+      }
+    }
+    setAgentBusy(true);
+    setAgentErr("");
+    try {
+      const payload = {
+        display_name: agentDisplay.trim(),
+        runtime_kind: agentRuntime,
+        visibility: agentVisibility,
+        avatar_url: agentAvatar.trim(),
+        capabilities: caps,
+      };
+      if (agentEditHandle) {
+        await updateAgentProfile(agentEditHandle, payload);
+      } else {
+        await createAgentProfile({ ...payload, handle });
+        setNewPicked(prev => (prev.includes(handle) ? prev : [...prev, handle]));
+        setNewScope(prev => (prev === "org" ? "mine" : prev));
+      }
+      await reloadAgents();
+      setAgentFormOpen(false);
+    } catch (e) {
+      setAgentErr(errText(e));
+    } finally {
+      setAgentBusy(false);
+    }
+  }
+
+  async function disableAgentProfileAction(handle: string) {
+    if (demo || agentBusy) return;
+    setAgentBusy(true);
+    setAgentErr("");
+    try {
+      await disableAgentProfile(handle);
+      setNewPicked(prev => prev.filter(h => h.toLowerCase() !== handle.toLowerCase()));
+      await reloadAgents();
+      setAgentFormOpen(false);
+    } catch (e) {
+      setAgentErr(errText(e));
+    } finally {
+      setAgentBusy(false);
     }
   }
 
@@ -1752,6 +1857,10 @@ export default function AgentChat({ demo, locale }: StudioProps) {
             </button>
           ))}
         </div>
+        <div className="xm-agent-manage">
+          <button type="button" className="xm-chip-textbtn" onClick={() => openAgentForm()}>{t("＋ 登记我的 Agent", "+ Register my agent")}</button>
+          <span className="xm-hint">{t("登记的 Agent 可被组织成员发现并拉进群聊", "Registered agents are discoverable by your organization")}</span>
+        </div>
         <div className="xm-pick-list">
           {scopedAgents.length === 0 && <div className="xm-empty-list">
             {newScope === "mine" ? t("你还没有登记自己的 Agent", "You have no personal agents yet")
@@ -1761,11 +1870,14 @@ export default function AgentChat({ demo, locale }: StudioProps) {
           {scopedAgents.map(a => {
             const on = newPicked.some(h => h.toLowerCase() === a.handle.toLowerCase());
             const detail = [scopeLabel(a), a.nodes && a.nodes.length > 0 ? a.nodes.join(" · ") : a.runtime_kind].filter(Boolean).join(" · ");
-            return <button key={a.handle} className={"xm-pick" + (on ? " is-on" : "")} onClick={() => togglePicked(a.handle)}>
-              <Avatar name={a.handle} size={28} online={a.online} />
-              <span className="xm-pick-name"><strong>@{a.handle}</strong><small>{detail}</small></span>
-              <i className="xm-pick-check">{on && <Icon name="check" size={13} />}</i>
-            </button>;
+            return <div key={a.handle} className="xm-pick-row">
+              <button type="button" className={"xm-pick" + (on ? " is-on" : "")} onClick={() => togglePicked(a.handle)}>
+                <Avatar name={a.handle} size={28} online={a.online} />
+                <span className="xm-pick-name"><strong>@{a.handle}</strong><small>{detail}</small></span>
+                <i className="xm-pick-check">{on && <Icon name="check" size={13} />}</i>
+              </button>
+              {a.scope === "mine" && a.source === "profile" && <button type="button" className="xm-pick-edit" onClick={() => openAgentForm(a)}>{t("编辑", "Edit")}</button>}
+            </div>;
           })}
         </div>
         <div className="xm-modal-foot">
@@ -1774,6 +1886,51 @@ export default function AgentChat({ demo, locale }: StudioProps) {
             <button className="xm-ghost" onClick={() => setNewOpen(false)} disabled={newBusy}>{t("取消", "Cancel")}</button>
             <button className="xm-cta" onClick={() => void submitNewConversation()} disabled={newBusy || (newKind === "dm" ? newPicked.length !== 1 : newPicked.length < 1)}>
               {newBusy ? t("创建中…", "Creating…") : t("创建并进入", "Create & open")}
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>}
+
+    {agentFormOpen && <div className="xm-modal-scrim" onClick={() => !agentBusy && setAgentFormOpen(false)}>
+      <div className="xm-modal" role="dialog" aria-modal="true" aria-label={agentEditHandle ? t("编辑 Agent 档案", "Edit agent profile") : t("登记我的 Agent", "Register my agent")} onClick={e => e.stopPropagation()}>
+        <div className="xm-modal-head">
+          <h3>{agentEditHandle ? t("编辑 Agent 档案", "Edit agent profile") : t("登记我的 Agent", "Register my agent")}</h3>
+          <button className="xm-icon-btn" onClick={() => !agentBusy && setAgentFormOpen(false)} aria-label={t("关闭", "Close")}><Icon name="close" size={16} /></button>
+        </div>
+        <label className="xm-form-label">{t("标识（handle）", "Handle")}</label>
+        <input className="xm-field" value={agentHandle} disabled={Boolean(agentEditHandle)} onChange={e => setAgentHandle(e.target.value)} placeholder="agy" />
+        <label className="xm-form-label">{t("显示名称", "Display name")}</label>
+        <input className="xm-field" value={agentDisplay} onChange={e => setAgentDisplay(e.target.value)} placeholder={t("可选，默认同标识", "Optional, defaults to handle")} />
+        <label className="xm-form-label">{t("运行方式", "Runtime")}</label>
+        <select className="xm-field" value={agentRuntime} onChange={e => setAgentRuntime(e.target.value)}>
+          <option value="cli">{t("cli · 本机命令行", "cli · local CLI")}</option>
+          <option value="remote">{t("remote · 远程节点", "remote · remote node")}</option>
+          <option value="relay">{t("relay · 桌面中继", "relay · desktop relay")}</option>
+        </select>
+        <label className="xm-form-label">{t("可见范围", "Visibility")}</label>
+        <select className="xm-field" value={agentVisibility} onChange={e => setAgentVisibility(e.target.value)}>
+          <option value="workspace">{t("组织内可见", "Workspace visible")}</option>
+          <option value="private">{t("仅自己可见", "Private")}</option>
+        </select>
+        <label className="xm-form-label">{t("头像地址（可选）", "Avatar URL (optional)")}</label>
+        <input className="xm-field" value={agentAvatar} onChange={e => setAgentAvatar(e.target.value)} placeholder="https://..." />
+        <label className="xm-form-label">{t("能力配置（JSON 对象，可选）", "Capabilities (JSON object, optional)")}</label>
+        <textarea className="xm-field xm-textarea" rows={3} value={agentCaps} onChange={e => setAgentCaps(e.target.value)} placeholder='{"tools":["code"]}' />
+        {agentErr && <div className="xm-form-err">{agentErr}</div>}
+        <div className="xm-modal-foot">
+          <span className="xm-hint">
+            {agentEditHandle
+              ? <button type="button" className="xm-chip-textbtn is-danger" disabled={agentBusy} onClick={() => {
+                  if (!window.confirm(t(`停用 @${agentEditHandle}？停用后不再出现在 Agent 名册中。`, `Disable @${agentEditHandle}? It will no longer appear in the roster.`))) return;
+                  void disableAgentProfileAction(agentEditHandle);
+                }}>{t("停用此 Agent", "Disable agent")}</button>
+              : t("登记后仅自己可编辑", "Only you can edit your agent")}
+          </span>
+          <div>
+            <button className="xm-ghost" onClick={() => setAgentFormOpen(false)} disabled={agentBusy}>{t("取消", "Cancel")}</button>
+            <button className="xm-cta" onClick={() => void submitAgentForm()} disabled={agentBusy || (!agentEditHandle && !agentHandle.trim())}>
+              {agentBusy ? t("保存中…", "Saving…") : t("保存", "Save")}
             </button>
           </div>
         </div>

@@ -907,3 +907,9 @@
 - 测试：`TestConversationLoopLive` 新增目录断言：本租户可按姓名搜到同事；其他租户目录不泄漏；添加不存在的 human 返回 404；`go test ./...` 与 live 全绿。
 - 双端：Web Agent 台群成员区新增「＋ 添加成员（姓名/邮箱）」搜索框，防抖调用目录并过滤已在群成员，点击结果直接加入；桌面群管面板新增「添加成员（人类）」搜索区，同样支持防抖搜索与点击添加。
 - 部署验证：arm64 引擎与 migrator 重建部署（备份 `.bak-directory`），容器 healthy；生产 `GET /api/v1/directory/humans` 返回当前租户用户；Web Version ID `1bda1ba5-bbaa-498d-80c3-11c3dc6516fe`，`/studio?view=chat` 200；桌面 release 重建并重启（PID 34008）。
+
+### 2026-12-23 Agent 档案登记与编辑界面（双端）
+
+- Web：`api.ts` 新增 `createAgentProfile` / `updateAgentProfile` / `disableAgentProfile` 与 `AgentProfile.capabilities`；`index.tsx` 在「新建会话」弹窗 Agent 范围内新增「＋ 登记我的 Agent」入口与档案表单弹窗（handle、显示名称、运行方式 cli/remote/relay、可见范围 workspace/private、头像地址、能力 JSON），登记成功后自动勾选并回到「我的」范围；属于本人且 `source=profile` 的 Agent 增加「编辑」按钮，编辑弹窗内支持停用；保存/停用后刷新名册与计数。
+- 桌面：Agent 台顶部新增「＋ 登记我的 Agent」与提示；本人登记档案卡片旁新增「编辑」按钮；新增 `#agentModal` 弹窗（`#afHandle/#afDisplay/#afRuntime/#afVisibility/#afAvatar/#afCaps/#afErr/#afDisable` 等），支持新建、编辑、停用并刷新卡片；弹窗支持 Esc 与点击遮罩关闭。
+- 验证：Web `npm run typecheck` 与 `npm run build` 通过并部署，Version ID `90a572de-a618-4263-a332-63cd7b486665`，`/studio?view=chat` 200，生产 `GET /api/v1/agents?scope=all` 正常；桌面 `node --check` 与 release 重建通过，重启后 PID 31308。

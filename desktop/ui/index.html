@@ -239,6 +239,10 @@
               <h1 class="serif">今天想和谁一起干活？</h1>
               <p>选择自己的 Agent 单聊，或从组织内其他成员的 Agent 里挑一位协作；也可以新建群聊并 @ 多个 Agent 派任务。</p>
               <div id="agentScopeTabs" class="agent-scope-tabs" role="tablist" aria-label="Agent 范围"></div>
+              <div class="agent-manage-bar">
+                <button id="btnAgentNew" class="mini" type="button">＋ 登记我的 Agent</button>
+                <span class="agent-manage-hint">登记的 Agent 可被组织成员发现并拉进群聊</span>
+              </div>
               <div id="agentCards" class="agent-cards"></div>
             </div>
           </section>
@@ -376,6 +380,44 @@
           <div class="dm-foot-right">
             <button id="ncCancel" class="mini" type="button">取消</button>
             <button id="ncCreate" class="mini strong" type="button">开始对话</button>
+          </div>
+        </div>
+      </div>
+    </div>
+    <!-- Agent 档案登记 / 编辑 -->
+    <div id="agentModal" class="dm-backdrop" hidden>
+      <div class="dm-card nc-card" role="dialog" aria-modal="true" aria-label="Agent 档案">
+        <div class="dm-head">
+          <div><span class="dm-step">Agent 档案</span><h3 id="agentModalTitle">登记我的 Agent</h3></div>
+          <button id="agentModalClose" class="dm-x" type="button" aria-label="关闭">✕</button>
+        </div>
+        <div class="nc-body agent-form">
+          <label class="af-label" for="afHandle">标识（handle）</label>
+          <input id="afHandle" class="input" type="text" placeholder="agy" autocomplete="off" />
+          <label class="af-label" for="afDisplay">显示名称</label>
+          <input id="afDisplay" class="input" type="text" placeholder="可选，默认同标识" autocomplete="off" />
+          <label class="af-label" for="afRuntime">运行方式</label>
+          <select id="afRuntime" class="input">
+            <option value="cli">cli · 本机命令行</option>
+            <option value="remote">remote · 远程节点</option>
+            <option value="relay">relay · 桌面中继</option>
+          </select>
+          <label class="af-label" for="afVisibility">可见范围</label>
+          <select id="afVisibility" class="input">
+            <option value="workspace">组织内可见</option>
+            <option value="private">仅自己可见</option>
+          </select>
+          <label class="af-label" for="afAvatar">头像地址（可选）</label>
+          <input id="afAvatar" class="input" type="text" placeholder="https://..." autocomplete="off" />
+          <label class="af-label" for="afCaps">能力配置（JSON 对象，可选）</label>
+          <textarea id="afCaps" class="input af-textarea" rows="3" spellcheck="false">{}</textarea>
+          <div id="afErr" class="af-err" hidden></div>
+        </div>
+        <div class="dm-foot">
+          <span class="nc-hint"><button id="afDisable" class="mini is-danger" type="button" hidden>停用此 Agent</button><span id="afHint">登记后仅自己可编辑</span></span>
+          <div class="dm-foot-right">
+            <button id="afCancel" class="mini" type="button">取消</button>
+            <button id="afSave" class="mini strong" type="button">保存</button>
           </div>
         </div>
       </div>

@@ -43,6 +43,7 @@ export type AgentProfile = {
   display_name: string;
   avatar_url?: string;
   runtime_kind: string;
+  capabilities?: Record<string, unknown>;
   visibility: string;
   status: string;
   owner_principal_id?: string;
@@ -103,6 +104,32 @@ export function isBroadcast(m: { to_agent?: string; to_agents?: string[]; broadc
 export async function listAgents(): Promise<AgentProfile[]> {
   const res = await request<{ data: AgentProfile[] }>("/api/v1/agents");
   return res.data ?? [];
+}
+
+export type AgentProfileInput = {
+  handle?: string;
+  display_name?: string;
+  avatar_url?: string;
+  runtime_kind?: string;
+  capabilities?: Record<string, unknown>;
+  visibility?: string;
+};
+
+export async function createAgentProfile(input: AgentProfileInput): Promise<AgentProfile> {
+  const res = await request<{ data: AgentProfile }>("/api/v1/agents", { method: "POST", body: JSON.stringify(input) });
+  return res.data;
+}
+
+export async function updateAgentProfile(handle: string, patch: AgentProfileInput): Promise<AgentProfile> {
+  const res = await request<{ data: AgentProfile }>("/api/v1/agents/" + encodeURIComponent(handle), {
+    method: "PATCH",
+    body: JSON.stringify(patch),
+  });
+  return res.data;
+}
+
+export async function disableAgentProfile(handle: string): Promise<void> {
+  await request("/api/v1/agents/" + encodeURIComponent(handle), { method: "DELETE" });
 }
 
 export async function listConversations(cursor?: string, limit = 30): Promise<ConversationPage> {

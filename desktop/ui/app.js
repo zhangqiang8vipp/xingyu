@@ -1961,6 +1961,21 @@
     ncTitle: $("ncTitle"),
     ncAgents: $("ncAgents"),
     ncHint: $("ncHint"),
+    btnAgentNew: $("btnAgentNew"),
+    agentModal: $("agentModal"),
+    agentModalTitle: $("agentModalTitle"),
+    agentModalClose: $("agentModalClose"),
+    afHandle: $("afHandle"),
+    afDisplay: $("afDisplay"),
+    afRuntime: $("afRuntime"),
+    afVisibility: $("afVisibility"),
+    afAvatar: $("afAvatar"),
+    afCaps: $("afCaps"),
+    afErr: $("afErr"),
+    afDisable: $("afDisable"),
+    afHint: $("afHint"),
+    afCancel: $("afCancel"),
+    afSave: $("afSave"),
   };
   const ws = {
     view: "",
@@ -1991,6 +2006,7 @@
     members: { open: false, invitesLoaded: false, invites: [], joinRequests: [], auditLoaded: false, auditEvents: [], auditHasMore: false, humanQuery: "", humanResults: [], humanBusy: false, humanErr: "", humanTimer: null },
     features: { conv_tasks: true, conv_search: true, conv_sse: true, conv_rename: true, conv_delete: true, conv_mention_guard: true },
     picked: new Set(),
+    agentForm: { open: false, busy: false, editHandle: "" },
   };
   function featureOn(name) { return ws.features[name] !== false; }
   async function loadFeatures() {
@@ -2182,6 +2198,8 @@
       h.textContent = label + " · " + items.length;
       W.agentCards.appendChild(h);
       items.forEach((a) => {
+        const row = document.createElement("div");
+        row.className = "agent-card-row";
         const b = document.createElement("button");
         b.type = "button";
         b.className = "agent-card";
@@ -2193,7 +2211,17 @@
           '<span><i class="agent-dot' + (a.online ? " on" : "") + '"></i>' + escHtml(status) + "</span>" +
           '<em class="agent-scope-tag">' + escHtml(agentScopeText(a)) + "</em></span>";
         b.addEventListener("click", () => { void startDm(a.handle); });
-        W.agentCards.appendChild(b);
+        row.appendChild(b);
+        if (a.scope === "mine" && a.source === "profile") {
+          const edit = document.createElement("button");
+          edit.type = "button";
+          edit.className = "agent-card-edit";
+          edit.title = "编辑「" + (a.display_name || a.handle) + "」的档案";
+          edit.textContent = "编辑";
+          edit.addEventListener("click", () => openAgentForm(a));
+          row.appendChild(edit);
+        }
+        W.agentCards.appendChild(row);
         shown++;
       });
     });
@@ -2201,6 +2229,108 @@
       W.agentCards.innerHTML = '<div class="ws-loading">' +
         (ws.agentScope === "mine" ? "你还没有登记自己的 Agent；切换到「组织内其他 Agent」看看同事的智能体。" : "组织内暂时没有其他成员的 Agent。") +
         "</div>";
+    }
+  }
+  function setAgentFormErr(msg) {
+    if (!W.afErr) return;
+    W.afErr.hidden = !msg;
+    W.afErr.textContent = msg || "";
+  }
+  function openAgentForm(a) {
+    const f = ws.agentForm;
+    f.editHandle = a ? String(a.handle || "") : "";
+    W.agentModalTitle.textContent = a ? "编辑 Agent 档案" : "登记我的 Agent";
+    W.afHandle.value = a ? a.handle : "";
+    W.afHandle.disabled = Boolean(a);
+    W.afDisplay.value = a ? (a.display_name || "") : "";
+    W.afRuntime.value = a && ["cli", "remote", "relay"].includes(a.runtime_kind) ? a.runtime_kind : "cli";
+    W.afVisibility.value = a && a.visibility === "private" ? "private" : "workspace";
+    W.afAvatar.value = a ? (a.avatar_url || "") : "";
+    W.afCaps.value = a ? JSON.stringify(a.capabilities || {}, null, 2) : "{}";
+    W.afDisable.hidden = !a;
+    W.afHint.textContent = a ? "" : "登记后仅自己可编辑";
+    W.afSave.disabled = false;
+    W.afSave.textContent = "保存";
+    setAgentFormErr("");
+    W.agentModal.hidden = false;
+    f.open = true;
+    setTimeout(() => { if (!a) W.afHandle.focus(); else W.afDisplay.focus(); }, 30);
+  }
+  function closeAgentForm() {
+    if (ws.agentForm.busy) return;
+    ws.agentForm.open = false;
+    W.agentModal.hidden = true;
+  }
+  async function submitAgentForm() {
+    const f = ws.agentForm;
+    if (f.busy) return;
+    const handle = W.afHandle.value.trim().replace(/^@/, "").toLowerCase();
+    if (!f.editHandle && !/^[a-z0-9][a-z0-9._-]{0,31}$/.test(handle)) {
+      setAgentFormErr("标识需为 1–32 位小写字母、数字或 . _ -，且不能以符号开头");
+      return;
+    }
+    let caps = {};
+    const rawCaps = W.afCaps.value.trim();
+    if (rawCaps) {
+      try {
+        const parsed = JSON.parse(rawCaps);
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("bad");
+        caps = parsed;
+      } catch (e) {
+        setAgentFormErr("能力配置必须是合法的 JSON 对象");
+        return;
+      }
+    }
+    f.busy = true;
+    setAgentFormErr("");
+    W.afSave.disabled = true;
+    W.afSave.textContent = "保存中…";
+    try {
+      const payload = {
+        display_name: W.afDisplay.value.trim(),
+        runtime_kind: W.afRuntime.value,
+        visibility: W.afVisibility.value,
+        avatar_url: W.afAvatar.value.trim(),
+        capabilities: caps,
+      };
+      if (f.editHandle) {
+        await studio("PATCH", "/agents/" + encodeURIComponent(f.editHandle), payload);
+      } else {
+        await studio("POST", "/agents", Object.assign({ handle }, payload));
+        ws.picked.add(handle);
+        if (ws.agentScope === "org") ws.agentScope = "all";
+      }
+      f.busy = false;
+      f.open = false;
+      W.agentModal.hidden = true;
+      await loadAgents();
+      showWsToast(f.editHandle ? "已更新 @" + f.editHandle : "已登记 @" + handle);
+    } catch (e) {
+      setAgentFormErr(wsErr(e));
+    } finally {
+      f.busy = false;
+      W.afSave.disabled = false;
+      W.afSave.textContent = "保存";
+    }
+  }
+  async function disableAgentProfile(handle) {
+    const f = ws.agentForm;
+    if (!handle || f.busy) return;
+    if (!window.confirm("停用 @" + handle + "？停用后不再出现在 Agent 名册中。")) return;
+    f.busy = true;
+    setAgentFormErr("");
+    try {
+      await studio("DELETE", "/agents/" + encodeURIComponent(handle));
+      ws.picked.delete(handle);
+      f.busy = false;
+      f.open = false;
+      W.agentModal.hidden = true;
+      await loadAgents();
+      showWsToast("已停用 @" + handle);
+    } catch (e) {
+      setAgentFormErr(wsErr(e));
+    } finally {
+      f.busy = false;
     }
   }
   async function startDm(handle) {
@@ -4072,8 +4202,15 @@
   }
   function closeNewChat() { W.newChatModal.hidden = true; }
   document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape" && W.newChatModal && !W.newChatModal.hidden) { e.preventDefault(); closeNewChat(); }
+    if (e.key === "Escape" && W.newChatModal && !W.newChatModal.hidden) { e.preventDefault(); closeNewChat(); return; }
+    if (e.key === "Escape" && W.agentModal && !W.agentModal.hidden) { e.preventDefault(); closeAgentForm(); }
   });
+  if (W.btnAgentNew) W.btnAgentNew.addEventListener("click", () => openAgentForm(null));
+  if (W.agentModalClose) W.agentModalClose.addEventListener("click", closeAgentForm);
+  if (W.afCancel) W.afCancel.addEventListener("click", closeAgentForm);
+  if (W.afSave) W.afSave.addEventListener("click", () => { void submitAgentForm(); });
+  if (W.afDisable) W.afDisable.addEventListener("click", () => { void disableAgentProfile(ws.agentForm.editHandle); });
+  if (W.agentModal) W.agentModal.addEventListener("click", (e) => { if (e.target === W.agentModal) closeAgentForm(); });
   W.btnNewChat.addEventListener("click", openNewChat);
   W.ncClose.addEventListener("click", closeNewChat);
   W.ncCancel.addEventListener("click", closeNewChat);
