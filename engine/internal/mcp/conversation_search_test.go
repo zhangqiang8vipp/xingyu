@@ -27,8 +27,8 @@ func TestConversationSearchToolAdvertisedInRoomsToolset(t *testing.T) {
 
 	resp := srv.Dispatch(WithToolset(context.Background(), "rooms"), pc, RPCRequest{JSONRPC: "2.0", ID: []byte("2"), Method: "tools/list"})
 	tools := resp.Result.(map[string]any)["tools"].([]ToolDef)
-	if len(tools) != 4 {
-		t.Fatalf("expected 4 rooms toolset tools, got %d", len(tools))
+	if len(tools) != 5 {
+		t.Fatalf("expected 5 rooms toolset tools, got %d", len(tools))
 	}
 	var search *ToolDef
 	for i := range tools {

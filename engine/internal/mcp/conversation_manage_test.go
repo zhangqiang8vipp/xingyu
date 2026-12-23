@@ -1,0 +1,213 @@
+package mcp
+
+import (
+	"context"
+	"strings"
+	"testing"
+
+	"github.com/google/uuid"
+	"github.com/xingyu/engine/internal/domain"
+)
+
+func TestConversationManageToolAdvertisedInRoomsToolset(t *testing.T) {
+	srv := NewServer(nil, nil, nil, nil, nil, nil, nil, nil)
+	pc := &domain.PrincipalContext{ToolProfiles: []string{"reader", "writer", "publisher", "admin"}}
+
+	// Stays opt-in: not part of the 11 default core tools.
+	def := srv.Dispatch(context.Background(), pc, RPCRequest{JSONRPC: "2.0", ID: []byte("1"), Method: "tools/list"})
+	coreTools := def.Result.(map[string]any)["tools"].([]ToolDef)
+	for _, td := range coreTools {
+		if td.Name == "conversation_manage" {
+			t.Fatal("conversation_manage must stay opt-in (?toolset=rooms), not in core")
+		}
+	}
+
+	resp := srv.Dispatch(WithToolset(context.Background(), "rooms"), pc, RPCRequest{JSONRPC: "2.0", ID: []byte("2"), Method: "tools/list"})
+	tools := resp.Result.(map[string]any)["tools"].([]ToolDef)
+	var manage *ToolDef
+	for i := range tools {
+		if tools[i].Name == "conversation_manage" {
+			manage = &tools[i]
+		}
+	}
+	if manage == nil {
+		t.Fatal("conversation_manage missing from rooms toolset")
+	}
+	if manage.Profile != "writer" || manage.Toolset != "rooms" {
+		t.Fatalf("unexpected tool meta: %+v", manage)
+	}
+	if !strings.Contains(strings.ToLower(manage.Description), "use ") {
+		t.Fatal("conversation_manage description should explain when to use it")
+	}
+	if ro, _ := manage.Annotations["readOnlyHint"].(bool); ro {
+		t.Fatal("conversation_manage is a writer tool and must not be readOnlyHint")
+	}
+	props, _ := manage.InputSchema["properties"].(map[string]any)
+	actionProp, _ := props["action"].(map[string]any)
+	enumVals, _ := actionProp["enum"].([]string)
+	if strings.Join(enumVals, ",") != "create,add_members,remove_member,rename" {
+		t.Fatalf("conversation_manage action enum = %v", actionProp["enum"])
+	}
+	req, _ := manage.InputSchema["required"].([]string)
+	if len(req) != 1 || req[0] != "action" {
+		t.Fatalf("conversation_manage required should be [action], got %v", req)
+	}
+
+	// Reader-only principal must not see the writer tool.
+	reader := &domain.PrincipalContext{ToolProfiles: []string{"reader"}}
+	rd := srv.Dispatch(WithToolset(context.Background(), "rooms"), reader, RPCRequest{JSONRPC: "2.0", ID: []byte("3"), Method: "tools/list"})
+	for _, td := range rd.Result.(map[string]any)["tools"].([]ToolDef) {
+		if td.Name == "conversation_manage" {
+			t.Fatal("reader principal should not see conversation_manage")
+		}
+	}
+}
+
+func TestConversationManageValidationWithoutDB(t *testing.T) {
+	srv := NewServer(nil, nil, nil, nil, nil, nil, nil, nil)
+	pc := &domain.PrincipalContext{
+		TenantID:     uuid.New(),
+		ActorID:      uuid.New(),
+		ToolProfiles: []string{"reader", "writer", "publisher", "admin"},
+		Scopes:       map[string]bool{"knowledge:read": true},
+	}
+	call := func(args string) RPCResponse {
+		return srv.Dispatch(context.Background(), pc, RPCRequest{
+			JSONRPC: "2.0", ID: []byte("1"), Method: "tools/call",
+			Params: []byte(`{"name":"conversation_manage","arguments":` + args + `}`),
+		})
+	}
+	if r := call(`{}`); r.Error == nil || !strings.Contains(r.Error.Message, "action must be create, add_members, remove_member or rename") {
+		t.Fatalf("expected action validation error, got %+v", r.Error)
+	}
+	if r := call(`{"action":"dissolve"}`); r.Error == nil || !strings.Contains(r.Error.Message, "action must be") {
+		t.Fatalf("expected action validation error for dissolve, got %+v", r.Error)
+	}
+	for _, args := range []string{
+		`{"action":"create","members":["agent:agy-app"]}`,
+		`{"action":"add_members","conversation_id":"` + uuid.NewString() + `","members":["agy-app"]}`,
+		`{"action":"remove_member","conversation_id":"` + uuid.NewString() + `","member":"agent:agy-app"}`,
+		`{"action":"rename","conversation_id":"` + uuid.NewString() + `","title":"x"}`,
+	} {
+		if r := call(args); r.Error == nil || !strings.Contains(r.Error.Message, "db unavailable") {
+			t.Fatalf("expected db unavailable for %s, got %+v", args, r.Error)
+		}
+	}
+}
+
+func TestConversationManageRenameRespectsFeatureFlag(t *testing.T) {
+	srv := NewServer(nil, nil, nil, nil, nil, nil, nil, nil)
+	srv.SetFeatures(map[string]bool{"conv_rename": false})
+	pc := &domain.PrincipalContext{TenantID: uuid.New(), ActorID: uuid.New(), ToolProfiles: []string{"reader", "writer"}}
+	resp := srv.Dispatch(context.Background(), pc, RPCRequest{
+		JSONRPC: "2.0", ID: []byte("1"), Method: "tools/call",
+		Params: []byte(`{"name":"conversation_manage","arguments":{"action":"rename","conversation_id":"` + uuid.NewString() + `","title":"x"}}`),
+	})
+	if resp.Error == nil || !strings.Contains(resp.Error.Message, "feature disabled: conv_rename") {
+		t.Fatalf("expected feature disabled error, got %+v", resp.Error)
+	}
+}
+
+func TestParseConversationMemberSpec(t *testing.T) {
+	human := uuid.MustParse("01a27ccc-f9ae-7153-b679-050f2055b0b8")
+	cases := []struct {
+		raw  string
+		want conversationMemberSpec
+		ok   bool
+	}{
+		{"agent:agy-app", conversationMemberSpec{Type: "agent", ID: "agy-app"}, true},
+		{"@AGY-App", conversationMemberSpec{Type: "agent", ID: "agy-app"}, true},
+		{"agy-app", conversationMemberSpec{Type: "agent", ID: "agy-app"}, true},
+		{"AGENT:Claude-Smoke", conversationMemberSpec{Type: "agent", ID: "claude-smoke"}, true},
+		{"human:" + strings.ToUpper(human.String()), conversationMemberSpec{Type: "human", ID: human.String()}, true},
+		{"HUMAN:" + human.String(), conversationMemberSpec{Type: "human", ID: human.String()}, true},
+		{"", conversationMemberSpec{}, false},
+		{"   ", conversationMemberSpec{}, false},
+		{"@", conversationMemberSpec{}, false},
+		{"agent:", conversationMemberSpec{}, false},
+		{"agent:has space", conversationMemberSpec{}, false},
+		{"human:not-a-uuid", conversationMemberSpec{}, false},
+		{"human:" + uuid.Nil.String(), conversationMemberSpec{}, false},
+		{"agent:" + strings.Repeat("a", 129), conversationMemberSpec{}, false},
+	}
+	for _, c := range cases {
+		got, ok := parseConversationMemberSpec(c.raw)
+		if ok != c.ok || got != c.want {
+			t.Fatalf("parseConversationMemberSpec(%q) = (%+v,%v), want (%+v,%v)", c.raw, got, ok, c.want, c.ok)
+		}
+	}
+}
+
+func TestParseConversationMemberList(t *testing.T) {
+	self := conversationMemberSpec{Type: "human", ID: uuid.NewString()}
+	list, err := parseConversationMemberList([]string{"agent:agy-app", "AGY-APP", "@agy-app", "agent:claude", "human:" + self.ID, " agent:claude "}, self.key())
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(list) != 2 || list[0].ID != "agy-app" || list[1].ID != "claude" {
+		t.Fatalf("dedupe/skip self failed: %+v", list)
+	}
+
+	_, err = parseConversationMemberList([]string{"agent:agy-app", "bogus human"}, "")
+	appErr, ok := err.(*domain.AppError)
+	if !ok || appErr.HTTPStatus != 400 || !strings.Contains(appErr.Message, "invalid member") {
+		t.Fatalf("invalid member err = %#v, want 400", err)
+	}
+
+	many := make([]string, 0, conversationManageMaxMembers+10)
+	for i := 0; i < conversationManageMaxMembers+10; i++ {
+		many = append(many, "agent:a"+strings.Repeat("x", i%3)+"-"+uuid.NewString())
+	}
+	capped, err := parseConversationMemberList(many, "")
+	if err != nil || len(capped) != conversationManageMaxMembers {
+		t.Fatalf("cap failed: len=%d err=%v", len(capped), err)
+	}
+}
+
+func TestConversationDMKeyAndDefaultTitle(t *testing.T) {
+	human := conversationMemberSpec{Type: "human", ID: "01a27ccc-f9ae-7153-b679-050f2055b0b8"}
+	agent := conversationMemberSpec{Type: "agent", ID: "agy-app"}
+	k1 := conversationDMKey(human, agent)
+	k2 := conversationDMKey(agent, human)
+	if k1 != k2 {
+		t.Fatalf("dm key must be order independent: %q vs %q", k1, k2)
+	}
+	if k1 != "agent:agy-app|human:01a27ccc-f9ae-7153-b679-050f2055b0b8" {
+		t.Fatalf("unexpected dm key %q", k1)
+	}
+
+	if got := defaultConversationTitle("dm", []conversationMemberSpec{human, agent}); got != "单聊 · agy-app" {
+		t.Fatalf("dm title = %q", got)
+	}
+	if got := defaultConversationTitle("group", []conversationMemberSpec{human, agent, {Type: "agent", ID: "claude"}}); got != "群聊 · agy-app, claude" {
+		t.Fatalf("group title = %q", got)
+	}
+	if got := defaultConversationTitle("group", []conversationMemberSpec{human}); got != "群聊" {
+		t.Fatalf("solo group title = %q", got)
+	}
+}
+
+func TestBestConversationRole(t *testing.T) {
+	cases := []struct {
+		in   []string
+		want string
+	}{
+		{nil, "member"},
+		{[]string{"member", "owner"}, "owner"},
+		{[]string{"readonly", "admin"}, "admin"},
+		{[]string{"MEMBER", "readonly"}, "member"},
+		{[]string{"readonly"}, "readonly"},
+		{[]string{"", "unknown"}, "member"},
+	}
+	for _, c := range cases {
+		if got := bestConversationRole(c.in...); got != c.want {
+			t.Fatalf("bestConversationRole(%v) = %q, want %q", c.in, got, c.want)
+		}
+	}
+	if conversationRoleRank("owner") <= conversationRoleRank("admin") || conversationRoleRank("admin") <= conversationRoleRank("member") || conversationRoleRank("member") <= conversationRoleRank("readonly") {
+		t.Fatal("role ranks must be owner > admin > member > readonly")
+	}
+	if conversationRoleRank("bogus") != 0 || conversationRoleRank("") != 0 {
+		t.Fatal("unknown roles must rank 0")
+	}
+}

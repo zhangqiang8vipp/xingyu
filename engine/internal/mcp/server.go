@@ -209,7 +209,7 @@ func NewServer(authSvc *auth.Service, spaceSvc *space.Service, docSvc *doc.Servi
 		tasks:    tasks,
 		catalog:  catalog,
 	}
-	s.tools = append(registerCoreTools(), finalizeToolDefs(append(workflowTemplateTools(), conversationSearchTool()))...)
+	s.tools = append(registerCoreTools(), finalizeToolDefs(append(workflowTemplateTools(), conversationSearchTool(), conversationManageTool()))...)
 	return s
 }
 
@@ -1344,6 +1344,8 @@ func (s *Server) callTool(ctx context.Context, pc *domain.PrincipalContext, name
 		return s.handleConversationTask(ctx, pc, raw)
 	case "conversation_search":
 		return s.handleConversationSearch(ctx, pc, raw)
+	case "conversation_manage":
+		return s.handleConversationManage(ctx, pc, raw)
 
 	case "template_list":
 		return s.handleTemplateList(ctx, pc, raw)

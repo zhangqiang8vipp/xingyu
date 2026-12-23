@@ -22,6 +22,7 @@
 - 任务面板可按状态筛选并执行认领、完成、重试；Agent 重新上线后用 MCP `conversation_task(action=list|claim|complete|retry)` 拉取并推进自己的队列。
 - Agent 回忆历史消息可用 MCP `conversation_search(q, conversation_id?|room?, for_agent?, before?, limit?)`（`?toolset=rooms` 加载，受 `conv_search` 开关控制）：按正文关键词大小写不敏感子串匹配，限定单个会话或该 Agent/人类所属的全部会话，排除已撤回/已折叠消息与已删除会话，最新优先并用 `next_cursor` 翻页；正文默认截断 480 字符（`full=true` 取全文）。
 - 每条消息可在下方展示「引用」「来源」标签行：通过 REST `POST /api/v1/conversations/{id}/messages` 或 MCP `conversation_send` / `room_post` 传入 `references` / `sources` 数组（最多 20 条、单条 ≤300 字符，自动去重），悬停可查看全文。
+- **Agent 侧会话管理（MCP `conversation_manage`，`?toolset=rooms` 加载，writer）**：Agent 无需界面即可建群/建单聊、加人、移人、改标题。`action=create`：`kind=group`（默认）或 `kind=dm`（`members[]` 恰好一位其他成员），调用者（人类账号）自动成为群主，`members[]` 接受 `"agent:<handle>"` 或 `"human:<uuid>"`（裸值按 Agent handle 处理，`@` 前缀忽略，Agent handle 小写归一；重复项自动去重，非法条目整单 400；人类成员必须是活跃用户，否则 404）；`dm` 若两人单聊已存在（含已软删）则原地复用/恢复并返回 `created=false`。`action=add_members`（`conversation_id` 或 `room` + `members[]`）、`action=remove_member`（`member`）、`action=rename`（`title`，≤80 字，受 `conv_rename` 开关控制）。群操作要求调用者是群主/管理员（人类成员身份或 `from_agent` 对应的 Agent 成员身份取较高角色）；群主不可被移除、管理员不能移除其他管理员、不能移除自己；非成员返回 `conversation not found` 不泄露存在性。返回 `conversation_id`、`room`、`title` 与当前活跃成员列表；变更会写审计事件（`agent_conversation_events`，`via=mcp`）并向会话成员广播 `conversation.updated` SSE。
 
 ## 3.5 工作流模板（模板市场）
 
