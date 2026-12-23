@@ -2003,11 +2003,17 @@
     msgOlderLoading: false,
     mentionOnly: false,
     msgCache: new Map(),
+    // Windowed renderer for long threads (>= MSG_VLIST_THRESHOLD messages); mirrors the Web virtualizer.
+    vlist: { active: false, convId: "", heights: new Map(), items: null, rendered: null, listEl: null, stick: true, scrollRaf: 0 },
     replyTarget: null,
     sending: false,
     digesting: false,
     pollTimer: null,
     sseReady: false,
+    // Coalesced SSE-driven refresh (a burst of conversation.message events must not fan out into
+    // one list+message reload per event).
+    sseRefreshTimer: 0,
+    ssePendingMsg: false,
     lib: { loaded: false, spaces: [], spaceId: "", docs: [], docId: "", openDocId: "", query: "" },
     search: { open: false, global: false, q: "", timer: null, seq: 0 },
     tasks: { open: false, status: "", items: [] },
@@ -2068,6 +2074,18 @@
     document.querySelectorAll("#nav a").forEach((a) => a.classList.toggle("is-active", a.dataset.target === id));
   }
 
+  function sseScheduleRefresh(reloadActiveMsg) {
+    if (reloadActiveMsg) ws.ssePendingMsg = true;
+    if (ws.sseRefreshTimer) return;
+    ws.sseRefreshTimer = setTimeout(() => {
+      ws.sseRefreshTimer = 0;
+      const needMsg = ws.ssePendingMsg;
+      ws.ssePendingMsg = false;
+      if (ws.view !== "chat") return;
+      void loadConversations(true);
+      if (needMsg && ws.activeConv) void loadMessages(ws.activeConv.id, true);
+    }, 180);
+  }
   async function setupStudioSse() {
     const ev = window.__TAURI__ && window.__TAURI__.event;
     if (!ws.sseReady && ev && ev.listen) {
@@ -2088,7 +2106,12 @@
           if (name !== "conversation.message" && name !== "conversation.task" && name !== "conversation.updated" && name !== "conversation.deleted" && name !== "war_room.message" && name !== "war_room.people") return;
           if (ws.view !== "chat") return;
           if (name === "conversation.deleted") {
-            if (d.conversation_id) ws.msgCache.delete(d.conversation_id);
+            if (d.conversation_id) {
+              ws.msgCache.delete(d.conversation_id);
+              // Drop it from the sidebar right away; the tail-merge in loadConversations would otherwise
+              // keep the deleted entry until the app restarts.
+              ws.convs = ws.convs.filter((c) => c.id !== d.conversation_id);
+            }
             if (ws.activeConv && d.conversation_id === ws.activeConv.id) {
               ws.activeConv = null;
               stopPoll();
@@ -2107,11 +2130,10 @@
             if ("pinned_message_id" in d) { void reloadActiveConvMembers().then(() => renderMessages()); }
             renderChatHeader();
             if (ws.members.open) renderMembersPane();
+            void loadConversations(true);
+            return;
           }
-          void loadConversations(true);
-          if (ws.activeConv && d.conversation_id === ws.activeConv.id) {
-            void loadMessages(ws.activeConv.id, true);
-          }
+          sseScheduleRefresh(ws.activeConv && d.conversation_id === ws.activeConv.id);
         });
         ws.sseReady = true;
       } catch (_) {}
@@ -2582,7 +2604,7 @@
     const cached = restoreCachedMessages(id);
     if (cached) {
       renderMessages();
-      W.chatMessages.scrollTop = W.chatMessages.scrollHeight;
+      scrollChatToBottom();
     }
     await loadMessages(id, cached || silent);
     startPoll();
@@ -2623,11 +2645,11 @@
       const cached = restoreCachedMessages(id);
       if (cached) {
         renderMessages();
-        W.chatMessages.scrollTop = W.chatMessages.scrollHeight;
+        scrollChatToBottom();
       }
     }
     await loadMessages(id, !ws.mentionOnly && ws.messages.length > 0);
-    W.chatMessages.scrollTop = W.chatMessages.scrollHeight;
+    scrollChatToBottom();
   }
   function renderChatHeader() {
     const c = ws.activeConv;
@@ -2697,14 +2719,7 @@
         body.textContent = (from ? from + "：" : "") + String(c.pinned_body || "已置顶消息");
         body.title = "点击定位到原消息";
         body.addEventListener("click", () => {
-          const target = W.chatMessages && W.chatMessages.querySelector('[data-msg-id="' + pid + '"]');
-          if (target) {
-            target.scrollIntoView({ block: "center", behavior: "smooth" });
-            target.classList.add("is-pinned-flash");
-            setTimeout(() => target.classList.remove("is-pinned-flash"), 1200);
-          } else {
-            showWsToast("置顶消息不在当前已加载的消息中");
-          }
+          scrollToChatMessage(pid, "is-pinned-flash");
         });
         W.chatPinned.appendChild(tag);
         W.chatPinned.appendChild(body);
@@ -2744,7 +2759,7 @@
       W.chatMessages.removeAttribute("aria-busy");
       const rows = Array.isArray(res.data) ? res.data : [];
       const latest = rows.slice().reverse();
-      const wasBottom = isNearBottom();
+      const wasBottom = ws.vlist.active ? ws.vlist.stick : isNearBottom();
       const prevTop = W.chatMessages.scrollTop;
       if (!silent || ws.messagesConvId !== id) {
         ws.messages = latest;
@@ -2753,8 +2768,8 @@
         ws.msgCursor = res.next_cursor || "";
         ws.msgOlderLoading = false;
         cacheActiveMessages();
-        renderMessages();
-        W.chatMessages.scrollTop = W.chatMessages.scrollHeight;
+        renderMessages({ pinBottom: true });
+        scrollChatToBottom();
         return;
       }
       const byId = new Map(ws.messages.map((m) => [m.id, m]));
@@ -2772,10 +2787,10 @@
       });
       if (changed) {
         cacheActiveMessages();
-        renderMessages();
-        if (!wasBottom) W.chatMessages.scrollTop = prevTop;
+        renderMessages({ pinBottom: wasBottom });
+        if (!wasBottom && !ws.vlist.active) W.chatMessages.scrollTop = prevTop;
       }
-      if (wasBottom) W.chatMessages.scrollTop = W.chatMessages.scrollHeight;
+      if (wasBottom) scrollChatToBottom();
     } catch (e) {
       if (!ws.activeConv || ws.activeConv.id !== id || ws.msgSeq !== seq) return;
       if (!silent || ws.messagesConvId !== id) {
@@ -2786,6 +2801,10 @@
   }
   function renderMessageSkeleton() {
     W.chatMessages.innerHTML = "";
+    W.chatMessages.classList.remove("is-virtual");
+    ws.vlist.active = false;
+    ws.vlist.listEl = null;
+    ws.vlist.rendered = null;
     W.chatMessages.setAttribute("aria-busy", "true");
     const wrap = document.createElement("div");
     wrap.className = "chat-skel";
@@ -2807,6 +2826,19 @@
     if (btn) { btn.disabled = true; btn.textContent = "加载中…"; }
     const prevHeight = el.scrollHeight;
     const prevTop = el.scrollTop;
+    // Anchor on the message currently at the top of the viewport; after prepending older rows that
+    // same message must stay under the user's eyes (both when already virtual and when this page
+    // pushes the list over MSG_VLIST_THRESHOLD for the first time).
+    let anchorId = "";
+    let anchorTop = 0;
+    {
+      const boxTop = el.getBoundingClientRect().top;
+      const rows = el.querySelectorAll(".chat-msg[data-msg-id]");
+      for (const r of rows) {
+        const rc = r.getBoundingClientRect();
+        if (rc.bottom > boxTop + 2) { anchorId = String(r.dataset.msgId || ""); anchorTop = rc.top - boxTop; break; }
+      }
+    }
     try {
       const mentionQuery = ws.mentionOnly ? "&mention=me" : "";
       const res = await studio("GET", "/conversations/" + encodeURIComponent(id) + "/messages?limit=50&before=" + encodeURIComponent(ws.msgCursor) + mentionQuery);
@@ -2823,8 +2855,14 @@
       ws.msgOlderLoading = false;
       if (ws.activeConv && ws.activeConv.id === id) {
         cacheActiveMessages();
-        renderMessages();
-        requestAnimationFrame(() => { el.scrollTop = prevTop + (el.scrollHeight - prevHeight); });
+        if (ws.vlist.active || ws.messages.length >= MSG_VLIST_THRESHOLD) {
+          // Virtual (or just crossed the threshold): render anchored on the message that was at the
+          // top of the viewport before the prepend, so the rows we added do not shift what the user sees.
+          renderMessages({ pinBottom: false, anchorKey: anchorId, anchorTop: anchorTop });
+        } else {
+          renderMessages();
+          requestAnimationFrame(() => { el.scrollTop = prevTop + (el.scrollHeight - prevHeight); });
+        }
       }
     }
   }
@@ -2856,12 +2894,233 @@
     if (W.chatReplyBar) W.chatReplyBar.hidden = false;
     if (W.chatInput) W.chatInput.focus();
   }
-  function scrollToChatMessage(id) {
-    const target = W.chatMessages && W.chatMessages.querySelector('[data-msg-id="' + String(id || "").replace(/"/g, "") + '"]');
-    if (!target) { showWsToast("原消息不在当前已加载的消息中"); return; }
-    target.scrollIntoView({ block: "center", behavior: "smooth" });
-    target.classList.add("is-quote-hit");
-    setTimeout(() => target.classList.remove("is-quote-hit"), 1800);
+  function scrollToChatMessage(id, extraClass, silent) {
+    const targetId = String(id || "").replace(/"/g, "");
+    const flash = extraClass || "is-quote-hit";
+    const mark = (node) => {
+      node.classList.add(flash);
+      setTimeout(() => node.classList.remove(flash), 1800);
+    };
+    const st = ws.vlist;
+    if (!st.active) {
+      const target = W.chatMessages && W.chatMessages.querySelector('[data-msg-id="' + targetId + '"]');
+      if (!target) { if (!silent) showWsToast("原消息不在当前已加载的消息中"); return; }
+      target.scrollIntoView({ block: "center", behavior: "smooth" });
+      mark(target);
+      return;
+    }
+    const items = st.items || [];
+    const idx = vlistIndexOfMessage(items, targetId);
+    if (idx < 0) { if (!silent) showWsToast("原消息不在当前已加载的消息中"); return; }
+    const el = W.chatMessages;
+    const offs = vlistCompute(items);
+    st.stick = false;
+    el.scrollTop = Math.max(0, (offs[idx] || 0) - Math.round((el.clientHeight || 640) / 2));
+    // The scroll handler mounts the rows around the target; once mounted, center it and flash.
+    // Centering can shift the mounted window by one row (which rebuilds the row DOM), so wait a
+    // couple of frames and re-query before marking the highlight.
+    let tries = 0;
+    const tick = () => {
+      if (!ws.vlist.active || ws.vlist.convId !== st.convId) return;
+      const target = el.querySelector('[data-msg-id="' + targetId + '"]');
+      if (!target) {
+        if (tries++ < 40) requestAnimationFrame(tick);
+        return;
+      }
+      const box = el.getBoundingClientRect();
+      const rect = target.getBoundingClientRect();
+      const delta = (rect.top + rect.height / 2) - (box.top + box.height / 2);
+      if (Math.abs(delta) > 4 && tries++ < 8) {
+        el.scrollTop += delta;
+        requestAnimationFrame(() => requestAnimationFrame(tick));
+        return;
+      }
+      mark(target);
+    };
+    requestAnimationFrame(tick);
+  }
+  // ---- Long message list virtualization (>= MSG_VLIST_THRESHOLD messages) ----
+  // Desktop counterpart of the Web chat virtualizer (site/features/islands/chat/index.tsx):
+  // only the rows around the viewport exist in the DOM; measured heights feed a running offset
+  // table so the scrollbar still represents the whole conversation.
+  const MSG_VLIST_THRESHOLD = 120;
+  const MSG_VROW_EST = 86;
+  const MSG_VOLDER_EST = 46;
+  const MSG_VOVERSCAN_PX = 700;
+  function vlistKeyAt(items, i) {
+    const it = items && items[i];
+    if (!it) return "";
+    return it.kind === "older" ? "__older__" : String(it.m.id || ("idx-" + i));
+  }
+  function vlistIndexOfKey(items, key) {
+    if (!items || !key) return -1;
+    for (let i = 0; i < items.length; i++) if (vlistKeyAt(items, i) === key) return i;
+    return -1;
+  }
+  function vlistIndexOfMessage(items, msgId) {
+    if (!items || !msgId) return -1;
+    for (let i = 0; i < items.length; i++) {
+      const it = items[i];
+      if (it.kind === "msg" && String(it.m.id) === String(msgId)) return i;
+    }
+    return -1;
+  }
+  function vlistCompute(items) {
+    const offs = new Array(items.length + 1);
+    const heights = ws.vlist.heights;
+    let y = 0;
+    for (let i = 0; i < items.length; i++) {
+      offs[i] = y;
+      const it = items[i];
+      const cached = heights.get(vlistKeyAt(items, i));
+      y += cached > 0 ? cached : (it.kind === "older" ? MSG_VOLDER_EST : MSG_VROW_EST);
+    }
+    offs[items.length] = y;
+    return offs;
+  }
+  function vlistIndexAt(offs, y) {
+    const last = Math.max(0, offs.length - 2);
+    let lo = 0;
+    let hi = last;
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >> 1;
+      if (offs[mid] <= y) lo = mid; else hi = mid - 1;
+    }
+    return lo;
+  }
+  function vlistBuildRow(items, i) {
+    const it = items[i];
+    const row = document.createElement("div");
+    row.className = "chat-vrow";
+    row.dataset.idx = String(i);
+    row.dataset.key = vlistKeyAt(items, i);
+    row.appendChild(it.kind === "older" ? buildOlderChatButton() : buildChatMessageRow(it.m));
+    return row;
+  }
+  function vlistApplyGeometry() {
+    const st = ws.vlist;
+    if (!st.listEl || !st.items) return;
+    const offs = vlistCompute(st.items);
+    st.listEl.style.height = (offs[st.items.length] || 0) + "px";
+    st.listEl.querySelectorAll(".chat-vrow").forEach((row) => {
+      const i = Number(row.dataset.idx);
+      if (i >= 0 && i < st.items.length) row.style.transform = "translateY(" + (offs[i] || 0) + "px)";
+    });
+  }
+  function vlistMeasure() {
+    const st = ws.vlist;
+    if (!st.listEl) return false;
+    let changed = false;
+    st.listEl.querySelectorAll(".chat-vrow").forEach((row) => {
+      const key = row.dataset.key;
+      const h = Math.round(row.getBoundingClientRect().height * 10) / 10;
+      if (!(h > 0)) return;
+      const old = st.heights.get(key);
+      if (!(old > 0) || Math.abs(old - h) > 0.5) { st.heights.set(key, h); changed = true; }
+    });
+    return changed;
+  }
+  function vlistPadTop() {
+    // Rows sit inside .chat-messages' padding box, so document offsets are padding-top + row offset.
+    const v = parseFloat(getComputedStyle(W.chatMessages).paddingTop);
+    return isFinite(v) ? v : 0;
+  }
+  function vlistRender(pinBottom, anchorKey, anchorTop) {
+    const st = ws.vlist;
+    const el = W.chatMessages;
+    const items = st.items;
+    const viewH = () => el.clientHeight || 640;
+    st.listEl = document.createElement("div");
+    st.listEl.className = "chat-vlist";
+    el.appendChild(st.listEl);
+    st.rendered = null;
+    // Rebuilding rows (innerHTML="") collapses scrollHeight, which resets el.scrollTop to 0. Keep the
+    // wanted scroll offset in a local and assign it once the rows + offsets are in place again.
+    let offs = vlistCompute(items);
+    let wantTop = 0;
+    if (pinBottom) {
+      wantTop = Math.max(0, offs[items.length] - viewH());
+    } else if (anchorKey) {
+      const ai = vlistIndexOfKey(items, anchorKey);
+      if (ai >= 0) wantTop = Math.max(0, offs[ai] + vlistPadTop() - anchorTop);
+    } else {
+      wantTop = el.scrollTop;
+    }
+    for (let guard = 0; guard < 6; guard++) {
+      offs = vlistCompute(items);
+      const start = Math.max(0, vlistIndexAt(offs, wantTop - MSG_VOVERSCAN_PX));
+      const end = Math.max(start + 1, Math.min(items.length, vlistIndexAt(offs, wantTop + viewH() + MSG_VOVERSCAN_PX) + 1));
+      if (st.rendered && st.rendered[0] === start && st.rendered[1] === end) break;
+      // Height corrections while re-windowing must not move the row the user is reading.
+      const keepIdx = !pinBottom && st.rendered ? vlistIndexAt(offs, wantTop) : -1;
+      const keepRow = keepIdx >= 0 ? st.listEl.querySelector('.chat-vrow[data-idx="' + keepIdx + '"]') : null;
+      const keepTop = keepRow ? keepRow.getBoundingClientRect().top - el.getBoundingClientRect().top : 0;
+      st.listEl.innerHTML = "";
+      for (let i = start; i < end; i++) st.listEl.appendChild(vlistBuildRow(items, i));
+      st.rendered = [start, end];
+      vlistApplyGeometry();
+      if (vlistMeasure()) vlistApplyGeometry();
+      if (pinBottom) {
+        wantTop = Math.max(0, vlistCompute(items)[items.length] - viewH());
+      } else if (keepRow) {
+        const after = st.listEl.querySelector('.chat-vrow[data-idx="' + keepIdx + '"]');
+        if (after) wantTop += (after.getBoundingClientRect().top - el.getBoundingClientRect().top) - keepTop;
+      }
+    }
+    el.scrollTop = Math.max(0, wantTop);
+    if (!pinBottom && anchorKey) {
+      // Heights measured during the loop can shift the anchor row; snap it back to anchorTop using
+      // the latest offset table so the prepended / refreshed content never moves the reading position.
+      const ai2 = vlistIndexOfKey(items, anchorKey);
+      if (ai2 >= 0) el.scrollTop = Math.max(0, vlistCompute(items)[ai2] + vlistPadTop() - anchorTop);
+    }
+    st.stick = pinBottom;
+  }
+  function vlistOnScroll() {
+    const st = ws.vlist;
+    if (!st.active || !st.listEl || !st.items) return;
+    const el = W.chatMessages;
+    st.stick = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+    if (st.scrollRaf) return;
+    st.scrollRaf = requestAnimationFrame(() => {
+      st.scrollRaf = 0;
+      if (!st.active || !st.listEl || !st.items) return;
+      const savedTop = el.scrollTop;
+      const offs = vlistCompute(st.items);
+      const viewH = el.clientHeight || 640;
+      const start = Math.max(0, vlistIndexAt(offs, savedTop - MSG_VOVERSCAN_PX));
+      const end = Math.max(start + 1, Math.min(st.items.length, vlistIndexAt(offs, savedTop + viewH + MSG_VOVERSCAN_PX) + 1));
+      if (st.rendered && st.rendered[0] === start && st.rendered[1] === end) return;
+      const keepIdx = vlistIndexAt(offs, savedTop);
+      const keepRow = st.listEl.querySelector('.chat-vrow[data-idx="' + keepIdx + '"]');
+      const keepTop = keepRow ? keepRow.getBoundingClientRect().top - el.getBoundingClientRect().top : 0;
+      st.listEl.innerHTML = "";
+      for (let i = start; i < end; i++) st.listEl.appendChild(vlistBuildRow(st.items, i));
+      st.rendered = [start, end];
+      vlistApplyGeometry();
+      let top = savedTop;
+      if (vlistMeasure()) {
+        vlistApplyGeometry();
+        if (keepRow) {
+          const after = st.listEl.querySelector('.chat-vrow[data-idx="' + keepIdx + '"]');
+          if (after) top += (after.getBoundingClientRect().top - el.getBoundingClientRect().top) - keepTop;
+        }
+      }
+      el.scrollTop = Math.max(0, top);
+    });
+  }
+  function scrollChatToBottom() {
+    const el = W.chatMessages;
+    ws.vlist.stick = true;
+    // Content-visibility rows / virtual rows settle their heights over a frame or two, so pin to the
+    // bottom for a few frames instead of a single assignment (scroll anchoring is disabled in CSS).
+    let frames = ws.vlist.active ? 6 : 3;
+    const step = () => {
+      if (!ws.activeConv) return;
+      el.scrollTop = el.scrollHeight;
+      if (--frames > 0) requestAnimationFrame(step);
+    };
+    step();
   }
   function escapeChatMentionPattern(value) {
     return String(value).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -2892,29 +3151,74 @@
     }
     if (last < body.length) bubble.appendChild(document.createTextNode(body.slice(last)));
   }
-  function renderMessages() {
-    W.chatMessages.innerHTML = "";
-    W.chatMessages.removeAttribute("aria-busy");
+  function renderMessages(opts) {
+    const o = opts || {};
+    const st = ws.vlist;
+    const el = W.chatMessages;
+    const convId = ws.activeConv ? ws.activeConv.id : "";
+    if (st.convId !== convId) {
+      st.convId = convId;
+      st.heights = new Map();
+      st.stick = true;
+      st.active = false;
+      st.items = null;
+      st.rendered = null;
+      st.listEl = null;
+    }
+    const wasNearBottom = st.active ? st.stick : isNearBottom();
+    // Remember which message sits at the top of the viewport so re-renders (new message while
+    // scrolled up, retract, pin…) keep the reading position instead of jumping.
+    let anchorKey = o.anchorKey || "";
+    let anchorTop = typeof o.anchorTop === "number" ? o.anchorTop : 0;
+    if (!wasNearBottom && !anchorKey) {
+      const boxTop = el.getBoundingClientRect().top;
+      const rows = el.querySelectorAll(".chat-msg[data-msg-id]");
+      for (const r of rows) {
+        const rc = r.getBoundingClientRect();
+        if (rc.bottom > boxTop + 2) { anchorKey = String(r.dataset.msgId || ""); anchorTop = rc.top - boxTop; break; }
+      }
+    }
+    el.innerHTML = "";
+    el.classList.remove("is-virtual");
+    el.removeAttribute("aria-busy");
+    st.listEl = null;
+    st.rendered = null;
     if (!ws.messages.length) {
+      st.active = false;
+      st.items = null;
       const d = document.createElement("div");
       d.className = "chat-empty-thread";
       d.textContent = ws.mentionOnly
         ? "还没有 @你 或 @全体成员 的消息。"
         : "还没有消息。在下方输入 @Agent 派任务，或不 @ 直接广播给全员。";
-      W.chatMessages.appendChild(d);
+      el.appendChild(d);
       return;
     }
-    if (ws.msgHasMore || ws.msgOlderLoading) {
-      const olderBtn = document.createElement("button");
-      olderBtn.type = "button";
-      olderBtn.className = "chat-older";
-      olderBtn.disabled = ws.msgOlderLoading;
-      olderBtn.textContent = ws.msgOlderLoading ? "加载中…" : "↑ 加载更早的消息";
-      olderBtn.addEventListener("click", () => { void loadOlderChatMessages(); });
-      W.chatMessages.appendChild(olderBtn);
+    const items = [];
+    if (ws.msgHasMore || ws.msgOlderLoading) items.push({ kind: "older" });
+    ws.messages.forEach((m) => items.push({ kind: "msg", m }));
+    const useVirtual = ws.messages.length >= MSG_VLIST_THRESHOLD;
+    st.active = useVirtual;
+    st.items = items;
+    if (!useVirtual) {
+      for (const it of items) el.appendChild(it.kind === "older" ? buildOlderChatButton() : buildChatMessageRow(it.m));
+      return;
     }
-    ws.messages.forEach((m) => {
-      const mine = m.from_agent === "human";
+    el.classList.add("is-virtual");
+    const pinBottom = typeof o.pinBottom === "boolean" ? o.pinBottom : wasNearBottom;
+    vlistRender(pinBottom, anchorKey, anchorTop);
+  }
+  function buildOlderChatButton() {
+    const olderBtn = document.createElement("button");
+    olderBtn.type = "button";
+    olderBtn.className = "chat-older";
+    olderBtn.disabled = ws.msgOlderLoading;
+    olderBtn.textContent = ws.msgOlderLoading ? "加载中…" : "↑ 加载更早的消息";
+    olderBtn.addEventListener("click", () => { void loadOlderChatMessages(); });
+    return olderBtn;
+  }
+  function buildChatMessageRow(m) {
+    const mine = m.from_agent === "human";
       const retracted = m.retracted === true;
       const row = document.createElement("div");
       row.className = "chat-msg" + (mine ? " is-mine" : "") + (retracted ? " is-retracted" : "");
@@ -3038,8 +3342,7 @@
         row.appendChild(av);
       }
       row.appendChild(wrap);
-      W.chatMessages.appendChild(row);
-    });
+      return row;
   }
   async function pinChatMessage(messageID, unpin) {
     const c = ws.activeConv;
@@ -4318,7 +4621,13 @@
         closeChatSearch();
         void (async () => {
           if (cid && (!ws.activeConv || ws.activeConv.id !== cid)) await openConversation(cid, true);
-          const target = W.chatMessages.querySelector('[data-msg-id="' + String(m.id || "").replace(/"/g, "") + '"]');
+          const mid = String(m.id || "").replace(/"/g, "");
+          if (!mid) return;
+          if (ws.vlist.active) {
+            if (ws.vlist.items && vlistIndexOfMessage(ws.vlist.items, mid) >= 0) scrollToChatMessage(mid, "is-search-hit", true);
+            return;
+          }
+          const target = W.chatMessages.querySelector('[data-msg-id="' + mid + '"]');
           if (target) {
             target.scrollIntoView({ block: "center", behavior: "smooth" });
             target.classList.add("is-search-hit");
@@ -4344,6 +4653,7 @@
   });
   W.btnChatSearchGo.addEventListener("click", () => { void runChatSearch(); });
   W.btnChatSearchClose.addEventListener("click", closeChatSearch);
+  if (W.chatMessages) W.chatMessages.addEventListener("scroll", vlistOnScroll, { passive: true });
   W.chatSearchInput.addEventListener("input", scheduleChatSearch);
   W.chatSearchInput.addEventListener("keydown", (e) => {
     if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); void runChatSearch(); }
@@ -4371,7 +4681,7 @@
       await loadMessages(id, true);
       try { const newest = ws.messages.length ? ws.messages[ws.messages.length - 1].id : ""; await studio("POST", "/conversations/" + encodeURIComponent(id) + "/read", newest ? { message_id: newest } : {}); } catch (_) {}
       await loadConversations(true);
-      W.chatMessages.scrollTop = W.chatMessages.scrollHeight;
+      scrollChatToBottom();
     } catch (e) {
       showWsToast(wsErr(e));
     } finally {

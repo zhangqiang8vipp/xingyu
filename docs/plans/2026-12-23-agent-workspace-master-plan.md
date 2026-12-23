@@ -1013,3 +1013,12 @@
 - 修复 3（引擎）：已软删除单聊无法重建（按 `dm_key` 命中软删行后返回 404 会话）→ `createConversation` 就地恢复软删 DM（清 `deleted_at`、成员 `left_at` 置空、记 `conversation.restored` 审计事件、201 `created=true`），查询错误仅忽略 `ErrNoRows`；live 测试新增第 14 步，`go test ./internal/httpapi -count=1`（含 live）与 `go vet` 通过；引擎已发布（备份 `xingyu-engine.bak-20261223-dmrevive`），生产实测创建→删除→重建同 id→发消息 201。
 - 清理：生产临时会话（群聊 + 单聊 + 验证用 gemini 单聊）按 ID 物理删除 `agent_room_messages` / `agent_room_read_state` / `agent_conversations`（级联成员与事件），`agent_conversations` 恢复为走查前的 3 条历史软删行。
 - 关闭 Phase 4 遗留验收「桌面端与 Web 核心路径截图对照通过」；计划内 Phase 0–4 与 §9 关键验收指标均已闭环。遗留边界：真实 Agent 被 @ 后自动回复/任务回传未在走查中触发；桌面端消息列表未虚拟化；§12 5 项待定范围需求与历史 3 条软删单聊/1 个 open 任务是否清理仍待用户决定。
+
+### 2026-12-23 桌面端消息列表虚拟化（Tauri WebView2）+ 滚动/SSE 修复
+
+- 桌面端 `desktop/ui/app.js` + `style.css`：与 Web 同口径的消息列表虚拟化——≥120 条消息启用（首屏 `limit=80`，点一次「加载更早」+50 即跨阈值），`.chat-vlist` + 绝对定位 `.chat-vrow`（`translateY` 偏移表、实测高度缓存按消息 id、估算 86 / 老按钮 46、overscan 700px），窗口滚动 rAF 节流重建并补偿高度差；不足 120 条保留原全量路径（`content-visibility:auto`）。
+- 交互适配：`renderMessages(opts)` 统一锚定（记录首可见消息 id + 相对容器顶部偏移；`加载更早` 显式传锚点并按 `paddingTop + offset - anchorTop` 回写）；`scrollChatToBottom()` 多帧 rAF 收敛贴底（虚拟/非虚拟通用）；`scrollToChatMessage` 支持未挂载目标（按偏移表定位 → 等挂载 → 居中微调 2 帧 → 高亮），搜索命中 / 引用 / 置顶共用；所有 `scrollTop = scrollHeight` 赋值点改走该函数。
+- 顺带修复：① `.chat-messages` 加 `overflow-anchor:none`——此前打开含长消息的会话会因浏览器滚动锚定停在半空（80 条首屏 gap 1,917px），修复后 `gap=0`；② SSE `conversation.message` 暴风时按 180ms 合帧（`sseScheduleRefresh`，原每事件各刷一次列表+消息），`conversation.deleted` 同步从 `ws.convs` 移除已删会话（此前侧栏残留到重启）。
+- 验证（`desktop/scripts/chat-virt-check.cjs`，生产真实登录态 + WebView2 CDP，临时 200 条群聊，含长消息/引用/唯一检索词）：首屏 80 条非虚拟贴底 `gap=0`（DOM 1,373）；130 条进入虚拟后挂载 16 行、DOM 938；加载更早锚点差 -0.4px / +0.2px；滚动 90 帧上+90 帧下 P50 10.0 / P95 10.1 / P99 10.2ms（该 WebView2 宿主 rAF 节拍约 10ms）；搜索命中与引用跳转目标居中差 0px 并高亮；发送新消息追加贴底 `gap=0`；重开会话保持虚拟贴底；`errors=[]`。截图 8 张与 `report.json` 存 `docs/reviews/evidence/2026-12-23-desktop-chat-virt/`。
+- 报告：`docs/performance/2026-12-23-desktop-chat-message-virtualization.md`（边界：验证会话 200 条非 10k、单轮滚动样本、非优化前后对照）。桌面端 release 已重编并正常重启（无调试端口）；生产临时会话已物理清理，`agent_conversations` 恢复为 3 条历史软删单聊。
+- 关闭 `docs/performance/2026-12-23-chat-message-virtualization.md` 中的边界「桌面端消息列表未虚拟化」；§12 5 项待定范围需求仍待用户决定。

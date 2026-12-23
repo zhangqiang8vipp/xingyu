@@ -1025,7 +1025,7 @@ body { font-size: 13px; }
 .chat-announce b { flex:none; color:var(--ink); }
 .chat-announce-body { flex:1; min-width:0; white-space:pre-wrap; word-break:break-word; color:var(--ink2); line-height:1.5; }
 .chat-announce .mini { flex:none; }
-.chat-messages { flex:1; min-height:0; overflow-y:auto; padding:22px 24px 18px; display:flex; flex-direction:column; gap:14px; user-select:text; }
+.chat-messages { flex:1; min-height:0; overflow-y:auto; padding:22px 24px 18px; display:flex; flex-direction:column; gap:14px; user-select:text; overflow-anchor:none; }
 .chat-msg { display:flex; gap:10px; max-width:78%; }
 .chat-msg.is-mine { align-self:flex-end; flex-direction:row-reverse; }
 .chat-msg .bubble-wrap { display:flex; flex-direction:column; gap:3px; min-width:0; }
@@ -1054,6 +1054,13 @@ body { font-size: 13px; }
 .chat-older:hover:not(:disabled) { background:var(--tint); color:var(--ink); }
 .chat-older:disabled { opacity:.5; cursor:default; }
 .chat-msg { content-visibility:auto; contain-intrinsic-size:auto 64px; }
+/* Long-thread virtualization (>=120 messages): only rows near the viewport are mounted, absolutely
+   positioned inside .chat-vlist whose height comes from the measured-height offset table. */
+.chat-messages.is-virtual { display:block; }
+.chat-vlist { position:relative; width:100%; }
+.chat-vrow { position:absolute; top:0; left:0; right:0; display:flex; flex-direction:column; padding-bottom:14px; }
+.chat-vrow > .chat-older { align-self:center; margin:2px 0 0; }
+.chat-vrow .chat-msg { content-visibility:visible; contain-intrinsic-size:auto; }
 .chat-skel { display:flex; flex-direction:column; gap:16px; padding:8px 2px; }
 .chat-msg-skel { display:flex; align-items:flex-start; gap:10px; max-width:78%; }
 .chat-msg-skel.is-mine { align-self:flex-end; flex-direction:row-reverse; }

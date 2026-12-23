@@ -1,0 +1,213 @@
+{
+  "at": "2026-12-23T08:10:30.392Z",
+  "steps": [
+    {
+      "name": "seeded",
+      "group": "7c018a70-1a3a-4d71-9866-146b7ab0aefc",
+      "created": true,
+      "messages": 200
+    },
+    {
+      "name": "initial80",
+      "virtual": false,
+      "rows": 80,
+      "vrows": 0,
+      "olderBtn": true,
+      "listH": 0,
+      "scrollTop": 2097,
+      "scrollHeight": 2717,
+      "clientHeight": 620,
+      "gap": 0,
+      "topId": "01a2a1f4-788a-7068-a866-6bc492dd3521",
+      "topText": "我 → 广播 · 16:11回复撤回置顶 第 193 条测试消息：用于桌面端消息",
+      "lastText": "我 → 广播 · 16:11回复撤回置顶 第 200 条测试消息：用于桌面端消息列表虚拟化验收。",
+      "dom": 1373,
+      "title": "验收走查 · 桌面虚拟化"
+    },
+    {
+      "name": "afterLoadOlder130",
+      "virtual": true,
+      "rows": 16,
+      "vrows": 16,
+      "olderBtn": false,
+      "listH": 11167,
+      "scrollTop": 10574,
+      "scrollHeight": 11207,
+      "clientHeight": 620,
+      "gap": 13,
+      "topId": "01a2a1f4-788a-7068-a866-6bc492dd3521",
+      "topText": "我 → 广播 · 16:11回复撤回置顶 第 193 条测试消息：用于桌面端消息",
+      "lastText": "我 → 广播 · 16:11回复撤回置顶 第 200 条测试消息：用于桌面端消息列表虚拟化验收。",
+      "dom": 938,
+      "title": "验收走查 · 桌面虚拟化",
+      "anchor": {
+        "before": {
+          "id": "01a2a1f4-788a-7068-a866-6bc492dd3521",
+          "top": -42.96875
+        },
+        "mounted": true,
+        "delta": -0.4
+      }
+    },
+    {
+      "name": "scrollUpBench",
+      "bench": {
+        "n": 90,
+        "p50": 10,
+        "p95": 10.1,
+        "p99": 10.2,
+        "max": 10.2,
+        "rows": 16,
+        "dom": 940
+      },
+      "atTop": {
+        "virtual": true,
+        "rows": 16,
+        "vrows": 17,
+        "olderBtn": true,
+        "listH": 10672,
+        "scrollTop": 0,
+        "scrollHeight": 10712,
+        "clientHeight": 620,
+        "gap": 10092,
+        "topId": "01a2a1f3-f96a-70a3-9fa3-e38fed9b3a49",
+        "topText": "我 → 广播 · 16:10回复撤回置顶 第 71 条测试消息：用于桌面端消息列",
+        "lastText": "我 → 广播 · 16:10回复撤回置顶 第 86 条测试消息：用于桌面端消息列表虚拟化验收。",
+        "dom": 940,
+        "title": "验收走查 · 桌面虚拟化"
+      }
+    },
+    {
+      "name": "scrollDownBench",
+      "bench": {
+        "n": 90,
+        "p50": 10,
+        "p95": 10.1,
+        "p99": 10.1,
+        "max": 10.1,
+        "rows": 16,
+        "dom": 938
+      },
+      "atBottom": {
+        "virtual": true,
+        "rows": 16,
+        "vrows": 16,
+        "olderBtn": false,
+        "listH": 10672,
+        "scrollTop": 10092,
+        "scrollHeight": 10712,
+        "clientHeight": 620,
+        "gap": 0,
+        "topId": "01a2a1f4-7991-7aed-8bdb-d3863b3df6d2",
+        "topText": "我 → 广播 · 16:11回复撤回置顶 第 194 条测试消息：用于桌面端消息",
+        "lastText": "我 → 广播 · 16:11回复撤回置顶 第 200 条测试消息：用于桌面端消息列表虚拟化验收。",
+        "dom": 938,
+        "title": "验收走查 · 桌面虚拟化"
+      }
+    },
+    {
+      "name": "searchJump",
+      "hit": true,
+      "id": "01a2a1f4-1776-75d5-9f88-274e90125961",
+      "text": "我 → 广播 · 16:10回复撤回置顶 唯一检索词 ALPHA-100：这条消息位于列表较早的位置",
+      "centerDelta": 0,
+      "rows": 26
+    },
+    {
+      "name": "quoteJump",
+      "clicked": true,
+      "hit": true,
+      "id": "01a2a1f4-1776-75d5-9f88-274e90125961",
+      "text": "我 → 广播 · 16:10回复撤回置顶 唯一检索词 ALPHA-100：这条消息位于列表较早的位置",
+      "centerDelta": 0,
+      "rows": 26
+    },
+    {
+      "name": "afterLoadOlderMore",
+      "snap": {
+        "virtual": true,
+        "rows": 26,
+        "vrows": 26,
+        "olderBtn": false,
+        "listH": 14914,
+        "scrollTop": 4242,
+        "scrollHeight": 14954,
+        "clientHeight": 620,
+        "gap": 10092,
+        "topId": "01a2a1f3-f861-76a5-b5d9-69b1497f2c9d",
+        "topText": "我 → 广播 · 16:10回复撤回置顶 第 70 条测试消息：用于桌面端消息列",
+        "lastText": "我 → 广播 · 16:10回复撤回置顶 第 86 条测试消息：用于桌面端消息列表虚拟化验收。",
+        "dom": 1018,
+        "title": "验收走查 · 桌面虚拟化"
+      },
+      "anchor": {
+        "before": {
+          "id": "01a2a1f3-f96a-70a3-9fa3-e38fed9b3a49",
+          "top": 66
+        },
+        "mounted": true,
+        "delta": 0.2
+      }
+    },
+    {
+      "name": "afterSend",
+      "virtual": true,
+      "rows": 16,
+      "vrows": 16,
+      "olderBtn": false,
+      "listH": 14986,
+      "scrollTop": 14406,
+      "scrollHeight": 15026,
+      "clientHeight": 620,
+      "gap": 0,
+      "topId": "01a2a1f4-7b14-7c65-8d10-bbba448ba40a",
+      "topText": "我 → 广播 · 16:11回复撤回置顶 第 195 条测试消息：用于桌面端消息",
+      "lastText": "我 → 广播 · 16:11回复撤回置顶 桌面虚拟化发送测试：消息应追加到末尾并保持贴底。",
+      "dom": 938,
+      "title": "验收走查 · 桌面虚拟化"
+    },
+    {
+      "name": "reopen",
+      "virtual": true,
+      "rows": 16,
+      "vrows": 16,
+      "olderBtn": false,
+      "listH": 14986,
+      "scrollTop": 14406,
+      "scrollHeight": 15026,
+      "clientHeight": 620,
+      "gap": 0,
+      "topId": "01a2a1f4-7b14-7c65-8d10-bbba448ba40a",
+      "topText": "我 → 广播 · 16:11回复撤回置顶 第 195 条测试消息：用于桌面端消息",
+      "lastText": "我 → 广播 · 16:11回复撤回置顶 桌面虚拟化发送测试：消息应追加到末尾并保持贴底。",
+      "dom": 938,
+      "title": "验收走查 · 桌面虚拟化"
+    }
+  ],
+  "errors": [],
+  "shots": [
+    "desktop-virt-01-initial-80-nonvirtual.png",
+    "desktop-virt-02-virtual-130.png",
+    "desktop-virt-03-scrolled-top.png",
+    "desktop-virt-04-scrolled-bottom.png",
+    "desktop-virt-05-search-pane.png",
+    "desktop-virt-06-search-hit-jump.png",
+    "desktop-virt-07-quote-jump.png",
+    "desktop-virt-08-after-send-bottom.png"
+  ],
+  "ids": {
+    "convsBefore": [
+      "2af70654-2c45-44dd-80c2-971c6edba873"
+    ],
+    "group": "7c018a70-1a3a-4d71-9866-146b7ab0aefc",
+    "seeded": 200,
+    "m100": "01a2a1f4-1776-75d5-9f88-274e90125961",
+    "m170": "01a2a1f4-6083-78eb-9f4b-040621eab70a",
+    "m200": "01a2a1f4-8040-70b7-a671-2bd15947ca32"
+  },
+  "ok": true,
+  "cleanup": {
+    "gid": "7c018a70-1a3a-4d71-9866-146b7ab0aefc",
+    "deletedViaApi": true
+  }
+}
