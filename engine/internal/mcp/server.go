@@ -232,7 +232,7 @@ func registerCoreTools() []ToolDef {
 		// keyword-based tool discovery that truncates its results still surfaces the primary read tool.
 		{Name: "knowledge_search", Title: "知识检索（全空间通用知识库）", Profile: "reader", Toolset: "core", Meta: map[string]any{"anthropic/alwaysLoad": true}, Description: "Use FIRST ONLY for questions about content stored in XINGYU spaces (manuals/docs/chapters/ledgers/records/decisions); do NOT call for local files, code edits, shell commands, live web, or chit-chat. 全空间通用知识库检索（不限行业/领域/单个空间）：查文档、章节、段落、台账、手册、接口、配置、参数、日志、告警、记录、纪要、代码说明、检索片段等；中英文及技术术语均可，覆盖研发、运维、安全、医疗卫健、政务、项目、学习、生活等各类知识。先检索，不要先扫目录或大纲；一次返回每条命中的 space_id、章节路径(ast_path)、片段(snippet)、行号(lines)、document_id/chunk_id，以及 elapsed_ms 服务端耗时。space_id 支持 uuid/slug/name 或数组，省略即搜索全部可读空间；detail=auto 默认 top1 完整块，snippet_complete=true 可直接引用、无需再读；仅截断时再 document_get(mode='hit')。", InputSchema: obj(map[string]any{"query": str, "space_id": spaceRef, "tier": str, "top_k": num, "detail": enum("auto", "brief", "compact", "full"), "max_snippet_chars": num, "min_score_ratio": map[string]any{"type": "number"}, "private_key": str}, "query")},
 		{Name: "agent_bootstrap_get", Title: "读取 Agent 自举配置（个人 > 项目 > 组织 > 全局）", Profile: "reader", Toolset: "core", Meta: map[string]any{"anthropic/alwaysLoad": true}, Description: "Use to read the effective Agent bootstrap config for the current project/user: 合并 XINGYU 全局、组织、项目、个人四层的 MCP、规则、技能（优先级 个人 > 项目 > 组织 > 全局），返回可直接安装的 effective 与来源；资源入口 xingyu://bootstrap/current。", InputSchema: obj(map[string]any{"room": str, "agent": str, "project_space_id": str, "include_layers": boolT})},
-		{Name: "space_list", Title: "空间列表", Profile: "reader", Toolset: "core", Description: "List readable spaces. Use when choosing a space_id to scope knowledge_search across any workspace or domain. Returns id/name/slug/description; descriptions are trigger metadata.", InputSchema: obj(map[string]any{"workspace_id": str, "limit": num})},
+		{Name: "space_list", Title: "空间列表", Profile: "reader", Toolset: "core", Description: "List readable spaces. Use when choosing a space_id to scope knowledge_search across any workspace or domain. Returns id/name/slug/description; descriptions are trigger metadata. limit is 1..50 (default 50).", InputSchema: obj(map[string]any{"workspace_id": str, "limit": num})},
 		{Name: "document_get", Title: "读取文档（片段/章节/大纲）", Profile: "reader", Toolset: "core", Meta: map[string]any{"anthropic/alwaysLoad": true}, Description: "Fallback reader after knowledge_search. Use only when knowledge_search misses, or to expand a hit or read a known section. mode=hit (chunk_id/chunk_ids from search), section (start_line..end_line), outline (broad browsing only), history, relations, full. Prefer hit/section; never outline several large docs before searching.", InputSchema: obj(map[string]any{"document_id": str, "chunk_id": str, "chunk_ids": strArr, "mode": enum("outline", "section", "hit", "history", "relations", "full"), "start_line": num, "end_line": num, "before": num, "after": num, "max_chars": num, "limit": num, "include_related": boolT, "private_key": str, "reveal_vaults": boolT})},
 		{Name: "document_patch", Profile: "writer", Toolset: "core", Description: "Incremental edit; use for most changes (replace_text/replace_lines/replace_section/append/insert_after_heading). Use document_update only for full rewrites.", InputSchema: obj(map[string]any{
 			"document_id":    str,
@@ -269,13 +269,13 @@ func registerCoreTools() []ToolDef {
 		{Name: "conversation_task", Profile: "writer", Toolset: "rooms", Description: "Use to list or advance Agent Desk task cards (dispatch/handoff/question). action=list returns open/claimed/done tasks (filter status and for_agent), newest first with keyset paging: limit (1..200, default 50) plus before=<message_id from this conversation> for older pages, returning has_more and next_cursor; claim, complete, retry transition one message_id with conflict checks, so an agent back online can drain its queue. Pass conversation_id or room for a conversation where the caller (for_agent when set, otherwise the calling human) is an active member; non-members get conversation not found, matching REST /api/v1/conversations/{id}/tasks.", InputSchema: obj(map[string]any{"conversation_id": str, "room": str, "action": enum("list", "claim", "complete", "retry"), "message_id": str, "status": enum("open", "claimed", "done"), "for_agent": str, "before": str, "limit": num}, "conversation_id")},
 
 		// Knowledge (4): opt in with ?toolset=knowledge (or profile=core,knowledge).
-		{Name: "document_list", Title: "文档目录（检索未命中时兜底）", Profile: "reader", Toolset: "knowledge", Description: "Fallback directory browsing. Use only when knowledge_search misses or the query is too broad; do not start here for a specific section question. Returns compact title/summary/slug; then use document_get(mode='hit'|'section') only for chosen docs.", InputSchema: obj(map[string]any{"space_id": str, "limit": num})},
+		{Name: "document_list", Title: "文档目录（检索未命中时兜底）", Profile: "reader", Toolset: "knowledge", Description: "Fallback directory browsing. Use only when knowledge_search misses or the query is too broad; do not start here for a specific section question. Returns compact title/summary/slug; then use document_get(mode='hit'|'section') only for chosen docs. limit is 1..50 (default 20).", InputSchema: obj(map[string]any{"space_id": str, "limit": num})},
 		{Name: "context_pack", Profile: "reader", Toolset: "knowledge", Description: "One-call budgeted context bundle: search hits + memories + relations + ADR decisions. Use for broad onboarding/research instead of many searches; format='markdown' saves ~35% tokens. Returns a pack within token_budget.", InputSchema: obj(map[string]any{"query": str, "space_id": str, "tier": str, "token_budget": num, "format": enum("json", "markdown"), "include_memories": boolT, "include_relations": boolT, "private_key": str}, "query")},
-		{Name: "knowledge_health", Profile: "reader", Toolset: "knowledge", Description: "Workspace health audit or drill-down. Use for audit/review: view=all (default), summary, proposals, conflicts, stale, drifted, or misses; optional document_id filters proposals/conflicts; limit caps items. Returns issue lists with ids for follow-up.", InputSchema: obj(map[string]any{"view": enum("all", "summary", "proposals", "conflicts", "stale", "drifted", "misses"), "document_id": str, "limit": num})},
+		{Name: "knowledge_health", Profile: "reader", Toolset: "knowledge", Description: "Workspace health audit or drill-down. Use for audit/review: view=all (default), summary, proposals, conflicts, stale, drifted, or misses; optional document_id filters proposals/conflicts; limit caps items (1..30, default 10). Returns issue lists with ids for follow-up.", InputSchema: obj(map[string]any{"view": enum("all", "summary", "proposals", "conflicts", "stale", "drifted", "misses"), "document_id": str, "limit": num})},
 		{Name: "knowledge_check_contradictions", Profile: "reader", Toolset: "knowledge", Description: "Check whether a statement or decision contradicts existing documents or memories. Use before recording a decision. Returns possible conflicts with evidence.", InputSchema: obj(map[string]any{"statement": str, "space_id": str, "top_k": num}, "statement")},
 
 		// Memory (2)
-		{Name: "memory_recall", Profile: "reader", Toolset: "memory", Description: "Recall scoped long-term agent memories. Use before planning to load user/tenant preferences and rules. Returns matched memories; optional scope_type/epistemic_filter.", InputSchema: obj(map[string]any{"query": str, "scope_type": str, "epistemic_filter": str, "limit": num})},
+		{Name: "memory_recall", Profile: "reader", Toolset: "memory", Description: "Recall scoped long-term agent memories. Use before planning to load user/tenant preferences and rules. Returns matched memories; optional scope_type/epistemic_filter; limit is 1..30 (default 20).", InputSchema: obj(map[string]any{"query": str, "scope_type": str, "epistemic_filter": str, "limit": num})},
 		{Name: "memory_remember", Profile: "writer", Toolset: "memory", Description: "Store a durable agent memory candidate. Use for reusable preferences/rules, not transient chat; requires canonical_key and content. Returns stored memory.", InputSchema: obj(map[string]any{"memory_type": str, "scope_type": str, "canonical_key": str, "content": map[string]any{"type": "object"}, "source_ref": str, "idempotency_key": str}, "canonical_key", "content")},
 
 		// Docs advanced (6)
@@ -300,7 +300,7 @@ func registerCoreTools() []ToolDef {
 		{Name: "access_manage", Profile: "admin", Toolset: "admin", Description: "Manage ACL: action=grant adds an allow/deny grant; action=revoke revokes a grant or agent delegation. Use only for access changes; returns grant_id/new_epoch or revoked.", InputSchema: obj(map[string]any{"action": enum("grant", "revoke"), "subject_type": str, "subject_id": str, "resource_type": str, "resource_id": str, "role": str, "effect": str, "grant_id": str, "delegation_id": str, "idempotency_key": str}, "action")},
 		{Name: "page_get", Profile: "reader", Toolset: "admin", Description: "Read a standalone site page by slug. Use for site content, not knowledge documents; returns title/subtitle/content_markdown.", InputSchema: obj(map[string]any{"slug": str}, "slug")},
 		{Name: "page_update", Profile: "writer", Toolset: "admin", Description: "Create or update a standalone site page by slug. Use for site pages, not knowledge documents; returns updated status.", InputSchema: obj(map[string]any{"slug": str, "title": str, "subtitle": str, "content_markdown": str}, "slug", "content_markdown")},
-		{Name: "attachment_list", Profile: "reader", Toolset: "admin", Description: "List uploaded media attachments. Use when looking for blob ids or filenames; returns paginated metadata.", InputSchema: obj(map[string]any{"limit": num})},
+		{Name: "attachment_list", Profile: "reader", Toolset: "admin", Description: "List uploaded media attachments. Use when looking for blob ids or filenames; returns paginated metadata. limit is 1..50 (default 20).", InputSchema: obj(map[string]any{"limit": num})},
 	}
 	return finalizeToolDefs(defs)
 }
@@ -689,10 +689,17 @@ func (s *Server) callTool(ctx context.Context, pc *domain.PrincipalContext, name
 	case "space.list":
 		var in struct {
 			WorkspaceID *uuid.UUID `json:"workspace_id"`
-			Limit       int        `json:"limit"`
+			Limit       *int       `json:"limit"`
 		}
 		_ = json.Unmarshal(raw, &in)
-		spaces, err := s.spaceSvc.ListReadableSpaces(ctx, pc, in.WorkspaceID, in.Limit)
+		limit, limitErr := parseMCPLimit(in.Limit, 50, 50)
+		if limitErr != nil {
+			return nil, limitErr
+		}
+		if s.spaceSvc == nil {
+			return nil, domain.NewError(http.StatusServiceUnavailable, domain.ErrInternal, "space service unavailable", nil)
+		}
+		spaces, err := s.spaceSvc.ListReadableSpaces(ctx, pc, in.WorkspaceID, limit)
 		if err != nil {
 			return nil, err
 		}
@@ -785,6 +792,18 @@ func (s *Server) callTool(ctx context.Context, pc *domain.PrincipalContext, name
 	case "memory.recall":
 		var in memory.RecallInput
 		_ = json.Unmarshal(raw, &in)
+		var limitArg struct {
+			Limit *int `json:"limit"`
+		}
+		_ = json.Unmarshal(raw, &limitArg)
+		limit, limitErr := parseMCPLimit(limitArg.Limit, 20, 30)
+		if limitErr != nil {
+			return nil, limitErr
+		}
+		in.Limit = limit
+		if s.memSvc == nil {
+			return nil, domain.NewError(http.StatusServiceUnavailable, domain.ErrInternal, "memory service unavailable", nil)
+		}
 		mems, err := s.memSvc.Recall(ctx, pc, in)
 		return map[string]any{"memories": mems}, err
 
@@ -1256,9 +1275,16 @@ func (s *Server) callTool(ctx context.Context, pc *domain.PrincipalContext, name
 		var in struct {
 			View       string `json:"view"`
 			DocumentID string `json:"document_id"`
-			Limit      int    `json:"limit"`
+			Limit      *int   `json:"limit"`
 		}
 		_ = json.Unmarshal(raw, &in)
+		limit, limitErr := parseMCPLimit(in.Limit, 10, 30)
+		if limitErr != nil {
+			return nil, limitErr
+		}
+		if s.docSvc == nil {
+			return nil, domain.NewError(http.StatusServiceUnavailable, domain.ErrInternal, "knowledge service unavailable", nil)
+		}
 		view := strings.ToLower(strings.TrimSpace(in.View))
 		switch view {
 		case "proposals":
@@ -1266,7 +1292,7 @@ func (s *Server) callTool(ctx context.Context, pc *domain.PrincipalContext, name
 		case "conflicts":
 			return s.callTool(ctx, pc, "conflict_list", raw)
 		}
-		health, err := s.buildKnowledgeHealth(ctx, pc, in.Limit)
+		health, err := s.buildKnowledgeHealth(ctx, pc, limit)
 		if err != nil {
 			return nil, err
 		}
@@ -1489,21 +1515,22 @@ func (s *Server) callTool(ctx context.Context, pc *domain.PrincipalContext, name
 	case "document_list":
 		var in struct {
 			SpaceID string `json:"space_id"`
-			Limit   int    `json:"limit"`
+			Limit   *int   `json:"limit"`
 		}
 		_ = json.Unmarshal(raw, &in)
-		if in.Limit <= 0 {
-			in.Limit = 20
+		limit, limitErr := parseMCPLimit(in.Limit, 20, 50)
+		if limitErr != nil {
+			return nil, limitErr
 		}
-		if in.Limit > 50 {
-			in.Limit = 50
+		if s.docSvc == nil || s.spaceSvc == nil {
+			return nil, domain.NewError(http.StatusServiceUnavailable, domain.ErrInternal, "document service unavailable", nil)
 		}
 		if strings.TrimSpace(in.SpaceID) != "" {
 			sp, err := s.resolveSpaceByAnyID(ctx, pc, in.SpaceID)
 			if err != nil {
 				return nil, err
 			}
-			docs, err := s.docSvc.ListBySpace(ctx, pc, sp.ID, in.Limit)
+			docs, err := s.docSvc.ListBySpace(ctx, pc, sp.ID, limit)
 			if err != nil {
 				return nil, err
 			}
@@ -1515,10 +1542,10 @@ func (s *Server) callTool(ctx context.Context, pc *domain.PrincipalContext, name
 		}
 		var all []doc.DocumentSummary
 		for _, sp := range spaces {
-			docs, _ := s.docSvc.ListBySpace(ctx, pc, sp.ID, in.Limit)
+			docs, _ := s.docSvc.ListBySpace(ctx, pc, sp.ID, limit)
 			for _, d := range docs {
 				all = append(all, d)
-				if len(all) >= in.Limit {
+				if len(all) >= limit {
 					return map[string]any{"total": len(all), "documents": compactDocs(all), "hint": "Fallback directory: use knowledge_search first for specific questions. If browsing, pick candidate docs by title/summary, then document_get(mode='hit'|'section') only for the chosen doc; avoid pulling outlines of many large docs."}, nil
 				}
 			}
@@ -1765,22 +1792,20 @@ func (s *Server) callTool(ctx context.Context, pc *domain.PrincipalContext, name
 		return map[string]any{"slug": in.Slug, "updated": true}, nil
 
 	case "attachment_list":
+		var in struct {
+			Limit *int `json:"limit"`
+		}
+		_ = json.Unmarshal(raw, &in)
+		limit, limitErr := parseMCPLimit(in.Limit, 20, 50)
+		if limitErr != nil {
+			return nil, limitErr
+		}
 		if s.appPool == nil {
 			return map[string]any{"total": 0, "attachments": []any{}}, nil
 		}
-		var in struct {
-			Limit int `json:"limit"`
-		}
-		_ = json.Unmarshal(raw, &in)
-		if in.Limit <= 0 {
-			in.Limit = 20
-		}
-		if in.Limit > 50 {
-			in.Limit = 50
-		}
 		items := make([]map[string]any, 0)
 		err := s.appPool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
-			rows, e := tx.Query(ctx, `SELECT id, original_filename, mime_type, size_bytes, created_at FROM blobs WHERE deleted_at IS NULL ORDER BY created_at DESC LIMIT $1`, in.Limit)
+			rows, e := tx.Query(ctx, `SELECT id, original_filename, mime_type, size_bytes, created_at FROM blobs WHERE deleted_at IS NULL ORDER BY created_at DESC LIMIT $1`, limit)
 			if e != nil {
 				return e
 			}
