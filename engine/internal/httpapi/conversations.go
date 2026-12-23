@@ -1747,6 +1747,104 @@ func (r *Router) postConversationMessage(w http.ResponseWriter, req *http.Reques
 	domain.WriteJSON(w, http.StatusCreated, resp)
 }
 
+// retractConversationMessage withdraws a message from normal views. Senders may retract their
+// own human messages; a group owner may retract any message. The row is kept as a tombstone.
+func (r *Router) retractConversationMessage(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
+	w.Header().Set("Cache-Control", "no-store")
+	if !r.requireFeature(w, req, pc, FeatureConvDelete) {
+		return
+	}
+	if !r.tenantReadOK(w, pc, "knowledge:read") {
+		return
+	}
+	if !pc.HasProfile("writer") {
+		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusForbidden, domain.ErrScopeInsufficient, "writer profile required", nil))
+		return
+	}
+	msgID, err := uuid.Parse(strings.TrimSpace(req.PathValue("messageID")))
+	if err != nil {
+		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid message id", nil))
+		return
+	}
+	var in struct {
+		Reason string `json:"reason"`
+	}
+	if err := json.NewDecoder(io.LimitReader(req.Body, 4*1024)).Decode(&in); err != nil && !errors.Is(err, io.EOF) {
+		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid JSON", nil))
+		return
+	}
+	reason := strings.TrimSpace(in.Reason)
+	if utf8.RuneCountInString(reason) > 200 {
+		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "reason too long", nil))
+		return
+	}
+	var convID uuid.UUID
+	err = r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
+		c, err := r.requireConversationMember(req, tx, pc, req.PathValue("id"))
+		if err != nil {
+			return err
+		}
+		convID = c.ID
+		var fromAgent string
+		var actorID *uuid.UUID
+		var retracted bool
+		err = tx.QueryRow(req.Context(), `
+			SELECT from_agent, actor_id, COALESCE((metadata->>'retracted')::boolean, FALSE)
+			FROM agent_room_messages
+			WHERE tenant_id = $1 AND conversation_id = $2 AND id = $3
+			FOR UPDATE
+		`, pc.TenantID, c.ID, msgID).Scan(&fromAgent, &actorID, &retracted)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return domain.NewError(http.StatusNotFound, domain.ErrNotFound, "message not found", nil)
+		}
+		if err != nil {
+			return err
+		}
+		if retracted {
+			return nil
+		}
+		userID := pc.EffectiveUserID()
+		self := fromAgent == "human" && actorID != nil && *actorID == userID
+		owner := false
+		if c.Kind == "group" && !self {
+			var role string
+			_ = tx.QueryRow(req.Context(), `
+				SELECT COALESCE(role, '') FROM agent_conversation_members
+				WHERE tenant_id = $1 AND conversation_id = $2 AND member_type = 'human' AND member_id = $3 AND left_at IS NULL
+			`, pc.TenantID, c.ID, userID.String()).Scan(&role)
+			owner = role == "owner"
+		}
+		if !self && !owner {
+			return domain.NewError(http.StatusForbidden, domain.ErrForbiddenACL, "only the sender or group owner can retract this message", nil)
+		}
+		if _, err := tx.Exec(req.Context(), `
+			UPDATE agent_room_messages
+			SET metadata = COALESCE(metadata, '{}'::jsonb) || jsonb_build_object(
+				'retracted', true,
+				'retracted_by', $4::text,
+				'retracted_at', to_char(NOW() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'),
+				'retract_reason', $5::text
+			), updated_at = NOW()
+			WHERE tenant_id = $1 AND conversation_id = $2 AND id = $3
+		`, pc.TenantID, c.ID, msgID, userID.String(), reason); err != nil {
+			return err
+		}
+		return nil
+	})
+	if err != nil {
+		domain.WriteError(w, pc.RequestID, err)
+		return
+	}
+	if r.svc.SSE != nil {
+		r.svc.SSE.Broadcast(pc.TenantID, "conversation.message", map[string]any{
+			"conversation_id": convID.String(),
+			"message_id":      msgID.String(),
+			"retracted":       true,
+		})
+	}
+	domain.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "id": msgID.String(), "retracted": true})
+}
+
 // conversationTaskKinds are the message kinds that participate in the claim → done → retry lifecycle.
 var conversationTaskKinds = map[string]bool{"dispatch": true, "handoff": true, "question": true}
 

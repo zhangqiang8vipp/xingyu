@@ -725,6 +725,67 @@ func TestConversationLoopLive(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// 12b. Message retraction: sender retracts own human message; owner retracts others; outsiders rejected.
+	code, rg := liveJSON(t, srv, "POST", "/api/v1/conversations", token, map[string]any{
+		"kind":    "group",
+		"title":   "撤回验收群",
+		"members": []map[string]string{{"type": "agent", "id": "agy"}},
+	})
+	if code != 201 {
+		t.Fatalf("create retract group = %d %v", code, rg)
+	}
+	retractGroupID, _ := rg["id"].(string)
+	code, _ = liveJSON(t, srv, "POST", "/api/v1/conversations/"+retractGroupID+"/members", token, map[string]any{"member_type": "human", "member_id": colleagueID.String()})
+	if code != 200 {
+		t.Fatalf("add colleague to retract group = %d", code)
+	}
+	code, colMsg := liveJSON(t, srv, "POST", "/api/v1/conversations/"+retractGroupID+"/messages", colleagueToken, map[string]any{"body": "colleague self retract"})
+	if code != 201 {
+		t.Fatalf("colleague post = %d %v", code, colMsg)
+	}
+	colMsgID, _ := colMsg["id"].(string)
+	if code, _ := liveJSON(t, srv, "POST", "/api/v1/conversations/"+retractGroupID+"/messages/"+colMsgID+"/retract", token, map[string]any{"reason": "owner retract"}); code != 200 {
+		t.Fatalf("owner retract colleague message = %d", code)
+	}
+	code, ownMsg := liveJSON(t, srv, "POST", "/api/v1/conversations/"+retractGroupID+"/messages", token, map[string]any{"body": "owner message"})
+	if code != 201 {
+		t.Fatalf("owner post = %d %v", code, ownMsg)
+	}
+	ownMsgID, _ := ownMsg["id"].(string)
+	if code, _ := liveJSON(t, srv, "POST", "/api/v1/conversations/"+retractGroupID+"/messages/"+ownMsgID+"/retract", colleagueToken, nil); code != 403 {
+		t.Fatalf("colleague retracting owner message = %d, want 403", code)
+	}
+	if code, _ := liveJSON(t, srv, "POST", "/api/v1/conversations/"+retractGroupID+"/messages/"+ownMsgID+"/retract", token, nil); code != 200 {
+		t.Fatalf("owner retract own message = %d", code)
+	}
+	if code, _ := liveJSON(t, srv, "POST", "/api/v1/conversations/"+retractGroupID+"/messages/"+ownMsgID+"/retract", token, nil); code != 200 {
+		t.Fatalf("repeat retract should be idempotent, got %d", code)
+	}
+	if code, _ := liveJSON(t, srv, "POST", "/api/v1/conversations/"+retractGroupID+"/messages/"+uuid.NewString()+"/retract", token, nil); code != 404 {
+		t.Fatalf("retract missing message = %d, want 404", code)
+	}
+	code, retractPage := liveJSON(t, srv, "GET", "/api/v1/conversations/"+retractGroupID+"/messages?limit=10", token, nil)
+	if code != 200 {
+		t.Fatalf("list retract messages = %d", code)
+	}
+	retractMsgs, _ := retractPage["data"].([]any)
+	if len(retractMsgs) != 2 {
+		t.Fatalf("expected two tombstone messages, got %d", len(retractMsgs))
+	}
+	for _, raw := range retractMsgs {
+		if m, _ := raw.(map[string]any); m == nil || m["retracted"] != true {
+			t.Fatalf("message should be marked retracted: %v", raw)
+		}
+	}
+	code, retractSearch := liveJSON(t, srv, "GET", "/api/v1/conversations/"+retractGroupID+"/messages/search?q="+url.QueryEscape("retract"), token, nil)
+	if code != 200 || len(retractSearch["data"].([]any)) != 0 {
+		t.Fatalf("retracted messages must not appear in search: %d %v", code, retractSearch)
+	}
+	code, _ = liveJSON(t, srv, "DELETE", "/api/v1/conversations/"+retractGroupID, token, nil)
+	if code != 200 {
+		t.Fatalf("cleanup retract group = %d", code)
+	}
+
 	// 13. Soft delete: conversation disappears from lists/search and rejects further access.
 	code, _ = liveJSON(t, srv, "DELETE", "/api/v1/conversations/"+groupID, token, nil)
 	if code != 200 {

@@ -2611,18 +2611,27 @@
     }
     ws.messages.forEach((m) => {
       const mine = m.from_agent === "human";
+      const retracted = m.retracted === true;
       const row = document.createElement("div");
-      row.className = "chat-msg" + (mine ? " is-mine" : "");
+      row.className = "chat-msg" + (mine ? " is-mine" : "") + (retracted ? " is-retracted" : "");
       if (m.id) row.dataset.msgId = m.id;
       const who = mine ? "我" : (m.from_agent || "agent");
       const to = Array.isArray(m.to_agents) && m.to_agents.length ? m.to_agents.map((a) => "@" + a).join(" ") : (m.to_agent ? "@" + m.to_agent : "广播");
       const meta = document.createElement("div");
       meta.className = "chat-msg-meta";
-      meta.textContent = who + " → " + to + " · " + fmtTime(m.at || m.created_at) + (m.kind && m.kind !== "chat" ? " · " + m.kind : "");
+      meta.textContent = who + " → " + to + " · " + fmtTime(m.at || m.created_at) + (m.kind && m.kind !== "chat" ? " · " + m.kind : "") + (retracted ? " · 已撤回" : "");
+      if (mine && !retracted && m.id) {
+        const retractBtn = document.createElement("button");
+        retractBtn.type = "button";
+        retractBtn.className = "chat-retract-btn";
+        retractBtn.textContent = "撤回";
+        retractBtn.addEventListener("click", () => { void retractChatMessage(m.id); });
+        meta.appendChild(retractBtn);
+      }
       const bubble = document.createElement("div");
-      const isTask = m.kind === "dispatch" || m.kind === "handoff" || m.kind === "question" || m.kind === "result";
-      bubble.className = "chat-bubble" + (isTask ? " is-task" : "");
-      bubble.textContent = m.body || "";
+      const isTask = !retracted && (m.kind === "dispatch" || m.kind === "handoff" || m.kind === "question" || m.kind === "result");
+      bubble.className = "chat-bubble" + (isTask ? " is-task" : "") + (retracted ? " is-retracted" : "");
+      bubble.textContent = retracted ? "此消息已撤回" : (m.body || "");
       const wrap = document.createElement("div");
       wrap.className = "bubble-wrap";
       wrap.appendChild(meta);
@@ -2646,8 +2655,10 @@
         });
         cites.appendChild(line);
       };
-      addCiteRow("引用", m.references);
-      addCiteRow("来源", m.sources);
+      if (!retracted) {
+        addCiteRow("引用", m.references);
+        addCiteRow("来源", m.sources);
+      }
       if (cites.childElementCount) wrap.appendChild(cites);
       if (isTask) {
         const status = String(m.status || "open").toLowerCase();
@@ -2683,6 +2694,18 @@
       row.appendChild(wrap);
       W.chatMessages.appendChild(row);
     });
+  }
+  async function retractChatMessage(messageID) {
+    const c = ws.activeConv;
+    if (!c || !messageID) return;
+    if (!confirm("撤回这条消息？撤回后会话中仅显示「此消息已撤回」。")) return;
+    try {
+      await studio("POST", "/conversations/" + encodeURIComponent(c.id) + "/messages/" + encodeURIComponent(messageID) + "/retract", {});
+      await loadMessages(c.id, true);
+      if (ws.tasks.open) await loadTasks();
+      await loadConversations(true);
+      showWsToast("消息已撤回");
+    } catch (e) { showWsToast(wsErr(e)); }
   }
   async function doTaskAction(messageID, action) {
     if (!ws.activeConv || !messageID) return;

@@ -810,3 +810,11 @@
 - 桌面端：群聊顶部新增公告条（含「编辑」入口），群聊管理面板新增「群公告」多行编辑与保存/清空；`conversation.updated` SSE 实时刷新标题与公告。
 - Web 端：群聊头部新增「群公告」按钮与内联编辑区，消息区顶部展示公告条，`api.ts` 新增 `setConversationAnnouncement`。
 - 部署验证：arm64 引擎重建部署（备份 `.bak-announce`），容器 healthy；桌面 release 重建并重启；Web 部署 Version ID `78c5fa60-1fe2-4994-9e87-d7dcc0a63e6d`，`/studio?view=chat` 返回 200。
+
+### 2026-12-23 消息撤回（发送者/群主权限 + 双端墓碑展示）
+
+- 引擎：新增 `POST /api/v1/conversations/{id}/messages/{messageID}/retract`（复用 `conv_delete` 门禁与 writer 权限），发送者可撤回自己的消息，群主可撤回群内任意消息，其他成员 403；消息以 `metadata.retracted=true` 墓碑保留，重复撤回幂等，不存在的消息返回 404；搜索与未读/最后消息自动排除撤回消息，SSE 广播 `conversation.message` 携带 `retracted:true`。
+- 测试：`TestConversationLoopLive` 覆盖群主撤回他人消息、成员撤回群主消息 403、本人撤回、幂等重复、404、消息列表 `retracted:true` 墓碑以及搜索结果排除；live 与 `go test ./...` 全绿。
+- 桌面端：本人消息显示「撤回」按钮（带确认），撤回后显示「此消息已撤回」墓碑样式，隐藏引用、来源与任务操作。
+- Web 端：`api.ts` 新增 `retractMessage`；消息元信息内新增「撤回」按钮与「已撤回」标签，撤回后展示墓碑气泡。
+- 部署验证：arm64 引擎重建部署（备份 `.bak-retract`），容器 healthy；桌面 release 重建并重启；Web 部署 Version ID `733cd20a-d08b-4de4-9652-89db26e7e763`，`/studio?view=chat` 返回 200。

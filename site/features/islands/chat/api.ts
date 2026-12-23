@@ -53,6 +53,7 @@ export type ChatMessage = {
   reply_to_id?: string;
   references?: string[];
   sources?: string[];
+  retracted?: boolean;
 };
 
 export type ConversationPage = { data: Conversation[]; has_more: boolean; next_cursor: string };
@@ -127,6 +128,13 @@ export async function setConversationAnnouncement(id: string, announcement: stri
     { method: "PATCH", body: JSON.stringify({ announcement }) },
   );
   return res.data;
+}
+
+export async function retractMessage(id: string, messageId: string, reason = ""): Promise<void> {
+  await request(
+    "/api/v1/conversations/" + encodeURIComponent(id) + "/messages/" + encodeURIComponent(messageId) + "/retract",
+    { method: "POST", body: JSON.stringify({ reason }) },
+  );
 }
 
 export async function deleteConversation(id: string): Promise<void> {

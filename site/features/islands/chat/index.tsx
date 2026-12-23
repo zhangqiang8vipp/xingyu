@@ -20,6 +20,7 @@ import {
   recipientList,
   removeMember,
   renameConversation,
+  retractMessage as retractMessageApi,
   searchAllMessages,
   searchConversationMessages,
   setConversationAnnouncement,
@@ -843,6 +844,19 @@ export default function AgentChat({ demo, locale }: StudioProps) {
     }
   }
 
+  async function retractMessage(messageId: string) {
+    if (!active || demo) return;
+    if (!window.confirm(t("撤回这条消息？撤回后仅显示「此消息已撤回」。", "Retract this message? It will only show as retracted."))) return;
+    setError("");
+    try {
+      await retractMessageApi(active.id, messageId);
+      setMessages(prev => prev.map(m => (m.id === messageId ? { ...m, retracted: true } : m)));
+      void refreshConversations();
+    } catch (e) {
+      setError(errText(e));
+    }
+  }
+
   return <div className={"xm-chat" + (mobileThread ? " is-mobile-thread" : "")} data-view="chat">
     <aside className="xm-side">
       <div className="xm-side-head">
@@ -1065,28 +1079,31 @@ export default function AgentChat({ demo, locale }: StudioProps) {
           </div>}
           {!msgLoading && messages.map((m, idx) => {
             const mine = m.from_agent === "human";
+            const retracted = m.retracted === true;
             const rec = recipientList(m);
             const kindText = msgKindLabel(m.kind, t);
-            const isTaskCard = m.kind === "dispatch" || m.kind === "handoff" || m.kind === "question" || m.kind === "result";
+            const isTaskCard = !retracted && (m.kind === "dispatch" || m.kind === "handoff" || m.kind === "question" || m.kind === "result");
             const taskStatus = (m.status || "open").toLowerCase();
             const statusText = taskStatus === "done" ? t("已完成", "Done") : taskStatus === "claimed" ? t("处理中", "Claimed") : t("待认领", "Open");
             const prev = messages[idx - 1];
             const showDay = !prev || new Date(prev.at).toDateString() !== new Date(m.at).toDateString();
             return <div key={m.id} className="xm-msg-row">
               {showDay && <div className="xm-day"><span>{new Date(m.at).toLocaleDateString(locale.lang === "en" ? "en-US" : "zh-CN", { month: "short", day: "numeric", weekday: "short" })}</span></div>}
-              <div className={"xm-msg" + (mine ? " is-mine" : "")}>
+              <div className={"xm-msg" + (mine ? " is-mine" : "") + (retracted ? " is-retracted" : "")}>
                 {!mine && <Avatar name={m.from_agent} size={30} />}
                 <div className="xm-bubble-wrap">
                   <div className="xm-msg-meta">
                     {!mine && <strong>@{m.from_agent}</strong>}
-                    {kindText && <span className={"xm-kchip is-" + m.kind}>{kindText}</span>}
-                    {!mine && (isBroadcast(m) ? <span className="xm-route">{t("广播", "Broadcast")}</span> : rec.length > 0 && <span className="xm-route">→ {rec.join("、")}</span>)}
+                    {kindText && !retracted && <span className={"xm-kchip is-" + m.kind}>{kindText}</span>}
+                    {!mine && !retracted && (isBroadcast(m) ? <span className="xm-route">{t("广播", "Broadcast")}</span> : rec.length > 0 && <span className="xm-route">→ {rec.join("、")}</span>)}
                     <time>{clock(m.at)}</time>
+                    {retracted && <span className="xm-retracted-tag">{t("已撤回", "Retracted")}</span>}
+                    {mine && !retracted && <button type="button" className="xm-retract-btn" disabled={demo} onClick={() => void retractMessage(m.id)}>{t("撤回", "Retract")}</button>}
                   </div>
-                  <div className={"xm-bubble" + (isTaskCard ? " is-task" : "")}>
-                    {renderBody(m.body)}
+                  <div className={"xm-bubble" + (isTaskCard ? " is-task" : "") + (retracted ? " is-retracted" : "")}>
+                    {retracted ? t("此消息已撤回", "This message was retracted") : renderBody(m.body)}
                   </div>
-                  {(m.references?.length || m.sources?.length) ? <div className="xm-cites">
+                  {!retracted && (m.references?.length || m.sources?.length) ? <div className="xm-cites">
                     {m.references?.length ? <div className="xm-cite-row">
                       <span className="xm-cite-label">{t("引用", "Refs")}</span>
                       {m.references.map((r, i) => <span key={"r" + i} className="xm-cite-item" title={r}>{r}</span>)}
