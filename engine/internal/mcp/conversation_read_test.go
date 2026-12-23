@@ -2,11 +2,105 @@ package mcp
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
 	"github.com/xingyu/engine/internal/domain"
 )
+
+func TestRoomMentionPredicate(t *testing.T) {
+	uid := uuid.New()
+
+	if p, a, ok := roomMentionPredicate("", "claude", uid); p != "" || a != nil || ok {
+		t.Fatalf("empty mention must not filter: %q %v %v", p, a, ok)
+	}
+	if p, _, _ := roomMentionPredicate("all", "claude", uid); p != "" {
+		t.Fatalf("non-me mention must not filter: %q", p)
+	}
+
+	// Agent reader: mentions[] handle match (case-insensitive, @ stripped) or mention_all.
+	p, a, ok := roomMentionPredicate("me", "  @Claude ", uid)
+	if !ok || a != "claude" {
+		t.Fatalf("agent mention arg = %v (%v), want claude", a, ok)
+	}
+	if !strings.Contains(p, "unnest(mentions)") || !strings.Contains(p, "mention_all") || !strings.Contains(p, "$%d") {
+		t.Fatalf("agent mention predicate unexpected: %q", p)
+	}
+	if sql := fmt.Sprintf(p, 7); !strings.Contains(sql, "$7") || strings.Contains(sql, "%!") {
+		t.Fatalf("agent mention predicate formatting broken: %q", sql)
+	}
+
+	// Human reader: mention_users jsonb contains the calling principal uuid, or mention_all.
+	hp, ha, hok := roomMentionPredicate("ME", "", uid)
+	if !hok {
+		t.Fatal("human mention must carry an arg")
+	}
+	if ha != `["`+uid.String()+`"]` {
+		t.Fatalf("human mention arg = %v", ha)
+	}
+	if !strings.Contains(hp, "mention_users") || !strings.Contains(hp, "@> $%d::jsonb") || !strings.Contains(hp, "mention_all") {
+		t.Fatalf("human mention predicate unexpected: %q", hp)
+	}
+	if sql := fmt.Sprintf(hp, 8); !strings.Contains(sql, "@> $8::jsonb") {
+		t.Fatalf("human mention predicate formatting broken: %q", sql)
+	}
+
+	// Zero principal: only the mention_all branch remains, with no placeholder.
+	zp, za, zok := roomMentionPredicate("me", "", uuid.Nil)
+	if zok || za != nil || !strings.Contains(zp, "mention_all") || strings.Contains(zp, "$%d") {
+		t.Fatalf("nil principal predicate unexpected: %q %v %v", zp, za, zok)
+	}
+}
+
+func TestHandleRoomReadMentionValidation(t *testing.T) {
+	pc := &domain.PrincipalContext{TenantID: uuid.New(), ActorID: uuid.New(), ToolProfiles: []string{"reader"}}
+	s := &Server{}
+	_, err := s.handleRoomRead(context.Background(), pc, json.RawMessage(`{"room":"r1","mention":"anyone"}`))
+	if err == nil || !strings.Contains(err.Error(), "mention must be me") {
+		t.Fatalf("invalid mention err = %v, want mention must be me", err)
+	}
+	var derr *domain.AppError
+	if !errors.As(err, &derr) || derr.Code != domain.ErrBadRequest {
+		t.Fatalf("invalid mention must be bad request, got %#v", err)
+	}
+	res, err := s.handleRoomRead(context.Background(), pc, json.RawMessage(`{"room":"r1","mention":"me"}`))
+	if err != nil {
+		t.Fatalf("mention=me without DB: %v", err)
+	}
+	if m, ok := res.(map[string]any); !ok || m["room"] != "default" {
+		t.Fatalf("mention=me without DB unexpected result: %#v", res)
+	}
+}
+
+func TestConversationReadToolAdvertisesMentionFilter(t *testing.T) {
+	srv := NewServer(nil, nil, nil, nil, nil, nil, nil, nil)
+	pc := &domain.PrincipalContext{ToolProfiles: []string{"reader", "writer"}}
+	resp := srv.Dispatch(context.Background(), pc, RPCRequest{JSONRPC: "2.0", ID: []byte("1"), Method: "tools/list"})
+	tools := resp.Result.(map[string]any)["tools"].([]ToolDef)
+	var read *ToolDef
+	for i := range tools {
+		if tools[i].Name == "conversation_read" {
+			read = &tools[i]
+		}
+	}
+	if read == nil {
+		t.Fatal("conversation_read missing from core toolset")
+	}
+	props, _ := read.InputSchema["properties"].(map[string]any)
+	if _, ok := props["mention"]; !ok {
+		t.Fatal("conversation_read schema missing mention")
+	}
+	if !strings.Contains(read.Description, "mention=me") {
+		t.Fatalf("conversation_read description should document mention=me: %q", read.Description)
+	}
+	if !strings.Contains(productManualMarkdown, "mention=me") {
+		t.Fatal("product manual should document conversation_read mention=me")
+	}
+}
 
 func TestHumanReaderPrincipal(t *testing.T) {
 	uid := uuid.New()

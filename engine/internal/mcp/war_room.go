@@ -620,14 +620,32 @@ func (s *Server) handleRoomPost(ctx context.Context, pc *domain.PrincipalContext
 	return out, nil
 }
 
-func (s *Server) handleRoomRead(ctx context.Context, pc *domain.PrincipalContext, raw json.RawMessage) (any, error) {
-	if s.appPool == nil {
-		return map[string]any{"room": "default", "messages": []any{}, "active_leases": []any{}}, nil
+// roomMentionPredicate builds the SQL predicate for mention=me, mirroring REST
+// GET /api/v1/conversations/{id}/messages?mention=me. With forAgent the message must mention that
+// agent handle (mentions[] column) or mention everyone (metadata.mention_all); without it the
+// calling human principal must be listed in metadata.mention_users or the message mentions all.
+// The returned pattern contains one %d placeholder for the parameter index when hasArg is true.
+func roomMentionPredicate(mention, forAgent string, userID uuid.UUID) (pattern string, arg any, hasArg bool) {
+	if strings.ToLower(strings.TrimSpace(mention)) != "me" {
+		return "", nil, false
 	}
+	allClause := "COALESCE((metadata->>'mention_all')::boolean, FALSE) = TRUE"
+	if handle := strings.ToLower(strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(forAgent), "@"))); handle != "" {
+		return "(" + allClause + " OR EXISTS (SELECT 1 FROM unnest(mentions) mm WHERE LOWER(mm) = $%d))", handle, true
+	}
+	if userID == uuid.Nil {
+		return "(" + allClause + ")", nil, false
+	}
+	encoded, _ := json.Marshal([]string{userID.String()})
+	return "(" + allClause + " OR COALESCE(metadata->'mention_users', '[]'::jsonb) @> $%d::jsonb)", string(encoded), true
+}
+
+func (s *Server) handleRoomRead(ctx context.Context, pc *domain.PrincipalContext, raw json.RawMessage) (any, error) {
 	var in struct {
 		Room            string `json:"room"`
 		Session         string `json:"session"` // optional: filter messages to a specific session thread within the room
 		ForAgent        string `json:"for_agent"`
+		Mention         string `json:"mention"` // optional: "me" keeps only messages that mention the reader or everyone
 		Kind            string `json:"kind"`
 		OnlyOpen        bool   `json:"only_open"`
 		ClaimFor        string `json:"claim_for"`        // optional: atomically claim open dispatch/handoff via FOR UPDATE SKIP LOCKED
@@ -644,6 +662,13 @@ func (s *Server) handleRoomRead(ctx context.Context, pc *domain.PrincipalContext
 		MarkRead        bool   `json:"mark_read"` // advance this reader's saved cursor to the newest returned message
 	}
 	_ = json.Unmarshal(raw, &in)
+	mention := strings.ToLower(strings.TrimSpace(in.Mention))
+	if mention != "" && mention != "me" {
+		return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "mention must be me", nil)
+	}
+	if s.appPool == nil {
+		return map[string]any{"room": "default", "messages": []any{}, "active_leases": []any{}}, nil
+	}
 	room := normalizeRoom(in.Room)
 	sessionFilter := strings.TrimSpace(in.Session)
 	if in.Limit <= 0 || in.Limit > 50 {
@@ -655,9 +680,9 @@ func (s *Server) handleRoomRead(ctx context.Context, pc *domain.PrincipalContext
 	} else if maxBody > 4000 {
 		maxBody = 4000
 	}
-	forAgent := strings.TrimSpace(strings.TrimPrefix(in.ForAgent, "@"))
+	forAgent := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(in.ForAgent), "@"))
 	kindFilter := strings.ToLower(strings.TrimSpace(in.Kind))
-	claimFor := strings.TrimSpace(strings.TrimPrefix(in.ClaimFor, "@"))
+	claimFor := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(in.ClaimFor), "@"))
 	nodeID := strings.TrimSpace(in.NodeID)
 	if nodeID == "" && claimFor != "" {
 		nodeID = "unnamed-node"
@@ -811,12 +836,21 @@ func (s *Server) handleRoomRead(ctx context.Context, pc *domain.PrincipalContext
 			"($6 = '' OR COALESCE(metadata->>'session', '') = $6)",
 		}
 		params := []any{room, forAgent, kindFilter, in.OnlyOpen, in.IncludeArchived, sessionFilter}
+		mentionPattern, mentionArg, mentionHasArg := roomMentionPredicate(mention, forAgent, pc.EffectiveUserID())
+		if mentionPattern != "" {
+			if mentionHasArg {
+				params = append(params, mentionArg)
+				where = append(where, fmt.Sprintf(mentionPattern, len(params)))
+			} else {
+				where = append(where, mentionPattern)
+			}
+		}
 		ascQuery = useAscending && hasCursor
 		if hasCursor {
 			if ascQuery {
-				where = append(where, "(created_at, id) > ($7, $8)")
+				where = append(where, fmt.Sprintf("(created_at, id) > ($%d, $%d)", len(params)+1, len(params)+2))
 			} else {
-				where = append(where, "(created_at, id) < ($7, $8)")
+				where = append(where, fmt.Sprintf("(created_at, id) < ($%d, $%d)", len(params)+1, len(params)+2))
 			}
 			params = append(params, cursorAt, cursorID)
 		}
@@ -953,7 +987,8 @@ func (s *Server) handleRoomRead(ctx context.Context, pc *domain.PrincipalContext
 				markedReadID = newestID
 			}
 			if in.Unread || in.MarkRead {
-				_ = tx.QueryRow(ctx, `
+				unreadArgs := []any{room, forAgent, kindFilter, in.OnlyOpen, in.IncludeArchived, sessionFilter, newestID}
+				unreadSQL := `
 					SELECT COUNT(*) FROM agent_room_messages
 					WHERE room = $1
 					  AND ($2 = '' OR LOWER(to_agent) = LOWER($2) OR to_agent = '' OR EXISTS (SELECT 1 FROM unnest(to_agents) ta WHERE LOWER(ta) = LOWER($2)))
@@ -962,8 +997,16 @@ func (s *Server) handleRoomRead(ctx context.Context, pc *domain.PrincipalContext
 					  AND ($5 = TRUE OR COALESCE((metadata->>'compacted')::boolean, FALSE) = FALSE)
 					  AND ($5 = TRUE OR COALESCE((metadata->>'retracted')::boolean, FALSE) = FALSE)
 					  AND ($6 = '' OR COALESCE(metadata->>'session', '') = $6)
-					  AND (created_at, id) > (SELECT created_at, id FROM agent_room_messages WHERE id = $7)
-				`, room, forAgent, kindFilter, in.OnlyOpen, in.IncludeArchived, sessionFilter, newestID).Scan(&remainingUnread)
+					  AND (created_at, id) > (SELECT created_at, id FROM agent_room_messages WHERE id = $7)`
+				if mentionPattern != "" {
+					if mentionHasArg {
+						unreadArgs = append(unreadArgs, mentionArg)
+						unreadSQL += fmt.Sprintf(" AND "+mentionPattern, len(unreadArgs))
+					} else {
+						unreadSQL += " AND " + mentionPattern
+					}
+				}
+				_ = tx.QueryRow(ctx, unreadSQL, unreadArgs...).Scan(&remainingUnread)
 			}
 		}
 

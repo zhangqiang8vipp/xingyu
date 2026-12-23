@@ -246,6 +246,7 @@ func (s *Server) handleConversationRead(ctx context.Context, pc *domain.Principa
 		ConversationID string `json:"conversation_id"`
 		Room           string `json:"room"`
 		ForAgent       string `json:"for_agent"`
+		Mention        string `json:"mention"`
 		Kind           string `json:"kind"`
 		OnlyOpen       bool   `json:"only_open"`
 		Unread         bool   `json:"unread"`
@@ -265,7 +266,7 @@ func (s *Server) handleConversationRead(ctx context.Context, pc *domain.Principa
 		return nil, err
 	}
 	forward, _ := json.Marshal(map[string]any{
-		"room": room, "for_agent": in.ForAgent, "reader": "agent:" + strings.ToLower(strings.TrimPrefix(strings.TrimSpace(in.ForAgent), "@")),
+		"room": room, "for_agent": in.ForAgent, "mention": in.Mention, "reader": "agent:" + strings.ToLower(strings.TrimPrefix(strings.TrimSpace(in.ForAgent), "@")),
 		"kind": in.Kind, "only_open": in.OnlyOpen, "unread": in.Unread, "after": in.After, "before": in.Before,
 		"mark_read": in.MarkRead, "limit": in.Limit, "compact": in.Compact, "full": in.Full, "max_body_chars": in.MaxBodyChars,
 	})
