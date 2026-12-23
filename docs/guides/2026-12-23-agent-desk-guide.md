@@ -39,6 +39,7 @@
 - REST 发消息时被 `@` 的人类成员（`@handle`、`mentions` 列表、显示名，或群主/管理员的 `@全体成员`/`@all`）会在站内通知中心（`GET /api/v1/notifications`，Web「通知中心」页）收到一条 `conversation.mention` 通知：标题形如「星屿 在「研发群」@ 了你」/「… @ 了所有人」，正文为消息内容前 120 字（空白折叠），`resource_type=conversation`、`resource_id=会话 id`。
 - 发送者本人不会收到自己的通知；被禁言成员仍会收到被 @ 的通知；单条消息最多通知 100 个接收者（超大规模群 `@全体成员` 只通知前 100 人）；通知写入失败只记日志，不影响消息发送成功。
 - MCP `conversation_send`（以及绑定会话的 `room_post`）同样支持提及：`mentions` 数组或正文 `@handle` 只匹配会话内活跃 Agent 成员——存入消息 `mentions` 列；未显式指定 `to_agent`/`to_agents`/`broadcast` 时按被 @ 的 Agent 路由。正文 `@handle` / `@显示名` 或 `mentions` 数组匹配会话内活跃人类成员时，写入 `meta.mention_users` 并为每人生成一条 `conversation.mention` 通知（不通知发送者/被代表用户，标题取 `from_agent`）；MCP 不解析 `@全体成员`/`@all`（请用 `broadcast=true` 通知 Agent，人类 @全体成员 仅限 REST 群主/管理员）。
+- **幂等发送（`client_msg_id`）**：REST `POST /api/v1/conversations/{id}/messages` 与 MCP `conversation_send` / `room_post` 都接受可选的 `client_msg_id`（自动去首尾空白，≤128 字符，不允许控制字符，超限返回 400）。首次发送写入 `agent_room_messages.client_msg_id`（消息列表/详情回显该字段）；在同一房间/会话内用相同 `client_msg_id` 重试（即使正文不同、或已处于禁言/慢速/归档状态）会返回 200 + 原消息内容 + `"deduplicated": true`（MCP 返回原 `message_id` 与 `"deduplicated": true`），不会新建消息、不会重复广播 SSE 或重复生成 `conversation.mention` 通知。并发重试由部分唯一索引 `agent_room_messages_client_msg_uidx (tenant_id, room, client_msg_id)` 兜底：只有一个请求创建成功，其余请求返回同一条消息。幂等键按「房间/会话」隔离，同一 key 用在另一个会话会正常创建新消息；不带 `client_msg_id` 时行为与原来一致。
 
 ## 5. 实时更新（SSE）与断线补偿
 

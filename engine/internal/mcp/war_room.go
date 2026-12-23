@@ -124,6 +124,7 @@ func (s *Server) handleRoomPost(ctx context.Context, pc *domain.PrincipalContext
 		Metadata             map[string]any `json:"metadata"`
 		ConversationID       string         `json:"conversation_id"`
 		Mentions             []string       `json:"mentions"`
+		ClientMsgID          string         `json:"client_msg_id"`
 	}
 	if err := json.Unmarshal(raw, &in); err != nil {
 		return nil, err
@@ -131,6 +132,10 @@ func (s *Server) handleRoomPost(ctx context.Context, pc *domain.PrincipalContext
 	body := strings.TrimSpace(in.Body)
 	if body == "" {
 		return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "body is required", nil)
+	}
+	clientMsgID, cerr := mcpNormalizeClientMsgID(in.ClientMsgID)
+	if cerr != nil {
+		return nil, cerr
 	}
 	room := normalizeRoom(in.Room)
 	fromAgent := strings.TrimSpace(in.FromAgent)
@@ -232,6 +237,7 @@ func (s *Server) handleRoomPost(ctx context.Context, pc *domain.PrincipalContext
 	var mentionUsersOut []string
 	var notifyTargets []uuid.UUID
 	var notifyConvTitle, notifyConvKind string
+	var existingPost *roomPostExisting
 	err := s.appPool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
 		// Bind the message to its conversation. conversation_send passes conversation_id
 		// explicitly; a bare room_post whose room key matches a live conversation is bound too,
@@ -255,6 +261,17 @@ func (s *Server) handleRoomPost(ctx context.Context, pc *domain.PrincipalContext
 				WHERE tenant_id = $1 AND room = $2 AND deleted_at IS NULL
 			`, pc.TenantID, room).Scan(&convID); qerr != nil && !errors.Is(qerr, pgx.ErrNoRows) {
 				return qerr
+			}
+		}
+		// Idempotent send: a retry carrying the same client_msg_id returns the stored message
+		// (deduplicated=true) before assignee/mention resolution and relay pre-flight checks,
+		// so a relay that never saw the first response can safely replay the call.
+		if clientMsgID != "" {
+			if foundPost, found, ferr := findRoomPostByClientMsgID(ctx, tx, pc.TenantID, room, clientMsgID); ferr != nil {
+				return ferr
+			} else if found {
+				existingPost = &foundPost
+				return nil
 			}
 		}
 		// Human assignee: resolve the human account before the relay pre-flight checks.
@@ -430,10 +447,10 @@ func (s *Server) handleRoomPost(ctx context.Context, pc *domain.PrincipalContext
 			storedMentions = []string{}
 		}
 		if err := tx.QueryRow(ctx, `
-			INSERT INTO agent_room_messages (tenant_id, room, from_agent, to_agent, to_agents, mentions, target_node, kind, status, document_id, body, metadata, actor_id, assignee_principal_id, conversation_id)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'open', $9, $10, $11::jsonb, $12, $13, $14)
+			INSERT INTO agent_room_messages (tenant_id, room, from_agent, to_agent, to_agents, mentions, target_node, kind, status, document_id, body, metadata, actor_id, assignee_principal_id, conversation_id, client_msg_id)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'open', $9, $10, $11::jsonb, $12, $13, $14, NULLIF($15, ''))
 			RETURNING id, created_at
-		`, pc.TenantID, room, fromAgent, toAgent, toAgents, storedMentions, targetNode, kind, docPtr, body, string(metaJSON), pc.ActorID, assigneeID, convPtr).Scan(&msgID, &createdAt); err != nil {
+		`, pc.TenantID, room, fromAgent, toAgent, toAgents, storedMentions, targetNode, kind, docPtr, body, string(metaJSON), pc.ActorID, assigneeID, convPtr, clientMsgID).Scan(&msgID, &createdAt); err != nil {
 			return err
 		}
 		if convID != uuid.Nil {
@@ -462,7 +479,23 @@ func (s *Server) handleRoomPost(ctx context.Context, pc *domain.PrincipalContext
 		return nil
 	})
 	if err != nil {
+		// Concurrent retry carrying the same client_msg_id: the partial unique index rejected
+		// the duplicate INSERT, so return the message that won the race.
+		if existingPost == nil && clientMsgID != "" && isMCPClientMsgIDUniqueViolation(err) {
+			_ = s.appPool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
+				if foundPost, found, ferr := findRoomPostByClientMsgID(ctx, tx, pc.TenantID, room, clientMsgID); ferr == nil && found {
+					existingPost = &foundPost
+				}
+				return nil
+			})
+		}
+		if existingPost != nil {
+			return roomPostDeduplicatedOutput(*existingPost), nil
+		}
 		return nil, err
+	}
+	if existingPost != nil {
+		return roomPostDeduplicatedOutput(*existingPost), nil
 	}
 	out := map[string]any{
 		"message_id": msgID,

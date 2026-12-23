@@ -585,6 +585,7 @@ type conversationMessage struct {
 	ToAgents       []string  `json:"to_agents,omitempty"`
 	Broadcast      bool      `json:"broadcast,omitempty"`
 	Mentions       []string  `json:"mentions,omitempty"`
+	ClientMsgID    string    `json:"client_msg_id,omitempty"`
 	Body           string    `json:"body"`
 	TargetNode     string    `json:"target_node,omitempty"`
 	ClaimedBy      string    `json:"claimed_by_node,omitempty"`
@@ -1147,13 +1148,14 @@ const conversationMessageCols = `
 	metadata->>'reply_to_id', metadata->>'session', metadata->>'session_title', metadata->>'model', metadata->>'effort',
 	COALESCE((metadata->>'retracted')::boolean, FALSE),
 	ARRAY(SELECT jsonb_array_elements_text(COALESCE(metadata->'references', '[]'::jsonb))),
-	ARRAY(SELECT jsonb_array_elements_text(COALESCE(metadata->'sources', '[]'::jsonb)))`
+	ARRAY(SELECT jsonb_array_elements_text(COALESCE(metadata->'sources', '[]'::jsonb))),
+	COALESCE(client_msg_id, '')`
 
 func scanConversationMessage(row pgx.Row) (conversationMessage, error) {
 	var m conversationMessage
 	err := row.Scan(&m.ID, &m.ConversationID, &m.Room, &m.Kind, &m.Status, &m.From, &m.To, &m.ToAgents, &m.Mentions, &m.Body,
 		&m.TargetNode, &m.ClaimedBy, &m.At, &m.ReplyTo, &m.Session, &m.Title, &m.Model, &m.Effort, &m.Retracted,
-		&m.References, &m.Sources)
+		&m.References, &m.Sources, &m.ClientMsgID)
 	if err == nil {
 		if m.To == "" && len(m.ToAgents) == 0 {
 			m.Broadcast = true
@@ -1497,21 +1499,22 @@ func (r *Router) searchAllConversationMessages(w http.ResponseWriter, req *http.
 }
 
 type postConversationMessageRequest struct {
-	Body       string   `json:"body"`
-	Kind       string   `json:"kind"`
-	Status     string   `json:"status"`
-	ToAgent    string   `json:"to_agent"`
-	ToAgents   []string `json:"to_agents"`
-	Broadcast  bool     `json:"broadcast"`
-	Mentions   []string `json:"mentions"`
-	ReplyToID  string   `json:"reply_to_id"`
-	Session    string   `json:"session"`
-	Title      string   `json:"session_title"`
-	Model      string   `json:"model"`
-	Effort     string   `json:"effort"`
-	TargetNode string   `json:"target_node"`
-	References []string `json:"references"`
-	Sources    []string `json:"sources"`
+	Body        string   `json:"body"`
+	Kind        string   `json:"kind"`
+	Status      string   `json:"status"`
+	ToAgent     string   `json:"to_agent"`
+	ToAgents    []string `json:"to_agents"`
+	Broadcast   bool     `json:"broadcast"`
+	Mentions    []string `json:"mentions"`
+	ReplyToID   string   `json:"reply_to_id"`
+	Session     string   `json:"session"`
+	Title       string   `json:"session_title"`
+	Model       string   `json:"model"`
+	Effort      string   `json:"effort"`
+	TargetNode  string   `json:"target_node"`
+	References  []string `json:"references"`
+	Sources     []string `json:"sources"`
+	ClientMsgID string   `json:"client_msg_id"`
 }
 
 var conversationMessageKinds = map[string]bool{
@@ -1803,6 +1806,11 @@ func (r *Router) postConversationMessage(w http.ResponseWriter, req *http.Reques
 		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "body too long", nil))
 		return
 	}
+	clientMsgID, cerr := normalizeClientMsgID(in.ClientMsgID)
+	if cerr != nil {
+		domain.WriteError(w, pc.RequestID, cerr)
+		return
+	}
 	kind := strings.ToLower(strings.TrimSpace(in.Kind))
 	if kind == "" {
 		kind = "chat"
@@ -1820,6 +1828,7 @@ func (r *Router) postConversationMessage(w http.ResponseWriter, req *http.Reques
 		return
 	}
 	var created conversationMessage
+	var dedup *conversationMessage
 	autoDigest := false
 	// Captured from the send transaction so the notification centre can be fed after commit.
 	var notifyTargets []uuid.UUID
@@ -1829,6 +1838,19 @@ func (r *Router) postConversationMessage(w http.ResponseWriter, req *http.Reques
 		c, err := r.requireConversationMember(req, tx, pc, req.PathValue("id"))
 		if err != nil {
 			return err
+		}
+		// Idempotent send: a retry carrying the same client_msg_id returns the original
+		// message (200, deduplicated=true) before mute / slow-mode / archive checks, so a
+		// client that lost the first response can safely replay the request.
+		if clientMsgID != "" {
+			existing, found, lerr := findConversationMessageByClientMsgID(req.Context(), tx, pc.TenantID, c.Room, clientMsgID)
+			if lerr != nil {
+				return lerr
+			}
+			if found {
+				dedup = &existing
+				return nil
+			}
 		}
 		autoDigest = c.AutoDigest
 		if c.Kind == "group" && c.Archived {
@@ -2036,10 +2058,10 @@ func (r *Router) postConversationMessage(w http.ResponseWriter, req *http.Reques
 		var msgID uuid.UUID
 		if err := tx.QueryRow(req.Context(), `
 			INSERT INTO agent_room_messages
-			  (tenant_id, conversation_id, room, from_agent, to_agent, to_agents, mentions, target_node, kind, status, body, metadata, actor_id)
-			VALUES ($1, $2, $3, 'human', $4, $5, $6, $7, $8, $9, $10, $11::jsonb, $12)
+			  (tenant_id, conversation_id, room, from_agent, to_agent, to_agents, mentions, target_node, kind, status, body, metadata, actor_id, client_msg_id)
+			VALUES ($1, $2, $3, 'human', $4, $5, $6, $7, $8, $9, $10, $11::jsonb, $12, NULLIF($13, ''))
 			RETURNING id
-		`, pc.TenantID, c.ID, c.Room, toAgent, toAgents, mentions, strings.TrimSpace(in.TargetNode), kind, status, body, string(metaJSON), pc.ActorID).Scan(&msgID); err != nil {
+		`, pc.TenantID, c.ID, c.Room, toAgent, toAgents, mentions, strings.TrimSpace(in.TargetNode), kind, status, body, string(metaJSON), pc.ActorID, clientMsgID).Scan(&msgID); err != nil {
 			return err
 		}
 		if replyTo != "" {
@@ -2060,7 +2082,31 @@ func (r *Router) postConversationMessage(w http.ResponseWriter, req *http.Reques
 		return err
 	})
 	if err != nil {
-		domain.WriteError(w, pc.RequestID, err)
+		// Concurrent retry carrying the same client_msg_id: the partial unique index rejected
+		// the duplicate INSERT, so return the message that won the race.
+		if dedup == nil && clientMsgID != "" && isClientMsgIDUniqueViolation(err) {
+			_ = r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
+				c, cerr := r.requireConversationMember(req, tx, pc, req.PathValue("id"))
+				if cerr != nil {
+					return cerr
+				}
+				existing, found, lerr := findConversationMessageByClientMsgID(req.Context(), tx, pc.TenantID, c.Room, clientMsgID)
+				if lerr != nil {
+					return lerr
+				}
+				if found {
+					dedup = &existing
+				}
+				return nil
+			})
+		}
+		if dedup == nil {
+			domain.WriteError(w, pc.RequestID, err)
+			return
+		}
+	}
+	if dedup != nil {
+		domain.WriteJSON(w, http.StatusOK, map[string]any{"data": dedup, "id": dedup.ID, "at": dedup.At, "deduplicated": true})
 		return
 	}
 	// Fan out a lightweight tenant-scoped event so Agent Desk clients can replace polling
