@@ -1,0 +1,114 @@
+package httpapi
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"testing"
+
+	"github.com/google/uuid"
+	"github.com/xingyu/engine/internal/domain"
+)
+
+// GET /api/v1/memories validates limit strictly (1..30, default 20) like MCP memory_recall,
+// and forwards scope_type/epistemic_filter onto memory.RecallInput.
+func TestParseMemoryRecallQuery(t *testing.T) {
+	in, err := parseMemoryRecallQuery(url.Values{})
+	if err != nil {
+		t.Fatalf("empty query unexpected error: %v", err)
+	}
+	if in.Limit != 20 || in.Query != "" || in.ScopeType != "" || in.EpistemicFilter != "" {
+		t.Fatalf("empty query mapped to %+v, want limit=20 and empty filters", in)
+	}
+
+	in, err = parseMemoryRecallQuery(url.Values{
+		"q":                {"  deploy  "},
+		"scope_type":       {" workspace "},
+		"epistemic_filter": {" confirmed_only "},
+		"limit":            {" 5 "},
+	})
+	if err != nil {
+		t.Fatalf("valid query unexpected error: %v", err)
+	}
+	if in.Limit != 5 || in.Query != "  deploy  " || in.ScopeType != "workspace" || in.EpistemicFilter != "confirmed_only" {
+		t.Fatalf("valid query mapped to %+v", in)
+	}
+	for raw, want := range map[string]int{"1": 1, "30": 30, " 30 ": 30} {
+		got, err := parseMemoryRecallQuery(url.Values{"limit": {raw}})
+		if err != nil || got.Limit != want {
+			t.Errorf("limit=%q: got %+v err=%v, want limit %d", raw, got, err, want)
+		}
+	}
+	for _, raw := range []string{"0", "-1", "31", "abc", "1.5"} {
+		_, err := parseMemoryRecallQuery(url.Values{"limit": {raw}})
+		appErr, ok := err.(*domain.AppError)
+		if !ok || appErr.HTTPStatus != http.StatusBadRequest || appErr.Message != "limit must be between 1 and 30" {
+			t.Errorf("limit=%q: err=%#v, want 400 limit must be between 1 and 30", raw, err)
+		}
+	}
+}
+
+// listMemories rejects an out-of-range limit with 400 before touching the database (nil Router
+// fields: any DB access would panic, so a clean 400 proves the ordering).
+func TestListMemoriesRejectsInvalidLimit(t *testing.T) {
+	r := &Router{}
+	pc := templateTestPC("knowledge:read")
+	for _, raw := range []string{"0", "31", "abc"} {
+		req := httptest.NewRequest("GET", "/api/v1/memories?limit="+url.QueryEscape(raw), nil)
+		rec := httptest.NewRecorder()
+		r.listMemories(rec, req, pc)
+		if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "limit must be between 1 and 30") {
+			t.Errorf("limit=%q: code=%d body=%s, want 400 limit must be between 1 and 30", raw, rec.Code, rec.Body.String())
+		}
+	}
+}
+
+// GET /api/v1/documents/{id}/versions validates limit strictly (1..50) before loading history;
+// invalid document ids still win. Out-of-range limits used to reach the service and be silently
+// reset to 20.
+func TestListDocumentVersionsRejectsInvalidLimit(t *testing.T) {
+	r := &Router{}
+	pc := templateTestPC("knowledge:read")
+	docID := uuid.NewString()
+
+	for _, raw := range []string{"0", "-5", "51", "abc", "2.5"} {
+		req := httptest.NewRequest("GET", "/api/v1/documents/"+docID+"/versions?limit="+url.QueryEscape(raw), nil)
+		req.SetPathValue("id", docID)
+		rec := httptest.NewRecorder()
+		r.listDocumentVersions(rec, req, pc)
+		if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "limit must be between 1 and 50") {
+			t.Errorf("limit=%q: code=%d body=%s, want 400 limit must be between 1 and 50", raw, rec.Code, rec.Body.String())
+		}
+	}
+
+	// Invalid document id is reported before the limit check.
+	req := httptest.NewRequest("GET", "/api/v1/documents/not-a-uuid/versions?limit=0", nil)
+	req.SetPathValue("id", "not-a-uuid")
+	rec := httptest.NewRecorder()
+	r.listDocumentVersions(rec, req, pc)
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "invalid document id") {
+		t.Errorf("invalid id: code=%d body=%s, want 400 invalid document id", rec.Code, rec.Body.String())
+	}
+}
+
+func TestMemoryAndVersionsOpenAPISummaries(t *testing.T) {
+	raw, err := json.Marshal(OpenAPISpec(""))
+	if err != nil {
+		t.Fatalf("marshal OpenAPI: %v", err)
+	}
+	spec := string(raw)
+	want := map[string]string{
+		"/api/v1/documents/{id}/versions": "List document version history (limit 1..50, default 50)",
+		"/api/v1/memories":                "Recall memories (limit 1..30, default 20; scope_type/epistemic_filter mirror memory_recall)",
+	}
+	for path, summary := range want {
+		if !strings.Contains(spec, path) {
+			t.Errorf("openapi spec missing path %s", path)
+		}
+		if !strings.Contains(spec, summary) {
+			t.Errorf("openapi spec missing updated summary %q for %s", summary, path)
+		}
+	}
+}

@@ -260,19 +260,7 @@ func (r *Router) registerExtendedRoutes() {
 		}
 		domain.WriteJSON(w, http.StatusOK, map[string]any{"document_id": id, "lifecycle_status": st})
 	}))
-	r.mux.HandleFunc("GET /api/v1/documents/{id}/versions", r.withAuth(func(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
-		id, err := uuid.Parse(req.PathValue("id"))
-		if err != nil {
-			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid document id", nil))
-			return
-		}
-		hist, err := r.svc.Doc.ListHistory(req.Context(), pc, id, 50)
-		if err != nil {
-			domain.WriteError(w, pc.RequestID, err)
-			return
-		}
-		domain.WriteJSON(w, http.StatusOK, map[string]any{"versions": hist})
-	}))
+	r.mux.HandleFunc("GET /api/v1/documents/{id}/versions", r.withAuth(r.listDocumentVersions))
 	r.mux.HandleFunc("POST /api/v1/documents/{id}/rollback", r.withAuth(func(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
 		id, err := uuid.Parse(req.PathValue("id"))
 		if err != nil {
@@ -401,14 +389,7 @@ func (r *Router) registerExtendedRoutes() {
 	r.mux.HandleFunc("GET /api/v1/catalog/components", r.withAuth(func(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
 		domain.WriteJSON(w, http.StatusOK, map[string]any{"count": r.svc.Catalog.Count(), "components": r.svc.Catalog.List()})
 	}))
-	r.mux.HandleFunc("GET /api/v1/memories", r.withAuth(func(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
-		mems, err := r.svc.Memory.Recall(req.Context(), pc, memory.RecallInput{Query: req.URL.Query().Get("q"), Limit: 50})
-		if err != nil {
-			domain.WriteError(w, pc.RequestID, err)
-			return
-		}
-		domain.WriteJSON(w, http.StatusOK, map[string]any{"memories": mems})
-	}))
+	r.mux.HandleFunc("GET /api/v1/memories", r.withAuth(r.listMemories))
 	r.mux.HandleFunc("POST /api/v1/memories", r.withAuth(func(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
 		var in memory.RememberInput
 		if err := json.NewDecoder(req.Body).Decode(&in); err != nil {
