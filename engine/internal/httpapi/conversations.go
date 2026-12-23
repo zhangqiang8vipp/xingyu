@@ -2328,7 +2328,7 @@ func (r *Router) retractConversationMessage(w http.ResponseWriter, req *http.Req
 				'retracted_by', $4::text,
 				'retracted_at', to_char(NOW() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'),
 				'retract_reason', $5::text
-			), updated_at = NOW()
+			), client_msg_id = NULL, updated_at = NOW()
 			WHERE tenant_id = $1 AND conversation_id = $2 AND id = $3
 		`, pc.TenantID, c.ID, msgID, userID.String(), reason); err != nil {
 			return err

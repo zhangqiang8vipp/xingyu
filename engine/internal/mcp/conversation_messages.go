@@ -235,6 +235,7 @@ func (s *Server) conversationManageRetractMessage(ctx context.Context, pc *domai
 			        'retracted_at', to_char(NOW() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'),
 			        'retract_reason', $5::text
 			    ) || CASE WHEN $6::text = '' THEN '{}'::jsonb ELSE jsonb_build_object('retracted_by_agent', $6::text) END,
+			    client_msg_id = NULL,
 			    updated_at = NOW()
 			WHERE tenant_id = $1 AND conversation_id = $2 AND id = $3
 		`, pc.TenantID, convID, msgID, userID.String(), reason, byAgent); uerr != nil {

@@ -47,7 +47,8 @@ func isClientMsgIDUniqueViolation(err error) bool {
 // findConversationMessageByClientMsgID looks up an already-accepted message in the room by
 // its idempotency key for one sender. Keys are scoped per (tenant, room, from_agent, actor_id,
 // client_msg_id): REST sends always use from_agent='human' plus the acting principal id, so two
-// different senders reusing the same key never see each other's message.
+// different senders reusing the same key never see each other's message. Retracting a message
+// clears its client_msg_id so the key is released and a later send with it creates a new message.
 func findConversationMessageByClientMsgID(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, room, clientMsgID, fromAgent string, actorID uuid.UUID) (conversationMessage, bool, error) {
 	row := tx.QueryRow(ctx, `
 		SELECT `+conversationMessageCols+` FROM agent_room_messages
