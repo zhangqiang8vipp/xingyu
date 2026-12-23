@@ -1988,7 +1988,7 @@
     lib: { loaded: false, spaces: [], spaceId: "", docs: [], docId: "", openDocId: "", query: "" },
     search: { open: false, global: false, q: "", timer: null, seq: 0 },
     tasks: { open: false, status: "", items: [] },
-    members: { open: false, invitesLoaded: false, invites: [], joinRequests: [], auditLoaded: false, auditEvents: [], auditHasMore: false },
+    members: { open: false, invitesLoaded: false, invites: [], joinRequests: [], auditLoaded: false, auditEvents: [], auditHasMore: false, humanQuery: "", humanResults: [], humanBusy: false, humanErr: "", humanTimer: null },
     features: { conv_tasks: true, conv_search: true, conv_sse: true, conv_rename: true, conv_delete: true, conv_mention_guard: true },
     picked: new Set(),
   };
@@ -3496,6 +3496,72 @@
       tip.className = "cm-hint";
       tip.textContent = "群内 @Agent 只定向唤醒被 @ 的成员；移出后其历史消息保留。";
       addSec.appendChild(tip);
+
+      const hlabel = document.createElement("div");
+      hlabel.className = "cm-label";
+      hlabel.textContent = "添加成员（人类）";
+      const hrow = document.createElement("div");
+      hrow.className = "cm-row";
+      const hinput = document.createElement("input");
+      hinput.className = "cm-input";
+      hinput.type = "search";
+      hinput.placeholder = "搜索姓名 / 邮箱 / 用户名";
+      hinput.value = ws.members.humanQuery || "";
+      const hlist = document.createElement("div");
+      hlist.className = "cm-human-results";
+      const renderHumanResults = () => {
+        hlist.innerHTML = "";
+        const q = String(ws.members.humanQuery || "").trim();
+        if (!q) { hlist.hidden = true; return; }
+        hlist.hidden = false;
+        if (ws.members.humanBusy) {
+          const e = document.createElement("div"); e.className = "cm-hint"; e.textContent = "搜索中…"; hlist.appendChild(e); return;
+        }
+        if (ws.members.humanErr) {
+          const e = document.createElement("div"); e.className = "cm-hint"; e.textContent = ws.members.humanErr; hlist.appendChild(e); return;
+        }
+        const list = ws.members.humanResults || [];
+        if (!list.length) {
+          const e = document.createElement("div"); e.className = "cm-hint"; e.textContent = "没有可添加的成员"; hlist.appendChild(e); return;
+        }
+        list.forEach((h) => {
+          const b = document.createElement("button");
+          b.type = "button";
+          b.className = "mini cm-human-pick";
+          b.textContent = (h.display_name || h.handle || String(h.id).slice(0, 8)) + (h.email ? " · " + h.email : (h.handle ? " · @" + h.handle : ""));
+          b.addEventListener("click", () => { void addHumanGroupMember(h); });
+          hlist.appendChild(b);
+        });
+      };
+      hinput.addEventListener("input", () => {
+        ws.members.humanQuery = hinput.value;
+        if (ws.members.humanTimer) { clearTimeout(ws.members.humanTimer); ws.members.humanTimer = null; }
+        const q = hinput.value.trim();
+        ws.members.humanErr = "";
+        if (!q) { ws.members.humanResults = []; ws.members.humanBusy = false; renderHumanResults(); return; }
+        ws.members.humanBusy = true;
+        renderHumanResults();
+        ws.members.humanTimer = setTimeout(async () => {
+          const c2 = ws.activeConv;
+          if (!c2) return;
+          try {
+            const res = await studio("GET", "/directory/humans?q=" + encodeURIComponent(q) + "&limit=12");
+            const raw = (res && (res.data || res)) || [];
+            const existing = new Set((c2.members || []).filter((m) => m.member_type === "human").map((m) => String(m.member_id || "").toLowerCase()));
+            ws.members.humanResults = (Array.isArray(raw) ? raw : []).filter((h) => h && !existing.has(String(h.id).toLowerCase()));
+          } catch (e) {
+            ws.members.humanErr = wsErr(e);
+            ws.members.humanResults = [];
+          }
+          ws.members.humanBusy = false;
+          renderHumanResults();
+        }, 220);
+      });
+      hrow.appendChild(hinput);
+      addSec.appendChild(hlabel);
+      addSec.appendChild(hrow);
+      addSec.appendChild(hlist);
+      renderHumanResults();
       pane.appendChild(addSec);
     } else if (c.kind === "group") {
       const hint = document.createElement("div");
@@ -3553,6 +3619,27 @@
       showWsToast("已添加 @" + handle);
     } catch (e) {
       ws.members.busy = false;
+      renderMembersPane();
+      showWsToast(wsErr(e));
+    }
+  }
+  async function addHumanGroupMember(h) {
+    const c = ws.activeConv;
+    if (!c || c.kind !== "group" || ws.members.busy || !h || !h.id) return;
+    ws.members.busy = true;
+    renderMembersPane();
+    try {
+      await studio("POST", "/conversations/" + encodeURIComponent(c.id) + "/members", { members: [{ type: "human", id: h.id }] });
+      ws.members.busy = false;
+      ws.members.humanQuery = "";
+      ws.members.humanResults = [];
+      ws.members.humanErr = "";
+      await reloadActiveConvMembers();
+      void loadConversations(true);
+      showWsToast("已添加 " + (h.display_name || h.handle || "成员"));
+    } catch (e) {
+      ws.members.busy = false;
+      ws.members.humanErr = wsErr(e);
       renderMembersPane();
       showWsToast(wsErr(e));
     }
@@ -3699,6 +3786,11 @@
     ws.members.auditLoaded = false;
     ws.members.auditEvents = [];
     ws.members.auditHasMore = false;
+    if (ws.members.humanTimer) { clearTimeout(ws.members.humanTimer); ws.members.humanTimer = null; }
+    ws.members.humanQuery = "";
+    ws.members.humanResults = [];
+    ws.members.humanBusy = false;
+    ws.members.humanErr = "";
     if (W.btnChatMembers) W.btnChatMembers.classList.add("strong");
     W.chatMembersPane.hidden = false;
     W.chatMessages.hidden = true;

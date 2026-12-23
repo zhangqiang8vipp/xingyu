@@ -133,6 +133,14 @@ html[data-theme="dark"] .xm-chat {
 .xm-add-member { display: inline-flex; align-items: center; gap: 4px; }
 .xm-add-member select { height: 24px; padding: 0 6px; border-radius: 999px; border: 1px dashed var(--xm-line); background: transparent; color: var(--xm-muted); font-size: 12px; }
 .xm-add-member button { height: 24px; padding: 0 9px; border-radius: 999px; border: 0; background: var(--xm-accent); color: #fff; font-size: 12px; }
+.xm-add-human { position: relative; display: inline-flex; align-items: center; gap: 4px; }
+.xm-add-human input { height: 24px; width: 180px; padding: 0 8px; border-radius: 999px; border: 1px dashed var(--xm-line); background: transparent; color: var(--xm-text); font-size: 12px; }
+.xm-add-human input::placeholder { color: var(--xm-muted); }
+.xm-add-human-list { position: absolute; top: 28px; left: 0; z-index: 20; min-width: 230px; max-height: 240px; overflow-y: auto; padding: 4px; border-radius: 10px; border: 1px solid var(--xm-line); background: var(--xm-panel); box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18); display: flex; flex-direction: column; gap: 2px; }
+.xm-add-human-list button { display: flex; flex-direction: column; align-items: flex-start; gap: 1px; padding: 6px 8px; border: 0; border-radius: 7px; background: transparent; color: var(--xm-text); text-align: left; cursor: pointer; }
+.xm-add-human-list button:hover { background: var(--xm-soft); }
+.xm-add-human-list strong { font-size: 12px; font-weight: 600; }
+.xm-add-human-list em { font-style: normal; font-size: 11px; color: var(--xm-muted); }
 
 /* ---------- Messages ---------- */
 .xm-msgs { flex: 1; min-height: 0; overflow-y: auto; padding: 14px 18px 8px; display: flex; flex-direction: column; gap: 2px; scroll-behavior: smooth; }

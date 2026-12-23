@@ -48,6 +48,7 @@ func OpenAPISpec(baseURL string) map[string]any {
 			"/api/v1/spaces/{id}/documents": p("get", "List documents in space", "documents", true),
 			"/api/v1/spaces/{id}/acl":       map[string]any{"get": p("get", "List space ACL grants", "spaces", true)["get"], "post": p("post", "Grant space ACL", "spaces", true)["post"]},
 			"/api/v1/documents":             p("post", "Create document", "documents", true),
+			"/api/v1/directory/humans": p("get", "Search human accounts in the caller's tenant (q, limit)", "agents", true),
 			"/api/v1/agents": map[string]any{
 				"get":  p("get", "List agent roster: caller's own + organization workspace agents (profiles + shared relay online + history; optional scope=all|mine|org)", "agents", true)["get"],
 				"post": p("post", "Register an agent profile owned by the caller (handle, display_name, runtime_kind, capabilities, visibility)", "agents", true)["post"],

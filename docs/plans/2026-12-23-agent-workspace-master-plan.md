@@ -899,3 +899,11 @@
 - 测试：`TestConversationLoopLive` 新增审计段：群主可拉取日志并包含 invite/join_request/member.joined/conversation.updated 等动作、`limit=1` 返回 `has_more=true`、普通成员访问 403；`go test ./...` 与 live 测试全绿。
 - 双端：Web Agent 台头部新增「操作日志」按钮与面板（动作中文/英文映射、操作人、目标、时间、加载更多）；桌面群管面板新增「群管理操作日志」区（与邀请/待审批一同加载，支持加载更多）。
 - 部署验证：arm64 引擎与 migrator 重建部署（备份 `.bak-events`），生产已应用迁移 0026，容器 healthy；Web Version ID `6bf317b8-4435-4ecd-8867-024378e9821d`，`/studio?view=chat` 200；桌面 release 重建并重启（PID 33724）。
+
+### 2026-12-23 添加人类成员（组织成员目录 + 双端搜索添加）
+
+- 引擎：新增 `engine/internal/httpapi/directory.go`，提供 `GET /api/v1/directory/humans?q=&limit=`，仅返回当前租户的人类账号（凭证归属 / ACL 授权 / 组织成员邮箱匹配三种来源，合并去重，按本人优先、来源优先级与姓名排序；`q` 支持姓名/handle/邮箱模糊匹配，`limit` 默认 20、上限 50）。
+- 引擎：`POST /api/v1/conversations/{id}/members` 添加 `member_type=human` 时校验 UUID 与 active 用户主体（不存在返回 404 “human member not found”，非法 id 返回 400），新增成员后广播 SSE `conversation.updated`（`added_members`）。`router.go` 与 `openapi.go` 已同步。
+- 测试：`TestConversationLoopLive` 新增目录断言：本租户可按姓名搜到同事；其他租户目录不泄漏；添加不存在的 human 返回 404；`go test ./...` 与 live 全绿。
+- 双端：Web Agent 台群成员区新增「＋ 添加成员（姓名/邮箱）」搜索框，防抖调用目录并过滤已在群成员，点击结果直接加入；桌面群管面板新增「添加成员（人类）」搜索区，同样支持防抖搜索与点击添加。
+- 部署验证：arm64 引擎与 migrator 重建部署（备份 `.bak-directory`），容器 healthy；生产 `GET /api/v1/directory/humans` 返回当前租户用户；Web Version ID `1bda1ba5-bbaa-498d-80c3-11c3dc6516fe`，`/studio?view=chat` 200；桌面 release 重建并重启（PID 34008）。

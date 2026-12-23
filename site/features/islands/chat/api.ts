@@ -354,6 +354,21 @@ export async function markRead(id: string, messageId?: string): Promise<void> {
   });
 }
 
+export type DirectoryHuman = {
+  id: string;
+  display_name: string;
+  handle?: string;
+  email?: string;
+};
+
+export async function listDirectoryHumans(q = "", limit = 12): Promise<DirectoryHuman[]> {
+  const qs = new URLSearchParams();
+  if (q.trim()) qs.set("q", q.trim());
+  qs.set("limit", String(limit));
+  const res = await request<{ data?: DirectoryHuman[] }>("/api/v1/directory/humans?" + qs.toString());
+  return res.data ?? [];
+}
+
 export async function addMember(id: string, memberType: "agent" | "human", memberId: string): Promise<void> {
   await request("/api/v1/conversations/" + encodeURIComponent(id) + "/members", {
     method: "POST",

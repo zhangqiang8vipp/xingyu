@@ -417,6 +417,7 @@ func (r *Router) registerRoutes() {
 	r.mux.HandleFunc("GET /api/v1/war-room/rooms", r.withAuth(r.roomList))
 	r.mux.HandleFunc("POST /api/v1/war-room/read", r.withAuth(r.roomMarkRead))
 	r.mux.HandleFunc("GET /api/v1/agents", r.withAuth(r.listAgents))
+	r.mux.HandleFunc("GET /api/v1/directory/humans", r.withAuth(r.listHumanDirectory))
 	r.mux.HandleFunc("POST /api/v1/agents", r.withAuth(r.createAgentProfile))
 	r.mux.HandleFunc("PATCH /api/v1/agents/{handle}", r.withAuth(r.updateAgentProfile))
 	r.mux.HandleFunc("DELETE /api/v1/agents/{handle}", r.withAuth(r.disableAgentProfile))

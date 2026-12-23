@@ -14,6 +14,7 @@ import {
   listJoinRequests,
   decideJoinRequest,
   listAuditEvents,
+  listDirectoryHumans,
   deleteConversation,
   digestConversation,
   getConversation,
@@ -46,6 +47,7 @@ import {
   type AuditEvent,
   type ChatMessage,
   type Conversation,
+  type DirectoryHuman,
   type FeatureFlags,
   type GroupInvite,
   type InvitePreview,
@@ -218,6 +220,10 @@ export default function AgentChat({ demo, locale }: StudioProps) {
   const [mentionOpen, setMentionOpen] = useState(false);
   const [mentionQuery, setMentionQuery] = useState("");
   const [memberPick, setMemberPick] = useState("");
+  const [humanQuery, setHumanQuery] = useState("");
+  const [humanResults, setHumanResults] = useState<DirectoryHuman[]>([]);
+  const [humanBusy, setHumanBusy] = useState(false);
+  const [humanErr, setHumanErr] = useState("");
   const [newOpen, setNewOpen] = useState(false);
   const [newKind, setNewKind] = useState<"dm" | "group">("dm");
   const [newScope, setNewScope] = useState<"all" | "mine" | "org">("all");
@@ -284,7 +290,7 @@ export default function AgentChat({ demo, locale }: StudioProps) {
   }, [activeId, messages, msgCursor, msgHasMore, putMsgCache]);
 
   const active = useMemo(() => conversations.find(c => c.id === activeId), [conversations, activeId]);
-  useEffect(() => { setAnnounceOpen(false); setAnnounceDraft(""); setInvitesOpen(false); setInviteNote(""); setInviteErr(""); }, [activeId]);
+  useEffect(() => { setAnnounceOpen(false); setAnnounceDraft(""); setInvitesOpen(false); setInviteNote(""); setInviteErr(""); setHumanQuery(""); setHumanResults([]); setHumanErr(""); }, [activeId]);
   useEffect(() => {
     if (demo || typeof window === "undefined") return;
     const tok = new URLSearchParams(window.location.search).get("invite") || "";
@@ -303,6 +309,30 @@ export default function AgentChat({ demo, locale }: StudioProps) {
     for (const a of agents) map.set(a.handle.toLowerCase(), a);
     return map;
   }, [agents]);
+  const humanMemberKey = useMemo(
+    () => (active?.members ?? []).filter(m => m.member_type === "human").map(m => m.member_id.toLowerCase()).sort().join(","),
+    [active],
+  );
+  useEffect(() => {
+    if (demo || active?.kind !== "group" || !canEditMembers) { setHumanResults([]); setHumanErr(""); setHumanBusy(false); return; }
+    const q = humanQuery.trim();
+    if (!q) { setHumanResults([]); setHumanErr(""); setHumanBusy(false); return; }
+    let cancelled = false;
+    setHumanBusy(true);
+    const timer = window.setTimeout(() => {
+      void listDirectoryHumans(q, 12).then(list => {
+        if (cancelled) return;
+        const existing = new Set(humanMemberKey ? humanMemberKey.split(",") : []);
+        setHumanResults(list.filter(h => !existing.has(h.id.toLowerCase())));
+        setHumanErr("");
+      }).catch(e => {
+        if (cancelled) return;
+        setHumanErr(errText(e));
+        setHumanResults([]);
+      }).finally(() => { if (!cancelled) setHumanBusy(false); });
+    }, 220);
+    return () => { cancelled = true; window.clearTimeout(timer); };
+  }, [humanQuery, active?.kind, canEditMembers, humanMemberKey, demo]);
 
   const refreshConversations = useCallback(async () => {
     if (demo) return;
@@ -788,6 +818,18 @@ export default function AgentChat({ demo, locale }: StudioProps) {
     try {
       await addMember(activeId, "agent", memberPick);
       setMemberPick("");
+      await reloadActiveConversation(activeId);
+    } catch (e) {
+      setError(errText(e));
+    }
+  }
+
+  async function onAddHumanMember(h: DirectoryHuman) {
+    if (!activeId || demo) return;
+    try {
+      await addMember(activeId, "human", h.id);
+      setHumanQuery("");
+      setHumanResults([]);
       await reloadActiveConversation(activeId);
     } catch (e) {
       setError(errText(e));
@@ -1374,6 +1416,23 @@ export default function AgentChat({ demo, locale }: StudioProps) {
                 {addableAgents.map(a => <option key={a.handle} value={a.handle}>{a.handle} · {scopeLabel(a)}{a.online ? " · " + t("在线", "online") : ""}</option>)}
               </select>
               {memberPick && <button type="button" onClick={() => void onAddMember()}>{t("加入", "Add")}</button>}
+            </span>}
+            {active.kind === "group" && canEditMembers && !demo && <span className="xm-add-human">
+              <input
+                value={humanQuery}
+                placeholder={t("＋ 添加成员（姓名/邮箱）", "+ Add member (name/email)")}
+                aria-label={t("搜索组织成员", "Search organization members")}
+                onChange={e => setHumanQuery(e.target.value)}
+              />
+              {humanBusy && <span className="xm-chip-hint">{t("搜索中…", "Searching…")}</span>}
+              {!humanBusy && humanErr && <span className="xm-chip-hint">{humanErr}</span>}
+              {!humanBusy && !humanErr && humanQuery.trim() !== "" && humanResults.length === 0 && <span className="xm-chip-hint">{t("没有可添加的成员", "No people to add")}</span>}
+              {humanResults.length > 0 && <div className="xm-add-human-list">
+                {humanResults.map(h => <button type="button" key={h.id} onClick={() => void onAddHumanMember(h)}>
+                  <strong>{h.display_name || h.handle || h.id.slice(0, 8)}</strong>
+                  <em>{h.email || (h.handle ? "@" + h.handle : "")}</em>
+                </button>)}
+              </div>}
             </span>}
             {active.kind === "group" && activeHumans.length > 1 && !canManageGroup && <span className="xm-chip-hint">{t("仅群主和管理员可以管理成员角色与禁言。", "Only the group owner and admins can manage roles and mute.")}</span>}
           </div>

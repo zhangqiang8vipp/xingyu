@@ -2445,6 +2445,7 @@ func (r *Router) addConversationMembers(w http.ResponseWriter, req *http.Request
 		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "no valid members", nil))
 		return
 	}
+	var convID uuid.UUID
 	err := r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
 		c, err := r.requireConversationMember(req, tx, pc, req.PathValue("id"))
 		if err != nil {
@@ -2453,7 +2454,20 @@ func (r *Router) addConversationMembers(w http.ResponseWriter, req *http.Request
 		if c.Kind == "group" && !c.canManageGroup() {
 			return domain.NewError(http.StatusForbidden, domain.ErrForbiddenACL, "only group owner or admin can add members", nil)
 		}
+		convID = c.ID
 		for _, m := range clean {
+			if m.Type == "human" {
+				humanID, perr := uuid.Parse(m.ID)
+				if perr != nil {
+					return domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid human member id", nil)
+				}
+				var exists int
+				if err := tx.QueryRow(req.Context(), `SELECT 1 FROM principals WHERE id = $1 AND principal_type = 'user' AND status = 'active'`, humanID).Scan(&exists); errors.Is(err, pgx.ErrNoRows) {
+					return domain.NewError(http.StatusNotFound, domain.ErrNotFound, "human member not found", nil)
+				} else if err != nil {
+					return err
+				}
+			}
 			if _, err := tx.Exec(req.Context(), `
 				INSERT INTO agent_conversation_members (tenant_id, conversation_id, member_type, member_id, role)
 				VALUES ($1, $2, $3, $4, 'member')
@@ -2469,6 +2483,16 @@ func (r *Router) addConversationMembers(w http.ResponseWriter, req *http.Request
 	if err != nil {
 		domain.WriteError(w, pc.RequestID, err)
 		return
+	}
+	if r.svc.SSE != nil {
+		membersPayload := make([]map[string]any, 0, len(clean))
+		for _, m := range clean {
+			membersPayload = append(membersPayload, map[string]any{"member_type": m.Type, "member_id": m.ID, "role": "member"})
+		}
+		r.svc.SSE.Broadcast(pc.TenantID, "conversation.updated", map[string]any{
+			"conversation_id": convID.String(),
+			"added_members":   membersPayload,
+		})
 	}
 	domain.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "added": len(clean)})
 }

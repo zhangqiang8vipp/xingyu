@@ -800,7 +800,33 @@ func TestConversationLoopLive(t *testing.T) {
 	if code, _ := liveJSON(t, srv, "POST", "/api/v1/conversations/"+roleGroupID+"/members", token, map[string]any{"member_type": "human", "member_id": colleagueID.String()}); code != 200 {
 		t.Fatalf("add colleague to role group = %d", code)
 	}
-	// Plain members cannot add members, edit settings, or remove others.
+	if code, _ := liveJSON(t, srv, "POST", "/api/v1/conversations/"+roleGroupID+"/members", token, map[string]any{"member_type": "human", "member_id": colleagueID.String()}); code != 200 {
+		t.Fatalf("add colleague to role group = %d", code)
+	}
+	// 12b. Human directory: tenant members can be found by name/email for the add-member picker.
+	if code, dir := liveJSON(t, srv, "GET", "/api/v1/directory/humans?q=Colleague", token, nil); code != 200 {
+		t.Fatalf("human directory = %d %v", code, dir)
+	} else if items, _ := dir["data"].([]any); len(items) == 0 {
+		t.Fatalf("human directory missing colleague: %v", dir)
+	} else {
+		found := false
+		for _, raw := range items {
+			if m, ok := raw.(map[string]any); ok && m["id"] == colleagueID.String() {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("human directory did not return colleague: %v", dir)
+		}
+	}
+	if code, dir := liveJSON(t, srv, "GET", "/api/v1/directory/humans?q=colleague-"+suffix+"@xingyu.local", otherToken, nil); code != 200 {
+		t.Fatalf("other tenant directory = %d %v", code, dir)
+	} else if total, _ := dir["total"].(float64); total != 0 {
+		t.Fatalf("human directory leaked other tenant users: %v", dir)
+	}
+	if code, _ := liveJSON(t, srv, "POST", "/api/v1/conversations/"+roleGroupID+"/members", token, map[string]any{"member_type": "human", "member_id": uuid.NewString()}); code != 404 {
+		t.Fatalf("add unknown human = %d, want 404", code)
+	}
 	if code, _ := liveJSON(t, srv, "POST", "/api/v1/conversations/"+roleGroupID+"/members", colleagueToken, map[string]any{"member_type": "human", "member_id": uuid.NewString()}); code != 403 {
 		t.Fatalf("member adding member = %d, want 403", code)
 	}
