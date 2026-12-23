@@ -96,3 +96,18 @@ func TestNotifyConversationMentionsNoop(t *testing.T) {
 	s.notifyConversationMentions(context.Background(), uuid.New(), uuid.Nil, []uuid.UUID{uuid.New()}, "a", "t", "group", "body")
 	s.notifyConversationMentions(context.Background(), uuid.New(), uuid.New(), nil, "a", "t", "group", "body")
 }
+
+func TestExcludeMutedNotifyTargets(t *testing.T) {
+	a, b, c := uuid.New(), uuid.New(), uuid.New()
+	targets := []uuid.UUID{a, b, c}
+	if got := excludeMutedNotifyTargets(targets, nil); len(got) != 3 {
+		t.Fatalf("no muted set changed targets: %v", got)
+	}
+	got := excludeMutedNotifyTargets(targets, map[uuid.UUID]bool{c: true})
+	if len(got) != 2 || got[0] != a || got[1] != b {
+		t.Fatalf("exclude muted = %v, want [%v %v]", got, a, b)
+	}
+	if got := excludeMutedNotifyTargets(nil, map[uuid.UUID]bool{a: true}); len(got) != 0 {
+		t.Fatalf("nil targets = %v", got)
+	}
+}

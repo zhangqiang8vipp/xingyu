@@ -38,7 +38,7 @@ func (m conversationMemberSpec) key() string {
 func conversationManageTool() ToolDef {
 	return ToolDef{
 		Name:    "conversation_manage",
-		Title:   "管理会话（建群/建单聊、加人、移人、改标题、改角色/禁言、退群/转让群主/解散）",
+		Title:   "管理会话（建群/建单聊、加人、移人、改标题、改角色/禁言、退群/转让群主/解散、置顶/免打扰）",
 		Profile: "writer",
 		Toolset: "rooms",
 		Description: "Use to create an Agent Desk group or DM and manage its members without the Web UI. " +
@@ -46,11 +46,12 @@ func conversationManageTool() ToolDef {
 			"action=add_members adds members[] to conversation_id (or room); action=remove_member removes member (\"agent:<handle>\" or \"human:<uuid>\"); action=rename sets title (<=80 chars, gated by conv_rename). " +
 			"action=update_member changes a human member's role (role: admin, member or readonly; ownership moves via transfer_owner only) and/or mute state (muted=true|false, or muted_until RFC3339 in the future which implies muted=true) on member (\"human:<uuid>\"; group only; owner/admin required; the owner cannot be changed, admins cannot manage other admins or grant admin, and you cannot change your own role or mute yourself). " +
 			"action=leave makes the calling user leave a group (the group owner must transfer ownership first); action=transfer_owner hands the group to another human member (member=\"human:<uuid>\", owner only; the previous owner becomes admin); action=dissolve soft-deletes a group for everyone (owner only, gated by conv_delete; memberships close and invites are revoked). " +
+			"action=set_preferences sets the calling user's own per-member preferences on conversation_id (or room): pinned=true|false puts the conversation at the top of their conversation list, and notify_muted=true|false (免打扰) stops conversation.mention notifications for them in this conversation; either or both may be passed. " +
 			"Group owner/admin may add, remove and rename; for agents pass from_agent (its agent role counts too); non-members get conversation not found. Returns conversation_id, room and the active members.",
 		InputSchema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
-				"action":          map[string]any{"type": "string", "enum": []string{"create", "add_members", "remove_member", "rename", "update_member", "leave", "transfer_owner", "dissolve"}},
+				"action":          map[string]any{"type": "string", "enum": []string{"create", "add_members", "remove_member", "rename", "update_member", "leave", "transfer_owner", "dissolve", "set_preferences"}},
 				"kind":            map[string]any{"type": "string", "enum": []string{"group", "dm"}},
 				"title":           map[string]any{"type": "string"},
 				"conversation_id": map[string]any{"type": "string"},
@@ -61,6 +62,8 @@ func conversationManageTool() ToolDef {
 				"role":            map[string]any{"type": "string", "enum": []string{"admin", "member", "readonly"}},
 				"muted":           map[string]any{"type": "boolean"},
 				"muted_until":     map[string]any{"type": "string"},
+				"pinned":          map[string]any{"type": "boolean"},
+				"notify_muted":    map[string]any{"type": "boolean"},
 			},
 			"required": []string{"action"},
 		},
@@ -323,16 +326,23 @@ func (s *Server) handleConversationManage(ctx context.Context, pc *domain.Princi
 		Role           *string  `json:"role"`
 		Muted          *bool    `json:"muted"`
 		MutedUntil     *string  `json:"muted_until"`
+		Pinned         *bool    `json:"pinned"`
+		NotifyMuted    *bool    `json:"notify_muted"`
 	}
 	if err := json.Unmarshal(raw, &in); err != nil {
 		return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid arguments", nil)
 	}
-	const actionList = "action must be create, add_members, remove_member, rename, update_member, leave, transfer_owner or dissolve"
+	const actionList = "action must be create, add_members, remove_member, rename, update_member, leave, transfer_owner, dissolve or set_preferences"
 	action := strings.ToLower(strings.TrimSpace(in.Action))
 	switch action {
-	case "create", "add_members", "remove_member", "rename", "update_member", "leave", "transfer_owner", "dissolve":
+	case "create", "add_members", "remove_member", "rename", "update_member", "leave", "transfer_owner", "dissolve", "set_preferences":
 	default:
 		return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, actionList, nil)
+	}
+	if action == "set_preferences" {
+		if err := validateConversationPreferencesInput(in.Pinned, in.NotifyMuted); err != nil {
+			return nil, err
+		}
 	}
 	if action == "rename" && !s.featureEnabled(ctx, pc, "conv_rename") {
 		return nil, domain.NewError(http.StatusNotFound, domain.ErrNotFound, "feature disabled: conv_rename", nil)
@@ -375,6 +385,8 @@ func (s *Server) handleConversationManage(ctx context.Context, pc *domain.Princi
 		return s.conversationManageTransferOwner(ctx, pc, in.ConversationID, in.Room, in.Member)
 	case "dissolve":
 		return s.conversationManageDissolve(ctx, pc, in.ConversationID, in.Room)
+	case "set_preferences":
+		return s.conversationManageSetPreferences(ctx, pc, in.ConversationID, in.Room, in.Pinned, in.NotifyMuted)
 	}
 	return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, actionList, nil)
 }
@@ -766,6 +778,91 @@ func (s *Server) conversationManageDissolve(ctx context.Context, pc *domain.Prin
 		"dissolved_by":    actor,
 	}, recipients)
 	return map[string]any{"conversation_id": convID.String(), "room": target.Room, "dissolved": true, "dissolved_by": actor, "via": "mcp"}, nil
+}
+
+// validateConversationPreferencesInput rejects a set_preferences call that changes nothing before
+// any database access.
+func validateConversationPreferencesInput(pinned, notifyMuted *bool) error {
+	if pinned == nil && notifyMuted == nil {
+		return domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "pinned or notify_muted is required", nil)
+	}
+	return nil
+}
+
+// conversationManageSetPreferences updates the calling user's own per-member preferences
+// (pinned / notify_muted) on a conversation they belong to, mirroring REST
+// PATCH /api/v1/conversations/{id}/preferences. Preferences are private: no SSE or event is emitted.
+func (s *Server) conversationManageSetPreferences(ctx context.Context, pc *domain.PrincipalContext, rawConvID, room string, pinned, notifyMuted *bool) (any, error) {
+	if err := validateConversationPreferencesInput(pinned, notifyMuted); err != nil {
+		return nil, err
+	}
+	convID, err := s.resolveManageTargetID(ctx, pc, rawConvID, room)
+	if err != nil {
+		return nil, err
+	}
+	humanID := strings.ToLower(pc.EffectiveUserID().String())
+	var out map[string]any
+	err = s.appPool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
+		var exists int
+		err := tx.QueryRow(ctx, `
+			SELECT 1 FROM agent_conversations WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL
+		`, pc.TenantID, convID).Scan(&exists)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return domain.NewError(http.StatusNotFound, domain.ErrNotFound, "conversation not found", nil)
+		}
+		if err != nil {
+			return err
+		}
+		var curPinned, curMuted bool
+		var curPinnedAt *time.Time
+		err = tx.QueryRow(ctx, `
+			SELECT pinned, pinned_at, notify_muted FROM agent_conversation_members
+			WHERE tenant_id = $1 AND conversation_id = $2 AND member_type = 'human' AND LOWER(member_id) = $3 AND left_at IS NULL
+			FOR UPDATE
+		`, pc.TenantID, convID, humanID).Scan(&curPinned, &curPinnedAt, &curMuted)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return domain.NewError(http.StatusNotFound, domain.ErrNotFound, "conversation not found", nil)
+		}
+		if err != nil {
+			return err
+		}
+		nextPinned, nextPinnedAt, nextMuted := curPinned, curPinnedAt, curMuted
+		if pinned != nil {
+			if *pinned {
+				if !nextPinned || nextPinnedAt == nil {
+					t := time.Now().UTC()
+					nextPinnedAt = &t
+				}
+				nextPinned = true
+			} else {
+				nextPinned = false
+				nextPinnedAt = nil
+			}
+		}
+		if notifyMuted != nil {
+			nextMuted = *notifyMuted
+		}
+		if _, err := tx.Exec(ctx, `
+			UPDATE agent_conversation_members SET pinned = $4, pinned_at = $5, notify_muted = $6
+			WHERE tenant_id = $1 AND conversation_id = $2 AND member_type = 'human' AND LOWER(member_id) = $3 AND left_at IS NULL
+		`, pc.TenantID, convID, humanID, nextPinned, nextPinnedAt, nextMuted); err != nil {
+			return err
+		}
+		out = map[string]any{
+			"conversation_id": convID.String(),
+			"pinned":          nextPinned,
+			"notify_muted":    nextMuted,
+			"via":             "mcp",
+		}
+		if nextPinnedAt != nil {
+			out["conversation_pinned_at"] = nextPinnedAt.UTC().Format(time.RFC3339)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 // conversationManageCreate creates a group (default) or a one-to-one DM. The calling human is

@@ -91,6 +91,7 @@ func OpenAPISpec(baseURL string) map[string]any {
 			"/api/v1/conversations/messages/search":                        p("get", "Search message bodies across the caller's conversations", "agents", true),
 			"/api/v1/conversations/{id}/tasks":                             p("get", "List task cards in a conversation (status=open|claimed|done)", "agents", true),
 			"/api/v1/conversations/{id}/read":                              p("post", "Advance read cursor", "agents", true),
+			"/api/v1/conversations/{id}/preferences":                       p("patch", "Set the caller's own conversation preferences (pinned, notify_muted)", "agents", true),
 			"/api/v1/conversations/{id}/digest":                            p("post", "Sediment conversation into a searchable, redacted knowledge document", "agents", true),
 			"/api/v1/conversations/{id}/members":                           p("post", "Add conversation members", "agents", true),
 			"/api/v1/conversations/{id}/members/{memberID}":                map[string]any{"patch": p("patch", "Change human group member role or mute state (owner/admin/member/readonly)", "agents", true)["patch"], "delete": p("delete", "Remove conversation member", "agents", true)["delete"]},

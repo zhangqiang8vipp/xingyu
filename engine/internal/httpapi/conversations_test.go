@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"encoding/base64"
 	"reflect"
 	"testing"
 	"time"
@@ -44,13 +45,25 @@ func TestDMKeyForIsOrderIndependent(t *testing.T) {
 func TestConversationCursorRoundTrip(t *testing.T) {
 	id := uuid.New()
 	at := time.Now().UTC().Truncate(time.Nanosecond)
-	cur := encodeConversationCursor(at, id)
-	gotAt, gotID, ok := decodeConversationCursor(cur)
-	if !ok || gotID != id || !gotAt.Equal(at) {
-		t.Fatalf("cursor round trip = (%v,%v,%v), want (%v,%v,true)", gotAt, gotID, ok, at, id)
+	for _, pinned := range []bool{false, true} {
+		cur := encodeConversationCursor(pinned, at, id)
+		gotPinned, gotAt, gotID, ok := decodeConversationCursor(cur)
+		if !ok || gotID != id || !gotAt.Equal(at) || gotPinned != pinned {
+			t.Fatalf("cursor round trip = (%v,%v,%v,%v), want (%v,%v,%v,true)", gotPinned, gotAt, gotID, ok, pinned, at, id)
+		}
 	}
-	if _, _, ok := decodeConversationCursor("not-base64!!"); ok {
+	if _, _, _, ok := decodeConversationCursor("not-base64!!"); ok {
 		t.Fatal("garbage cursor must be rejected")
+	}
+	// Legacy v1 cursor (no pinned flag) still decodes as unpinned.
+	legacy := base64.RawURLEncoding.EncodeToString([]byte(at.Format(time.RFC3339Nano) + "|" + id.String()))
+	if pinned, gotAt, gotID, ok := decodeConversationCursor(legacy); !ok || pinned || gotID != id || !gotAt.Equal(at) {
+		t.Fatalf("legacy cursor decode = (%v,%v,%v,%v)", pinned, gotAt, gotID, ok)
+	}
+	// Unknown version or bogus pinned flag is rejected.
+	badFlag := base64.RawURLEncoding.EncodeToString([]byte("v2|x|" + at.Format(time.RFC3339Nano) + "|" + id.String()))
+	if _, _, _, ok := decodeConversationCursor(badFlag); ok {
+		t.Fatal("cursor with bogus pinned flag must be rejected")
 	}
 }
 

@@ -572,6 +572,12 @@ type conversationRow struct {
 	PinnedBody      string                  `json:"pinned_body,omitempty"`
 	PinnedFrom      string                  `json:"pinned_from,omitempty"`
 	Archived        bool                    `json:"archived,omitempty"`
+	// Pinned / ConversationPinnedAt / NotifyMuted are per-member preferences of the calling user.
+	// The timestamp is named conversation_pinned_at so it never collides with the group's
+	// pinned-message fields (pinned_message_id / pinned_by / pinned_at / pinned_body).
+	Pinned               bool   `json:"pinned"`
+	ConversationPinnedAt string `json:"conversation_pinned_at,omitempty"`
+	NotifyMuted          bool   `json:"notify_muted"`
 }
 
 type conversationMessage struct {
@@ -625,28 +631,48 @@ func dmKeyFor(a, b conversationMemberInput) string {
 	return kb + "|" + ka
 }
 
-func encodeConversationCursor(at time.Time, id uuid.UUID) string {
-	return base64.RawURLEncoding.EncodeToString([]byte(at.UTC().Format(time.RFC3339Nano) + "|" + id.String()))
+// encodeConversationCursor encodes the keyset position (pinned, updated_at, id) of the last
+// conversation in a page. Conversations are ordered pinned-first, then by updated_at DESC, id DESC.
+// Format: base64url("v2|<pinned>|<RFC3339Nano>|<uuid>").
+func encodeConversationCursor(pinned bool, at time.Time, id uuid.UUID) string {
+	flag := "0"
+	if pinned {
+		flag = "1"
+	}
+	return base64.RawURLEncoding.EncodeToString([]byte("v2|" + flag + "|" + at.UTC().Format(time.RFC3339Nano) + "|" + id.String()))
 }
 
-func decodeConversationCursor(raw string) (time.Time, uuid.UUID, bool) {
+// decodeConversationCursor accepts the v2 cursor above and the legacy v1 form
+// ("<RFC3339Nano>|<uuid>", unpinned) so cursors issued before the pinned-first ordering stay valid.
+func decodeConversationCursor(raw string) (bool, time.Time, uuid.UUID, bool) {
 	b, err := base64.RawURLEncoding.DecodeString(strings.TrimSpace(raw))
 	if err != nil {
-		return time.Time{}, uuid.Nil, false
+		return false, time.Time{}, uuid.Nil, false
 	}
-	ts, idPart, ok := strings.Cut(string(b), "|")
+	text := string(b)
+	pinned := false
+	if strings.HasPrefix(text, "v2|") {
+		rest := strings.TrimPrefix(text, "v2|")
+		flag, tail, ok := strings.Cut(rest, "|")
+		if !ok || (flag != "0" && flag != "1") {
+			return false, time.Time{}, uuid.Nil, false
+		}
+		pinned = flag == "1"
+		text = tail
+	}
+	ts, idPart, ok := strings.Cut(text, "|")
 	if !ok {
-		return time.Time{}, uuid.Nil, false
+		return false, time.Time{}, uuid.Nil, false
 	}
 	at, err := time.Parse(time.RFC3339Nano, ts)
 	if err != nil {
-		return time.Time{}, uuid.Nil, false
+		return false, time.Time{}, uuid.Nil, false
 	}
 	id, err := uuid.Parse(idPart)
 	if err != nil {
-		return time.Time{}, uuid.Nil, false
+		return false, time.Time{}, uuid.Nil, false
 	}
-	return at, id, true
+	return pinned, at, id, true
 }
 
 func conversationRoom(room string, id uuid.UUID) string {
@@ -686,7 +712,10 @@ const conversationSelectCols = `
 	COALESCE(pm.from_agent, ''),
 	COALESCE((c.metadata->>'archived')::boolean, FALSE),
 	COALESCE(NULLIF(m.role, ''), 'member'),
-	m.member_id`
+	m.member_id,
+	m.pinned,
+	m.pinned_at,
+	m.notify_muted`
 
 func (r *Router) loadConversations(req *http.Request, tx pgx.Tx, tenantID uuid.UUID, userID, extraWhere string, args ...any) ([]conversationRow, error) {
 	allArgs := append([]any{tenantID, userID}, args...)
@@ -720,10 +749,15 @@ func (r *Router) loadConversations(req *http.Request, tx pgx.Tx, tenantID uuid.U
 	for rows.Next() {
 		var c conversationRow
 		var createdAt, updatedAt time.Time
+		var pinnedAt *time.Time
 		if err := rows.Scan(&c.ID, &c.Kind, &c.Room, &c.ProjectID, &c.Title, &createdAt, &updatedAt,
 			&c.LastBody, &c.LastFrom, &c.LastAt, &c.Unread, &c.AutoDigest, &c.Announcement, &c.Description, &c.AvatarURL, &c.Model, &c.MutedAll, &c.MutedAllUntil, &c.SlowModeSeconds,
-			&c.PinnedMessageID, &c.PinnedBy, &c.PinnedAt, &c.PinnedBody, &c.PinnedFrom, &c.Archived, &c.MyRole, &c.MyMemberID); err != nil {
+			&c.PinnedMessageID, &c.PinnedBy, &c.PinnedAt, &c.PinnedBody, &c.PinnedFrom, &c.Archived, &c.MyRole, &c.MyMemberID,
+			&c.Pinned, &pinnedAt, &c.NotifyMuted); err != nil {
 			return nil, err
+		}
+		if pinnedAt != nil {
+			c.ConversationPinnedAt = pinnedAt.UTC().Format(time.RFC3339)
 		}
 		c.CreatedAt = createdAt.UTC().Format(time.RFC3339)
 		c.UpdatedAt = updatedAt.UTC().Format(time.RFC3339)
@@ -791,20 +825,29 @@ func (r *Router) listConversations(w http.ResponseWriter, req *http.Request, pc 
 			limit = n
 		}
 	}
+	pinnedFilter := strings.ToLower(strings.TrimSpace(q.Get("pinned")))
+	switch pinnedFilter {
+	case "", "true", "false", "1", "0":
+	default:
+		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "pinned must be true or false", nil))
+		return
+	}
 	where := "AND ($3 = '' OR c.kind = $3) AND ($4 = '' OR c.project_id::text = $4) AND ($5 = '' OR c.title ILIKE '%' || $5 || '%')"
-	args := []any{kind, projectID, search}
+	where += " AND ($6 = '' OR m.pinned = ($6 IN ('true', '1')))"
+	args := []any{kind, projectID, search, pinnedFilter}
 	if raw := strings.TrimSpace(q.Get("cursor")); raw != "" {
-		at, id, ok := decodeConversationCursor(raw)
+		pinned, at, id, ok := decodeConversationCursor(raw)
 		if !ok {
 			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid cursor", nil))
 			return
 		}
-		where += " AND (c.updated_at, c.id) < ($6, $7)"
-		args = append(args, at, id)
+		where += " AND (m.pinned, c.updated_at, c.id) < ($7, $8, $9)"
+		args = append(args, pinned, at, id)
 	}
 	args = append(args, limit+1)
 	// loadConversations prepends two bound params (tenant, user), so args[k] binds to $k+3.
-	where += fmt.Sprintf(" ORDER BY c.updated_at DESC, c.id DESC LIMIT $%d", len(args)+2)
+	// Pinned conversations sort first; within each group the most recently updated comes first.
+	where += fmt.Sprintf(" ORDER BY m.pinned DESC, c.updated_at DESC, c.id DESC LIMIT $%d", len(args)+2)
 	var list []conversationRow
 	hasMore := false
 	nextCursor := ""
@@ -818,7 +861,7 @@ func (r *Router) listConversations(w http.ResponseWriter, req *http.Request, pc 
 			hasMore = true
 			list = list[:limit]
 			last := list[limit-1]
-			nextCursor = encodeConversationCursor(last.UpdatedAtRaw, last.ID)
+			nextCursor = encodeConversationCursor(last.Pinned, last.UpdatedAtRaw, last.ID)
 		}
 		return nil
 	})
@@ -1889,7 +1932,7 @@ func (r *Router) postConversationMessage(w http.ResponseWriter, req *http.Reques
 			}
 		}
 		rows, err := tx.Query(req.Context(), `
-			SELECT member_type, member_id, role FROM agent_conversation_members
+			SELECT member_type, member_id, role, notify_muted FROM agent_conversation_members
 			WHERE tenant_id = $1 AND conversation_id = $2 AND left_at IS NULL
 		`, pc.TenantID, c.ID)
 		if err != nil {
@@ -1898,9 +1941,11 @@ func (r *Router) postConversationMessage(w http.ResponseWriter, req *http.Reques
 		members := make([]conversationMemberRow, 0)
 		agentHandles := make([]string, 0)
 		humanIDs := make([]uuid.UUID, 0)
+		mutedNotify := map[uuid.UUID]bool{}
 		for rows.Next() {
 			var m conversationMemberRow
-			if err := rows.Scan(&m.Type, &m.ID, &m.Role); err != nil {
+			var notifyMuted bool
+			if err := rows.Scan(&m.Type, &m.ID, &m.Role, &notifyMuted); err != nil {
 				rows.Close()
 				return err
 			}
@@ -1910,6 +1955,9 @@ func (r *Router) postConversationMessage(w http.ResponseWriter, req *http.Reques
 			} else if m.Type == "human" {
 				if uid, uerr := uuid.Parse(m.ID); uerr == nil {
 					humanIDs = append(humanIDs, uid)
+					if notifyMuted {
+						mutedNotify[uid] = true
+					}
 				}
 			}
 		}
@@ -2001,7 +2049,7 @@ func (r *Router) postConversationMessage(w http.ResponseWriter, req *http.Reques
 		toAgent, toAgents := resolveConversationRecipients(c.Kind, in.ToAgent, in.ToAgents, in.Broadcast, mentions, members)
 		// Mentioned humans (or every active human member on @all, minus the sender) get an
 		// in-app notification after the message commits.
-		notifyTargets = conversationMentionNotifyTargets(pc.EffectiveUserID(), mentionUsers, mentionAllActive, humanIDs)
+		notifyTargets = excludeMutedNotifyTargets(conversationMentionNotifyTargets(pc.EffectiveUserID(), mentionUsers, mentionAllActive, humanIDs), mutedNotify)
 		msgMentionUsers = mentionUsers
 		if len(notifyTargets) > 0 {
 			notifyMentionAll = mentionAllActive

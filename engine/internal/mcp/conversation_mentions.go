@@ -186,6 +186,22 @@ func conversationMentionTargets(sender uuid.UUID, mentionUsers []string) []uuid.
 	return out
 }
 
+// excludeMutedNotifyTargets drops humans whose membership has notify_muted set (免打扰): they
+// stay mentionable but no conversation.mention notification row is created for them.
+func excludeMutedNotifyTargets(targets []uuid.UUID, muted map[uuid.UUID]bool) []uuid.UUID {
+	if len(targets) == 0 || len(muted) == 0 {
+		return targets
+	}
+	out := make([]uuid.UUID, 0, len(targets))
+	for _, id := range targets {
+		if muted[id] {
+			continue
+		}
+		out = append(out, id)
+	}
+	return out
+}
+
 // resolveConversationMentions reads the conversation's active members inside tx and
 // resolves mentions from the explicit mentions[] argument and @handle/@显示名 tokens in
 // body. Agent mentions are restricted to active agent members; human mentions are
@@ -206,7 +222,7 @@ func (s *Server) resolveConversationMentions(ctx context.Context, tx pgx.Tx, ten
 		return res, err
 	}
 	rows, err := tx.Query(ctx, `
-		SELECT member_type, member_id
+		SELECT member_type, member_id, notify_muted
 		FROM agent_conversation_members
 		WHERE tenant_id = $1 AND conversation_id = $2 AND left_at IS NULL
 	`, tenantID, convID)
@@ -215,9 +231,11 @@ func (s *Server) resolveConversationMentions(ctx context.Context, tx pgx.Tx, ten
 	}
 	agentHandles := make([]string, 0)
 	humanIDs := make([]uuid.UUID, 0)
+	mutedHumans := map[uuid.UUID]bool{}
 	for rows.Next() {
 		var mt, mid string
-		if err := rows.Scan(&mt, &mid); err != nil {
+		var notifyMuted bool
+		if err := rows.Scan(&mt, &mid, &notifyMuted); err != nil {
 			rows.Close()
 			return res, err
 		}
@@ -229,6 +247,9 @@ func (s *Server) resolveConversationMentions(ctx context.Context, tx pgx.Tx, ten
 		case "human":
 			if uid, uerr := uuid.Parse(strings.TrimSpace(mid)); uerr == nil && uid != uuid.Nil {
 				humanIDs = append(humanIDs, uid)
+				if notifyMuted {
+					mutedHumans[uid] = true
+				}
 			}
 		}
 	}
@@ -329,7 +350,7 @@ func (s *Server) resolveConversationMentions(ctx context.Context, tx pgx.Tx, ten
 		for _, id := range mcpExtractDisplayNameMentions(body, humanNameToIDs) {
 			addUser(id)
 		}
-		res.notifyTargets = conversationMentionTargets(sender, res.mentionUsers)
+		res.notifyTargets = excludeMutedNotifyTargets(conversationMentionTargets(sender, res.mentionUsers), mutedHumans)
 	}
 	return res, nil
 }

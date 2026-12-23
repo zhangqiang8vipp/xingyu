@@ -47,6 +47,23 @@ func conversationMentionNotifyTargets(sender uuid.UUID, mentionUsers []string, m
 	return out
 }
 
+// excludeMutedNotifyTargets drops humans whose conversation membership has notify_muted set
+// (免打扰): they remain mentionable and still see the mention metadata, but no in-app
+// conversation.mention notification is created for them. Order is preserved.
+func excludeMutedNotifyTargets(targets []uuid.UUID, muted map[uuid.UUID]bool) []uuid.UUID {
+	if len(targets) == 0 || len(muted) == 0 {
+		return targets
+	}
+	out := make([]uuid.UUID, 0, len(targets))
+	for _, id := range targets {
+		if muted[id] {
+			continue
+		}
+		out = append(out, id)
+	}
+	return out
+}
+
 // conversationMentionSnippet collapses whitespace and truncates a message body for display in
 // the notification center. Truncation is rune-safe.
 func conversationMentionSnippet(body string) string {

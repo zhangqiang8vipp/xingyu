@@ -45,7 +45,7 @@ func TestConversationManageToolAdvertisedInRoomsToolset(t *testing.T) {
 	props, _ := manage.InputSchema["properties"].(map[string]any)
 	actionProp, _ := props["action"].(map[string]any)
 	enumVals, _ := actionProp["enum"].([]string)
-	if strings.Join(enumVals, ",") != "create,add_members,remove_member,rename,update_member,leave,transfer_owner,dissolve" {
+	if strings.Join(enumVals, ",") != "create,add_members,remove_member,rename,update_member,leave,transfer_owner,dissolve,set_preferences" {
 		t.Fatalf("conversation_manage action enum = %v", actionProp["enum"])
 	}
 	req, _ := manage.InputSchema["required"].([]string)
@@ -77,7 +77,7 @@ func TestConversationManageValidationWithoutDB(t *testing.T) {
 			Params: []byte(`{"name":"conversation_manage","arguments":` + args + `}`),
 		})
 	}
-	if r := call(`{}`); r.Error == nil || !strings.Contains(r.Error.Message, "action must be create, add_members, remove_member, rename, update_member, leave, transfer_owner or dissolve") {
+	if r := call(`{}`); r.Error == nil || !strings.Contains(r.Error.Message, "action must be create, add_members, remove_member, rename, update_member, leave, transfer_owner, dissolve or set_preferences") {
 		t.Fatalf("expected action validation error, got %+v", r.Error)
 	}
 	if r := call(`{"action":"explode"}`); r.Error == nil || !strings.Contains(r.Error.Message, "action must be") {
@@ -128,6 +128,33 @@ func TestConversationManageValidationWithoutDB(t *testing.T) {
 		if r := call(tc.args); r.Error == nil || !strings.Contains(r.Error.Message, tc.want) {
 			t.Fatalf("expected %q for %s, got %+v", tc.want, tc.args, r.Error)
 		}
+	}
+	// set_preferences pre-DB validation and dispatch.
+	if r := call(`{"action":"set_preferences","conversation_id":"` + conv + `"}`); r.Error == nil || !strings.Contains(r.Error.Message, "pinned or notify_muted is required") {
+		t.Fatalf("expected set_preferences empty payload validation, got %+v", r.Error)
+	}
+	if r := call(`{"action":"set_preferences","conversation_id":"` + conv + `","pinned":true,"notify_muted":true}`); r.Error == nil || !strings.Contains(r.Error.Message, "db unavailable") {
+		t.Fatalf("expected db unavailable for set_preferences, got %+v", r.Error)
+	}
+	if r := call(`{"action":"set_preferences","conversation_id":"not-a-uuid","pinned":false}`); r.Error == nil || !strings.Contains(r.Error.Message, "db unavailable") {
+		// Without a DB the pool check fires before the conversation_id is parsed; keep this guard so a
+		// future reorder does not turn it into a panic.
+		t.Logf("set_preferences without db = %+v", r.Error)
+	}
+}
+
+func TestValidateConversationPreferencesInput(t *testing.T) {
+	if err := validateConversationPreferencesInput(nil, nil); err == nil {
+		t.Fatal("nil pinned and notify_muted must be rejected")
+	} else if ae, ok := err.(*domain.AppError); !ok || ae.HTTPStatus != 400 {
+		t.Fatalf("error = %v, want 400 AppError", err)
+	}
+	tv, fv := true, false
+	if err := validateConversationPreferencesInput(&tv, nil); err != nil {
+		t.Fatalf("pinned only = %v", err)
+	}
+	if err := validateConversationPreferencesInput(nil, &fv); err != nil {
+		t.Fatalf("notify_muted only = %v", err)
 	}
 }
 
