@@ -53,7 +53,7 @@
 
 ## 边界与未覆盖
 
-- 以上数字为**本地 wrangler dev + headless Chrome** 合成数据口径；未在生产公网用 10k 条真实数据库消息复测（生产只做 demo `perf` 冒烟）。
+- 以上数字为**本地 wrangler dev + headless Chrome** 合成数据口径；未在生产公网用 10k 条真实数据库消息复测。生产只做了一次 demo 冒烟（Version ID `7d98c693-a470-4b93-a15e-38bb82741de4`，`…/studio?view=chat&demo=1&perf=10000`，1 轮 30+30 帧 57 样本）：`virtual=true`、挂载 15 行、DOM 429 节点、贴底 0px、P50 16.7 / P95 16.8 / P99 16.8ms、>33ms 0、Long Task 0、无异常。
 - 合成消息不含头像、附件、图片等重行；真实长会话若有图片行，行高差异由 `measureElement` 动态测量，但未在本轮基准覆盖。
 - 桌面端（Tauri `desktop/app.js`）消息列表**未**虚拟化，本轮只改 Web 作战室。
 - 会话级「@我」过滤、搜索结果等路径复用同一列表渲染，本轮未单独在 10k 条下端到端压测。
