@@ -93,6 +93,16 @@ func TestNotificationManageValidationWithoutDB(t *testing.T) {
 		t.Fatalf("expected invalid cursor error, got %+v", r.Error)
 	}
 	for _, args := range []string{
+		`{"action":"list","limit":0}`,
+		`{"action":"list","limit":-1}`,
+		`{"action":"list","limit":201}`,
+		`{"action":"list","limit":500}`,
+	} {
+		if r := call(args); r.Error == nil || !strings.Contains(r.Error.Message, "limit must be between 1 and 200") {
+			t.Fatalf("expected limit validation error for %s, got %+v", args, r.Error)
+		}
+	}
+	for _, args := range []string{
 		`{"action":"mark_read"}`,
 		`{"action":"mark_read","notification_id":"nope"}`,
 		`{"action":"mark_read","notification_id":"` + uuid.Nil.String() + `"}`,

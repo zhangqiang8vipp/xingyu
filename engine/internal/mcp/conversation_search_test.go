@@ -132,6 +132,22 @@ func TestConversationSearchValidationWithoutDB(t *testing.T) {
 	if r := call(`{"q":"deploy","before":"nope"}`); r.Error == nil || !strings.Contains(r.Error.Message, "invalid before cursor") {
 		t.Fatalf("expected before cursor validation error, got %+v", r.Error)
 	}
+	// limit is strict 1..50 (default 20), validated before any DB access.
+	for _, args := range []string{
+		`{"q":"deploy","limit":0}`,
+		`{"q":"deploy","limit":-1}`,
+		`{"q":"deploy","limit":51}`,
+		`{"q":"deploy","limit":500}`,
+	} {
+		if r := call(args); r.Error == nil || !strings.Contains(r.Error.Message, "limit must be between 1 and 50") {
+			t.Fatalf("expected limit validation error for %s, got %+v", args, r.Error)
+		}
+	}
+	for _, args := range []string{`{"q":"deploy","limit":1}`, `{"q":"deploy","limit":50}`} {
+		if r := call(args); r.Error == nil || !strings.Contains(r.Error.Message, "db unavailable") {
+			t.Fatalf("valid limit %s: expected db unavailable, got %+v", args, r.Error)
+		}
+	}
 	// kind must be one of the accepted message kinds; checked before any DB access.
 	for _, bad := range []string{"channel", "task", "dm"} {
 		if r := call(`{"q":"deploy","kind":"` + bad + `"}`); r.Error == nil || !strings.Contains(r.Error.Message, "kind must be chat, handoff, decision, question, status, review, dispatch, result, or checkpoint") {

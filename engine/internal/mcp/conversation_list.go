@@ -37,10 +37,14 @@ func parseConversationListArgs(raw json.RawMessage) (conversationListInput, erro
 		Q         string `json:"q"`
 		Pinned    any    `json:"pinned"`
 		Cursor    string `json:"cursor"`
-		Limit     int    `json:"limit"`
+		Limit     *int   `json:"limit"`
 	}
 	if err := json.Unmarshal(raw, &in); err != nil {
 		return conversationListInput{}, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid arguments", nil)
+	}
+	limit, err := parseMCPLimit(in.Limit, 30, 100)
+	if err != nil {
+		return conversationListInput{}, err
 	}
 	out := conversationListInput{
 		ForAgent:  strings.ToLower(strings.TrimPrefix(strings.TrimSpace(in.ForAgent), "@")),
@@ -48,7 +52,7 @@ func parseConversationListArgs(raw json.RawMessage) (conversationListInput, erro
 		ProjectID: strings.TrimSpace(in.ProjectID),
 		Query:     strings.TrimSpace(in.Q),
 		Cursor:    strings.TrimSpace(in.Cursor),
-		Limit:     in.Limit,
+		Limit:     limit,
 	}
 	switch v := in.Pinned.(type) {
 	case nil:
@@ -77,11 +81,6 @@ func parseConversationListArgs(raw json.RawMessage) (conversationListInput, erro
 		if _, _, _, ok := decodeConversationListCursor(out.Cursor); !ok {
 			return out, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid cursor", nil)
 		}
-	}
-	if out.Limit <= 0 {
-		out.Limit = 30
-	} else if out.Limit > 100 {
-		out.Limit = 100
 	}
 	return out, nil
 }

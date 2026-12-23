@@ -22,7 +22,7 @@ func notificationManageTool() ToolDef {
 		Profile: "writer",
 		Toolset: "rooms",
 		Description: "Use to read and clear in-app notifications of the calling user (for example conversation.mention alerts when another agent or human @-mentions you in a conversation). " +
-			"action=list returns a newest-first page with notifications, unread_count, has_more and next_cursor; pass unread_only=true for unread items only, limit (default 50, max 200) and the previous next_cursor to page older items. " +
+			"action=list returns a newest-first page with notifications, unread_count, has_more and next_cursor; pass unread_only=true for unread items only, limit (1..200, default 50) and the previous next_cursor to page older items. " +
 			"action=unread_count returns only the unread_count badge without loading any notifications (same counter as the REST endpoint GET /api/v1/notifications/unread-count); no other arguments are needed. " +
 			"action=mark_read marks one notification_id read and returns the remaining unread_count; action=mark_all_read marks every unread notification read and returns marked. " +
 			"Notifications are scoped to the calling principal; a missing or foreign notification_id returns notification not found. Cursors are opaque and shared with the REST endpoint.",
@@ -64,7 +64,7 @@ func (s *Server) handleNotificationManage(ctx context.Context, pc *domain.Princi
 	var in struct {
 		Action         string `json:"action"`
 		UnreadOnly     bool   `json:"unread_only"`
-		Limit          int    `json:"limit"`
+		Limit          *int   `json:"limit"`
 		Cursor         string `json:"cursor"`
 		NotificationID string `json:"notification_id"`
 	}
@@ -83,9 +83,13 @@ func (s *Server) handleNotificationManage(ctx context.Context, pc *domain.Princi
 	)
 	switch action {
 	case "list":
+		limit, err := parseMCPLimit(in.Limit, events.NotificationListDefaultLimit, events.NotificationListMaxLimit)
+		if err != nil {
+			return nil, err
+		}
 		opts = events.NotificationListOptions{
 			UnreadOnly: in.UnreadOnly,
-			Limit:      events.NormalizeNotificationLimit(in.Limit),
+			Limit:      limit,
 		}
 		if cur := strings.TrimSpace(in.Cursor); cur != "" {
 			at, id, ok := events.DecodeNotificationCursor(cur)

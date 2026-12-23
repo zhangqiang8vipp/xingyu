@@ -14,7 +14,7 @@ import (
 )
 
 func TestParseConversationListArgs(t *testing.T) {
-	in, err := parseConversationListArgs(json.RawMessage(`{"for_agent":"  @Claude ","kind":" GROUP ","project_id":" p1 ","q":" 周报 ","pinned":true,"limit":500}`))
+	in, err := parseConversationListArgs(json.RawMessage(`{"for_agent":"  @Claude ","kind":" GROUP ","project_id":" p1 ","q":" 周报 ","pinned":true,"limit":100}`))
 	if err != nil {
 		t.Fatalf("valid args: %v", err)
 	}
@@ -23,6 +23,13 @@ func TestParseConversationListArgs(t *testing.T) {
 	}
 	if in.Pinned != "true" || in.Limit != 100 {
 		t.Fatalf("pinned/limit unexpected: %+v", in)
+	}
+	for _, raw := range []string{`{"limit":0}`, `{"limit":-1}`, `{"limit":101}`, `{"limit":500}`} {
+		_, err := parseConversationListArgs(json.RawMessage(raw))
+		var derr *domain.AppError
+		if err == nil || !errors.As(err, &derr) || derr.HTTPStatus != 400 || derr.Message != "limit must be between 1 and 100" {
+			t.Fatalf("%s: err = %v, want 400 limit must be between 1 and 100", raw, err)
+		}
 	}
 
 	if in, err = parseConversationListArgs(json.RawMessage(`{"pinned":false}`)); err != nil || in.Pinned != "false" || in.Limit != 30 {

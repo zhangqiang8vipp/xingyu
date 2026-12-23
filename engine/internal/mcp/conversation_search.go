@@ -26,7 +26,7 @@ func conversationSearchTool() ToolDef {
 		Profile: "reader",
 		Toolset: "rooms",
 		Description: "Use to find earlier Agent Desk messages by keyword (case-insensitive substring of the body) instead of paging whole threads. " +
-			"Pass q (required); optional conversation_id or room narrows to one conversation you belong to, conversation_ids (array of up to 50 conversation UUIDs, only conversations you belong to) narrows an all-conversations search and cannot be combined with conversation_id/room, for_agent scopes to conversations where that agent is a member (conversation membership only), kind filters message kind (chat|handoff|decision|question|status|review|dispatch|result|checkpoint), from_agent filters the message sender handle (case-insensitive, e.g. @claude or claude; human messages have no sender), before=<message_id> pages older matches. " +
+			"Pass q (required); optional conversation_id or room narrows to one conversation you belong to, conversation_ids (array of up to 50 conversation UUIDs, only conversations you belong to) narrows an all-conversations search and cannot be combined with conversation_id/room, for_agent scopes to conversations where that agent is a member (conversation membership only), kind filters message kind (chat|handoff|decision|question|status|review|dispatch|result|checkpoint), from_agent filters the message sender handle (case-insensitive, e.g. @claude or claude; human messages have no sender), before=<message_id> pages older matches, limit is 1..50 (default 20). " +
 			"Retracted/compacted messages and deleted conversations are excluded; bodies are truncated to max_body_chars (default 480, full=true lifts it).",
 		InputSchema: map[string]any{
 			"type": "object",
@@ -108,7 +108,7 @@ func (s *Server) handleConversationSearch(ctx context.Context, pc *domain.Princi
 		ForAgent        string   `json:"for_agent"`
 		Kind            string   `json:"kind"`
 		FromAgent       string   `json:"from_agent"`
-		Limit           int      `json:"limit"`
+		Limit           *int     `json:"limit"`
 		Before          string   `json:"before"`
 		MaxBodyChars    int      `json:"max_body_chars"`
 		Full            bool     `json:"full"`
@@ -123,12 +123,9 @@ func (s *Server) handleConversationSearch(ctx context.Context, pc *domain.Princi
 	if r := []rune(query); len(r) > 200 {
 		query = string(r[:200])
 	}
-	limit := in.Limit
-	if limit <= 0 {
-		limit = 20
-	}
-	if limit > 50 {
-		limit = 50
+	limit, err := parseMCPLimit(in.Limit, 20, 50)
+	if err != nil {
+		return nil, err
 	}
 	maxBody := in.MaxBodyChars
 	if in.Full {
