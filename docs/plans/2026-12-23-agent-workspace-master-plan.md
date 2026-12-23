@@ -932,3 +932,12 @@
 - `site/features/islands/chat/index.tsx`：侧栏会话列表改为 virtualization 渲染——`CONV_ROW = 54` 固定行高，外层 `.xm-conv-list` 作为滚动容器，`rAF` 节流监听 `scroll` 并用 `ResizeObserver` 同步视口高度；只渲染视口上下各 4 行（overscan）的会话行，行绝对定位在 `.xm-conv-vlist`（高度 = 行数 × 54）内；搜索过滤词变化时自动回到顶部；空态、骨架屏与「加载更多会话」保持不变。
 - `chat.css` 新增 `.xm-conv-vlist`（relative）与行定位样式（`.xm-conv` 绝对定位、52px 高、上下留 2px 间隔）。
 - 验证：Web `npm run typecheck`、`npm run build` 通过并部署，Version ID `1b8ef028-b51c-4894-8a7e-f86a68178d5c`，`/studio?view=chat` 200。
+
+### 2026-12-23 Web 移动端真实截图验收与头部布局修复（Phase 3 响应式）
+
+- 用本地 Chrome headless + CDP（390×844 手机视口）真实渲染 `https://zhangwansen.click/studio?view=chat&demo=1`，走查列表、会话页与成员面板：
+  - 修复手机端 `.xm-chat` 仍按 `312px 1fr` 排版导致横向溢出的问题（≤640px 改为 `minmax(0, 1fr)`，实测 `scrollWidth=390=innerWidth`）。
+  - 修复移动端头部操作区与标题重叠：基础规则 `.xm-main-actions{margin-top:-28px}` 源码顺序晚于媒体查询覆盖，改为在文件末尾用更高特异性的 `.xm-chat .xm-main-actions{margin-top:0}` 并允许换行、按钮 `flex:none;white-space:nowrap`。
+  - 将原先散落在 `</header>` 之后、整行拉伸的「归档 / 转让群主 / 退群」控件移入头部 `.xm-main-actions`，桌面端与移动端统一为紧凑胶囊按钮行。
+  - `.xm-digest-btn` 基础样式补充 `inline-flex + nowrap`，修复「成员 (N)」在桌面/移动端被折成两行。
+- 验收：390×844 下会话页头部 111px、无横向滚动，成员面板正常展开；1440×900 桌面端头部单行 54px。Web 部署 Version ID `971220ec-fdea-4a1f-9125-4b1f1cd081d7`。

@@ -1532,6 +1532,30 @@ export default function AgentChat({ demo, locale }: StudioProps) {
               title={t("把这场会话沉淀为可检索、可追溯、可脱敏发布的知识文档", "Turn this conversation into a searchable, traceable, redactable knowledge document")}
               onClick={() => void runDigest()}
             >{digesting ? t("沉淀中…", "Digesting…") : t("沉淀为知识", "Save as knowledge")}</button>
+        {active.kind === "group" && canManageGroup && <button
+              className={"xm-digest-btn" + (active.archived ? " is-on" : "")}
+              disabled={demo}
+              title={t("归档群聊：开启后全群只读", "Archive group: make the chat read-only")}
+              onClick={() => void onToggleArchive()}
+            >{active.archived ? t("取消归档", "Unarchive") : t("归档", "Archive")}</button>}
+            {active.kind === "group" && active.my_role === "owner" && activeHumans.filter(m => String(m.member_id).toLowerCase() !== String(active.my_member_id || "").toLowerCase()).length > 0 && <select
+              className="xm-slow-select"
+              value=""
+              disabled={demo}
+              title={t("转让群主给其他成员", "Transfer group ownership")}
+              onChange={e => { const v = e.target.value; e.target.value = ""; if (v) void onTransferOwner(v); }}
+            >
+              <option value="">{t("转让群主…", "Transfer owner…")}</option>
+              {activeHumans.filter(m => String(m.member_id).toLowerCase() !== String(active.my_member_id || "").toLowerCase()).map(m => (
+                <option key={m.member_id} value={m.member_id}>{String(m.display_name || "").trim() || String(m.member_id).slice(0, 8)}</option>
+              ))}
+            </select>}
+            {active.kind === "group" && active.my_role !== "owner" && <button
+              className="xm-digest-btn"
+              disabled={demo}
+              title={t("退出群聊", "Leave group")}
+              onClick={() => void onLeaveGroup()}
+            >{t("退群", "Leave")}</button>}
           </div>
           {membersOpen && <div className="xm-members-panel">
             <div className="xm-members-head">
@@ -1672,30 +1696,6 @@ export default function AgentChat({ demo, locale }: StudioProps) {
             {auditHasMore && <button type="button" className="xm-chip-textbtn" disabled={auditBusy} onClick={() => void loadMoreAudit()}>{auditBusy ? t("加载中…", "Loading…") : t("加载更多", "Load more")}</button>}
           </div>
         </div>}
-        {active.kind === "group" && canManageGroup && <button
-              className={"xm-digest-btn" + (active.archived ? " is-on" : "")}
-              disabled={demo}
-              title={t("归档群聊：开启后全群只读", "Archive group: make the chat read-only")}
-              onClick={() => void onToggleArchive()}
-            >{active.archived ? t("取消归档", "Unarchive") : t("归档", "Archive")}</button>}
-            {active.kind === "group" && active.my_role === "owner" && activeHumans.filter(m => String(m.member_id).toLowerCase() !== String(active.my_member_id || "").toLowerCase()).length > 0 && <select
-              className="xm-slow-select"
-              value=""
-              disabled={demo}
-              title={t("转让群主给其他成员", "Transfer group ownership")}
-              onChange={e => { const v = e.target.value; e.target.value = ""; if (v) void onTransferOwner(v); }}
-            >
-              <option value="">{t("转让群主…", "Transfer owner…")}</option>
-              {activeHumans.filter(m => String(m.member_id).toLowerCase() !== String(active.my_member_id || "").toLowerCase()).map(m => (
-                <option key={m.member_id} value={m.member_id}>{String(m.display_name || "").trim() || String(m.member_id).slice(0, 8)}</option>
-              ))}
-            </select>}
-            {active.kind === "group" && active.my_role !== "owner" && <button
-              className="xm-digest-btn"
-              disabled={demo}
-              title={t("退出群聊", "Leave group")}
-              onClick={() => void onLeaveGroup()}
-            >{t("退群", "Leave")}</button>}
             {active.kind === "group" && active.archived && <div className="xm-announce-banner" role="note">
           <b>{t("已归档", "Archived")}</b>
           <span>{t("本群已归档，当前为只读状态，不能发送消息。", "This group is archived and read-only. Sending is disabled.")}</span>
