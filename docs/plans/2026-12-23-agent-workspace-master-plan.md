@@ -1042,3 +1042,13 @@
 - 交互：`setPrimaryActive` 同步图标轨高亮；会话搜索本地过滤；`renderState` 同步 `#railDot`；未新增任何按钮生命周期之外的接口。
 - 验证：CDP 生产真实登录态走查 7 步（节点/知识库/Hero/群聊线程/模型编辑/专注模式/搜索）0 异常、0 横向溢出，截图与 `report.json` 在 `docs/reviews/evidence/2026-12-23-desktop-immersive/`；细节见 `docs/design/2026-12-23-desktop-immersive-implementation.md`；临时群聊已物理清理；桌面 release 已重编并正常重启。
 - 未覆盖：原型「通讯录」视图（桌面端无联系人数据）、暗色模式截图验证、Web 端同步改版。
+
+### 2026-12-23 全链路耗时看板后端：`GET /api/v1/ops/metrics` + 压测聚合报告脚本
+
+- 用户口径「页面暂时不需要处理」→ 只做引擎功能，不改桌面端 / Web 页面。
+- 引擎：`Metrics.Snapshot(appPool)` 输出 JSON 快照（HTTP 总览 + 按路由模板排序的明细，含 `count/sum_ms/2xx/4xx/5xx/error_rate/avg_ms/p50_ms/p95_ms` 与 10/50/250/1000ms/`>1000ms` 桶计数）；P50/P95 为桶内线性插值估算（>1000ms 桶取 `max(1000, 均值)`）；`histQuantileMs` 处理空/单样本/溢出，`Snapshot` 对 nil `Metrics` 兜底。
+- 接口：`GET /api/v1/ops/metrics`（`internal/httpapi/ops.go`，admin scope 校验，401/403 走 `ErrScopeInsufficient`，响应 `Cache-Control: no-store`，`data` 内含 `uptime_seconds/goroutines/http/routes/mcp_requests_total/rag_searches_total/active_sse_streams/active_ws_sessions/panics_recovered/db_pool`）；路由与 OpenAPI 描述同步。
+- 测试：`ops_metrics_test.go` 覆盖分位数估算（5/200/2000ms 样例、单样本桶中值、unmatched 归并、HTTP 聚合 12+800ms）、空快照与 nil Metrics、非 admin 403 与 admin 200。
+- 脚本：`engine/scripts/ops-metrics-report.mjs`（Node 22，无依赖）以 PAT 轮询 `/ops/metrics` N 次，按首尾快照差值（请求/RPS/错误率/路由耗时，直接使用精确 `sum_ms`）输出 Markdown + JSON；`--probe=N` 轮询 `/features`、`/agents?scope=all`、`/conversations?limit=1` 制造真实流量。
+- 部署与验证：引擎已重建容器上线（备份 `xingyu-engine.bak-20261223-opsmetrics`），生产 `GET /api/v1/ops/metrics` 返回 200、`Cache-Control: no-store`；生产采样报告见 `docs/performance/2026-12-23-ops-metrics-dashboard.md`（6 次 × 1s，20 次探针：窗口 47 请求、0 错误、P95 均 <10ms，DB 池 total 3/max 32）。
+- 本地：`go vet`、`go build ./...`、`go test ./internal/httpapi ./internal/mcp ./internal/doc` 离线单测通过；live DB 测试因本机 Postgres 未启动跳过（本轮改动不触及 DB 路径）。
