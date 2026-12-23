@@ -2,6 +2,8 @@
 
 import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { Icon } from "../icons";
+import { AgentIcon } from "./agent-icons";
+import type { AgentProfile } from "./protocol";
 import {
   fetchRoomPeople,
   type HumanDispatch,
@@ -15,10 +17,12 @@ type Role = "admin" | "editor" | "viewer";
 
 type Props = {
   data: Snapshot;
+  fleet?: AgentProfile[];
   room: string;
   demo: boolean;
   t: Translate;
   onClose: () => void;
+  onFocusAgent?: (agent: string, nodeId?: string) => void;
   onInvite: (email: string, role: Role) => Promise<string>;
   onDispatch: (human: HumanPresence, body: string) => Promise<string>;
   onClaim: (task: HumanDispatch) => Promise<string>;
@@ -49,10 +53,12 @@ function roleLabel(role: string | undefined, zh: boolean): string {
  */
 export default function RoomPeoplePanel({
   data,
+  fleet,
   room,
   demo,
   t,
   onClose,
+  onFocusAgent,
   onInvite,
   onDispatch,
   onClaim,
@@ -65,6 +71,7 @@ export default function RoomPeoplePanel({
   } | null>(null);
   const [email, setEmail] = useState("");
   const [role, setRole] = useState<Role>("editor");
+  const [memberFilter, setMemberFilter] = useState("");
   const [dispatchFor, setDispatchFor] = useState("");
   const [dispatchBody, setDispatchBody] = useState("");
   const [busy, setBusy] = useState(false);
@@ -170,6 +177,15 @@ export default function RoomPeoplePanel({
       </header>
 
       <div className="rm-people-body">
+        {(members.length > 5 || (fleet && fleet.length > 0)) && (
+          <input
+            type="search"
+            className="rm-people-search"
+            value={memberFilter}
+            onChange={e => setMemberFilter(e.target.value)}
+            placeholder={t("筛选成员、邮箱或智能体模型…", "Filter people, agents or models…")}
+          />
+        )}
         <section className="rm-people-section">
           <h4>
             {t("项目里的人", "People on this project")}
@@ -181,7 +197,11 @@ export default function RoomPeoplePanel({
             </p>
           ) : (
             <ul className="rm-people-list">
-              {members.map(m => {
+              {members.filter(m => {
+                const q = memberFilter.trim().toLowerCase();
+                if (!q) return true;
+                return `${m.display_name || ""} ${m.email || ""} ${m.handle || ""}`.toLowerCase().includes(q);
+              }).map(m => {
                 const open = dispatchFor === String(m.id);
                 return (
                   <li key={String(m.id)} className={m.online ? "rm-person is-online" : "rm-person"}>
@@ -229,6 +249,44 @@ export default function RoomPeoplePanel({
             </ul>
           )}
         </section>
+
+        {fleet && fleet.length > 0 && (
+          <section className="rm-people-section">
+            <h4>
+              {t("在室智能体与可用模型", "In-room Agents & Models")}
+              <span>{fleet.filter(f => f.isOnline).length} {t("在线", "online")} / {fleet.length}</span>
+            </h4>
+            <ul className="rm-people-list">
+              {fleet.filter(p => {
+                const q = memberFilter.trim().toLowerCase();
+                if (!q) return true;
+                return `${p.agent} ${p.primaryNode || ""} ${p.latestModel || ""}`.toLowerCase().includes(q);
+              }).map(p => (
+                <li key={p.agent} className="rm-person rm-person-agent">
+                  <span className="rm-person-ag-ico"><AgentIcon name={p.agent} size={16} /></span>
+                  <span className="rm-person-meta">
+                    <strong>
+                      @{p.agent}
+                      <em className="rm-person-role">{p.isOnline ? t("在线", "Online") : t("离线", "Offline")}</em>
+                    </strong>
+                    <small>
+                      {[p.primaryNode, p.latestModel || t("默认模型", "default")].filter(Boolean).join(" · ")}
+                    </small>
+                  </span>
+                  {onFocusAgent && (
+                    <button
+                      type="button"
+                      className="rm-person-act"
+                      onClick={() => { onFocusAgent(p.agent, p.primaryNode); onClose(); }}
+                    >
+                      {t("派单", "Dispatch")}
+                    </button>
+                  )}
+                </li>
+              ))}
+            </ul>
+          </section>
+        )}
 
         {tasks.length > 0 && (
           <section className="rm-people-section">

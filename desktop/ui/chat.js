@@ -15,6 +15,7 @@
     filter: "all",
     convSearchQuery: "",
     collapsedAgents: new Set(),
+    expandedTreeAgents: new Set(),
     mentionOnly: false,
     searchOpen: false,
     searchGlobal: false,
@@ -28,6 +29,12 @@
     dispatchTargets: [],    // [{ ownerId, ownerName, agentHandle, agentName, brand, model, type:'agent'|'human'|'broadcast' }]
     inspectorOpen: false,
     inspectorTab: "members",
+    memberSearchQuery: "",
+    memberLimit: 50,
+    openGovMemberId: "",
+    expandedMemberAgents: new Set(),
+    memberModelQueries: new Map(),
+    inspSessScope: "room",
     inspSessQuery: "",
     inspSessAgent: "",
     inspSessDetail: null,
@@ -54,6 +61,7 @@
     slashIdx: 0,
     slashQuery: "",
     modelPopOpen: false,
+    modelPopQuery: "",
     findQuery: "",
     findOrgId: "",
     findLimit: 60,
@@ -254,6 +262,14 @@
       el.innerHTML = tree.map((g) => {
         const total = g.convs.length + g.cliSessions.length;
         const closed = state.collapsedAgents.has(g.handle);
+        const allItems = [
+          ...g.convs.map((c) => ({ kind: "conv", data: c })),
+          ...g.cliSessions.map((s) => ({ kind: "cli", data: s })),
+        ];
+        const expandedAll = state.expandedTreeAgents.has(g.handle);
+        const limit = expandedAll ? allItems.length : 8;
+        const shownItems = allItems.slice(0, limit);
+        const hiddenCount = Math.max(0, allItems.length - shownItems.length);
         return `<div class="ag-tree-group">
           <button type="button" class="ag-tree-head" data-ag-toggle="${esc(g.handle)}" aria-expanded="${closed ? "false" : "true"}">
             <span>${closed ? "▸" : "▾"}</span>
@@ -262,14 +278,23 @@
             <span class="ag-tree-count">${total} 个会话</span>
           </button>
           ${closed ? "" : `<div class="ag-tree-list">
-            ${g.convs.map((c) => `<button type="button" class="ag-sess-row${c.id === app.activeConvId ? " active" : ""}" data-conv-id="${esc(c.id)}" title="${esc(c.title || c.room)}">
-              <span class="trunc" style="flex:1">${esc(c.title || c.room || "未命名会话")}</span>
-              <span class="ag-sess-tag">${c.kind === "dm" ? "私聊" : "工作室"}</span>
-            </button>`).join("")}
-            ${g.cliSessions.map((s) => `<button type="button" class="ag-sess-row" data-cli-open-room="${esc(s.room)}" data-cli-open-path="${esc(s.local_path)}" data-cli-open-ag="${esc(s.agent)}" data-cli-open-id="${esc(s.id)}" title="${esc(s.title || s.id)}">
-              <span class="trunc" style="flex:1">${esc(s.title || s.id)}</span>
-              <span class="ag-sess-tag">本地·${esc(s.room)}</span>
-            </button>`).join("")}
+            ${shownItems.map((it) => {
+              if (it.kind === "conv") {
+                const c = it.data;
+                const title = c.title || c.room || "未命名会话";
+                return `<button type="button" class="ag-sess-row ag-sess-row-2${c.id === app.activeConvId ? " active" : ""}" data-conv-id="${esc(c.id)}" title="${esc(title)}">
+                  <span class="clamp-2" style="color:var(--label);font-weight:500">${esc(title)}</span>
+                  <span class="ag-sess-meta"><span>${c.kind === "dm" ? "直连对话" : "工作室"}</span><span>${esc(fmtTimeShort(c.last_at || c.updated_at))}</span></span>
+                </button>`;
+              }
+              const s = it.data;
+              const stitle = s.title || s.id;
+              return `<button type="button" class="ag-sess-row ag-sess-row-2" data-cli-open-room="${esc(s.room)}" data-cli-open-path="${esc(s.local_path)}" data-cli-open-ag="${esc(s.agent)}" data-cli-open-id="${esc(s.id)}" title="${esc(stitle)}">
+                <span class="clamp-2" style="color:var(--label)">${esc(stitle)}</span>
+                <span class="ag-sess-meta"><span>本地 · #${esc(s.room)}</span><span>${s.message_count || 0} 轮</span></span>
+              </button>`;
+            }).join("")}
+            ${hiddenCount > 0 ? `<button type="button" class="ag-tree-more" data-ag-expand="${esc(g.handle)}">展开其余 ${hiddenCount} 个会话</button>` : (expandedAll && allItems.length > 8 ? `<button type="button" class="ag-tree-more" data-ag-expand="${esc(g.handle)}">收起会话列表</button>` : "")}
             ${total === 0 ? `<div class="muted-note" style="padding:3px 8px">暂无会话</div>` : ""}
           </div>`}
         </div>`;
@@ -280,6 +305,14 @@
           const k = btn.dataset.agToggle;
           if (state.collapsedAgents.has(k)) state.collapsedAgents.delete(k);
           else state.collapsedAgents.add(k);
+          renderConvList();
+        };
+      });
+      el.querySelectorAll("[data-ag-expand]").forEach((btn) => {
+        btn.onclick = () => {
+          const k = btn.dataset.agExpand;
+          if (state.expandedTreeAgents.has(k)) state.expandedTreeAgents.delete(k);
+          else state.expandedTreeAgents.add(k);
           renderConvList();
         };
       });
@@ -321,7 +354,7 @@
       if (items.length) buckets.push({ label: o.name, color: orgColor(o.id, idx), items });
     });
     const dms = list.filter((c) => c.kind === "dm");
-    if (dms.length) buckets.push({ label: "好友与直连单聊", color: "var(--ok-dot)", items: dms });
+    if (dms.length) buckets.push({ label: "直连对话与联系人", color: "var(--ok-dot)", items: dms });
     const knownOrgIds = new Set(orgs.map((o) => o.id));
     const others = list.filter((c) => c.kind !== "dm" && (!c.organization_id || !knownOrgIds.has(c.organization_id)));
     if (others.length) buckets.push({ label: "工作室与项目群", color: "var(--muted)", items: others });
@@ -1478,7 +1511,10 @@
       });
       if (q) {
         const hitH = (base.alias || base.display_name || "").toLowerCase().includes(q) || (base.handle || "").toLowerCase().includes(q);
-        const hitA = inRoomAgs.some((a) => (a.display_name || "").toLowerCase().includes(q) || (a.handle || "").toLowerCase().includes(q));
+        const hitA = inRoomAgs.some((a) => {
+          const models = getModelsForBrand(a.handle, a.models);
+          return (a.display_name || "").toLowerCase().includes(q) || (a.handle || "").toLowerCase().includes(q) || models.some((m) => m.id.toLowerCase().includes(q));
+        });
         if (!hitH && !hitA) return;
       }
       rows.push({ ...base, agents: inRoomAgs });
@@ -1496,7 +1532,8 @@
         online: true,
         nodes: [],
       };
-      if (q && !(item.display_name || "").toLowerCase().includes(q) && !(item.handle || "").toLowerCase().includes(q)) return;
+      const models = getModelsForBrand(item.handle, item.models);
+      if (q && !(item.display_name || "").toLowerCase().includes(q) && !(item.handle || "").toLowerCase().includes(q) && !models.some((m) => m.id.toLowerCase().includes(q))) return;
       unassigned.push(item);
     });
     if (unassigned.length) {
@@ -1593,19 +1630,27 @@
         const hb = document.getElementById("mpMentionHumanOnly");
         if (hb) hb.onclick = () => confirmCascadeTarget({ type: "human", ownerId: selP.id, ownerName: selP.alias || selP.display_name });
       } else {
+        if (q) {
+          const hitAIdx = selP.agents.findIndex((a) => getModelsForBrand(a.handle, a.models).some((m) => m.id.toLowerCase().includes(q)));
+          if (hitAIdx >= 0 && state.mpAgentIdx === 0) state.mpAgentIdx = hitAIdx;
+        }
         state.mpAgentIdx = Math.max(0, Math.min(state.mpAgentIdx, selP.agents.length - 1));
         const selA = selP.agents[state.mpAgentIdx];
         aCol.innerHTML = selP.agents.map((a, i) => {
           const active = i === state.mpAgentIdx ? " active" : "";
           const focused = state.mpCol === 1 && i === state.mpAgentIdx ? " focused" : "";
+          const mCount = getModelsForBrand(a.handle, a.models).length;
           return `<button class="mp-row${active}${focused}" data-mp-a="${i}">
             <span class="mp-ico">${bSvg(a.handle, 15)}</span>
-            <span class="mp-row-main"><span class="mp-row-title trunc">${esc(a.display_name)}</span><span class="mp-row-sub">${a.online ? "在线" : "离线"}${a.nodes && a.nodes[0] ? " · " + esc(a.nodes[0]) : ""}</span></span>
+            <span class="mp-row-main"><span class="mp-row-title trunc">${esc(a.display_name)}</span><span class="mp-row-sub">${a.online ? "在线" : "离线"} · ${mCount} 模型${a.nodes && a.nodes[0] ? " · " + esc(a.nodes[0]) : ""}</span></span>
             ${I.chevR}
           </button>`;
         }).join("");
-        const models = getModelsForBrand(selA.handle, selA.models);
-        state.mpModelIdx = Math.max(0, Math.min(state.mpModelIdx, models.length - 1));
+        const allModels = getModelsForBrand(selA.handle, selA.models);
+        const models = q && allModels.some((m) => m.id.toLowerCase().includes(q))
+          ? allModels.filter((m) => m.id.toLowerCase().includes(q))
+          : allModels;
+        state.mpModelIdx = Math.max(0, Math.min(state.mpModelIdx, Math.max(0, models.length - 1)));
         mCol.innerHTML = models.map((m, i) => {
           const active = i === state.mpModelIdx ? " active" : "";
           const focused = state.mpCol === 2 && i === state.mpModelIdx ? " focused" : "";
@@ -1795,24 +1840,35 @@
     if (mdp) mdp.hidden = true;
   }
 
-  function openSessionModelModal() {
-    const c = activeConv();
-    if (!c) return;
-    const pop = document.getElementById("modelPopover");
-    if (!pop) return;
-    if (state.modelPopOpen) { closePopovers(); return; }
-    closePopovers();
-    state.modelPopOpen = true;
+  function renderSessionModelList(c, pop) {
     const current = c.model || "gpt-5.3-codex";
-    const fam = resolveCliBrand(current);
-    const models = getModelsForBrand(fam);
-    pop.innerHTML = `<div class="model-pop-head">当前会话默认模型（免弹窗快选）</div>` +
-      models.map((m) => `<button class="mp-row${m.id === current ? " active focused" : ""}" data-pick-model="${esc(m.id)}">
-        <span class="mp-ico">${bSvg(fam, 13)}</span>
-        <span class="mp-row-main"><span class="mp-row-title mono trunc" style="font-size:0.75rem">${esc(m.id)}</span><span class="mp-row-sub">${esc(m.tier)}${m.id === current ? " · 当前" : ""}</span></span>
-        ${m.id === current ? I.check : ""}
-      </button>`).join("");
-    pop.hidden = false;
+    const { agentHandles } = getInRoomSets(c);
+    const brandSet = new Set();
+    agentHandles.forEach((h) => brandSet.add(resolveCliBrand(h)));
+    if (!brandSet.size) brandSet.add(resolveCliBrand(current));
+    const q = String(state.modelPopQuery || "").toLowerCase().trim();
+    const groupsHtml = [...brandSet].map((brand) => {
+      const bName = (root.XYIcons.BRANDS[brand] && root.XYIcons.BRANDS[brand].name) || brand;
+      const models = getModelsForBrand(brand).filter((m) => !q || m.id.toLowerCase().includes(q) || bName.toLowerCase().includes(q) || m.tier.toLowerCase().includes(q));
+      if (!models.length) return "";
+      return `<div class="model-pop-grp">${bSvg(brand, 12)}<span>${esc(bName)}</span><span style="margin-left:auto">${models.length}</span></div>` +
+        models.map((m) => `<button class="mp-row${m.id === current ? " active focused" : ""}" data-pick-model="${esc(m.id)}">
+          <span class="mp-row-main"><span class="mp-row-title mono trunc" style="font-size:0.75rem">${esc(m.id)}</span><span class="mp-row-sub">${esc(m.tier)}${m.id === current ? " · 当前默认" : ""}</span></span>
+          ${m.id === current ? I.check : ""}
+        </button>`).join("");
+    }).filter(Boolean).join("");
+    pop.innerHTML = `<div class="model-pop-head">会话默认模型（聚合本室在室智能体）</div>
+      <input type="search" class="model-pop-search" id="modelPopSearch" value="${esc(state.modelPopQuery)}" placeholder="筛选模型名称或系列…" />
+      ${groupsHtml || `<div class="mp-empty">未找到匹配的模型</div>`}`;
+    const srch = document.getElementById("modelPopSearch");
+    if (srch) {
+      srch.oninput = () => {
+        state.modelPopQuery = srch.value;
+        renderSessionModelList(c, pop);
+        const n = document.getElementById("modelPopSearch");
+        if (n) { n.focus(); n.setSelectionRange(n.value.length, n.value.length); }
+      };
+    }
     pop.querySelectorAll("[data-pick-model]").forEach((b) => {
       b.onclick = async () => {
         const val = b.dataset.pickModel;
@@ -1825,6 +1881,21 @@
         } catch (err) { S().toast(err.message); }
       };
     });
+  }
+
+  function openSessionModelModal() {
+    const c = activeConv();
+    if (!c) return;
+    const pop = document.getElementById("modelPopover");
+    if (!pop) return;
+    if (state.modelPopOpen) { closePopovers(); return; }
+    closePopovers();
+    state.modelPopOpen = true;
+    state.modelPopQuery = "";
+    renderSessionModelList(c, pop);
+    pop.hidden = false;
+    const srch = document.getElementById("modelPopSearch");
+    if (srch) srch.focus();
   }
 
   /* -----------------------------------------------------------------------
@@ -2062,14 +2133,30 @@
     if (!body) return;
     const rooms = (app.account && app.account.rooms) || [];
     const curRoom = rooms.find((r) => c && c.room && r.room.toLowerCase() === c.room.toLowerCase()) || rooms[0];
+    const targetRooms = state.inspSessScope === "all" ? rooms : (curRoom ? [curRoom] : []);
     let sessRows = [];
-    if (curRoom && curRoom.local_path) {
-      const res = await Bridge.listProjectSessions(curRoom.local_path, state.inspSessQuery, state.inspSessAgent, 1, 40, false, "").catch(() => ({ sessions: [] }));
-      sessRows = (res.sessions || []).map((s) => ({ ...s, room: curRoom.room, local_path: curRoom.local_path }));
-    } else {
-      rooms.forEach((r) => (r.sessions || []).forEach((s) => sessRows.push({ ...s, room: r.room, local_path: r.local_path || "" })));
+    for (const r of targetRooms) {
+      if (r.local_path) {
+        const res = await Bridge.listProjectSessions(r.local_path, state.inspSessQuery, state.inspSessAgent, 1, 40, false, "").catch(() => ({ sessions: [] }));
+        (res.sessions || []).forEach((s) => sessRows.push({ ...s, room: r.room, local_path: r.local_path }));
+      } else {
+        (r.sessions || []).forEach((s) => sessRows.push({ ...s, room: r.room, local_path: "" }));
+      }
     }
     state.inspSessList = sessRows;
+
+    const qLow = String(state.inspSessQuery || "").toLowerCase().trim();
+    const cloudConvs = (app.conversations || []).filter((cv) => {
+      if (state.inspSessScope !== "all" && c && cv.room && c.room && cv.room.toLowerCase() !== c.room.toLowerCase()) return false;
+      if (state.inspSessAgent && !(cv.members || []).some((m) => m.member_type === "agent" && String(m.member_id).toLowerCase() === state.inspSessAgent)) return false;
+      if (!qLow) return true;
+      return `${cv.title || ""} ${cv.room || ""} ${cv.last_message || ""}`.toLowerCase().includes(qLow);
+    });
+
+    const agSet = new Set();
+    sessRows.forEach((s) => agSet.add(String(s.agent || "cli").toLowerCase()));
+    cloudConvs.forEach((cv) => (cv.members || []).filter((m) => m.member_type === "agent").forEach((m) => agSet.add(String(m.member_id).toLowerCase())));
+    const allAgents = [...agSet].sort();
 
     const grouped = new Map();
     sessRows.forEach((s) => {
@@ -2082,7 +2169,7 @@
     if (state.inspSessDetail) {
       const d = state.inspSessDetail;
       detHtml = `<div class="insp-section" style="padding:10px;border-radius:10px;border:1px solid var(--separator);background:var(--bg-2)">
-        <div style="display:flex;align-items:center;gap:6px">${bSvg(d.agent, 13)}<strong class="trunc" style="flex:1;font-size:0.8125rem">${esc(d.title || d.id)}</strong><button class="icon-btn sm" id="btnCloseInspSessDet">${I.close}</button></div>
+        <div style="display:flex;align-items:flex-start;gap:6px">${bSvg(d.agent, 13)}<strong class="clamp-2" style="flex:1;font-size:0.8125rem">${esc(d.title || d.id)}</strong><button class="icon-btn sm" id="btnCloseInspSessDet">${I.close}</button></div>
         <div style="max-height:160px;overflow-y:auto;display:flex;flex-direction:column;gap:5px;margin:6px 0">
           ${(d.messages || []).slice(-6).map((m) => `<div class="session-msg-item" style="padding:6px 8px"><div class="role">${esc(m.role || "msg")}</div><pre>${esc(String(m.text || m.content || "").slice(0, 260))}</pre></div>`).join("") || `<div class="muted-note">暂无消息片段</div>`}
         </div>
@@ -2094,30 +2181,62 @@
       </div>`;
     }
 
-    body.innerHTML = `<div class="insp-search-row">
-        <div class="mini-search" style="flex:1">${I.search}<input id="inspSessSearch" value="${esc(state.inspSessQuery)}" placeholder="搜本室 CLI 会话标题或内容…" /></div>
+    body.innerHTML = `<div class="sess-scope-row">
+        <div class="seg-ctrl">
+          <button class="seg-btn${state.inspSessScope === "room" ? " active" : ""}" data-isess-scope="room">本室关联</button>
+          <button class="seg-btn${state.inspSessScope === "all" ? " active" : ""}" data-isess-scope="all">全部项目</button>
+        </div>
+        <span class="muted-note">${cloudConvs.length} 云端 · ${sessRows.length} 本地</span>
       </div>
+      <div class="insp-search-row">
+        <div class="mini-search" style="flex:1">${I.search}<input id="inspSessSearch" value="${esc(state.inspSessQuery)}" placeholder="搜会话标题或消息内容…" /></div>
+      </div>
+      ${allAgents.length ? `<div class="insp-org-chips">
+        <button class="org-pill${!state.inspSessAgent ? " active" : ""}" data-isess-ag="">全部智能体</button>
+        ${allAgents.map((ag) => `<button class="org-pill${state.inspSessAgent === ag ? " active" : ""}" data-isess-ag="${esc(ag)}">${bSvg(ag, 11)} @${esc(ag)}</button>`).join("")}
+      </div>` : ""}
       ${detHtml}
+      ${cloudConvs.length ? `<div class="insp-section">
+        <div class="insp-label">云端协作会话 (${cloudConvs.length})</div>
+        <div class="people-hairline-list">
+          ${cloudConvs.slice(0, 20).map((cv) => `<button type="button" class="people-row" style="flex-direction:column;align-items:stretch;gap:3px;text-align:left;padding:8px 2px" data-isess-conv="${esc(cv.id)}">
+            <span class="clamp-2" style="font-weight:500;font-size:0.8125rem;color:var(--label)">${esc(cv.title || cv.room || "未命名会话")}</span>
+            <span class="muted-note">${cv.kind === "dm" ? "直连对话" : "#" + esc(cv.room || "studio")} · ${esc(fmtTimeShort(cv.last_at || cv.updated_at))}</span>
+          </button>`).join("")}
+        </div>
+      </div>` : ""}
       <div class="insp-section">
-        <div class="insp-label" style="display:flex;justify-content:space-between"><span>${curRoom ? `#${esc(curRoom.room)} · 智能体与会话` : "智能体与本地会话"}</span><span>${sessRows.length} 个</span></div>
+        <div class="insp-label" style="display:flex;justify-content:space-between"><span>${state.inspSessScope === "all" ? "全部项目 CLI 会话" : (curRoom ? `#${esc(curRoom.room)} · 本地 CLI 会话` : "本地 CLI 会话")}</span><span>${sessRows.length} 个</span></div>
         ${[...grouped.entries()].map(([ag, items]) => `<div>
           <div class="sess-group-head">${bSvg(ag, 13)}<span>@${esc(ag)}</span><span class="ag-tree-count">${items.length}</span></div>
           <div class="people-hairline-list">
-            ${items.map((s) => `<div class="people-row" style="flex-direction:column;align-items:stretch;gap:4px;padding:7px 2px">
-              <button type="button" style="text-align:left;display:flex;align-items:center;gap:6px" data-insp-sess-open="${esc(s.id)}" data-insp-sess-ag="${esc(s.agent)}" data-insp-sess-cwd="${esc(s.local_path)}">
-                <span class="trunc" style="flex:1;font-weight:500;font-size:0.8125rem">${esc(s.title || s.id)}</span>
-                <span class="muted-note">${esc(fmtTimeShort(s.updated_at))}</span>
+            ${items.map((s) => `<div class="people-row" style="flex-direction:column;align-items:stretch;gap:4px;padding:8px 2px">
+              <button type="button" style="text-align:left;display:flex;align-items:flex-start;gap:6px" data-insp-sess-open="${esc(s.id)}" data-insp-sess-ag="${esc(s.agent)}" data-insp-sess-cwd="${esc(s.local_path)}" title="${esc(s.title || s.id)}">
+                <span class="clamp-2" style="flex:1;font-weight:500;font-size:0.8125rem;color:var(--label)">${esc(s.title || s.id)}</span>
+                <span class="muted-note" style="flex:none">${esc(fmtTimeShort(s.updated_at))}</span>
               </button>
               ${s.snippet ? `<div class="ssh-hit">${highlightBracketSnippet(s.snippet)}</div>` : ""}
-              <div style="display:flex;align-items:center;gap:5px;justify-content:flex-end">
-                <button class="btn-xs" data-insp-sess-attach="${esc(s.id)}">续聊</button>
-                <button class="btn-xs" data-insp-sess-proj="${esc(s.room)}" data-insp-sess-path="${esc(s.local_path)}" data-insp-sess-ag="${esc(s.agent)}" data-insp-sess-id="${esc(s.id)}">详情</button>
+              <div style="display:flex;align-items:center;gap:5px;justify-content:space-between">
+                <span class="muted-note">#${esc(s.room)} · ${s.message_count || 0} 轮</span>
+                <div style="display:flex;gap:5px">
+                  <button class="btn-xs" data-insp-sess-attach="${esc(s.id)}">续聊</button>
+                  <button class="btn-xs" data-insp-sess-proj="${esc(s.room)}" data-insp-sess-path="${esc(s.local_path)}" data-insp-sess-ag="${esc(s.agent)}" data-insp-sess-id="${esc(s.id)}">详情</button>
+                </div>
               </div>
             </div>`).join("")}
           </div>
-        </div>`).join("") || `<div class="empty-block">当前项目暂无匹配的本地 CLI 会话</div>`}
+        </div>`).join("") || `<div class="empty-block">暂无匹配的本地 CLI 会话</div>`}
       </div>`;
 
+    body.querySelectorAll("[data-isess-scope]").forEach((b) => {
+      b.onclick = () => { state.inspSessScope = b.dataset.isessScope; renderInspectorSessions(c); };
+    });
+    body.querySelectorAll("[data-isess-ag]").forEach((b) => {
+      b.onclick = () => { state.inspSessAgent = b.dataset.isessAg; renderInspectorSessions(c); };
+    });
+    body.querySelectorAll("[data-isess-conv]").forEach((b) => {
+      b.onclick = () => selectConversation(b.dataset.isessConv);
+    });
     const srch = document.getElementById("inspSessSearch");
     if (srch) {
       let t = null;
@@ -2163,56 +2282,224 @@
     });
   }
 
+  function renderRoleLabelZh(role) {
+    if (role === "owner") return "负责人";
+    if (role === "admin") return "管理员";
+    if (role === "readonly") return "只读";
+    return "成员";
+  }
+
+  function renderAgentModelDrawerHtml(a, ownerId, ownerName, canManage, c) {
+    const key = String(a.handle || "").toLowerCase();
+    const expanded = state.expandedMemberAgents.has(key);
+    const mq = String(state.memberModelQueries.get(key) || "").toLowerCase().trim();
+    const allModels = getModelsForBrand(a.handle, a.models || (a.capabilities && a.capabilities.models));
+    const shownModels = mq ? allModels.filter((m) => m.id.toLowerCase().includes(mq) || m.tier.toLowerCase().includes(mq)) : allModels;
+    const flagModels = shownModels.filter((m) => m.cat !== "fast");
+    const fastModels = shownModels.filter((m) => m.cat === "fast");
+    const defModel = (allModels[0] && allModels[0].id) || "";
+    const chipHtml = (m) => `<button type="button" class="mem-model-chip" data-mem-dispatch-ag="${esc(a.handle)}" data-mem-dispatch-owner="${esc(ownerId)}" data-mem-dispatch-oname="${esc(ownerName)}" data-mem-dispatch-model="${esc(m.id)}" title="以模型 ${esc(m.id)} 派单给 @${esc(a.handle)}"><span>${esc(m.id)}</span>${m.tier && m.tier !== "默认" ? `<span class="tier">${esc(m.tier)}</span>` : ""}</button>`;
+
+    return `<div class="mem-ag-item">
+      <div class="mem-ag-line">
+        <button type="button" class="mem-ag-chip" data-open-mem-type="agent" data-open-mem-id="${esc(a.handle)}">
+          ${bSvg(a.handle, 13)}
+          <span class="trunc">@${esc(a.handle)}</span>
+          <span class="muted-note trunc" style="font-weight:400">${a.online ? "在线" : "离线"}${defModel ? " · " + esc(defModel) : ""}</span>
+        </button>
+        <button type="button" class="mem-ag-btn${expanded ? " active" : ""}" data-toggle-ag-models="${esc(key)}" aria-expanded="${expanded ? "true" : "false"}">模型 (${allModels.length}) ${expanded ? "▴" : "▾"}</button>
+        ${canManage ? `<button type="button" class="icon-btn sm" data-rm-mem="${esc(a.handle)}" data-rm-type="agent" title="移出工作室">${I.close}</button>` : ""}
+      </div>
+      ${expanded ? `<div class="mem-model-drawer">
+        ${allModels.length >= 8 ? `<input type="search" class="mem-model-filter" data-mem-model-q="${esc(key)}" value="${esc(state.memberModelQueries.get(key) || "")}" placeholder="筛选 @${esc(a.handle)} 的可用模型…" />` : ""}
+        ${flagModels.length ? `<div><div class="mem-model-grp-label">主力与推理</div><div class="mem-model-grid">${flagModels.map(chipHtml).join("")}</div></div>` : ""}
+        ${fastModels.length ? `<div><div class="mem-model-grp-label">极速与低成本</div><div class="mem-model-grid">${fastModels.map(chipHtml).join("")}</div></div>` : ""}
+        ${!shownModels.length ? `<div class="muted-note">无匹配模型</div>` : ""}
+      </div>` : ""}
+    </div>`;
+  }
+
   function renderInspectorMembers(c) {
     const body = document.getElementById("inspectorBody");
+    const app = S();
     const humans = (c.members || []).filter((m) => m.member_type === "human");
-    const ags = (c.members || []).filter((m) => m.member_type === "agent");
+    const agMembers = (c.members || []).filter((m) => m.member_type === "agent");
+    const { agentHandles } = getInRoomSets(c);
+    const dirAgents = (app.dir && app.dir.agents) || [];
     const canManage = c.kind === "group" && (c.my_role === "owner" || c.my_role === "admin");
+    const isOwner = c.kind === "group" && c.my_role === "owner";
+    const mq = String(state.memberSearchQuery || "").toLowerCase().trim();
 
-    let html = "";
+    // Map each human member to their in-room mounted agents
+    const assignedAgentKeys = new Set();
+    const enrichedHumans = humans.map((m) => {
+      const h = findHumanByIdOrHandle(m.member_id);
+      const owned = (h && Array.isArray(h.agents) ? h.agents : []).filter((a) => {
+        const ak = String(a.handle || "").toLowerCase();
+        if (!agentHandles.has(ak)) return false;
+        assignedAgentKeys.add(ak);
+        return true;
+      });
+      return { m, h, owned };
+    });
+
+    const sharedAgents = [];
+    agentHandles.forEach((ak) => {
+      if (assignedAgentKeys.has(ak)) return;
+      const prof = dirAgents.find((a) => String(a.handle || "").toLowerCase() === ak);
+      const memMeta = agMembers.find((x) => String(x.handle || x.member_id || "").toLowerCase() === ak);
+      sharedAgents.push(prof ? { ...prof } : { handle: ak, display_name: (memMeta && memMeta.display_name) || ak, online: true, models: [] });
+    });
+
+    const matchAgent = (a) => {
+      if (!mq) return true;
+      const models = getModelsForBrand(a.handle, a.models || (a.capabilities && a.capabilities.models));
+      return `${a.handle} ${a.display_name || ""} ${(a.nodes || []).join(" ")}`.toLowerCase().includes(mq) ||
+        models.some((x) => x.id.toLowerCase().includes(mq));
+    };
+
+    const filteredHumans = enrichedHumans.filter(({ m, h, owned }) => {
+      if (!mq) return true;
+      const hay = `${m.display_name || ""} ${m.handle || ""} ${m.member_id || ""} ${(h && h.email) || ""} ${(h && (h.unit_names || []).join(" ")) || ""}`.toLowerCase();
+      return hay.includes(mq) || owned.some(matchAgent);
+    });
+    const filteredShared = sharedAgents.filter(matchAgent);
+    const shownHumans = filteredHumans.slice(0, state.memberLimit || 50);
+
+    let html = `<div class="insp-search-row">
+      <div class="mini-search" style="flex:1">${I.search}<input id="inspMemSearch" value="${esc(state.memberSearchQuery)}" placeholder="搜索在室成员、智能体或模型…" /></div>
+      <button class="btn-xs" id="btnAddConvMember">+ 添加</button>
+    </div>`;
+
     if (state.joinRequests.length) {
-      html += `<div class="insp-section"><div class="insp-label">待审批入群 (${state.joinRequests.length})</div>`;
+      html += `<div class="insp-section"><div class="insp-label">待审批入室 (${state.joinRequests.length})</div>`;
       state.joinRequests.forEach((jr) => {
+        const rid = jr.user_id || jr.requester_id || jr.id;
         html += `<div class="insp-row" style="flex-direction:column;align-items:stretch;gap:6px">
-          <div style="display:flex;align-items:center;gap:8px">${renderHumanAvatar(jr.display_name, jr.requester_id, 26, true)}<div style="flex:1;min-width:0"><div class="trunc" style="font-weight:600;font-size:0.78125rem">${esc(jr.display_name)}</div><div class="muted-note trunc">${esc(jr.note || "")}</div></div></div>
-          <div style="display:flex;gap:6px;justify-content:flex-end"><button class="btn-xs" data-jr-act="reject" data-jr-id="${esc(jr.id)}">拒绝</button><button class="btn-xs primary" data-jr-act="approve" data-jr-id="${esc(jr.id)}">通过</button></div>
+          <div style="display:flex;align-items:flex-start;gap:8px">${renderHumanAvatar(jr.display_name, rid, 28, true)}<div style="flex:1;min-width:0"><div class="trunc" style="font-weight:600;font-size:0.8125rem">${esc(jr.display_name)}</div><div class="muted-note clamp-2">${esc(jr.note || "申请加入当前工作室")}</div></div></div>
+          <div style="display:flex;gap:6px;justify-content:flex-end"><button class="btn-xs" data-jr-act="reject" data-jr-id="${esc(jr.id)}">拒绝</button><button class="btn-xs primary" data-jr-act="approve" data-jr-id="${esc(jr.id)}">批准入室</button></div>
         </div>`;
       });
       html += `</div>`;
     }
 
-    html += `<div class="insp-section"><div class="insp-label" style="display:flex;justify-content:space-between;align-items:center"><span>在室真人 (${humans.length})</span><button class="btn-xs" id="btnAddConvMember">+ 拉人</button></div><div class="people-hairline-list">`;
-    humans.forEach((m) => {
-      const h = findHumanByIdOrHandle(m.member_id);
-      html += `<div class="people-row">
-        <button class="ava-click" data-open-mem-type="human" data-open-mem-id="${esc(m.member_id)}">${renderHumanAvatar(m.display_name || m.member_id, m.member_id, 30, Boolean(h && h.online))}</button>
-        <button class="people-row-main" data-open-mem-type="human" data-open-mem-id="${esc(m.member_id)}"><span class="people-row-name trunc">${esc(m.display_name || m.member_id)}${m.muted ? ` <span class="status-pill warn">已禁言</span>` : ""}</span><span class="people-row-sub">${esc(m.role)}${h && h.online ? " · 在线" : ""}</span></button>
-        ${canManage && m.role !== "owner" ? `<select class="form-select" style="width:auto;padding:2px 5px;font-size:0.75rem" data-role-mem="${esc(m.member_id)}">
-          <option value="admin"${m.role === "admin" ? " selected" : ""}>管理员</option>
-          <option value="member"${m.role === "member" ? " selected" : ""}>成员</option>
-          <option value="readonly"${m.role === "readonly" ? " selected" : ""}>只读</option>
-        </select><button class="btn-xs" data-mute-mem="${esc(m.member_id)}" data-cur-muted="${m.muted ? "1" : "0"}">${m.muted ? "解禁" : "禁言"}</button><button class="icon-btn sm" data-rm-mem="${esc(m.member_id)}" data-rm-type="human" title="移除">${I.close}</button>` : ""}
-      </div>`;
-    });
-    html += `</div></div>`;
+    html += `<div class="insp-section"><div class="insp-label" style="display:flex;justify-content:space-between;align-items:center"><span>在室成员与智能体 (${humans.length} 人 · ${agentHandles.size} 智能体)</span></div><div class="people-hairline-list">`;
+    shownHumans.forEach(({ m, h, owned }) => {
+      const govOpen = canManage && m.role !== "owner" && state.openGovMemberId === m.member_id;
+      const roleClass = m.role === "owner" ? "owner" : m.role === "admin" ? "admin" : "";
+      const roleText = renderRoleLabelZh(m.role);
+      const subParts = [];
+      if (h && h.unit_names && h.unit_names[0]) subParts.push(h.unit_names[0]);
+      else if (h && h.email) subParts.push(h.email);
+      if (owned.length) subParts.push(`${owned.length} 智能体`);
+      if (h && h.online) subParts.push("在线");
 
-    html += `<div class="insp-section"><div class="insp-label">在室智能体 (${ags.length})</div><div class="people-hairline-list">`;
-    ags.forEach((m) => {
-      const a = findAgentByHandle(m.member_id);
-      html += `<div class="people-row">
-        <button class="ava-click" data-open-mem-type="agent" data-open-mem-id="${esc(m.member_id)}">${renderCompositeAvatar((a && a.owner_name) || "AI", m.member_id, 30)}</button>
-        <button class="people-row-main" data-open-mem-type="agent" data-open-mem-id="${esc(m.member_id)}"><span class="people-row-name trunc">${esc((a && a.display_name) || m.member_id)}</span><span class="people-row-sub">${a && a.online ? "在线" : "离线"}</span></button>
-        ${canManage ? `<button class="icon-btn sm" data-rm-mem="${esc(m.member_id)}" data-rm-type="agent" title="移除">${I.close}</button>` : ""}
+      html += `<div class="mem-card-block">
+        <div class="mem-row-top">
+          <button class="ava-click" data-open-mem-type="human" data-open-mem-id="${esc(m.member_id)}">${renderHumanAvatar(m.display_name || m.member_id, m.member_id, 30, Boolean(h && h.online))}</button>
+          <button class="people-row-main" data-open-mem-type="human" data-open-mem-id="${esc(m.member_id)}">
+            <span class="people-row-name trunc">
+              <span class="trunc">${esc(m.display_name || m.member_id)}</span>
+              <span class="mem-role-pill ${roleClass}">${roleText}</span>
+              ${m.muted ? `<span class="status-pill warn">已禁言</span>` : ""}
+            </span>
+            <span class="people-row-sub trunc">${esc(subParts.join(" · ") || "在室成员")}</span>
+          </button>
+          ${canManage && m.role !== "owner" ? `<button type="button" class="icon-btn sm" data-gov-toggle="${esc(m.member_id)}" title="成员管理" aria-label="成员管理">⋯</button>` : ""}
+        </div>
+        ${govOpen ? `<div class="mem-gov-menu">
+          <div class="mem-gov-row">
+            <span class="mem-gov-label">角色权限</span>
+            <div class="seg-ctrl">
+              ${isOwner ? `<button class="seg-btn${m.role === "admin" ? " active" : ""}" data-set-role="${esc(m.member_id)}" data-role-val="admin">管理员</button>` : ""}
+              <button class="seg-btn${(m.role === "member" || !m.role) ? " active" : ""}" data-set-role="${esc(m.member_id)}" data-role-val="member">成员</button>
+              <button class="seg-btn${m.role === "readonly" ? " active" : ""}" data-set-role="${esc(m.member_id)}" data-role-val="readonly">只读</button>
+            </div>
+          </div>
+          <div class="mem-gov-actions">
+            <button type="button" class="btn-xs" data-mute-mem="${esc(m.member_id)}" data-cur-muted="${m.muted ? "1" : "0"}">${m.muted ? "解除禁言" : "禁言"}</button>
+            ${isOwner ? `<button type="button" class="btn-xs" data-transfer-to="${esc(m.member_id)}" data-transfer-name="${esc(m.display_name || m.member_id)}">转让负责人</button>` : ""}
+            <button type="button" class="btn-xs danger" style="margin-left:auto" data-rm-mem="${esc(m.member_id)}" data-rm-type="human" data-rm-name="${esc(m.display_name || m.member_id)}">移出工作室</button>
+          </div>
+        </div>` : ""}
+        ${owned.length ? `<div class="mem-ag-list">${owned.map((a) => renderAgentModelDrawerHtml(a, m.member_id, m.display_name || m.member_id, canManage, c)).join("")}</div>` : ""}
       </div>`;
     });
-    html += `</div></div>`;
+    if (!shownHumans.length && !filteredShared.length) {
+      html += `<div class="empty-block">未找到匹配的在室成员、智能体或模型</div>`;
+    }
+    html += `</div>`;
+    if (filteredHumans.length > shownHumans.length) {
+      html += `<button type="button" class="conv-load-more" id="btnMoreMembers">显示更多成员 (剩余 ${filteredHumans.length - shownHumans.length} 人)</button>`;
+    }
+    html += `</div>`;
+
+    if (filteredShared.length) {
+      html += `<div class="insp-section"><div class="insp-label">本室共享智能体 (${filteredShared.length})</div><div class="people-hairline-list">${filteredShared.map((a) => `<div class="mem-card-block">${renderAgentModelDrawerHtml(a, "shared", "本室", canManage, c)}</div>`).join("")}</div></div>`;
+    }
 
     body.innerHTML = html;
+
+    const memSrch = document.getElementById("inspMemSearch");
+    if (memSrch) {
+      memSrch.oninput = () => {
+        state.memberSearchQuery = memSrch.value;
+        state.memberLimit = 50;
+        renderInspectorMembers(c);
+        const n = document.getElementById("inspMemSearch");
+        if (n) { n.focus(); n.setSelectionRange(n.value.length, n.value.length); }
+      };
+    }
+    const moreMem = document.getElementById("btnMoreMembers");
+    if (moreMem) moreMem.onclick = () => { state.memberLimit = (state.memberLimit || 50) + 50; renderInspectorMembers(c); };
     body.querySelectorAll("[data-open-mem-id]").forEach((b) => {
       b.onclick = () => openCollaborator(b.dataset.openMemType || "human", b.dataset.openMemId);
     });
     const addBtn = document.getElementById("btnAddConvMember");
     if (addBtn) addBtn.onclick = () => openAddMemberModal(c);
+    body.querySelectorAll("[data-gov-toggle]").forEach((b) => {
+      b.onclick = () => {
+        const id = b.dataset.govToggle;
+        state.openGovMemberId = state.openGovMemberId === id ? "" : id;
+        renderInspectorMembers(c);
+      };
+    });
+    body.querySelectorAll("[data-toggle-ag-models]").forEach((b) => {
+      b.onclick = () => {
+        const k = b.dataset.toggleAgModels;
+        if (state.expandedMemberAgents.has(k)) state.expandedMemberAgents.delete(k);
+        else state.expandedMemberAgents.add(k);
+        renderInspectorMembers(c);
+      };
+    });
+    body.querySelectorAll("[data-mem-model-q]").forEach((inp) => {
+      inp.oninput = () => {
+        const k = inp.dataset.memModelQ;
+        state.memberModelQueries.set(k, inp.value);
+        renderInspectorMembers(c);
+        const n = body.querySelector(`[data-mem-model-q="${CSS.escape(k)}"]`);
+        if (n) { n.focus(); n.setSelectionRange(n.value.length, n.value.length); }
+      };
+    });
+    body.querySelectorAll("[data-mem-dispatch-ag]").forEach((b) => {
+      b.onclick = () => {
+        const handle = b.dataset.memDispatchAg;
+        const model = b.dataset.memDispatchModel;
+        const ownerId = b.dataset.memDispatchOwner;
+        const ownerName = b.dataset.memDispatchOname;
+        const prof = findAgentByHandle(handle);
+        confirmCascadeTarget({
+          type: "agent",
+          ownerId,
+          ownerName,
+          agentHandle: handle,
+          agentName: (prof && prof.display_name) || handle,
+          brand: resolveCliBrand(handle),
+          model,
+        });
+        S().toast(`已选择 @${handle} · ${model}，输入任务即可发送`);
+      };
+    });
     body.querySelectorAll("[data-jr-act]").forEach((b) => {
       b.onclick = async () => {
         try {
@@ -2221,17 +2508,39 @@
           if (refreshed.data) Object.assign(c, refreshed.data);
           renderChatHeader();
           loadInspectorData();
-          S().toast(b.dataset.jrAct === "approve" ? "已批准入群" : "已拒绝申请");
+          S().toast(b.dataset.jrAct === "approve" ? "已批准入室" : "已拒绝申请");
         } catch (err) { S().toast(err.message); }
       };
     });
-    body.querySelectorAll("[data-role-mem]").forEach((sel) => {
-      sel.onchange = async () => {
+    body.querySelectorAll("[data-set-role]").forEach((btn) => {
+      btn.onclick = async () => {
+        const mid = btn.dataset.setRole;
+        const nextRole = btn.dataset.roleVal;
+        if (nextRole === "readonly" && !window.confirm("设为只读后该成员不能发言，确认继续？")) return;
         try {
-          await Bridge.api("PATCH", `/conversations/${encodeURIComponent(c.id)}/members/${encodeURIComponent(sel.dataset.roleMem)}?type=human`, { role: sel.value });
-          const mm = c.members.find((x) => x.member_id === sel.dataset.roleMem);
-          if (mm) mm.role = sel.value;
-          S().toast("已更新角色");
+          await Bridge.api("PATCH", `/conversations/${encodeURIComponent(c.id)}/members/${encodeURIComponent(mid)}?type=human`, { role: nextRole });
+          const mm = c.members.find((x) => x.member_id === mid);
+          if (mm) mm.role = nextRole;
+          renderInspectorMembers(c);
+          S().toast(`已更新角色为${renderRoleLabelZh(nextRole)}`);
+        } catch (err) { S().toast(err.message); }
+      };
+    });
+    body.querySelectorAll("[data-transfer-to]").forEach((b) => {
+      b.onclick = async () => {
+        const tid = b.dataset.transferTo;
+        if (!window.confirm(`确认将负责人转让给「${b.dataset.transferName}」？转让后你将成为管理员。`)) return;
+        try {
+          await Bridge.api("POST", `/conversations/${encodeURIComponent(c.id)}/transfer-owner`, { member_id: tid });
+          c.members.forEach((mm) => {
+            if (mm.member_type !== "human") return;
+            if (mm.role === "owner") mm.role = "admin";
+            if (mm.member_id === tid) mm.role = "owner";
+          });
+          c.my_role = "admin";
+          state.openGovMemberId = "";
+          renderInspectorMembers(c);
+          S().toast("已转让负责人");
         } catch (err) { S().toast(err.message); }
       };
     });
@@ -2249,12 +2558,15 @@
     });
     body.querySelectorAll("[data-rm-mem]").forEach((b) => {
       b.onclick = async () => {
+        const label = b.dataset.rmName || b.dataset.rmMem;
+        if (!window.confirm(`确认将「${label}」移出当前工作室？`)) return;
         try {
           await Bridge.api("DELETE", `/conversations/${encodeURIComponent(c.id)}/members/${encodeURIComponent(b.dataset.rmMem)}?type=${b.dataset.rmType}`);
           c.members = c.members.filter((x) => !(x.member_id === b.dataset.rmMem && x.member_type === b.dataset.rmType));
+          if (state.openGovMemberId === b.dataset.rmMem) state.openGovMemberId = "";
           renderChatHeader();
           renderInspectorMembers(c);
-          S().toast("已移除成员");
+          S().toast("已移出工作室");
         } catch (err) { S().toast(err.message); }
       };
     });
@@ -2295,13 +2607,9 @@
         <option value="">未归属 / 通用</option>
         ${orgs.map((o) => `<option value="${esc(o.id)}"${c.organization_id === o.id ? " selected" : ""}>${esc(o.name)}</option>`).join("")}
       </select></div>
-      ${c.kind === "group" ? `<div class="form-field"><label>慢速模式</label><select class="form-select" id="inspSlow">
-        <option value="0"${!c.slow_mode_seconds ? " selected" : ""}>关闭</option>
-        <option value="5"${c.slow_mode_seconds === 5 ? " selected" : ""}>5 秒 / 条</option>
-        <option value="10"${c.slow_mode_seconds === 10 ? " selected" : ""}>10 秒 / 条</option>
-        <option value="30"${c.slow_mode_seconds === 30 ? " selected" : ""}>30 秒 / 条</option>
-        <option value="60"${c.slow_mode_seconds === 60 ? " selected" : ""}>60 秒 / 条</option>
-      </select></div>` : ""}
+      ${c.kind === "group" ? `<div class="form-field"><label>慢速模式</label><div class="slow-seg" role="group" aria-label="慢速模式">
+        ${[[0, "关闭"], [5, "5s"], [10, "10s"], [30, "30s"], [60, "60s"]].map(([v, lb]) => `<button type="button" class="${(Number(c.slow_mode_seconds) || 0) === v ? "active" : ""}" data-slow-val="${v}">${lb}</button>`).join("")}
+      </div></div>` : ""}
       <div style="display:flex;justify-content:flex-end;margin-top:6px"><button class="btn-xs primary" id="btnSaveConvMeta">保存设置</button></div>
     </div>
     <div class="insp-section">
@@ -2320,16 +2628,17 @@
       </div>
       ${state.invites.map((inv) => {
         const shareUrl = `https://zhangwansen.click/studio?invite=${inv.token}`;
+        const uses = inv.uses ?? inv.used_count ?? 0;
         return `<div class="insp-row" style="flex-direction:column;align-items:center;gap:8px">
           ${renderQrSvg(shareUrl, 132)}
           <div style="width:100%;display:flex;align-items:center;gap:6px"><code class="inline-code trunc" style="flex:1">${esc(inv.token)}</code><button class="btn-xs" data-copy-inv="${esc(inv.token)}">复制</button><button class="icon-btn sm" data-del-inv="${esc(inv.id)}">${I.trash}</button></div>
-          <div class="muted-note">已使用 ${inv.used_count || 0}/${inv.max_uses || "∞"}${inv.requires_approval ? " · 需审批" : ""}</div>
+          <div class="muted-note">已使用 ${uses}/${inv.max_uses || "∞"}${inv.requires_approval ? " · 需审批" : ""}</div>
         </div>`;
       }).join("") || `<div class="muted-note">暂无有效邀请链接</div>`}
     </div>` : ""}
     <div class="insp-section">
       <div class="insp-label">审计日志 (${state.events.length})</div>
-      ${state.events.map((ev) => `<div class="muted-note" style="padding:3px 0">${esc(fmtTimeShort(ev.created_at))} · ${esc(ev.actor_id)} · ${esc(auditActionLabel(ev.action))}</div>`).join("") || `<div class="muted-note">暂无记录</div>`}
+      ${state.events.map((ev) => `<div class="muted-note" style="padding:3px 0">${esc(fmtTimeShort(ev.created_at))} · ${esc(ev.actor_name || ev.actor_id)} · ${esc(auditActionLabel(ev.action))}${ev.target_id ? " · " + esc(ev.target_id) : ""}</div>`).join("") || `<div class="muted-note">暂无记录</div>`}
       ${state.eventsHasMore ? `<button class="btn-xs" id="btnMoreAudit" style="margin-top:4px">加载更多日志</button>` : ""}
     </div>
     ${c.kind === "group" ? `<div class="insp-section">
@@ -2340,6 +2649,17 @@
       </div>
     </div>` : ""}`;
 
+    body.querySelectorAll("[data-slow-val]").forEach((btn) => {
+      btn.onclick = async () => {
+        const secs = Number(btn.dataset.slowVal) || 0;
+        try {
+          await Bridge.api("PATCH", `/conversations/${encodeURIComponent(c.id)}`, { slow_mode_seconds: secs });
+          c.slow_mode_seconds = secs;
+          renderInspectorSettings(c);
+          S().toast(secs ? `慢速模式已设为 ${secs} 秒` : "已关闭慢速模式");
+        } catch (err) { S().toast(err.message); }
+      };
+    });
     document.getElementById("btnSaveConvMeta").onclick = async () => {
       try {
         const patch = {
@@ -2348,8 +2668,6 @@
           announcement: document.getElementById("inspAnn").value.trim(),
           organization_id: document.getElementById("inspOrg").value,
         };
-        const slowEl = document.getElementById("inspSlow");
-        if (slowEl) patch.slow_mode_seconds = Number(slowEl.value) || 0;
         await Bridge.api("PATCH", `/conversations/${encodeURIComponent(c.id)}`, patch);
         Object.assign(c, patch);
         renderChatHeader();
@@ -2410,7 +2728,17 @@
     if (trBtn) trBtn.onclick = async () => {
       const tid = document.getElementById("selTransferOwner")?.value;
       if (!tid || !window.confirm("确认转让负责人？转让后你将成为管理员。")) return;
-      try { await Bridge.api("POST", `/conversations/${encodeURIComponent(c.id)}/transfer-owner`, { new_owner_id: tid }); S().toast("已转让负责人"); loadInspectorData(); } catch (err) { S().toast(err.message); }
+      try {
+        await Bridge.api("POST", `/conversations/${encodeURIComponent(c.id)}/transfer-owner`, { member_id: tid });
+        c.members.forEach((mm) => {
+          if (mm.member_type !== "human") return;
+          if (mm.role === "owner") mm.role = "admin";
+          if (mm.member_id === tid) mm.role = "owner";
+        });
+        c.my_role = "admin";
+        S().toast("已转让负责人");
+        loadInspectorData();
+      } catch (err) { S().toast(err.message); }
     };
     const lvBtn = document.getElementById("btnLeaveGroup");
     if (lvBtn) lvBtn.onclick = async () => {
@@ -2451,9 +2779,11 @@
           token = parseTok(document.getElementById("joinInvIn").value);
           if (!token) return;
           try {
-            const p = await Bridge.api("GET", `/invites/${encodeURIComponent(token)}`);
-            document.getElementById("joinInvPreview").innerHTML = `工作室：<strong>${esc(p.title || p.conversation_id)}</strong> · ${p.member_count || 0} 位成员${p.requires_approval ? "（加入需审批）" : "（可直接加入）"}`;
-            document.getElementById("btnJoinInv").disabled = false;
+            const raw = await Bridge.api("GET", `/conversation-invites/${encodeURIComponent(token)}`);
+            const p = raw && raw.data ? raw.data : raw;
+            if (p.valid === false) throw new Error(p.reason === "expired" ? "链接已过期" : p.reason === "exhausted" ? "使用次数已用完" : "链接已撤销");
+            document.getElementById("joinInvPreview").innerHTML = `工作室：<strong>${esc(p.title || p.conversation_id)}</strong>${p.member_count ? ` · ${p.member_count} 位成员` : ""}${p.requires_approval ? "（加入需审批）" : "（可直接加入）"}`;
+            document.getElementById("btnJoinInv").disabled = Boolean(p.already_member);
           } catch (err) {
             document.getElementById("joinInvPreview").textContent = "校验失败：" + err.message;
             document.getElementById("btnJoinInv").disabled = true;
@@ -2462,7 +2792,7 @@
         document.getElementById("btnJoinInv").onclick = async () => {
           if (!token) return;
           try {
-            const res = await Bridge.api("POST", `/invites/${encodeURIComponent(token)}/join`, {});
+            const res = await Bridge.api("POST", `/conversation-invites/${encodeURIComponent(token)}/join`, {});
             app.closeSheet();
             await app.refreshConversations();
             if (!res.pending && res.conversation_id) selectConversation(res.conversation_id);
@@ -2489,7 +2819,7 @@
     } catch (err) { S().toast(err.message); }
   }
 
-  async function startDirectAgent(handle) {
+  async function startDirectAgent(handle, preferredModel = "") {
     try {
       const a = findAgentByHandle(handle);
       const res = await Bridge.api("POST", "/conversations", {
@@ -2498,7 +2828,16 @@
         members: [{ type: "agent", id: handle }],
       });
       await S().refreshConversations();
-      selectConversation(res.id);
+      await selectConversation(res.id);
+      if (preferredModel) {
+        const c = activeConv();
+        if (c) {
+          await Bridge.api("PATCH", `/conversations/${encodeURIComponent(c.id)}`, { model: preferredModel }).catch(() => {});
+          c.model = preferredModel;
+          renderChatHeader();
+        }
+        confirmCascadeTarget({ type: "agent", ownerId: (a && a.owner_principal_id) || "shared", ownerName: (a && a.owner_name) || "本室", agentHandle: handle, agentName: (a && a.display_name) || handle, brand: resolveCliBrand(handle), model: preferredModel });
+      }
     } catch (err) { S().toast(err.message); }
   }
 
@@ -2508,14 +2847,14 @@
     const humans = ((app.dir && app.dir.humans) || []).filter((h) => !h.is_me);
     const agents = (app.dir && app.dir.agents) || [];
     app.openSheet({
-      title: "新建工作室或群聊",
+      title: "新建协作工作室",
       body: `<div class="form-field"><label>会话名称</label><input class="form-input" id="ncTitle" placeholder="例如：桌面端 1.0 体验验收" /></div>
       <div class="form-field"><label>所属组织</label><select class="form-select" id="ncOrg">
         <option value="">通用协作</option>
         ${orgs.map((o) => `<option value="${esc(o.id)}">${esc(o.name)}</option>`).join("")}
       </select></div>
-      <div class="form-field"><label>邀请好友 / 成员</label><div class="picker-list">
-        ${humans.map((h) => `<label class="picker-row" style="cursor:pointer"><span>${esc(h.alias || h.display_name)} <span class="muted-note">${h.is_friend ? "好友" : esc(h.email)}</span></span><input type="checkbox" class="nc-h" value="${esc(h.id)}" /></label>`).join("") || `<div class="empty-block">暂无其他成员</div>`}
+      <div class="form-field"><label>邀请组织成员 / 联系人</label><div class="picker-list">
+        ${humans.map((h) => `<label class="picker-row" style="cursor:pointer"><span>${esc(h.alias || h.display_name)} <span class="muted-note">${h.is_friend ? "联系人" : esc(h.email)}</span></span><input type="checkbox" class="nc-h" value="${esc(h.id)}" /></label>`).join("") || `<div class="empty-block">暂无其他成员</div>`}
       </div></div>
       <div class="form-field"><label>挂载智能体</label><div class="picker-list">
         ${agents.map((a) => `<label class="picker-row" style="cursor:pointer"><span style="display:flex;align-items:center;gap:6px">${bSvg(a.handle, 14)}${esc(a.display_name)} <span class="muted-note">${esc(a.owner_name || "")}</span></span><input type="checkbox" class="nc-a" value="${esc(a.handle)}" /></label>`).join("")}
@@ -2523,7 +2862,7 @@
       foot: `<button class="btn-xs" data-sheet-close>取消</button><button class="btn-xs primary" id="btnNcCreate">创建并进入</button>`,
       onMount: () => {
         document.getElementById("btnNcCreate").onclick = async () => {
-          const title = document.getElementById("ncTitle").value.trim() || "新建协作群";
+          const title = document.getElementById("ncTitle").value.trim() || "新建协作工作室";
           const orgId = document.getElementById("ncOrg").value;
           const members = [];
           document.querySelectorAll(".nc-h:checked").forEach((el) => members.push({ type: "human", id: el.value }));
@@ -2533,7 +2872,7 @@
             await app.refreshConversations();
             app.closeSheet();
             selectConversation(res.id);
-            app.toast("已创建协作群聊");
+            app.toast("已创建协作工作室");
           } catch (err) { app.toast(err.message); }
         };
       },

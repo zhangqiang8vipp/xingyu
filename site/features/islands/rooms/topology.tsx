@@ -18,6 +18,7 @@ type Props = {
   t: Translate;
   onSelectAgent: (agent: string, nodeId?: string) => void;
   onSelectSession?: (agent: string, sessionId: string, nodeId?: string) => void;
+  selectedSession?: string;
   onSelectStage: (next: StageMode) => void;
   onToggleCollapse: () => void;
 };
@@ -28,6 +29,7 @@ export default function Topology({
   room,
   selectedAgent,
   selectedNode,
+  selectedSession,
   stage,
   collapsed,
   maxHeadByRoom,
@@ -38,6 +40,7 @@ export default function Topology({
   onToggleCollapse,
 }: Props) {
   const [groupMode, setGroupMode] = useState<"device" | "agent">("device");
+  const [expandedAgentSessions, setExpandedAgentSessions] = useState<Record<string, boolean>>({});
 
   const relays = useMemo(
     () => data.online_relays.filter(n => !room || n.rooms.includes(room)),
@@ -335,17 +338,28 @@ export default function Topology({
                   </button>
                   {agSessions.length > 0 && (
                     <div className="rm-side-sessions">
-                      {agSessions.slice(0, 4).map(s => (
+                      {(expandedAgentSessions[p.agent] ? agSessions : agSessions.slice(0, 4)).map(s => (
                         <button
                           key={s.id}
                           type="button"
-                          className="rm-side-sess-btn"
+                          className={selectedSession === s.id ? "rm-side-sess-btn is-active" : "rm-side-sess-btn"}
                           title={s.title}
                           onClick={() => (onSelectSession ? onSelectSession(p.agent, s.id, s.nodeId) : onSelectAgent(p.agent, s.nodeId))}
                         >
                           <span>{s.title}</span>
                         </button>
                       ))}
+                      {agSessions.length > 4 && (
+                        <button
+                          type="button"
+                          className="rm-side-sess-more"
+                          onClick={() => setExpandedAgentSessions(prev => ({ ...prev, [p.agent]: !prev[p.agent] }))}
+                        >
+                          {expandedAgentSessions[p.agent]
+                            ? t("收起会话", "Show less")
+                            : t(`+${agSessions.length - 4} 更多会话`, `+${agSessions.length - 4} more`)}
+                        </button>
+                      )}
                     </div>
                   )}
                 </div>

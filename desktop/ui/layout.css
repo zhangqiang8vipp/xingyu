@@ -1560,3 +1560,274 @@ html[data-theme="dark"] .session-msg-item mark {
   word-break: break-all;
   color: var(--label);
 }
+
+/* =========================================================================
+   SaaS Product Polish: Multi-line Titles, In-Room Member→Agent→Model Matrix
+   & Inline Governance Controls (zero native <select> in narrow rows)
+========================================================================= */
+.clamp-2 {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  line-height: 1.42;
+  word-break: break-word;
+}
+
+.ag-sess-row-2 {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 2px;
+  padding: 6px 8px;
+}
+.ag-sess-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 0.75rem;
+  color: var(--muted);
+}
+.ag-tree-more {
+  width: 100%;
+  padding: 5px 8px;
+  margin-top: 2px;
+  border-radius: 7px;
+  text-align: left;
+  font-size: 0.75rem;
+  font-weight: 500;
+  color: var(--accent-text);
+}
+.ag-tree-more:hover { background: var(--nav-active); }
+
+/* Member -> Mounted Agents -> Available Models matrix */
+.mem-card-block {
+  padding: 10px 4px;
+  border-bottom: 1px solid var(--separator);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.mem-card-block:last-child { border-bottom: 0; }
+.mem-row-top {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+.mem-role-pill {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 99px;
+  font-size: 0.75rem;
+  font-weight: 500;
+  color: var(--label-2);
+  background: var(--fill-2);
+  flex: none;
+}
+.mem-role-pill.owner {
+  color: var(--accent-text);
+  background: var(--nav-active);
+}
+.mem-role-pill.admin {
+  color: var(--ok-text);
+  background: var(--ok-bg);
+}
+.mem-ag-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-left: 40px;
+}
+.mem-ag-item {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.mem-ag-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.mem-ag-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  flex: 1;
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--label);
+  text-align: left;
+}
+.mem-ag-chip:hover { color: var(--accent-text); }
+.mem-ag-btn {
+  flex: none;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 7px;
+  border: 1px solid var(--separator);
+  background: var(--bg);
+  color: var(--label-2);
+  font-size: 0.75rem;
+  font-weight: 500;
+  white-space: nowrap;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+.mem-ag-btn:hover,
+.mem-ag-btn.active {
+  background: var(--nav-active);
+  border-color: var(--accent-fill);
+  color: var(--accent-text);
+}
+.mem-model-drawer {
+  padding: 8px 9px;
+  border-radius: 9px;
+  background: var(--bg-2);
+  border: 1px solid var(--separator);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.mem-model-filter {
+  width: 100%;
+  height: 27px;
+  padding: 0 8px;
+  border-radius: 7px;
+  border: 1px solid var(--separator);
+  background: var(--bg);
+  color: var(--label);
+  font-size: 0.75rem;
+}
+.mem-model-grp-label {
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--muted);
+  margin-bottom: 3px;
+}
+.mem-model-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.mem-model-chip {
+  height: 25px;
+  padding: 0 8px;
+  border-radius: 7px;
+  border: 1px solid var(--separator);
+  background: var(--bg);
+  color: var(--label);
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+.mem-model-chip:hover {
+  background: var(--nav-active);
+  border-color: var(--accent-fill);
+  color: var(--accent-text);
+}
+.mem-model-chip .tier {
+  font-family: var(--font-sans);
+  color: var(--muted);
+}
+
+/* Inline Governance Drawer under member row */
+.mem-gov-menu {
+  margin-left: 40px;
+  padding: 9px 10px;
+  border-radius: 9px;
+  border: 1px solid var(--separator);
+  background: var(--bg-2);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.mem-gov-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.mem-gov-label {
+  font-size: 0.75rem;
+  color: var(--muted);
+  font-weight: 500;
+}
+.mem-gov-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  padding-top: 4px;
+  border-top: 1px solid var(--separator);
+}
+
+/* Slow-mode 5-way segmented control */
+.slow-seg {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 2px;
+  padding: 2px;
+  border-radius: 8px;
+  background: var(--fill-2);
+}
+.slow-seg button {
+  height: 27px;
+  border-radius: 6px;
+  font-size: 0.75rem;
+  font-weight: 500;
+  color: var(--label-2);
+  transition: background-color 120ms ease, color 120ms ease;
+}
+.slow-seg button.active {
+  background: var(--bg);
+  color: var(--label);
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+}
+
+/* Cross-brand session model popover search */
+.model-popover {
+  width: 344px;
+  max-height: 380px;
+}
+.model-pop-search {
+  width: 100%;
+  height: 30px;
+  padding: 0 9px;
+  margin-bottom: 6px;
+  border-radius: 7px;
+  border: 1px solid var(--separator);
+  background: var(--bg-2);
+  color: var(--label);
+  font-size: 0.75rem;
+}
+.model-pop-grp {
+  padding: 6px 8px 3px;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+/* Sessions Inspector scope + filter chips */
+.sess-scope-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+.dir-toolbar-search {
+  width: 210px;
+  height: 28px;
+}

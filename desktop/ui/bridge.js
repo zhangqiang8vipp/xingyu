@@ -407,6 +407,28 @@
           ],
           message_count: 27,
         },
+        {
+          id: "sess-gemini-01", agent: "gemini", title: "梳理多组织租户权限隔离、审计日志分页与在室成员模型矩阵方案",
+          updated_at: nowIso(-65), cwd: "e:\\ProjectMyNew\\xingyu",
+          storage_path: "C:\\Users\\Administrator\\.gemini\\sessions\\sess-gemini-01.jsonl",
+          resume_command: "gemini --resume sess-gemini-01",
+          messages: [
+            { role: "user", text: "从 SaaS 团队协作视角检查工作室在室成员、可用模型与群治理的完整闭环", time: nowIso(-80) },
+            { role: "assistant", text: "建议将成员→智能体→可用模型融合进同一列表，采用内联治理菜单替代拥挤下拉框，并支持大规模分页加载。", time: nowIso(-65) },
+          ],
+          message_count: 16,
+        },
+        {
+          id: "sess-claude-03", agent: "claude", title: "复核慢速模式、单人禁言与移出工作室后的 SSE 事件广播一致性",
+          updated_at: nowIso(-480), cwd: "e:\\ProjectMyNew\\xingyu",
+          storage_path: "C:\\Users\\Administrator\\.claude\\projects\\xingyu\\sess-claude-03.jsonl",
+          resume_command: "claude --resume sess-claude-03",
+          messages: [
+            { role: "user", text: "确认成员被移出或禁言后，其他在线客户端的成员列表与 @ 候选列表能否实时同步", time: nowIso(-500) },
+            { role: "assistant", text: "已核对 conversation.updated 事件链路，所有客户端收到事件后会立即重新拉取成员与权限快照。", time: nowIso(-480) },
+          ],
+          message_count: 12,
+        },
       ],
       "cf-2291a": [
         {
@@ -649,24 +671,41 @@
           }));
         return { data: hits, messages: hits.map((h) => h.message) };
       }
-      if (m === "GET" && (match = pathname.match(/^\/invites\/([^/]+)$/))) {
+      if (m === "GET" && (match = pathname.match(/^\/(?:conversation-invites|invites)\/([^/]+)$/))) {
         const tok = decodeURIComponent(match[1]);
         for (const [cid, list] of Object.entries(invites)) {
           const hit = list.find((inv) => inv.token === tok);
           if (hit) {
             const c = conversations.find((x) => x.id === cid);
-            return { token: tok, conversation_id: cid, title: (c && c.title) || "工作室", requires_approval: Boolean(hit.requires_approval), member_count: (c && c.members && c.members.length) || 0 };
+            const uses = hit.uses ?? hit.used_count ?? 0;
+            const maxUses = hit.max_uses || 0;
+            const preview = {
+              token: tok,
+              conversation_id: cid,
+              title: (c && c.title) || "工作室",
+              requires_approval: Boolean(hit.requires_approval),
+              max_uses: maxUses,
+              uses,
+              valid: !hit.revoked_at && (maxUses === 0 || uses < maxUses),
+              already_member: false,
+              member_count: (c && c.members && c.members.length) || 0,
+            };
+            return { ...preview, data: preview };
           }
         }
         throw new Error("未找到有效邀请码");
       }
-      if (m === "POST" && (match = pathname.match(/^\/invites\/([^/]+)\/join$/))) {
+      if (m === "POST" && (match = pathname.match(/^\/(?:conversation-invites|invites)\/([^/]+)\/join$/))) {
         const tok = decodeURIComponent(match[1]);
         for (const [cid, list] of Object.entries(invites)) {
           const hit = list.find((inv) => inv.token === tok);
           if (hit) {
-            hit.used_count = (hit.used_count || 0) + 1;
-            return { ok: true, conversation_id: cid, pending: Boolean(hit.requires_approval) };
+            const nextUses = (hit.uses ?? hit.used_count ?? 0) + 1;
+            hit.uses = nextUses;
+            hit.used_count = nextUses;
+            if (!convEvents[cid]) convEvents[cid] = [];
+            convEvents[cid].unshift({ id: "ev-" + Date.now(), action: hit.requires_approval ? "join_request.created" : "member.joined", actor_id: "张望", target_id: tok, created_at: nowIso(0) });
+            return { ok: true, joined: !hit.requires_approval, conversation_id: cid, pending: Boolean(hit.requires_approval) };
           }
         }
         throw new Error("邀请码无效或已过期");
@@ -734,43 +773,86 @@
         return { ok: true };
       }
       if (m === "PATCH" && (match = pathname.match(/^\/conversations\/([^/]+)\/members\/([^/]+)$/))) {
-        const c = conversations.find((x) => x.id === match[1]);
+        const cid = match[1];
+        const c = conversations.find((x) => x.id === cid);
         const mem = c && c.members.find((x) => x.member_id === match[2]);
         if (mem && body) {
-          if (body.role) mem.role = body.role;
-          if (typeof body.muted === "boolean") mem.muted = body.muted;
+          if (!convEvents[cid]) convEvents[cid] = [];
+          const label = mem.display_name || mem.handle || mem.member_id;
+          if (body.role && body.role !== mem.role) {
+            mem.role = body.role;
+            convEvents[cid].unshift({ id: "ev-" + Date.now() + "-r", action: "member.role_changed", actor_id: "张望", target_id: `${label} → ${body.role}`, created_at: nowIso(0) });
+          }
+          if (typeof body.muted === "boolean" && body.muted !== Boolean(mem.muted)) {
+            mem.muted = body.muted;
+            convEvents[cid].unshift({ id: "ev-" + Date.now() + "-m", action: body.muted ? "member.muted" : "member.unmuted", actor_id: "张望", target_id: label, created_at: nowIso(0) });
+          }
         }
-        return { ok: true };
+        return { ok: true, member: mem };
       }
       if (m === "DELETE" && (match = pathname.match(/^\/conversations\/([^/]+)\/members\/([^/]+)$/))) {
-        const c = conversations.find((x) => x.id === match[1]);
-        if (c) c.members = c.members.filter((x) => x.member_id !== match[2]);
+        const cid = match[1];
+        const c = conversations.find((x) => x.id === cid);
+        const removed = c && c.members.find((x) => x.member_id === match[2]);
+        if (c) {
+          c.members = c.members.filter((x) => x.member_id !== match[2]);
+          if (!convEvents[cid]) convEvents[cid] = [];
+          convEvents[cid].unshift({ id: "ev-" + Date.now() + "-d", action: "member.removed", actor_id: "张望", target_id: (removed && (removed.display_name || removed.handle)) || match[2], created_at: nowIso(0) });
+        }
         return { ok: true };
       }
       if (m === "GET" && (match = pathname.match(/^\/conversations\/([^/]+)\/invites$/))) return { data: invites[match[1]] || [] };
       if (m === "POST" && (match = pathname.match(/^\/conversations\/([^/]+)\/invites$/))) {
-        const inv = { id: "inv-" + Date.now(), token: "xy_inv_" + Math.random().toString(36).slice(2, 10), label: (body && body.label) || "协作邀请链接", max_uses: (body && body.max_uses) || 0, requires_approval: Boolean(body && body.requires_approval), used_count: 0, expires_at: nowIso(72 * 60), created_at: nowIso(0) };
-        if (!invites[match[1]]) invites[match[1]] = [];
-        invites[match[1]].unshift(inv);
+        const cid = match[1];
+        const inv = { id: "inv-" + Date.now(), token: "xy_inv_" + Math.random().toString(36).slice(2, 10), label: (body && body.label) || "工作室邀请链接", max_uses: (body && body.max_uses) || 0, requires_approval: Boolean(body && body.requires_approval), uses: 0, used_count: 0, expires_at: nowIso(72 * 60), created_at: nowIso(0) };
+        if (!invites[cid]) invites[cid] = [];
+        invites[cid].unshift(inv);
+        if (!convEvents[cid]) convEvents[cid] = [];
+        convEvents[cid].unshift({ id: "ev-" + Date.now() + "-i", action: "invite.created", actor_id: "张望", target_id: inv.token, created_at: nowIso(0) });
         return { invite: inv, data: inv };
       }
       if (m === "DELETE" && (match = pathname.match(/^\/conversations\/([^/]+)\/invites\/([^/]+)$/))) {
-        if (invites[match[1]]) invites[match[1]] = invites[match[1]].filter((x) => x.id !== match[2]);
+        const cid = match[1];
+        if (invites[cid]) invites[cid] = invites[cid].filter((x) => x.id !== match[2]);
+        if (!convEvents[cid]) convEvents[cid] = [];
+        convEvents[cid].unshift({ id: "ev-" + Date.now() + "-ir", action: "invite.revoked", actor_id: "张望", target_id: match[2], created_at: nowIso(0) });
         return { ok: true };
       }
       if (m === "GET" && (match = pathname.match(/^\/conversations\/([^/]+)\/join-requests$/))) return { data: joinRequests[match[1]] || [] };
       if (m === "POST" && (match = pathname.match(/^\/conversations\/([^/]+)\/join-requests\/([^/]+)\/(approve|reject)$/))) {
-        const arr = joinRequests[match[1]] || [];
+        const cid = match[1];
+        const arr = joinRequests[cid] || [];
         const reqItem = arr.find((x) => x.id === match[2]);
         if (reqItem && match[3] === "approve") {
-          const c = conversations.find((x) => x.id === match[1]);
-          if (c) c.members.push({ member_type: "human", member_id: reqItem.requester_id, role: "member", display_name: reqItem.display_name, handle: reqItem.handle });
+          const c = conversations.find((x) => x.id === cid);
+          if (c) c.members.push({ member_type: "human", member_id: reqItem.requester_id || reqItem.user_id, role: "member", display_name: reqItem.display_name, handle: reqItem.handle });
         }
-        joinRequests[match[1]] = arr.filter((x) => x.id !== match[2]);
+        if (!convEvents[cid]) convEvents[cid] = [];
+        convEvents[cid].unshift({ id: "ev-" + Date.now() + "-jr", action: match[3] === "approve" ? "join_request.approved" : "join_request.rejected", actor_id: "张望", target_id: (reqItem && reqItem.display_name) || match[2], created_at: nowIso(0) });
+        joinRequests[cid] = arr.filter((x) => x.id !== match[2]);
         return { ok: true };
       }
-      if (m === "GET" && (match = pathname.match(/^\/conversations\/([^/]+)\/events$/))) return { data: convEvents[match[1]] || [] };
-      if (m === "POST" && (match = pathname.match(/^\/conversations\/([^/]+)\/(leave|dissolve|transfer-owner)$/))) return { ok: true };
+      if (m === "GET" && (match = pathname.match(/^\/conversations\/([^/]+)\/events$/))) return { data: convEvents[match[1]] || [], has_more: false };
+      if (m === "POST" && (match = pathname.match(/^\/conversations\/([^/]+)\/transfer-owner$/))) {
+        const cid = match[1];
+        const targetId = String((body && (body.member_id || body.new_owner_id)) || "").trim();
+        const c = conversations.find((x) => x.id === cid);
+        let prevOwner = "";
+        if (c && targetId) {
+          c.members.forEach((mm) => {
+            if (mm.member_type !== "human") return;
+            if (mm.role === "owner") { prevOwner = mm.member_id; mm.role = "admin"; }
+            if (mm.member_id === targetId) mm.role = "owner";
+          });
+          if (prevOwner === meId) c.my_role = "admin";
+          if (targetId === meId) c.my_role = "owner";
+          const tgt = c.members.find((mm) => mm.member_id === targetId);
+          if (!convEvents[cid]) convEvents[cid] = [];
+          convEvents[cid].unshift({ id: "ev-" + Date.now() + "-o", action: "owner.transferred", actor_id: "张望", target_id: (tgt && tgt.display_name) || targetId, created_at: nowIso(0) });
+        }
+        return { ok: true, owner_id: targetId, previous_owner_id: prevOwner };
+      }
+      if (m === "POST" && (match = pathname.match(/^\/conversations\/([^/]+)\/(leave|dissolve)$/))) return { ok: true };
       if (m === "GET" && pathname === "/spaces") return { spaces };
       if (m === "POST" && pathname === "/spaces") {
         const sp = { id: "sp-" + Date.now(), name: body.name, slug: body.slug || "sp-" + Date.now(), description: body.description || "", document_count: 0 };

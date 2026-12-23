@@ -63,7 +63,9 @@
     }
 
     if (state.dirTab === "friends") {
-      if (actions) actions.innerHTML = `<button class="btn-xs primary" id="btnAddFriend">+ 添加好友</button>`;
+      if (actions) actions.innerHTML = `<div class="mini-search dir-toolbar-search">${I.search}<input id="dirFriendSearch" value="${esc(state.dirSearch)}" placeholder="搜姓名/备注/邮箱/标签…"/></div><button class="btn-xs primary" id="btnAddFriend">+ 添加联系人</button>`;
+      const fs = document.getElementById("dirFriendSearch");
+      if (fs) fs.oninput = (e) => { state.dirSearch = e.target.value; state.dirLimit = 60; renderFriendsTab(body); const n = document.getElementById("dirFriendSearch"); if (n) { n.focus(); n.setSelectionRange(n.value.length, n.value.length); } };
       const btn = document.getElementById("btnAddFriend");
       if (btn) btn.onclick = openAddFriendModal;
       renderFriendsTab(body);
@@ -73,7 +75,9 @@
       if (btn) btn.onclick = openNewOrgModal;
       renderOrgsTab(body);
     } else if (state.dirTab === "agents") {
-      if (actions) actions.innerHTML = `<button class="btn-xs primary" id="btnNewAgent">+ 注册智能体</button>`;
+      if (actions) actions.innerHTML = `<div class="mini-search dir-toolbar-search">${I.search}<input id="dirAgentSearch" value="${esc(state.dirSearch)}" placeholder="搜智能体、归属或模型…"/></div><button class="btn-xs primary" id="btnNewAgent">+ 注册智能体</button>`;
+      const as = document.getElementById("dirAgentSearch");
+      if (as) as.oninput = (e) => { state.dirSearch = e.target.value; renderAgentsTab(body); const n = document.getElementById("dirAgentSearch"); if (n) { n.focus(); n.setSelectionRange(n.value.length, n.value.length); } };
       const btn = document.getElementById("btnNewAgent");
       if (btn) btn.onclick = () => openAgentModal(null);
       renderAgentsTab(body);
@@ -93,17 +97,22 @@
   function renderFriendsTab(body) {
     const app = S();
     const ct = app.contacts || { friends: [], incoming_requests: [], outgoing_requests: [], devices: [] };
-    const starred = (ct.friends || []).filter((f) => f.starred);
-    const regular = (ct.friends || []).filter((f) => !f.starred);
+    const fq = String(state.dirSearch || "").toLowerCase().trim();
+    const matchF = (f) => !fq || `${f.alias || ""} ${f.display_name || ""} ${f.email || ""} ${f.handle || ""} ${f.note || ""} ${(f.tags || []).join(" ")}`.toLowerCase().includes(fq);
+    const filteredFriends = (ct.friends || []).filter(matchF);
+    const limit = state.dirLimit || 60;
+    const shownFriends = filteredFriends.slice(0, limit);
+    const starred = shownFriends.filter((f) => f.starred);
+    const regular = shownFriends.filter((f) => !f.starred);
 
     let html = "";
     if ((ct.incoming_requests || []).length) {
       html += `<div class="req-banner">
-        <div class="dir-section-title">待处理的好友申请 (${ct.incoming_requests.length})</div>
+        <div class="dir-section-title">待处理的协作申请 (${ct.incoming_requests.length})</div>
         ${ct.incoming_requests.map((r) => `<div class="req-row">
           <div style="display:flex;align-items:center;gap:10px;min-width:0;flex:1">
             ${renderHumanAvatar(r.display_name, r.contact_principal_id, 32, r.online)}
-            <div style="min-width:0"><div style="font-weight:600;font-size:0.84375rem">${esc(r.display_name)} <span class="muted-note">@${esc(r.handle || "")}</span></div><div class="muted-note trunc">${esc(r.note || "请求添加你为好友")}</div></div>
+            <div style="min-width:0"><div style="font-weight:600;font-size:0.84375rem">${esc(r.display_name)} <span class="muted-note">@${esc(r.handle || "")}</span></div><div class="muted-note clamp-2">${esc(r.note || "请求建立协作联系")}</div></div>
           </div>
           <div style="display:flex;gap:6px;flex:none">
             <button class="btn-xs" data-ct-act="reject" data-ct-id="${esc(r.id)}">忽略</button>
@@ -122,13 +131,16 @@
         </div>
         <button class="icon-btn sm" data-ct-star="${esc(f.id)}" data-cur="${f.starred ? "1" : "0"}" title="${f.starred ? "取消星标" : "设为星标"}" style="${f.starred ? "color:var(--warn-text)" : ""}">${f.starred ? I.starFill : I.star}</button>
       </div>
-      ${(f.agents || []).length ? `<div class="contact-card-agents">${f.agents.map((a) => `<span class="meta-chip" style="display:inline-flex;align-items:center;gap:4px">${bSvg(a.handle, 11)}${esc(a.display_name)}</span>`).join("")}</div>` : `<div class="muted-note">${esc(f.note || "未挂载智能体 · 可直接私聊协作")}</div>`}
+      ${(f.agents || []).length ? `<div class="contact-card-agents">${f.agents.map((a) => {
+        const mCnt = root.XYIcons.getModelsForBrand(a.handle, a.models).length;
+        return `<span class="meta-chip" style="display:inline-flex;align-items:center;gap:4px" title="${esc(a.display_name)} · 可用 ${mCnt} 个模型">${bSvg(a.handle, 11)}${esc(a.display_name)}<span style="opacity:.7">(${mCnt})</span></span>`;
+      }).join("")}</div>` : `<div class="muted-note">${esc(f.note || "未挂载智能体 · 可直接发起对话")}</div>`}
       <div class="contact-card-foot">
-        <span class="muted-note trunc">${esc(f.last_room ? "房间 #" + f.last_room : (f.tags || []).join(" · "))}</span>
+        <span class="muted-note trunc">${esc(f.last_room ? "工作室 #" + f.last_room : (f.tags || []).join(" · "))}</span>
         <div class="contact-card-btns">
           <button class="btn-xs" data-ct-edit="${esc(f.id)}">备注</button>
-          <button class="btn-xs danger" data-ct-del="${esc(f.id)}">删除</button>
-          <button class="btn-xs primary" data-ct-dm="${esc(f.contact_principal_id)}">发消息</button>
+          <button class="btn-xs danger" data-ct-del="${esc(f.id)}">移除</button>
+          <button class="btn-xs primary" data-ct-dm="${esc(f.contact_principal_id)}">直连对话</button>
         </div>
       </div>
     </div>`;
@@ -136,10 +148,13 @@
     if (starred.length) {
       html += `<div class="dir-section-head"><div class="dir-section-title">星标联系人 (${starred.length})</div></div><div class="dir-grid">${starred.map(renderCard).join("")}</div>`;
     }
-    html += `<div class="dir-section-head"><div class="dir-section-title">全部好友 (${(ct.friends || []).length})</div></div>`;
+    html += `<div class="dir-section-head"><div class="dir-section-title">全部联系人 (${filteredFriends.length}${fq ? ` / 共 ${(ct.friends || []).length}` : ""})</div></div>`;
     html += (regular.length || starred.length)
-      ? `<div class="dir-grid">${(starred.length ? regular : ct.friends).map(renderCard).join("") || `<div class="muted-note">其余好友均已星标</div>`}</div>`
-      : `<div class="empty-block">还没有添加好友，点击右上角「+ 添加好友」搜索租户同事。</div>`;
+      ? `<div class="dir-grid">${(starred.length ? regular : shownFriends).map(renderCard).join("") || `<div class="muted-note">其余联系人均已星标</div>`}</div>`
+      : `<div class="empty-block">${fq ? "未找到匹配的联系人" : "还没有添加联系人，点击右上角「+ 添加联系人」搜索组织成员。"}</div>`;
+    if (filteredFriends.length > shownFriends.length) {
+      html += `<button class="conv-load-more" id="btnDirFriendsMore">加载更多联系人 (剩余 ${filteredFriends.length - shownFriends.length} 人)</button>`;
+    }
 
     if ((ct.outgoing_requests || []).length) {
       html += `<div class="dir-section-head"><div class="dir-section-title">已发出的申请 (${ct.outgoing_requests.length})</div></div><div class="dir-grid">
@@ -148,6 +163,8 @@
     }
 
     body.innerHTML = html;
+    const moreFriendsBtn = document.getElementById("btnDirFriendsMore");
+    if (moreFriendsBtn) moreFriendsBtn.onclick = () => { state.dirLimit = (state.dirLimit || 60) + 60; renderFriendsTab(body); };
     body.querySelectorAll("[data-ct-act]").forEach((b) => {
       b.onclick = async () => {
         try {
@@ -308,10 +325,21 @@
 
   function renderAgentsTab(body) {
     const app = S();
-    const agents = (app.dir && app.dir.agents) || [];
+    const aq = String(state.dirSearch || "").toLowerCase().trim();
+    const allAgents = (app.dir && app.dir.agents) || [];
+    const agents = allAgents.filter((a) => {
+      if (!aq) return true;
+      const models = root.XYIcons.getModelsForBrand(a.handle, a.capabilities && a.capabilities.models);
+      return `${a.handle} ${a.display_name} ${a.owner_name || ""} ${(a.rooms || []).join(" ")}`.toLowerCase().includes(aq) ||
+        models.some((m) => m.id.toLowerCase().includes(aq));
+    });
     const mine = agents.filter((a) => a.scope === "mine");
     const org = agents.filter((a) => a.scope !== "mine");
-    const card = (a) => `<div class="contact-card">
+    const card = (a) => {
+      const models = root.XYIcons.getModelsForBrand(a.handle, a.capabilities && a.capabilities.models);
+      const previewModels = models.slice(0, 4);
+      const extraCount = Math.max(0, models.length - previewModels.length);
+      return `<div class="contact-card">
       <div class="contact-card-top">
         ${renderCompositeAvatar(a.owner_name || "共享", a.handle, 38)}
         <div class="contact-card-info">
@@ -320,19 +348,24 @@
         </div>
         <span class="status-pill ${a.online ? "ok" : ""}">${a.online ? "在线" : "离线"}</span>
       </div>
-      <div class="muted-note trunc">节点：${esc((a.nodes || []).join(", ") || "未绑定")} · 房间：${esc((a.rooms || []).join(", ") || "无")}</div>
+      <div class="muted-note trunc">节点：${esc((a.nodes || []).join(", ") || "未绑定")} · 工作室：${esc((a.rooms || []).join(", ") || "无")}</div>
+      <div class="mem-model-grid">
+        ${previewModels.map((m) => `<button type="button" class="mem-model-chip" data-ag-dm="${esc(a.handle)}" data-ag-model="${esc(m.id)}" title="以模型 ${esc(m.id)} 发起对话">${esc(m.id)}</button>`).join("")}
+        ${extraCount ? `<span class="meta-chip" title="${esc(models.map((m) => m.id).join("\n"))}">+${extraCount} 模型</span>` : ""}
+      </div>
       <div class="contact-card-foot">
-        <span class="muted-note">${esc((a.capabilities && a.capabilities.models && a.capabilities.models[0]) || "默认模型")}</span>
+        <span class="muted-note">共 ${models.length} 个可用模型</span>
         <div class="contact-card-btns">
           ${a.scope === "mine" ? `<button class="btn-xs" data-ag-edit="${esc(a.handle)}">编辑</button>` : ""}
           <button class="btn-xs primary" data-ag-dm="${esc(a.handle)}">派单对话</button>
         </div>
       </div>
     </div>`;
-    body.innerHTML = `<div class="dir-section-head"><div class="dir-section-title">我的智能体 (${mine.length})</div></div><div class="dir-grid">${mine.map(card).join("") || `<div class="muted-note">暂无</div>`}</div>
-    <div class="dir-section-head"><div class="dir-section-title">组织共享智能体 (${org.length})</div></div><div class="dir-grid">${org.map(card).join("") || `<div class="muted-note">暂无</div>`}</div>`;
-    body.querySelectorAll("[data-ag-dm]").forEach((b) => { b.onclick = () => root.XYChat.startDirectAgent(b.dataset.agDm); });
-    body.querySelectorAll("[data-ag-edit]").forEach((b) => { b.onclick = () => openAgentModal(agents.find((x) => x.handle === b.dataset.agEdit)); });
+    };
+    body.innerHTML = `<div class="dir-section-head"><div class="dir-section-title">我的智能体 (${mine.length})</div></div><div class="dir-grid">${mine.map(card).join("") || `<div class="muted-note">${aq ? "无匹配结果" : "暂无"}</div>`}</div>
+    <div class="dir-section-head"><div class="dir-section-title">组织共享智能体 (${org.length})</div></div><div class="dir-grid">${org.map(card).join("") || `<div class="muted-note">${aq ? "无匹配结果" : "暂无"}</div>`}</div>`;
+    body.querySelectorAll("[data-ag-dm]").forEach((b) => { b.onclick = () => root.XYChat.startDirectAgent(b.dataset.agDm, b.dataset.agModel || ""); });
+    body.querySelectorAll("[data-ag-edit]").forEach((b) => { b.onclick = () => openAgentModal(allAgents.find((x) => x.handle === b.dataset.agEdit)); });
   }
 
   async function renderLanTab(body, notify) {
@@ -625,10 +658,10 @@
     const chipsHtml = `<button class="org-pill${!state.sessionAgent ? " active" : ""}" data-sess-ag-chip="">全部 (${totalAllAgents})</button>` +
       agentsStats.map((a) => `<button class="org-pill${state.sessionAgent === a.agent ? " active" : ""}" data-sess-ag-chip="${esc(a.agent)}">${bSvg(a.agent, 11)} ${esc(a.agent)} (${a.count || 0})</button>`).join("");
 
-    const renderRow = (s) => `<button class="project-row${state.activeSession === s.id ? " active" : ""}" style="margin-bottom:5px" data-sess-id="${esc(s.id)}" data-sess-ag="${esc(s.agent)}">
-      <div class="project-row-head">
-        <span style="display:flex;align-items:center;gap:6px;font-weight:500;min-width:0">${bSvg(s.agent, 13)}<span class="trunc">${esc(s.title || s.id)}</span></span>
-        <span class="muted-note">${esc(fmtTimeShort(s.updated_at))}</span>
+    const renderRow = (s) => `<button class="project-row${state.activeSession === s.id ? " active" : ""}" style="margin-bottom:5px" data-sess-id="${esc(s.id)}" data-sess-ag="${esc(s.agent)}" title="${esc(s.title || s.id)}">
+      <div class="project-row-head" style="align-items:flex-start">
+        <span style="display:flex;align-items:flex-start;gap:6px;font-weight:500;min-width:0;flex:1">${bSvg(s.agent, 13)}<span class="clamp-2">${esc(s.title || s.id)}</span></span>
+        <span class="muted-note" style="flex:none">${esc(fmtTimeShort(s.updated_at))}</span>
       </div>
       ${s.snippet ? `<div class="ssh-hit">${highlightBracketSnippet(s.snippet)}</div>` : ""}
       <div class="project-row-meta"><span class="mono">${esc(String(s.id).slice(0, 14))}</span><span>${s.message_count || 0} 条轮次</span></div>

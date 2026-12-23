@@ -66,23 +66,56 @@ import {
 } from "./api";
 import "./chat.css";
 
+const AGENT_MODELS_BY_BRAND: Record<string, string[]> = {
+  claude: ["claude-opus-4-6", "claude-sonnet-4-6", "claude-sonnet-4-5", "claude-haiku-4-5"],
+  codex: ["gpt-5.3-codex", "gpt-5.3-codex-high", "gpt-5.2", "gpt-5.2-mini", "o3-pro"],
+  agy: ["gemini-3-pro-high", "gemini-3-pro-medium", "gemini-3-flash", "orchestrator-neon", "orchestrator-carbon"],
+  gemini: ["gemini-2.5-pro", "gemini-2.5-flash", "gemini-2.5-flash-lite"],
+  grok: ["grok-4.1-reasoning", "grok-4.1", "grok-4.1-fast"],
+  qwen: ["qwen3-coder-480b", "qwen3-max", "qwen3-32b"],
+  kimi: ["kimi-k2-thinking", "kimi-k2-turbo"],
+  dsh: ["deepseek-r1-0528", "deepseek-v3.2-exp", "deepseek-chat"],
+};
+
+function resolveAgentBrand(handle: string): string {
+  const k = handle.toLowerCase();
+  if (k.includes("claude")) return "claude";
+  if (k.includes("codex") || k.includes("gpt")) return "codex";
+  if (k.includes("agy") || k.includes("antigravity")) return "agy";
+  if (k.includes("gemini")) return "gemini";
+  if (k.includes("grok")) return "grok";
+  if (k.includes("qwen")) return "qwen";
+  if (k.includes("kimi")) return "kimi";
+  if (k.includes("dsh") || k.includes("deepseek")) return "dsh";
+  return "codex";
+}
+
+function resolveAgentModels(handle: string, agent?: AgentProfile): string[] {
+  const capModels = Array.isArray(agent?.capabilities?.models)
+    ? (agent!.capabilities!.models as unknown[]).map(x => String(x || "").trim()).filter(Boolean)
+    : [];
+  const base = AGENT_MODELS_BY_BRAND[resolveAgentBrand(handle)] ?? AGENT_MODELS_BY_BRAND.codex;
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const m of [...capModels, ...base]) {
+    const k = m.toLowerCase();
+    if (k && !seen.has(k)) { seen.add(k); out.push(m); }
+  }
+  return out;
+}
+
 const DEMO_AGENTS: AgentProfile[] = [
-  { handle: "agy", display_name: "agy", runtime_kind: "relay", visibility: "workspace", status: "active", scope: "mine", online: true, nodes: ["家里台式机"] },
-  { handle: "codex", display_name: "codex", runtime_kind: "relay", visibility: "workspace", status: "active", scope: "org", owner_name: "林晓", online: true, nodes: ["公司电脑"] },
-  { handle: "grok", display_name: "grok", runtime_kind: "relay", visibility: "workspace", status: "active", scope: "org", online: false, source: "history" },
+  { handle: "agy", display_name: "Antigravity", runtime_kind: "relay", visibility: "workspace", status: "active", scope: "mine", owner_name: "张望", online: true, nodes: ["家里台式机"], capabilities: { models: ["gemini-3-pro-high", "orchestrator-neon", "orchestrator-carbon"] } },
+  { handle: "codex", display_name: "Codex", runtime_kind: "relay", visibility: "workspace", status: "active", scope: "org", owner_name: "林晓", online: true, nodes: ["公司电脑"], capabilities: { models: ["gpt-5.3-codex", "gpt-5.3-codex-high", "gpt-5.2-mini"] } },
+  { handle: "claude", display_name: "Claude", runtime_kind: "relay", visibility: "workspace", status: "active", scope: "mine", owner_name: "张望", online: true, nodes: ["公司电脑"], capabilities: { models: ["claude-opus-4-6", "claude-sonnet-4-6", "claude-haiku-4-5"] } },
+  { handle: "gemini", display_name: "Gemini", runtime_kind: "relay", visibility: "workspace", status: "active", scope: "org", owner_name: "林晓", online: true, nodes: ["MacBook-Pro"], capabilities: { models: ["gemini-2.5-pro", "gemini-2.5-flash"] } },
+  { handle: "qwen", display_name: "Qwen", runtime_kind: "relay", visibility: "workspace", status: "active", scope: "org", owner_name: "苏明", online: false, nodes: ["linux-gpu"], capabilities: { models: ["qwen3-coder-480b", "qwen3-max"] } },
 ];
 
-// Message-list virtualization: below this many loaded messages everything is rendered as before;
-// above it only the rows around the viewport are mounted (10k-message conversations stay smooth).
-const MODEL_PRESETS = [
-  "claude-opus-4.5",
-  "claude-sonnet-4.5",
-  "gpt-5.2-codex",
-  "gpt-5.2",
-  "gemini-3-pro",
-  "grok-4",
-  "deepseek-v3.2",
-  "qwen3-max",
+const DEMO_DIRECTORY_HUMANS: DirectoryHuman[] = [
+  { id: "usr-zhao", display_name: "赵婷", handle: "zhaoting", email: "zhaoting@xingyu.space" },
+  { id: "usr-zhou", display_name: "周涛", handle: "zhoutao", email: "zhoutao@xingyu.space" },
+  { id: "usr-he", display_name: "何敏", handle: "hemin", email: "hemin@xingyu.space" },
 ];
 
 const MSG_VIRT_THRESHOLD = 120;
@@ -273,7 +306,7 @@ function agentMembers(c: Conversation | undefined) {
 }
 
 function roleLabel(role: string, t: (zh: string, en: string) => string): string {
-  if (role === "owner") return t("群主", "Owner");
+  if (role === "owner") return t("负责人", "Owner");
   if (role === "admin") return t("管理员", "Admin");
   if (role === "readonly") return t("只读", "Read-only");
   return t("成员", "Member");
@@ -281,33 +314,33 @@ function roleLabel(role: string, t: (zh: string, en: string) => string): string 
 
 function auditLabel(action: string, t: (zh: string, en: string) => string): string {
   switch (action) {
-    case "conversation.created": return t("创建群聊", "Group created");
-    case "conversation.updated": return t("修改群设置", "Group settings updated");
-    case "conversation.dissolved": return t("解散群聊", "Group dissolved");
+    case "conversation.created": return t("创建工作室", "Studio created");
+    case "conversation.updated": return t("修改设置", "Settings updated");
+    case "conversation.dissolved": return t("解散工作室", "Studio dissolved");
     case "member.added": return t("添加成员", "Member added");
     case "member.joined": return t("通过邀请加入", "Joined via invite");
-    case "member.removed": return t("移出成员", "Member removed");
-    case "member.left": return t("退出群聊", "Member left");
+    case "member.removed": return t("移出工作室", "Member removed");
+    case "member.left": return t("退出工作室", "Member left");
     case "member.role_changed": return t("调整成员角色", "Member role changed");
     case "member.muted": return t("禁言成员", "Member muted");
     case "member.unmuted": return t("解除禁言", "Member unmuted");
     case "message.retracted": return t("撤回消息", "Message retracted");
     case "message.pinned": return t("置顶消息", "Message pinned");
     case "message.unpinned": return t("取消置顶", "Message unpinned");
-    case "owner.transferred": return t("转让群主", "Ownership transferred");
+    case "owner.transferred": return t("转让负责人", "Ownership transferred");
     case "invite.created": return t("创建邀请链接", "Invite created");
     case "invite.revoked": return t("撤销邀请链接", "Invite revoked");
-    case "join_request.created": return t("提交入群申请", "Join request created");
-    case "join_request.approved": return t("同意入群申请", "Join request approved");
-    case "join_request.rejected": return t("拒绝入群申请", "Join request rejected");
+    case "join_request.created": return t("提交入室申请", "Join request created");
+    case "join_request.approved": return t("批准入室申请", "Join request approved");
+    case "join_request.rejected": return t("拒绝入室申请", "Join request rejected");
     default: return action;
   }
 }
 
 function kindLabel(kind: string, t: (zh: string, en: string) => string): string {
-  if (kind === "dm") return t("单聊", "Direct");
+  if (kind === "dm") return t("直连", "Direct");
   if (kind === "room") return t("频道", "Channel");
-  return t("群聊", "Group");
+  return t("工作室", "Studio");
 }
 
 function msgKindLabel(kind: string, t: (zh: string, en: string) => string): string {
@@ -346,6 +379,16 @@ export default function AgentChat({ demo, locale }: StudioProps) {
   const [query, setQuery] = useState("");
   const [sideMode, setSideMode] = useState<"recent" | "agents">("recent");
   const [collapsedSideAgents, setCollapsedSideAgents] = useState<Record<string, boolean>>({});
+  const [expandedSideAgents, setExpandedSideAgents] = useState<Record<string, boolean>>({});
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [drawerTab, setDrawerTab] = useState<"members" | "sessions" | "settings">("members");
+  const [memberFilter, setMemberFilter] = useState("");
+  const [memberLimit, setMemberLimit] = useState(50);
+  const [govOpenId, setGovOpenId] = useState("");
+  const [expandedAgModels, setExpandedAgModels] = useState<Record<string, boolean>>({});
+  const [modelPopQuery, setModelPopQuery] = useState("");
+  const [dispatchModel, setDispatchModel] = useState("");
+  const [sessDrawerQuery, setSessDrawerQuery] = useState("");
   const [activeId, setActiveId] = useState("");
   const [mobileThread, setMobileThread] = useState(false);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
@@ -516,10 +559,35 @@ export default function AgentChat({ demo, locale }: StudioProps) {
     () => (active?.members ?? []).filter(m => m.member_type === "human").map(m => m.member_id.toLowerCase()).sort().join(","),
     [active],
   );
+  const pushDemoAudit = useCallback((convId: string, action: string, targetId = "") => {
+    if (!demo || !convId) return;
+    setAuditEvents(prev => [{
+      id: "ev-" + Date.now() + "-" + Math.random().toString(36).slice(2, 5),
+      conversation_id: convId,
+      actor_type: "human",
+      actor_id: "me",
+      actor_name: "我",
+      action,
+      target_id: targetId,
+      created_at: new Date().toISOString(),
+    }, ...prev]);
+  }, [demo]);
+
   useEffect(() => {
-    if (demo || active?.kind !== "group" || !canEditMembers) { setHumanResults([]); setHumanErr(""); setHumanBusy(false); return; }
+    if (active?.kind !== "group" || !canEditMembers) { setHumanResults([]); setHumanErr(""); setHumanBusy(false); return; }
     const q = humanQuery.trim();
     if (!q) { setHumanResults([]); setHumanErr(""); setHumanBusy(false); return; }
+    if (demo) {
+      const existing = new Set(humanMemberKey ? humanMemberKey.split(",") : []);
+      const low = q.toLowerCase();
+      setHumanResults(DEMO_DIRECTORY_HUMANS.filter(h =>
+        !existing.has(h.id.toLowerCase()) &&
+        `${h.display_name} ${h.handle || ""} ${h.email || ""}`.toLowerCase().includes(low),
+      ));
+      setHumanErr("");
+      setHumanBusy(false);
+      return;
+    }
     let cancelled = false;
     setHumanBusy(true);
     const timer = window.setTimeout(() => {
@@ -594,27 +662,99 @@ export default function AgentChat({ demo, locale }: StudioProps) {
 
   useEffect(() => {
     if (demo) {
+      const now = Date.now();
+      const iso = (minAgo: number) => new Date(now - minAgo * 60000).toISOString();
+      // Keep "demo-group" strictly as index 0 so chat-msg-virt-check.cjs keeps passing unchanged.
       const demoConvs: Conversation[] = [
         {
           id: "demo-group", kind: "group", room: "demo-group", title: "构建修复小组",
-          description: "前端构建与发布协作群，发版前在此同步进度",
-          created_at: new Date().toISOString(), updated_at: new Date().toISOString(), unread: 1,
+          description: "前端构建、类型检查与发版前协作工作室",
+          announcement: "发版前请在此核对 typecheck 与 Playwright 冒烟结果。",
+          model: "gpt-5.3-codex",
+          my_role: "owner", my_member_id: "me",
+          created_at: iso(1800), updated_at: iso(1), unread: 1,
           members: [
-            { member_type: "human", member_id: "me", role: "owner" },
+            { member_type: "human", member_id: "me", role: "owner", display_name: "张望", handle: "zhangwang" },
+            { member_type: "human", member_id: "usr-lin", role: "admin", display_name: "林晓", handle: "linxiao" },
+            { member_type: "human", member_id: "usr-su", role: "member", display_name: "苏明", handle: "suming" },
             { member_type: "agent", member_id: "agy", role: "member" },
             { member_type: "agent", member_id: "codex", role: "member" },
+            { member_type: "agent", member_id: "claude", role: "member" },
           ],
           last_message: "构建已经通过，我看下类型检查", last_from: "codex",
-          last_at: new Date(Date.now() - 60000).toISOString(),
+          last_at: iso(1),
+        },
+        {
+          id: "demo-oauth", kind: "group", room: "xingyu-core", title: "OAuth 2.1 多租户鉴权与 PKCE 专项评审",
+          description: "统一核查 S256 校验、Refresh Token 族吊销与 RLS 隔离策略",
+          model: "claude-opus-4-6",
+          my_role: "owner", my_member_id: "me",
+          created_at: iso(3200), updated_at: iso(14), unread: 2,
+          members: [
+            { member_type: "human", member_id: "me", role: "owner", display_name: "张望", handle: "zhangwang" },
+            { member_type: "human", member_id: "usr-lin", role: "admin", display_name: "林晓", handle: "linxiao" },
+            { member_type: "agent", member_id: "claude", role: "member" },
+            { member_type: "agent", member_id: "codex", role: "member" },
+          ],
+          last_message: "已确认 PKCE 拒绝 plain challenge，并启用 FORCE RLS", last_from: "claude",
+          last_at: iso(14),
+        },
+        {
+          id: "demo-rag", kind: "group", room: "xingyu-rag", title: "知识库混合检索 HNSW 召回率与冷热分层调优",
+          description: "对比 BM25 + pgvector 融合权重与中文短词分词表现",
+          model: "gemini-2.5-pro",
+          my_role: "admin", my_member_id: "me",
+          created_at: iso(4400), updated_at: iso(42), unread: 0,
+          members: [
+            { member_type: "human", member_id: "me", role: "admin", display_name: "张望", handle: "zhangwang" },
+            { member_type: "human", member_id: "usr-su", role: "owner", display_name: "苏明", handle: "suming" },
+            { member_type: "agent", member_id: "gemini", role: "member" },
+            { member_type: "agent", member_id: "qwen", role: "member" },
+          ],
+          last_message: "ef_search 提升至 64 后短词召回率达到 94.2%", last_from: "gemini",
+          last_at: iso(42),
+        },
+        {
+          id: "demo-dm-claude", kind: "dm", room: "demo-dm-claude", title: "直连 · @claude 架构顾问",
+          model: "claude-opus-4-6",
+          my_role: "owner", my_member_id: "me",
+          created_at: iso(900), updated_at: iso(85), unread: 0,
+          members: [
+            { member_type: "human", member_id: "me", role: "owner", display_name: "张望", handle: "zhangwang" },
+            { member_type: "agent", member_id: "claude", role: "member" },
+          ],
+          last_message: "已整理完 SaaS 工作室右栏治理抽屉的信息层级建议", last_from: "claude",
+          last_at: iso(85),
         },
       ];
       setConversations(demoConvs);
       demoMore.current = {
         "demo-group": [
-          { id: "d1", conversation_id: "demo-group", room: "demo-group", kind: "chat", status: "open", from_agent: "human", to_agents: ["agy"], mentions: ["agy"], body: "@agy 检查一下前端构建", at: new Date(Date.now() - 120000).toISOString() },
-          { id: "d2", conversation_id: "demo-group", room: "demo-group", kind: "result", status: "done", from_agent: "agy", body: "构建已经通过，我看下类型检查", at: new Date(Date.now() - 60000).toISOString() },
+          { id: "d1", conversation_id: "demo-group", room: "demo-group", kind: "chat", status: "open", from_agent: "human", to_agents: ["agy"], mentions: ["agy"], body: "@agy 检查一下前端构建与类型检查", at: iso(12) },
+          { id: "d2", conversation_id: "demo-group", room: "demo-group", kind: "result", status: "done", from_agent: "agy", body: "构建已经通过，我看下类型检查。\n\n```bash\n$ npm run typecheck && npm run build\n✓ built in 3.04s\n```", at: iso(5) },
+          { id: "d3", conversation_id: "demo-group", room: "demo-group", kind: "question", status: "open", from_agent: "codex", body: "发版前请确认本轮默认派单模型策略：\n1. 默认使用主力推理模型 gpt-5.3-codex（推荐）\n2. 优先使用低延迟模型 gpt-5.2-mini\n3. 保持按成员智能体各自默认", at: iso(1) },
+        ],
+        "demo-oauth": [
+          { id: "o1", conversation_id: "demo-oauth", room: "xingyu-core", kind: "dispatch", status: "claimed", from_agent: "human", to_agents: ["claude"], body: "@claude 核查 OAuth PKCE S256 与 user_contacts RLS 策略", at: iso(25) },
+          { id: "o2", conversation_id: "demo-oauth", room: "xingyu-core", kind: "result", status: "done", from_agent: "claude", model: "claude-opus-4-6", body: "已确认 PKCE 拒绝 plain challenge，并启用 FORCE RLS。\n\n```diff\n--- a/engine/internal/auth/pkce.go\n+++ b/engine/internal/auth/pkce.go\n@@ -41,4 +41,5 @@\n-    if method == \"plain\" { return verifyPlain(verifier, challenge) }\n+    if method != \"S256\" { return ErrUnsupportedChallengeMethod }\n```", at: iso(14) },
+        ],
+        "demo-rag": [
+          { id: "r1", conversation_id: "demo-rag", room: "xingyu-rag", kind: "result", status: "done", from_agent: "gemini", model: "gemini-2.5-pro", body: "ef_search 提升至 64 后短词召回率达到 94.2%，P95 延迟维持在 18ms 以内。", at: iso(42) },
+        ],
+        "demo-dm-claude": [
+          { id: "c1", conversation_id: "demo-dm-claude", room: "demo-dm-claude", kind: "result", status: "done", from_agent: "claude", model: "claude-opus-4-6", body: "已整理完 SaaS 工作室右栏治理抽屉的信息层级建议：顶栏精简至 5 个高频入口，成员治理与智能体模型矩阵统一收进右侧抽屉。", at: iso(85) },
         ],
       };
+      setInvites([
+        { id: "inv-demo-1", conversation_id: "demo-group", token: "xy_inv_build_9a2c", requires_approval: false, max_uses: 10, uses: 2, created_at: iso(400), join_path: "/studio?view=chat&invite=xy_inv_build_9a2c" },
+      ]);
+      setJoinRequests([
+        { id: "jr-demo-1", user_id: "usr-zhao", display_name: "赵婷", status: "pending", created_at: iso(35) },
+      ]);
+      setAuditEvents([
+        { id: "ev-demo-1", conversation_id: "demo-group", actor_type: "human", actor_id: "me", actor_name: "张望", action: "conversation.created", created_at: iso(1800) },
+        { id: "ev-demo-2", conversation_id: "demo-group", actor_type: "human", actor_id: "me", actor_name: "张望", action: "member.added", target_id: "林晓 / 苏明", created_at: iso(1760) },
+      ]);
       if (typeof window !== "undefined") {
         const perfN = Math.floor(Number(new URLSearchParams(window.location.search).get("perf") || 0));
         if (Number.isFinite(perfN) && perfN > 0) {
@@ -673,13 +813,31 @@ export default function AgentChat({ demo, locale }: StudioProps) {
   }, [demo, refreshConversations]);
 
   useEffect(() => {
-    if (!searchOpen || !features.conv_search || demo || !searchQuery.trim() || (searchScope === "conv" && !activeId)) {
+    if (!searchOpen || !features.conv_search || !searchQuery.trim() || (searchScope === "conv" && !activeId)) {
       setSearchHits([]);
       setSearchLoading(false);
       setSearchErr("");
       return;
     }
     const q = searchQuery.trim();
+    if (demo) {
+      const low = q.toLowerCase();
+      const hits: SearchHit[] = [];
+      const pool = searchScope === "all" ? conversations : conversations.filter(c => c.id === activeId);
+      for (const cv of pool) {
+        const msgs = cv.id === activeId ? messages : (demoMore.current[cv.id] ?? []);
+        for (const m of msgs) {
+          if (m.retracted) continue;
+          if (String(m.body || "").toLowerCase().includes(low)) {
+            hits.push({ conversation_id: cv.id, conversation_title: cv.title || kindLabel(cv.kind, t), conversation_kind: cv.kind, message: m });
+          }
+        }
+      }
+      setSearchHits(hits.slice(0, 30));
+      setSearchLoading(false);
+      setSearchErr("");
+      return;
+    }
     let alive = true;
     setSearchLoading(true);
     setSearchErr("");
@@ -699,8 +857,15 @@ export default function AgentChat({ demo, locale }: StudioProps) {
   }, [searchOpen, searchQuery, searchScope, activeId, demo, features.conv_search]);
 
   useEffect(() => {
-    if (!tasksOpen || !features.conv_tasks || demo || !activeId) {
+    if (!tasksOpen || !features.conv_tasks || !activeId) {
       setTasks([]);
+      setTasksLoading(false);
+      setTasksErr("");
+      return;
+    }
+    if (demo) {
+      const list = messages.filter(m => !m.retracted && (m.kind === "dispatch" || m.kind === "handoff" || m.kind === "question"));
+      setTasks(taskFilter ? list.filter(m => String(m.status || "open").toLowerCase() === taskFilter) : list);
       setTasksLoading(false);
       setTasksErr("");
       return;
@@ -1119,13 +1284,18 @@ export default function AgentChat({ demo, locale }: StudioProps) {
         const msg: ChatMessage = {
           id: "local-" + Date.now(), conversation_id: activeId, room: activeId,
           kind: "chat", status: "open", from_agent: "human", body: text, at: new Date().toISOString(),
+          ...(dispatchModel ? { model: dispatchModel } : {}),
           ...(replyTo ? { reply_to_id: replyTo.id } : {}),
         };
         const next = [...(demoMore.current[activeId] ?? []), msg];
         demoMore.current[activeId] = next;
         setMessages(next);
       } else {
-        const msg = await postMessage(activeId, { body: text, ...(replyTo ? { reply_to_id: replyTo.id } : {}) });
+        const msg = await postMessage(activeId, {
+          body: text,
+          ...(dispatchModel ? { model: dispatchModel } : {}),
+          ...(replyTo ? { reply_to_id: replyTo.id } : {}),
+        });
         if (mentionOnly) {
           await syncLatest(activeId);
         } else {
@@ -1134,6 +1304,7 @@ export default function AgentChat({ demo, locale }: StudioProps) {
         void refreshConversations();
       }
       setInput("");
+      setDispatchModel("");
       setMentionOpen(false);
       setReplyTarget(null);
       stickBottomRef.current = true;
@@ -1143,7 +1314,7 @@ export default function AgentChat({ demo, locale }: StudioProps) {
     } finally {
       setSending(false);
     }
-  }, [active, activeId, demo, input, mentionOnly, refreshConversations, replyTarget, scrollToBottom, sending, syncLatest]);
+  }, [active, activeId, demo, dispatchModel, input, mentionOnly, refreshConversations, replyTarget, scrollToBottom, sending, syncLatest]);
 
   const runTask = useCallback(async (messageId: string, action: TaskAction) => {
     if (!activeId || taskBusy) return;
@@ -1345,6 +1516,14 @@ export default function AgentChat({ demo, locale }: StudioProps) {
 
   async function onAddMember() {
     if (!activeId || !memberPick) return;
+    if (demo) {
+      setConversations(prev => prev.map(c => c.id === activeId
+        ? { ...c, members: [...c.members, { member_type: "agent", member_id: memberPick, role: "member" }] }
+        : c));
+      pushDemoAudit(activeId, "member.added", "@" + memberPick);
+      setMemberPick("");
+      return;
+    }
     try {
       await addMember(activeId, "agent", memberPick);
       setMemberPick("");
@@ -1355,7 +1534,16 @@ export default function AgentChat({ demo, locale }: StudioProps) {
   }
 
   async function onAddHumanMember(h: DirectoryHuman) {
-    if (!activeId || demo) return;
+    if (!activeId) return;
+    if (demo) {
+      setConversations(prev => prev.map(c => c.id === activeId
+        ? { ...c, members: [...c.members, { member_type: "human", member_id: h.id, role: "member", display_name: h.display_name, handle: h.handle }] }
+        : c));
+      pushDemoAudit(activeId, "member.added", h.display_name);
+      setHumanQuery("");
+      setHumanResults([]);
+      return;
+    }
     try {
       await addMember(activeId, "human", h.id);
       setHumanQuery("");
@@ -1368,10 +1556,18 @@ export default function AgentChat({ demo, locale }: StudioProps) {
 
   async function onRemoveMember(handle: string, memberType: "agent" | "human" = "agent", label?: string) {
     if (!activeId) return;
-    if (demo) return;
-    if (typeof window !== "undefined" && !window.confirm(t("将 ", "Remove ") + (label || "@" + handle) + t(" 移出群聊？历史消息会保留。", " from this group? Messages are kept."))) return;
+    if (typeof window !== "undefined" && !window.confirm(t("将 ", "Remove ") + (label || "@" + handle) + t(" 移出工作室？历史消息会保留。", " from this studio? Messages are kept."))) return;
+    if (demo) {
+      setConversations(prev => prev.map(c => c.id === activeId
+        ? { ...c, members: c.members.filter(m => !(m.member_type === memberType && m.member_id === handle)) }
+        : c));
+      pushDemoAudit(activeId, "member.removed", label || handle);
+      setGovOpenId("");
+      return;
+    }
     try {
       await removeMember(activeId, handle, memberType);
+      setGovOpenId("");
       await reloadActiveConversation(activeId);
     } catch (e) {
       setError(errText(e));
@@ -1379,9 +1575,17 @@ export default function AgentChat({ demo, locale }: StudioProps) {
   }
 
   async function onUpdateMember(memberId: string, patch: { role?: string; muted?: boolean }, label?: string) {
-    if (!activeId || demo) return;
+    if (!activeId) return;
     if (patch.role === "readonly" && typeof window !== "undefined" && !window.confirm(t("将 ", "Set ") + (label || memberId.slice(0, 8)) + t(" 设为只读成员？只读成员不能发言。", " as read-only? They cannot send messages."))) return;
-    if (patch.muted && typeof window !== "undefined" && !window.confirm(t("禁言 ", "Mute ") + (label || memberId.slice(0, 8)) + t("？禁言期间不能在本群发言，可随时解除。", " in this group? They cannot post until unmuted."))) return;
+    if (patch.muted && typeof window !== "undefined" && !window.confirm(t("禁言 ", "Mute ") + (label || memberId.slice(0, 8)) + t("？禁言期间不能在本工作室发言，可随时解除。", " in this studio? They cannot post until unmuted."))) return;
+    if (demo) {
+      setConversations(prev => prev.map(c => c.id === activeId
+        ? { ...c, members: c.members.map(m => (m.member_id === memberId ? { ...m, ...(patch.role ? { role: patch.role } : {}), ...(typeof patch.muted === "boolean" ? { muted: patch.muted } : {}) } : m)) }
+        : c));
+      if (patch.role) pushDemoAudit(activeId, "member.role_changed", `${label || memberId} → ${roleLabel(patch.role, t)}`);
+      if (typeof patch.muted === "boolean") pushDemoAudit(activeId, patch.muted ? "member.muted" : "member.unmuted", label || memberId);
+      return;
+    }
     try {
       await updateMember(activeId, memberId, patch);
       await reloadActiveConversation(activeId);
@@ -1609,6 +1813,11 @@ export default function AgentChat({ demo, locale }: StudioProps) {
     if (!activeId || digesting) return;
     setDigesting(true);
     setDigestNote("");
+    if (demo) {
+      setDigestNote(t(`已沉淀《${active?.title || "工作室摘要"}》：${messages.length} 条消息`, `Saved “${active?.title || "Summary"}”: ${messages.length} messages`));
+      setDigesting(false);
+      return;
+    }
     try {
       const res = await digestConversation(activeId);
       const extra = res.redaction_findings > 0 ? t("，已脱敏 " + res.redaction_findings + " 处敏感信息", " · " + res.redaction_findings + " secrets redacted") : "";
@@ -1625,6 +1834,12 @@ export default function AgentChat({ demo, locale }: StudioProps) {
     const next = !active.auto_digest;
     setAutoDigestBusy(true);
     setError("");
+    if (demo) {
+      setConversations(prev => prev.map(c => (c.id === active.id ? { ...c, auto_digest: next } : c)));
+      setDigestNote(next ? t("已开启自动沉淀。", "Auto-digest on.") : t("已关闭自动沉淀。", "Auto-digest off."));
+      setAutoDigestBusy(false);
+      return;
+    }
     try {
       const res = await setConversationAutoDigest(active.id, next);
       const val = typeof res.auto_digest === "boolean" ? res.auto_digest : next;
@@ -1643,12 +1858,20 @@ export default function AgentChat({ demo, locale }: StudioProps) {
     if (next === String(active.announcement || "").trim()) { setAnnounceOpen(false); return; }
     setAnnounceBusy(true);
     setError("");
+    if (demo) {
+      setConversations(prev => prev.map(c => (c.id === active.id ? { ...c, announcement: next } : c)));
+      pushDemoAudit(active.id, "conversation.updated", "announcement");
+      setAnnounceOpen(false);
+      setDigestNote(next ? t("工作室公告已更新。", "Announcement updated.") : t("工作室公告已清空。", "Announcement cleared."));
+      setAnnounceBusy(false);
+      return;
+    }
     try {
       const res = await setConversationAnnouncement(active.id, next);
       const val = typeof res.announcement === "string" ? res.announcement : next;
       setConversations(prev => prev.map(c => (c.id === active.id ? { ...c, announcement: val } : c)));
       setAnnounceOpen(false);
-      setDigestNote(val ? t("群公告已更新。", "Announcement updated.") : t("群公告已清空。", "Announcement cleared."));
+      setDigestNote(val ? t("工作室公告已更新。", "Announcement updated.") : t("工作室公告已清空。", "Announcement cleared."));
     } catch (e) {
       setError(errText(e));
     } finally {
@@ -1656,12 +1879,20 @@ export default function AgentChat({ demo, locale }: StudioProps) {
     }
   }
 
-  async function saveModel() {
-    if (!active || modelBusy || demo) return;
-    const next = modelDraft.trim();
+  async function saveModel(overrideVal?: string) {
+    if (!active || modelBusy) return;
+    const next = (overrideVal !== undefined ? overrideVal : modelDraft).trim();
     if (next === String(active.model || "").trim()) { setModelOpen(false); return; }
     setModelBusy(true);
     setError("");
+    if (demo) {
+      setConversations(prev => prev.map(c => (c.id === active.id ? { ...c, model: next } : c)));
+      pushDemoAudit(active.id, "conversation.updated", next || "default model");
+      setModelOpen(false);
+      setDigestNote(next ? t("会话默认模型已设为 " + next, "Default model set to " + next) : t("已恢复默认模型。", "Default model cleared."));
+      setModelBusy(false);
+      return;
+    }
     try {
       const res = await setConversationModel(active.id, next);
       const val = typeof res.model === "string" ? res.model : next;
@@ -1676,15 +1907,23 @@ export default function AgentChat({ demo, locale }: StudioProps) {
   }
 
   async function saveGroupProfile() {
-    if (!active || profileBusy || demo) return;
+    if (!active || profileBusy) return;
     const title = profileTitle.trim();
     const description = profileDesc.trim();
     const avatar = profileAvatar.trim();
-    if (!title) { setProfileErr(t("群名称不能为空。", "Group name is required.")); return; }
-    if (avatar && !/^https?:\/\/\S+$/i.test(avatar)) { setProfileErr(t("群头像需为 http(s) 链接。", "Avatar URL must start with http(s)://")); return; }
+    if (!title) { setProfileErr(t("工作室名称不能为空。", "Studio name is required.")); return; }
+    if (avatar && !/^https?:\/\/\S+$/i.test(avatar)) { setProfileErr(t("头像需为 http(s) 链接。", "Avatar URL must start with http(s)://")); return; }
     if (title === String(active.title || "").trim() && description === String(active.description || "").trim() && avatar === String(active.avatar_url || "").trim()) { setProfileOpen(false); return; }
     setProfileBusy(true);
     setProfileErr("");
+    if (demo) {
+      setConversations(prev => prev.map(c => (c.id === active.id ? { ...c, title, description, avatar_url: avatar } : c)));
+      pushDemoAudit(active.id, "conversation.updated", title);
+      setProfileOpen(false);
+      setDigestNote(t("工作室资料已更新。", "Studio profile updated."));
+      setProfileBusy(false);
+      return;
+    }
     try {
       const res = await setConversationProfile(active.id, { title, description, avatar_url: avatar });
       const valTitle = typeof res.title === "string" ? res.title : title;
@@ -1692,7 +1931,7 @@ export default function AgentChat({ demo, locale }: StudioProps) {
       const valAvatar = typeof res.avatar_url === "string" ? res.avatar_url : avatar;
       setConversations(prev => prev.map(c => (c.id === active.id ? { ...c, title: valTitle, description: valDesc, avatar_url: valAvatar } : c)));
       setProfileOpen(false);
-      setDigestNote(t("群资料已更新。", "Group profile updated."));
+      setDigestNote(t("工作室资料已更新。", "Studio profile updated."));
     } catch (e) {
       setProfileErr(errText(e));
     } finally {
@@ -1701,8 +1940,14 @@ export default function AgentChat({ demo, locale }: StudioProps) {
   }
 
   async function onSlowModeChange(seconds: number) {
-    if (!active || demo) return;
+    if (!active) return;
     setError("");
+    if (demo) {
+      setConversations(prev => prev.map(c => (c.id === active.id ? { ...c, slow_mode_seconds: seconds } : c)));
+      pushDemoAudit(active.id, "conversation.updated", seconds ? `慢速 ${seconds}s` : "关闭慢速");
+      setDigestNote(seconds ? t(`已开启慢速模式：${seconds} 秒`, `Slow mode: ${seconds}s`) : t("已关闭慢速模式。", "Slow mode off."));
+      return;
+    }
     try {
       const res = await setConversationSlowMode(active.id, seconds);
       const val = typeof res.slow_mode_seconds === "number" ? res.slow_mode_seconds : seconds;
@@ -1714,51 +1959,81 @@ export default function AgentChat({ demo, locale }: StudioProps) {
   }
 
   async function onToggleGroupMute() {
-    if (!active || demo) return;
+    if (!active) return;
     const on = !!active.muted_all && (!active.muted_all_until || new Date(active.muted_all_until).getTime() > Date.now());
-    if (!window.confirm(on ? t("解除全员禁言？", "Unmute everyone?") : t("开启全员禁言？除群主和管理员外，其他成员将不能发言。", "Mute everyone except owner/admin?"))) return;
+    if (!window.confirm(on ? t("解除全员禁言？", "Unmute everyone?") : t("开启全员禁言？除负责人和管理员外，其他成员将不能发言。", "Mute everyone except owner/admin?"))) return;
     setError("");
+    if (demo) {
+      setConversations(prev => prev.map(c => (c.id === active.id ? { ...c, muted_all: !on } : c)));
+      pushDemoAudit(active.id, "conversation.updated", !on ? "全员禁言" : "解除全员禁言");
+      setDigestNote(!on ? t("已开启全员禁言。", "Studio muted for members.") : t("已解除全员禁言。", "Studio unmuted."));
+      return;
+    }
     try {
       const res = await setGroupMutedAll(active.id, !on);
       setConversations(prev => prev.map(c => (c.id === active.id ? { ...c, muted_all: res.muted_all, muted_all_until: res.muted_all_until || "" } : c)));
-      setDigestNote(res.muted_all ? t("已开启全员禁言。", "Group muted for members.") : t("已解除全员禁言。", "Group unmuted."));
+      setDigestNote(res.muted_all ? t("已开启全员禁言。", "Studio muted for members.") : t("已解除全员禁言。", "Studio unmuted."));
     } catch (e) {
       setError(errText(e));
     }
   }
 
   async function onToggleArchive() {
-    if (!active || demo) return;
+    if (!active) return;
     const next = !active.archived;
-    if (!window.confirm(next ? t("归档群聊？归档后所有成员都不能发言，可随时取消归档。", "Archive this group? All members will be read-only until unarchived.") : t("取消归档？成员将恢复发言。", "Unarchive this group?"))) return;
+    if (!window.confirm(next ? t("归档工作室？归档后所有成员都不能发言，可随时取消归档。", "Archive this studio? All members will be read-only until unarchived.") : t("取消归档？成员将恢复发言。", "Unarchive this studio?"))) return;
     setError("");
+    if (demo) {
+      setConversations(prev => prev.map(c => (c.id === active.id ? { ...c, archived: next } : c)));
+      pushDemoAudit(active.id, "conversation.updated", next ? "归档" : "取消归档");
+      setDigestNote(next ? t("工作室已归档，当前为只读。", "Studio archived (read-only).") : t("已取消归档。", "Studio unarchived."));
+      return;
+    }
     try {
       const res = await setConversationArchived(active.id, next);
       const val = typeof res.archived === "boolean" ? res.archived : next;
       setConversations(prev => prev.map(c => (c.id === active.id ? { ...c, archived: val } : c)));
-      setDigestNote(val ? t("群聊已归档，当前为只读。", "Group archived (read-only).") : t("已取消归档。", "Group unarchived."));
+      setDigestNote(val ? t("工作室已归档，当前为只读。", "Studio archived (read-only).") : t("已取消归档。", "Studio unarchived."));
     } catch (e) {
       setError(errText(e));
     }
   }
 
-  async function onTransferOwner(memberId: string) {
-    if (!active || demo || !memberId) return;
-    if (!window.confirm(t("确认转让群主？转让后你将成为管理员。", "Transfer group ownership? You will become an admin."))) return;
+  async function onTransferOwner(memberId: string, label?: string) {
+    if (!active || !memberId) return;
+    if (!window.confirm(t(`确认将负责人转让给「${label || memberId}」？转让后你将成为管理员。`, "Transfer studio ownership? You will become an admin."))) return;
     setError("");
+    if (demo) {
+      setConversations(prev => prev.map(c => c.id === active.id ? {
+        ...c,
+        my_role: "admin",
+        members: c.members.map(m => m.member_type !== "human" ? m : m.member_id === memberId ? { ...m, role: "owner" } : m.role === "owner" ? { ...m, role: "admin" } : m),
+      } : c));
+      pushDemoAudit(active.id, "owner.transferred", label || memberId);
+      setGovOpenId("");
+      setDigestNote(t("已转让负责人。", "Ownership transferred."));
+      return;
+    }
     try {
       await transferConversationOwner(active.id, memberId);
       await refreshConversations();
-      setDigestNote(t("已转让群主。", "Group ownership transferred."));
+      setGovOpenId("");
+      setDigestNote(t("已转让负责人。", "Ownership transferred."));
     } catch (e) {
       setError(errText(e));
     }
   }
 
   async function onLeaveGroup() {
-    if (!active || demo) return;
-    if (!window.confirm(t("退出该群聊？退出后将不再收到群消息。", "Leave this group? You will stop receiving its messages."))) return;
+    if (!active) return;
+    if (!window.confirm(t("退出该工作室？退出后将不再收到消息。", "Leave this studio? You will stop receiving its messages."))) return;
     setError("");
+    if (demo) {
+      msgCacheRef.current.delete(active.id);
+      setConversations(prev => prev.filter(c => c.id !== active.id));
+      if (activeId === active.id) { setActiveId(""); msgOwnerRef.current = ""; setMessages([]); }
+      return;
+    }
     try {
       await leaveConversation(active.id);
       msgCacheRef.current.delete(active.id);
@@ -1770,15 +2045,22 @@ export default function AgentChat({ demo, locale }: StudioProps) {
   }
 
   async function onDissolveGroup() {
-    if (!active || demo || active.my_role !== "owner") return;
-    if (!window.confirm(t("确认解散该群聊？解散后所有成员都无法再访问，邀请链接立即失效，且不可恢复。", "Dissolve this group? Every member loses access, invite links stop working, and this cannot be undone."))) return;
+    if (!active || active.my_role !== "owner") return;
+    if (!window.confirm(t("确认解散该工作室？解散后所有成员都无法再访问，邀请链接立即失效，且不可恢复。", "Dissolve this studio? Every member loses access, invite links stop working, and this cannot be undone."))) return;
     setError("");
+    if (demo) {
+      msgCacheRef.current.delete(active.id);
+      setConversations(prev => prev.filter(c => c.id !== active.id));
+      if (activeId === active.id) { setActiveId(""); msgOwnerRef.current = ""; setMessages([]); }
+      setDigestNote(t("工作室已解散。", "Studio dissolved."));
+      return;
+    }
     try {
       await dissolveConversation(active.id);
       msgCacheRef.current.delete(active.id);
       setConversations(prev => prev.filter(c => c.id !== active.id));
       if (activeId === active.id) { setActiveId(""); msgOwnerRef.current = ""; setMessages([]); }
-      setDigestNote(t("群聊已解散。", "Group dissolved."));
+      setDigestNote(t("工作室已解散。", "Studio dissolved."));
     } catch (e) {
       setError(errText(e));
     }
@@ -1843,10 +2125,20 @@ export default function AgentChat({ demo, locale }: StudioProps) {
   }
 
   async function onCreateInvite() {
-    if (!active || demo || inviteBusy) return;
+    if (!active || inviteBusy) return;
     setInviteBusy(true);
     setInviteErr("");
     setInviteNote("");
+    if (demo) {
+      const tok = "xy_inv_" + Math.random().toString(36).slice(2, 10);
+      const maxUses = parseInt(inviteMaxUses, 10) || 0;
+      const inv: GroupInvite = { id: "inv-" + Date.now(), conversation_id: active.id, token: tok, requires_approval: inviteApproval, max_uses: maxUses, uses: 0, created_at: new Date().toISOString(), join_path: "/studio?view=chat&invite=" + tok };
+      setInvites(prev => [inv, ...prev]);
+      pushDemoAudit(active.id, "invite.created", tok);
+      setInviteNote(t("已生成邀请链接：" + window.location.origin + inv.join_path, "Invite link created."));
+      setInviteBusy(false);
+      return;
+    }
     try {
       const maxUses = parseInt(inviteMaxUses, 10) || 0;
       const inv = await createInvite(active.id, { requires_approval: inviteApproval, max_uses: maxUses });
@@ -1871,9 +2163,15 @@ export default function AgentChat({ demo, locale }: StudioProps) {
   }
 
   async function onRevokeInvite(inviteId: string) {
-    if (!active || demo) return;
+    if (!active) return;
     if (!window.confirm(t("撤销这条邀请链接？撤销后其他人无法再通过它加入。", "Revoke this invite link?"))) return;
     setInviteErr("");
+    if (demo) {
+      setInvites(prev => prev.map(inv => (inv.id === inviteId ? { ...inv, revoked_at: new Date().toISOString() } : inv)));
+      pushDemoAudit(active.id, "invite.revoked", inviteId);
+      setInviteNote(t("已撤销邀请链接。", "Invite link revoked."));
+      return;
+    }
     try {
       await revokeInvite(active.id, inviteId);
       await loadInvites(active.id);
@@ -1884,13 +2182,26 @@ export default function AgentChat({ demo, locale }: StudioProps) {
   }
 
   async function onDecideJoinRequest(requestId: string, approve: boolean) {
-    if (!active || demo) return;
+    if (!active) return;
     setInviteErr("");
+    if (demo) {
+      const req = joinRequests.find(r => r.id === requestId);
+      setJoinRequests(prev => prev.filter(r => r.id !== requestId));
+      if (approve && req) {
+        setConversations(prev => prev.map(c => c.id === active.id ? {
+          ...c,
+          members: [...c.members, { member_type: "human", member_id: req.user_id, role: "member", display_name: req.display_name }],
+        } : c));
+      }
+      pushDemoAudit(active.id, approve ? "join_request.approved" : "join_request.rejected", req?.display_name || requestId);
+      setInviteNote(approve ? t("已批准入室申请。", "Join request approved.") : t("已拒绝入室申请。", "Join request rejected."));
+      return;
+    }
     try {
       await decideJoinRequest(active.id, requestId, approve);
       await loadInvites(active.id);
       if (approve) await refreshConversations();
-      setInviteNote(approve ? t("已同意入群申请。", "Join request approved.") : t("已拒绝入群申请。", "Join request rejected."));
+      setInviteNote(approve ? t("已批准入室申请。", "Join request approved.") : t("已拒绝入室申请。", "Join request rejected."));
     } catch (e) {
       setInviteErr(errText(e));
     }
@@ -2075,6 +2386,9 @@ export default function AgentChat({ demo, locale }: StudioProps) {
         {sideMode === "agents" && filtered.length > 0 && <div className="xm-ag-tree">
           {convsByAgent.map(g => {
             const folded = Boolean(collapsedSideAgents[g.handle]);
+            const showAll = Boolean(expandedSideAgents[g.handle]);
+            const shownConvs = showAll ? g.convs : g.convs.slice(0, 8);
+            const hiddenCnt = Math.max(0, g.convs.length - shownConvs.length);
             return <div key={g.handle} className="xm-ag-group">
               <button type="button" className="xm-ag-head" aria-expanded={!folded} onClick={() => setCollapsedSideAgents(prev => ({ ...prev, [g.handle]: !folded }))}>
                 <span>{folded ? "▸" : "▾"}</span>
@@ -2082,13 +2396,15 @@ export default function AgentChat({ demo, locale }: StudioProps) {
                 <small>{g.convs.length} {t("个会话", "")}</small>
               </button>
               {!folded && <div className="xm-ag-items">
-                {g.convs.map(c => {
+                {shownConvs.map(c => {
                   const title = c.title || kindLabel(c.kind, t);
-                  return <button key={c.id} type="button" className={"xm-ag-conv" + (c.id === activeId ? " is-active" : "")} title={title} onClick={() => { setMobileThread(true); void selectConversation(c.id); }}>
-                    <span className="xm-line-1">{title}</span>
-                    <time>{clock(c.last_at || c.updated_at)}</time>
+                  return <button key={c.id} type="button" className={"xm-ag-conv xm-ag-conv-2" + (c.id === activeId ? " is-active" : "")} title={title} onClick={() => { setMobileThread(true); void selectConversation(c.id); }}>
+                    <span className="xm-line-2">{title}</span>
+                    <span className="xm-ag-conv-meta"><span>{kindLabel(c.kind, t)}</span><time>{clock(c.last_at || c.updated_at)}</time></span>
                   </button>;
                 })}
+                {hiddenCnt > 0 && <button type="button" className="xm-ag-more" onClick={() => setExpandedSideAgents(prev => ({ ...prev, [g.handle]: true }))}>{t(`展开其余 ${hiddenCnt} 个会话`, `Show ${hiddenCnt} more`)}</button>}
+                {showAll && g.convs.length > 8 && <button type="button" className="xm-ag-more" onClick={() => setExpandedSideAgents(prev => ({ ...prev, [g.handle]: false }))}>{t("收起会话列表", "Show less")}</button>}
               </div>}
             </div>;
           })}
@@ -2155,316 +2471,103 @@ export default function AgentChat({ demo, locale }: StudioProps) {
         <p>{t("在群聊里 @Agent 派任务：既可以找自己的 Agent，也可以找组织内其他成员的 Agent；Agent 只读发给自己的消息和广播，不浪费 token。", "Mention an agent in a group chat — yours or one shared by another organization member. Agents only read messages addressed to them plus broadcasts, so tokens stay low.")}</p>
         <button className="xm-cta" onClick={() => setNewOpen(true)}><Icon name="plus" size={16} />{t("新建会话", "New conversation")}</button>
       </div> : <>
-        <header className="xm-main-head">
-          <div className="xm-main-title">
+        <header className="xm-head-bar">
+          <div className="xm-head-left">
             <button type="button" className="xm-mobile-back" onClick={() => setMobileThread(false)} aria-label={t("返回会话列表", "Back to conversations")}>
               <Icon name="arrow" size={16} />
             </button>
-            {active.kind === "group" && active.avatar_url && <img className="xm-main-avatar" src={active.avatar_url} alt="" loading="lazy" />}
-            <strong>{active.title || kindLabel(active.kind, t)}</strong>
-            <span className="xm-kind-pill">{kindLabel(active.kind, t)}</span>
+            <div className="xm-head-titles">
+              <div className="xm-main-title">
+                {active.kind === "group" && active.avatar_url && <img className="xm-main-avatar" src={active.avatar_url} alt="" loading="lazy" />}
+                <strong title={active.title || kindLabel(active.kind, t)}>{active.title || kindLabel(active.kind, t)}</strong>
+                <span className="xm-kind-pill">{kindLabel(active.kind, t)}</span>
+              </div>
+              <div className="xm-head-sub">
+                {active.kind === "dm"
+                  ? (active.model ? t(`默认模型 ${active.model}`, `Default ${active.model}`) : t("直连会话", "Direct conversation"))
+                  : t(`${activeHumans.length} 位成员 · ${activeAgents.length} 个在室智能体${active.description ? " · " + active.description : ""}`, `${activeHumans.length} members · ${activeAgents.length} agents`)}
+              </div>
+            </div>
           </div>
-          {active.kind === "group" && active.description && <div className="xm-main-desc" title={active.description}>{active.description}</div>}
-          <div className="xm-main-actions">
-            <button
-              type="button"
-              className={"xm-digest-btn" + (membersOpen ? " is-on" : "")}
-              title={t("查看成员并管理角色、禁言与添加成员", "View members, manage roles, mute and add people")}
-              onClick={() => setMembersOpen(v => !v)}
-            ><Icon name="users" size={13} /> {t("成员", "Members")} ({activeMembers.length})</button>
-            {active.kind === "group" && canManageGroup && features.conv_rename && <button
-              className={"xm-digest-btn" + (profileOpen ? " is-on" : "")}
-              disabled={demo}
-              title={t("编辑群名称、群简介与群头像", "Edit group name, description and avatar")}
-              onClick={() => { setProfileTitle(active.title || ""); setProfileDesc(active.description || ""); setProfileAvatar(active.avatar_url || ""); setProfileErr(""); setProfileOpen(v => !v); }}
-            >{profileOpen ? t("关闭群资料", "Close profile") : t("群资料", "Profile")}</button>}
-            {active.kind === "group" && features.conv_rename && <button
-              className={"xm-digest-btn" + (announceOpen ? " is-on" : "")}
-              disabled={demo}
-              title={t("编辑群公告，展示在群聊顶部", "Edit the announcement shown at the top of this group")}
-              onClick={() => { setAnnounceDraft(active.announcement || ""); setAnnounceOpen(v => !v); }}
-            >{announceOpen ? t("关闭公告", "Close notice") : t("群公告", "Announcement")}</button>}
-            {active.kind === "group" && canManageGroup && <button
-              className={"xm-digest-btn" + (invitesOpen ? " is-on" : "")}
-              disabled={demo}
-              title={t("邀请链接与入群审批", "Invite links and join requests")}
-              onClick={() => void toggleInvites()}
-            >{invitesOpen ? t("关闭邀请", "Close invites") : t("邀请", "Invite")}</button>}
-            {active.kind === "group" && canManageGroup && <button
-              className={"xm-digest-btn" + (auditOpen ? " is-on" : "")}
-              disabled={demo}
-              title={t("查看群管理操作日志", "View group management audit log")}
-              onClick={() => void toggleAudit()}
-            >{auditOpen ? t("关闭日志", "Close log") : t("操作日志", "Audit log")}</button>}
-            {active.kind === "group" && canManageGroup && <select
-              className="xm-slow-select"
-              value={String(active.slow_mode_seconds || 0)}
-              disabled={demo}
-              title={t("慢速模式：限制普通成员发言间隔", "Slow mode: throttle regular members")}
-              onChange={e => void onSlowModeChange(parseInt(e.target.value, 10) || 0)}
-            >
-              {[[0, t("慢速：关", "Slow: off")], [5, t("慢速 5s", "Slow 5s")], [10, t("慢速 10s", "Slow 10s")], [30, t("慢速 30s", "Slow 30s")], [60, t("慢速 60s", "Slow 60s")]].map(([v, label]) => (
-                <option key={String(v)} value={String(v)}>{label}</option>
-              ))}
-            </select>}
-            {active.kind === "group" && canManageGroup && <button
-              className={"xm-digest-btn" + (active.muted_all && (!active.muted_all_until || new Date(active.muted_all_until).getTime() > Date.now()) ? " is-on" : "")}
-              disabled={demo}
-              title={t("全员禁言：仅群主和管理员可发言", "Mute all members except owner/admin")}
-              onClick={() => void onToggleGroupMute()}
-            >{active.muted_all && (!active.muted_all_until || new Date(active.muted_all_until).getTime() > Date.now()) ? t("解除全员禁言", "Unmute all") : t("全员禁言", "Mute all")}</button>}
-            {!demo && <button
-              className={"xm-digest-btn" + (mentionOnly ? " is-on" : "")}
-              title={t("只看 @我 和 @全体成员 的消息", "Show only messages that mention me or everyone")}
-              onClick={() => void toggleMentionOnly()}
-            >{mentionOnly ? t("查看全部", "Show all") : t("@我", "@Me")}</button>}
-            {features.conv_tasks && <button
-              className={"xm-digest-btn" + (tasksOpen ? " is-on" : "")}
-              disabled={demo}
-              title={t("查看本会话任务卡片", "View task cards in this chat")}
-              onClick={() => { setTasksOpen(v => { if (!v) { setSearchOpen(false); setSearchQuery(""); } return !v; }); }}
-            >{tasksOpen ? t("关闭任务", "Close tasks") : t("任务", "Tasks")}</button>}
+          <div className="xm-head-right">
             {features.conv_search && <button
-              className={"xm-digest-btn" + (searchOpen ? " is-on" : "")}
-              disabled={demo}
+              type="button"
+              className={"xm-tool-btn" + (searchOpen ? " is-on" : "")}
               title={t("搜索消息（本会话或全局）", "Search messages (this chat or all)")}
               onClick={() => { setSearchOpen(v => { if (!v) setTasksOpen(false); return !v; }); }}
-            >{searchOpen ? t("关闭搜索", "Close search") : t("搜索", "Search")}</button>}
-            <button
-              className={"xm-digest-btn" + (active.auto_digest ? " is-on" : "")}
-              disabled={autoDigestBusy || demo}
-              title={t("开启后结果/决策消息会自动沉淀到知识库", "Auto-save decision/result messages to knowledge")}
-              onClick={() => void toggleAutoDigest()}
-            >{active.auto_digest ? t("自动沉淀：开", "Auto-digest: on") : t("自动沉淀：关", "Auto-digest: off")}</button>
+            ><Icon name="search" size={13} />{t("搜索", "Search")}</button>}
+            {!demo && <button
+              type="button"
+              className={"xm-tool-btn" + (mentionOnly ? " is-on" : "")}
+              title={t("只看 @我 和 @全体成员 的消息", "Show only messages that mention me or everyone")}
+              onClick={() => void toggleMentionOnly()}
+            >{mentionOnly ? t("查看全部", "All") : t("@我", "@Me")}</button>}
+            {features.conv_tasks && <button
+              type="button"
+              className={"xm-tool-btn" + (tasksOpen ? " is-on" : "")}
+              title={t("查看本工作室任务卡片", "View task cards")}
+              onClick={() => { setTasksOpen(v => { if (!v) { setSearchOpen(false); setSearchQuery(""); } return !v; }); }}
+            >{t("任务", "Tasks")}</button>}
+            <div className="xm-model-pop-wrap">
+              <button
+                type="button"
+                className={"xm-tool-btn" + (active.model || modelOpen ? " is-on" : "")}
+                title={t("会话默认模型（聚合在室智能体）", "Default model for this studio")}
+                onClick={() => { setModelPopQuery(""); setModelDraft(active.model || ""); setModelOpen(v => !v); }}
+              >{active.model ? active.model : t("模型：默认", "Model")}</button>
+              {modelOpen && <div className="xm-model-pop" role="dialog" aria-label={t("选择默认模型", "Choose default model")}>
+                <input
+                  type="search"
+                  autoFocus
+                  value={modelPopQuery}
+                  onChange={e => setModelPopQuery(e.target.value)}
+                  onKeyDown={e => { if (e.key === "Escape") setModelOpen(false); }}
+                  placeholder={t("筛选本室智能体可用模型…", "Filter available models…")}
+                />
+                {(activeAgents.length ? activeAgents : ["codex", "claude"]).map(h => {
+                  const prof = agentByHandle.get(h.toLowerCase());
+                  const q = modelPopQuery.trim().toLowerCase();
+                  const models = resolveAgentModels(h, prof).filter(m => !q || m.toLowerCase().includes(q) || h.toLowerCase().includes(q));
+                  if (!models.length) return null;
+                  return <div key={h}>
+                    <div className="xm-model-grp-title">@{h} · {prof?.display_name || h}</div>
+                    <div className="xm-model-list">
+                      {models.map(m => (
+                        <button
+                          key={h + ":" + m}
+                          type="button"
+                          className={"xm-model-opt" + (active.model === m ? " is-on" : "")}
+                          onClick={() => void saveModel(m)}
+                        >
+                          <span>{m}</span>
+                          {active.model === m && <small>{t("当前", "Current")}</small>}
+                        </button>
+                      ))}
+                    </div>
+                  </div>;
+                })}
+                <button type="button" className="xm-ghost" style={{ height: 28, fontSize: 12 }} onClick={() => void saveModel("")}>{t("恢复系统默认模型", "Reset to default")}</button>
+              </div>}
+            </div>
             <button
               type="button"
-              className={"xm-digest-btn" + (active.model || modelOpen ? " is-on" : "")}
-              disabled={demo}
-              title={t("会话默认模型：新消息未单独指定模型时自动带上，并展示给 Agent", "Default model for this chat: new messages inherit it unless a message sets its own")}
-              onClick={() => { setModelDraft(active.model || ""); setModelOpen(v => !v); }}
-            >{modelOpen ? t("关闭模型", "Close model") : active.model ? "模型：" + active.model : t("模型：默认", "Model: default")}</button>
-            <button
-              className="xm-digest-btn"
-              disabled={digesting || messages.length === 0 || demo}
-              title={t("把这场会话沉淀为可检索、可追溯、可脱敏发布的知识文档", "Turn this conversation into a searchable, traceable, redactable knowledge document")}
-              onClick={() => void runDigest()}
-            >{digesting ? t("沉淀中…", "Digesting…") : t("沉淀为知识", "Save as knowledge")}</button>
-        {active.kind === "group" && canManageGroup && <button
-              className={"xm-digest-btn" + (active.archived ? " is-on" : "")}
-              disabled={demo}
-              title={t("归档群聊：开启后全群只读", "Archive group: make the chat read-only")}
-              onClick={() => void onToggleArchive()}
-            >{active.archived ? t("取消归档", "Unarchive") : t("归档", "Archive")}</button>}
-            {active.kind === "group" && active.my_role === "owner" && activeHumans.filter(m => String(m.member_id).toLowerCase() !== String(active.my_member_id || "").toLowerCase()).length > 0 && <select
-              className="xm-slow-select"
-              value=""
-              disabled={demo}
-              title={t("转让群主给其他成员", "Transfer group ownership")}
-              onChange={e => { const v = e.target.value; e.target.value = ""; if (v) void onTransferOwner(v); }}
-            >
-              <option value="">{t("转让群主…", "Transfer owner…")}</option>
-              {activeHumans.filter(m => String(m.member_id).toLowerCase() !== String(active.my_member_id || "").toLowerCase()).map(m => (
-                <option key={m.member_id} value={m.member_id}>{String(m.display_name || "").trim() || String(m.member_id).slice(0, 8)}</option>
-              ))}
-            </select>}
-            {active.kind === "group" && active.my_role !== "owner" && <button
-              className="xm-digest-btn"
-              disabled={demo}
-              title={t("退出群聊", "Leave group")}
-              onClick={() => void onLeaveGroup()}
-            >{t("退群", "Leave")}</button>}
-            {active.kind === "group" && active.my_role === "owner" && <button
-              className="xm-digest-btn is-danger"
-              disabled={demo}
-              title={t("解散群聊：所有成员失去访问，不可恢复", "Dissolve group: closes it for every member, irreversible")}
-              onClick={() => void onDissolveGroup()}
-            >{t("解散群聊", "Dissolve")}</button>}
+              className={"xm-tool-btn" + (drawerOpen ? " is-on" : "")}
+              title={t("打开在室成员、模型、会话与工作室管理抽屉", "Open studio members, models & settings drawer")}
+              onClick={() => {
+                setDrawerOpen(v => {
+                  const next = !v;
+                  if (next && !demo && active.kind === "group" && canManageGroup) {
+                    void loadInvites(active.id);
+                    void loadAudit(active.id);
+                  }
+                  return next;
+                });
+              }}
+            ><Icon name="users" size={13} />{t("成员与管理", "Studio")} ({activeMembers.length})</button>
           </div>
-          {membersOpen && <div className="xm-members-panel">
-            <div className="xm-members-head">
-              <strong>{t("会话成员", "Members")} · {t("人", "people")} {activeHumans.length} · Agent {activeAgents.length}</strong>
-              <button type="button" className="xm-chip-textbtn" onClick={() => setMembersOpen(false)}>{t("收起", "Collapse")}</button>
-            </div>
-          <div className="xm-members">
-            {activeHumans.map(m => {
-              const isSelf = !!active?.my_member_id && m.member_id.toLowerCase() === active.my_member_id.toLowerCase();
-              const label = (m.display_name || "").trim() || (isSelf ? t("我", "Me") : m.member_id.slice(0, 8));
-              const mRole = m.role || "member";
-              const manageable = canManageGroup && !isSelf && mRole !== "owner" && !(active?.my_role === "admin" && mRole === "admin");
-              let roleOptions: string[] = [];
-              if (manageable) roleOptions = isGroupOwner ? ["admin", "member", "readonly"] : mRole === "admin" ? [] : ["member", "readonly"];
-              return <span key={"h-" + m.member_id} className={"xm-chip xm-chip-human" + (m.muted ? " is-muted" : "")}>
-                {label}{isSelf ? t("（我）", " (me)") : ""}
-                <em className="xm-chip-role">{roleLabel(mRole, t)}</em>
-                {m.muted && <em className="xm-chip-muted">{t("已禁言", "Muted")}</em>}
-                {manageable && roleOptions.length > 0 && <select
-                  className="xm-chip-select"
-                  value={mRole}
-                  disabled={demo}
-                  title={t("调整角色", "Change role")}
-                  onChange={e => void onUpdateMember(m.member_id, { role: e.target.value }, label)}
-                >
-                  {roleOptions.map(r => <option key={r} value={r}>{roleLabel(r, t)}</option>)}
-                </select>}
-                {manageable && <button
-                  type="button"
-                  className="xm-chip-textbtn"
-                  disabled={demo}
-                  title={m.muted ? t("解除禁言", "Unmute") : t("禁言", "Mute")}
-                  onClick={() => void onUpdateMember(m.member_id, { muted: !m.muted }, label)}
-                >{m.muted ? t("解禁", "Unmute") : t("禁言", "Mute")}</button>}
-                {manageable && <button type="button" disabled={demo} onClick={() => void onRemoveMember(m.member_id, "human", label)} title={t("移出群聊", "Remove from group")} aria-label={t("移出群聊", "Remove")}><Icon name="close" size={11} /></button>}
-              </span>;
-            })}
-            {activeAgents.map(h => {
-              const a = agentByHandle.get(h.toLowerCase());
-              return <span key={h} className="xm-chip">
-                <i className={"xm-chip-dot" + (a?.online ? " is-on" : "")} title={a?.online ? t("在线", "Online") : t("离线", "Offline")} />
-                @{h}
-                {active.kind === "group" && canManageGroup && <button type="button" disabled={demo} onClick={() => void onRemoveMember(h, "agent", "@" + h)} title={t("移出会话", "Remove from conversation")} aria-label={t("移出会话", "Remove")}><Icon name="close" size={11} /></button>}
-              </span>;
-            })}
-            {active.kind !== "dm" && canEditMembers && addableAgents.length > 0 && <span className="xm-add-member">
-              <select value={memberPick} onChange={e => setMemberPick(e.target.value)} aria-label={t("添加 Agent", "Add agent")}>
-                <option value="">{t("＋ 添加 Agent", "+ Add agent")}</option>
-                {addableAgents.map(a => <option key={a.handle} value={a.handle}>{a.handle} · {scopeLabel(a)}{a.online ? " · " + t("在线", "online") : ""}</option>)}
-              </select>
-              {memberPick && <button type="button" onClick={() => void onAddMember()}>{t("加入", "Add")}</button>}
-            </span>}
-            {active.kind === "group" && canEditMembers && !demo && <span className="xm-add-human">
-              <input
-                value={humanQuery}
-                placeholder={t("＋ 添加成员（姓名/邮箱）", "+ Add member (name/email)")}
-                aria-label={t("搜索组织成员", "Search organization members")}
-                onChange={e => setHumanQuery(e.target.value)}
-              />
-              {humanBusy && <span className="xm-chip-hint">{t("搜索中…", "Searching…")}</span>}
-              {!humanBusy && humanErr && <span className="xm-chip-hint">{humanErr}</span>}
-              {!humanBusy && !humanErr && humanQuery.trim() !== "" && humanResults.length === 0 && <span className="xm-chip-hint">{t("没有可添加的成员", "No people to add")}</span>}
-              {humanResults.length > 0 && <div className="xm-add-human-list">
-                {humanResults.map(h => <button type="button" key={h.id} onClick={() => void onAddHumanMember(h)}>
-                  <strong>{h.display_name || h.handle || h.id.slice(0, 8)}</strong>
-                  <em>{h.email || (h.handle ? "@" + h.handle : "")}</em>
-                </button>)}
-              </div>}
-            </span>}
-            {active.kind === "group" && activeHumans.length > 1 && !canManageGroup && <span className="xm-chip-hint">{t("仅群主和管理员可以管理成员角色与禁言。", "Only the group owner and admins can manage roles and mute.")}</span>}
-          </div>
-          </div>}
         </header>
-        {active.kind === "group" && canManageGroup && profileOpen && <div className="xm-announce-edit xm-profile-edit">
-          <label className="xm-form-label">{t("群名称", "Group name")}</label>
-          <input
-            value={profileTitle}
-            maxLength={80}
-            placeholder={t("输入群名称", "Group name")}
-            onChange={e => setProfileTitle(e.target.value)}
-          />
-          <label className="xm-form-label">{t("群简介", "Description")}</label>
-          <textarea
-            value={profileDesc}
-            maxLength={500}
-            rows={2}
-            placeholder={t("一句话介绍本群（留空保存可清空）", "Short group description (save empty to clear)")}
-            onChange={e => setProfileDesc(e.target.value)}
-          />
-          <label className="xm-form-label">{t("群头像 URL", "Avatar URL")}</label>
-          <input
-            value={profileAvatar}
-            maxLength={500}
-            placeholder="https://…"
-            onChange={e => setProfileAvatar(e.target.value)}
-          />
-          {profileErr && <div className="xm-form-err">{profileErr}</div>}
-          <div className="xm-announce-actions">
-            <button type="button" className="xm-digest-btn is-on" disabled={profileBusy || demo} onClick={() => void saveGroupProfile()}>{profileBusy ? t("保存中…", "Saving…") : t("保存群资料", "Save profile")}</button>
-            <button type="button" className="xm-digest-btn" onClick={() => setProfileOpen(false)}>{t("取消", "Cancel")}</button>
-          </div>
-        </div>}
-        {active.kind === "group" && announceOpen && <div className="xm-announce-edit">
-          <textarea
-            value={announceDraft}
-            maxLength={1000}
-            rows={3}
-            placeholder={t("填写群公告，展示在本群聊天顶部（留空保存可清空）", "Write a group announcement shown at the top of this chat (save empty to clear)")}
-            onChange={e => setAnnounceDraft(e.target.value)}
-          />
-          <div className="xm-announce-actions">
-            <button type="button" className="xm-digest-btn is-on" disabled={announceBusy || demo} onClick={() => void saveAnnouncement()}>{announceBusy ? t("保存中…", "Saving…") : t("保存公告", "Save announcement")}</button>
-            <button type="button" className="xm-digest-btn" onClick={() => setAnnounceOpen(false)}>{t("取消", "Cancel")}</button>
-          </div>
-        </div>}
-        {active.kind === "group" && canManageGroup && invitesOpen && <div className="xm-invite-panel">
-          <div className="xm-invite-create">
-            <label><input type="checkbox" checked={inviteApproval} onChange={e => setInviteApproval(e.target.checked)} /> {t("加入需要审批", "Require approval")}</label>
-            <input type="number" min={0} max={10000} value={inviteMaxUses} placeholder={t("使用次数上限（0=不限）", "Max uses (0 = unlimited)")} onChange={e => setInviteMaxUses(e.target.value)} />
-            <button type="button" className="xm-digest-btn is-on" disabled={inviteBusy || demo} onClick={() => void onCreateInvite()}>{inviteBusy ? t("生成中…", "Creating…") : t("生成邀请链接", "Create invite link")}</button>
-          </div>
-          {inviteNote && <div className="xm-invite-note">{inviteNote}</div>}
-          {inviteErr && <div className="xm-invite-err">{inviteErr}</div>}
-          <div className="xm-invite-list">
-            <strong>{t("邀请链接", "Invite links")}</strong>
-            {invites.length === 0 && <span className="xm-chip-hint">{t("还没有邀请链接。", "No invite links yet.")}</span>}
-            {invites.map(inv => {
-              const expired = !!inv.expires_at && new Date(inv.expires_at).getTime() <= Date.now();
-              const exhausted = inv.max_uses > 0 && inv.uses >= inv.max_uses;
-              const dead = !!inv.revoked_at || expired || exhausted;
-              return <div key={inv.id} className="xm-invite-wrap">
-                <div className={"xm-invite-row" + (dead ? " is-dead" : "")}>
-                  <code>{"…/studio?view=chat&invite=" + inv.token}</code>
-                  <span className="xm-chip-hint">{inv.requires_approval ? t("需审批", "Approval") : t("直接加入", "Direct")} · {inv.uses}/{inv.max_uses || "∞"}{inv.revoked_at ? " · " + t("已撤销", "revoked") : expired ? " · " + t("已过期", "expired") : exhausted ? " · " + t("已用完", "exhausted") : ""}</span>
-                  {!dead && <button type="button" className="xm-chip-textbtn" onClick={() => setQrInviteId(qrInviteId === inv.id ? "" : inv.id)}>{qrInviteId === inv.id ? t("收起二维码", "Hide QR") : t("二维码", "QR code")}</button>}
-                  {!dead && <button type="button" className="xm-chip-textbtn" onClick={() => void onCopyInvite(inv.token)}>{t("复制", "Copy")}</button>}
-                  {!dead && <button type="button" className="xm-chip-textbtn" disabled={demo} onClick={() => void onRevokeInvite(inv.id)}>{t("撤销", "Revoke")}</button>}
-                </div>
-                {!dead && qrInviteId === inv.id && <InviteQr text={window.location.origin + "/studio?view=chat&invite=" + inv.token} caption={t("用手机扫码打开邀请链接", "Scan with a phone to open the invite")} />}
-              </div>;
-            })}
-          </div>
-          <div className="xm-invite-list">
-            <strong>{t("待审批入群申请", "Pending join requests")}</strong>
-            {joinRequests.length === 0 && <span className="xm-chip-hint">{t("暂无待审批申请。", "No pending requests.")}</span>}
-            {joinRequests.map(r => <div key={r.id} className="xm-invite-row">
-              <span>{r.display_name || r.user_id.slice(0, 8)} · {new Date(r.created_at).toLocaleString()}</span>
-              <button type="button" className="xm-chip-textbtn" disabled={demo} onClick={() => void onDecideJoinRequest(r.id, true)}>{t("同意", "Approve")}</button>
-              <button type="button" className="xm-chip-textbtn" disabled={demo} onClick={() => void onDecideJoinRequest(r.id, false)}>{t("拒绝", "Reject")}</button>
-            </div>)}
-          </div>
-        </div>}
-        {active.kind === "group" && canManageGroup && auditOpen && <div className="xm-invite-panel">
-          <div className="xm-invite-list">
-            <strong>{t("群管理操作日志", "Group audit log")}</strong>
-            {auditErr && <div className="xm-invite-err">{auditErr}</div>}
-            {auditBusy && auditEvents.length === 0 && <span className="xm-chip-hint">{t("加载中…", "Loading…")}</span>}
-            {!auditBusy && !auditErr && auditEvents.length === 0 && <span className="xm-chip-hint">{t("暂无操作记录。", "No audit events yet.")}</span>}
-            {auditEvents.map(ev => {
-              const who = (ev.actor_name || "").trim() || (ev.actor_id || "").slice(0, 8);
-              const target = ev.target_type === "human" ? (ev.detail && typeof ev.detail.user_id === "string" ? ev.detail.user_id.slice(0, 8) : (ev.target_id || "").slice(0, 8)) : ev.target_type === "message" || ev.target_type === "invite" || ev.target_type === "join_request" ? (ev.target_id || "").slice(0, 8) : "";
-              return <div key={ev.id} className="xm-invite-row">
-                <span>{auditLabel(ev.action, t)}{target ? " · " + target : ""}</span>
-                <span className="xm-chip-hint">{who} · {new Date(ev.created_at).toLocaleString()}</span>
-              </div>;
-            })}
-            {auditHasMore && <button type="button" className="xm-chip-textbtn" disabled={auditBusy} onClick={() => void loadMoreAudit()}>{auditBusy ? t("加载中…", "Loading…") : t("加载更多", "Load more")}</button>}
-          </div>
-        </div>}
-            {modelOpen && <div className="xm-announce-edit">
-          <input
-            className="xm-model-input"
-            list="xm-model-presets"
-            value={modelDraft}
-            maxLength={64}
-            disabled={demo}
-            placeholder={t("如 claude-opus-4.5（留空保存即清空，恢复默认）", "e.g. claude-opus-4.5 (save empty to clear)")}
-            onChange={e => setModelDraft(e.target.value)}
-            onKeyDown={e => { if (e.key === "Enter") { e.preventDefault(); void saveModel(); } }}
-          />
-          <datalist id="xm-model-presets">{MODEL_PRESETS.map(m => <option key={m} value={m} />)}</datalist>
-          <div className="xm-announce-actions">
-            <button type="button" className="xm-digest-btn is-on" disabled={modelBusy || demo} onClick={() => void saveModel()}>{modelBusy ? t("保存中…", "Saving…") : t("保存模型", "Save model")}</button>
-            <button type="button" className="xm-digest-btn" onClick={() => setModelOpen(false)}>{t("取消", "Cancel")}</button>
-          </div>
-        </div>}
+        <div className="xm-stage-row">
+        <div className="xm-thread-col">
         {active.kind === "group" && active.archived && <div className="xm-announce-banner" role="note">
           <b>{t("已归档", "Archived")}</b>
           <span>{t("本群已归档，当前为只读状态，不能发送消息。", "This group is archived and read-only. Sending is disabled.")}</span>
@@ -2624,16 +2727,27 @@ export default function AgentChat({ demo, locale }: StudioProps) {
             </button>}
             {mentionCandidates.map((c, ci) => {
               const rowIdx = ci + (mentionAllVisible ? 1 : 0);
-              return <button key={c.kind + ":" + c.value} role="option" className={mentionIdx === rowIdx ? "is-focus" : ""} aria-selected={mentionIdx === rowIdx} onClick={() => insertMention(c.value)}>
-                <Avatar name={c.avatar} size={22} online={c.online} />
-                <span>{c.label}</span>
-                <small>{c.hint}</small>
-              </button>;
+              const prof = c.kind === "agent" ? agentByHandle.get(c.value.toLowerCase()) : undefined;
+              const quickModels = c.kind === "agent" ? resolveAgentModels(c.value, prof).slice(0, 3) : [];
+              return <div key={c.kind + ":" + c.value}>
+                <button role="option" className={mentionIdx === rowIdx ? "is-focus" : ""} aria-selected={mentionIdx === rowIdx} onClick={() => insertMention(c.value)}>
+                  <Avatar name={c.avatar} size={22} online={c.online} />
+                  <span>{c.label}</span>
+                  <small>{c.hint}</small>
+                </button>
+                {quickModels.length > 0 && <div className="xm-mention-models">
+                  {quickModels.map(m => (
+                    <button key={m} type="button" className="xm-mention-mchip" onClick={() => { setDispatchModel(m); insertMention(c.value); }}>
+                      {m}
+                    </button>
+                  ))}
+                </div>}
+              </div>;
             })}
             {!mentionAllVisible && mentionCandidates.length === 0 && <div className="xm-mentions-empty">{t("当前工作室内没有匹配成员；未加入本室的人不能直接 @。", "No matching member inside this studio.")}</div>}
             <div className="xm-mentions-foot">
               <span>{t("不在本室的成员？", "Not in this studio?")}</span>
-              <button type="button" onClick={() => { setMentionOpen(false); setMembersOpen(true); }}>{t("去添加成员入室", "Add members")}</button>
+              <button type="button" onClick={() => { setMentionOpen(false); setDrawerTab("members"); setDrawerOpen(true); }}>{t("去添加成员入室", "Add members")}</button>
             </div>
           </div>}
           {slashOpen && slashCandidates.length > 0 && <div className="xm-mentions" role="listbox">
@@ -2645,6 +2759,12 @@ export default function AgentChat({ demo, locale }: StudioProps) {
                 <small>{sc.hint}</small>
               </button>
             ))}
+          </div>}
+          {dispatchModel && <div className="xm-reply-bar">
+            <span className="xm-dispatch-model-pill">
+              <span>{t("派单模型", "Model")}: {dispatchModel}</span>
+              <button type="button" aria-label={t("清除派单模型", "Clear dispatch model")} onClick={() => setDispatchModel("")}>×</button>
+            </span>
           </div>}
           {replyTarget && <div className="xm-reply-bar">
             <span className="xm-reply-text">{t("回复", "Replying to")} <b>{replyTarget.author}</b>：{replyTarget.body || t("（无正文）", "(empty)")}</span>
@@ -2663,8 +2783,8 @@ export default function AgentChat({ demo, locale }: StudioProps) {
           <div className="xm-composer-foot">
             <span className="xm-hint">
               {active.kind === "dm"
-                ? t("单聊默认发给对面的 Agent", "Direct messages go to the peer agent")
-                : t("@Agent 定向 · 不 @ 广播 · 仅被 @ 的 Agent 会读到并执行", "@agent targets · no @ broadcasts · only targeted agents read & run")}
+                ? t("直连默认发给对方智能体或成员", "Direct messages go to the peer")
+                : t("@智能体 定向 · 不 @ 广播 · 仅被提及者读到并执行", "@agent targets · no @ broadcasts · only targeted agents read & run")}
               <kbd>Enter</kbd>
             </span>
             <button className="xm-send" disabled={!input.trim() || sending} onClick={() => void send()}>
@@ -2672,6 +2792,295 @@ export default function AgentChat({ demo, locale }: StudioProps) {
             </button>
           </div>
         </footer>
+        </div>
+
+        {drawerOpen && <aside className="xm-drawer" aria-label={t("工作室成员与管理", "Studio members & governance")}>
+          <div className="xm-drawer-head">
+            <div className="xm-drawer-tabs" role="tablist">
+              <button type="button" role="tab" aria-selected={drawerTab === "members"} className={drawerTab === "members" ? "is-on" : ""} onClick={() => setDrawerTab("members")}>{t("在室", "Members")}</button>
+              <button type="button" role="tab" aria-selected={drawerTab === "sessions"} className={drawerTab === "sessions" ? "is-on" : ""} onClick={() => setDrawerTab("sessions")}>{t("会话", "Sessions")}</button>
+              <button type="button" role="tab" aria-selected={drawerTab === "settings"} className={drawerTab === "settings" ? "is-on" : ""} onClick={() => {
+                setDrawerTab("settings");
+                if (!demo && active.kind === "group" && canManageGroup) {
+                  void loadInvites(active.id);
+                  void loadAudit(active.id);
+                }
+              }}>{t("管理", "Manage")}</button>
+            </div>
+            <button type="button" className="xm-icon-btn" aria-label={t("关闭面板", "Close panel")} onClick={() => setDrawerOpen(false)}><Icon name="close" size={14} /></button>
+          </div>
+
+          <div className="xm-drawer-body">
+            {drawerTab === "members" && (() => {
+              const q = memberFilter.trim().toLowerCase();
+              const matchedHumans = activeHumans.filter(m => !q || `${m.display_name || ""} ${m.handle || ""} ${m.member_id}`.toLowerCase().includes(q));
+              const shownHumans = matchedHumans.slice(0, memberLimit);
+              const matchedAgents = activeAgents.filter(h => {
+                if (!q) return true;
+                const prof = agentByHandle.get(h.toLowerCase());
+                const models = resolveAgentModels(h, prof);
+                return `${h} ${prof?.display_name || ""} ${prof?.owner_name || ""}`.toLowerCase().includes(q) ||
+                  models.some(x => x.toLowerCase().includes(q));
+              });
+              return <>
+                <input
+                  type="search"
+                  className="xm-dr-search"
+                  value={memberFilter}
+                  onChange={e => { setMemberFilter(e.target.value); setMemberLimit(50); }}
+                  placeholder={t("搜索在室成员、智能体或模型…", "Search members, agents or models…")}
+                />
+                <div className="xm-dr-sec">
+                  <div className="xm-dr-label"><span>{t("在室成员", "Members")}</span><span>{activeHumans.length}</span></div>
+                  <div className="xm-dr-list">
+                    {shownHumans.map(m => {
+                      const isSelf = !!active.my_member_id && m.member_id.toLowerCase() === active.my_member_id.toLowerCase();
+                      const label = (m.display_name || "").trim() || (isSelf ? t("我", "Me") : m.member_id.slice(0, 8));
+                      const mRole = m.role || "member";
+                      const manageable = canManageGroup && !isSelf && mRole !== "owner" && !(active.my_role === "admin" && mRole === "admin");
+                      const govOpen = manageable && govOpenId === m.member_id;
+                      return <div key={"dr-h-" + m.member_id} className="xm-dr-row">
+                        <div className="xm-dr-row-top">
+                          <Avatar name={label} size={30} online={true} />
+                          <div className="xm-dr-meta">
+                            <span className="xm-dr-name">
+                              <span className="xm-line-1">{label}{isSelf ? t("（我）", " (me)") : ""}</span>
+                              <em className={"xm-dr-role" + (mRole === "owner" ? " is-owner" : mRole === "admin" ? " is-admin" : "")}>{roleLabel(mRole, t)}</em>
+                              {m.muted && <em className="xm-chip-muted">{t("已禁言", "Muted")}</em>}
+                            </span>
+                            <span className="xm-dr-sub">{m.handle ? "@" + m.handle : m.member_id}</span>
+                          </div>
+                          {manageable && <button type="button" className="xm-dr-gov-btn" onClick={() => setGovOpenId(govOpen ? "" : m.member_id)}>{govOpen ? t("收起", "Done") : t("管理", "Manage")}</button>}
+                        </div>
+                        {govOpen && <div className="xm-dr-gov-box">
+                          <div className="xm-dr-label"><span>{t("角色权限", "Role")}</span></div>
+                          <div className="xm-seg-inline">
+                            {(isGroupOwner ? ["admin", "member", "readonly"] : ["member", "readonly"]).map(r => (
+                              <button key={r} type="button" className={mRole === r ? "is-on" : ""} onClick={() => void onUpdateMember(m.member_id, { role: r }, label)}>{roleLabel(r, t)}</button>
+                            ))}
+                          </div>
+                          <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                            <button type="button" className="xm-digest-btn" onClick={() => void onUpdateMember(m.member_id, { muted: !m.muted }, label)}>{m.muted ? t("解除禁言", "Unmute") : t("禁言", "Mute")}</button>
+                            {isGroupOwner && <button type="button" className="xm-digest-btn" onClick={() => void onTransferOwner(m.member_id, label)}>{t("转让负责人", "Transfer owner")}</button>}
+                            <button type="button" className="xm-digest-btn is-danger" style={{ marginLeft: "auto" }} onClick={() => void onRemoveMember(m.member_id, "human", label)}>{t("移出工作室", "Remove")}</button>
+                          </div>
+                        </div>}
+                      </div>;
+                    })}
+                    {matchedHumans.length > shownHumans.length && (
+                      <button type="button" className="xm-ag-more" onClick={() => setMemberLimit(n => n + 50)}>{t(`加载更多成员 (剩余 ${matchedHumans.length - shownHumans.length} 人)`, `Show ${matchedHumans.length - shownHumans.length} more`)}</button>
+                    )}
+                  </div>
+                </div>
+
+                <div className="xm-dr-sec">
+                  <div className="xm-dr-label"><span>{t("在室智能体与可用模型", "In-room Agents & Models")}</span><span>{activeAgents.length}</span></div>
+                  <div className="xm-dr-list">
+                    {matchedAgents.map(h => {
+                      const prof = agentByHandle.get(h.toLowerCase());
+                      const models = resolveAgentModels(h, prof);
+                      const isExp = Boolean(expandedAgModels[h]);
+                      return <div key={"dr-a-" + h} className="xm-dr-row">
+                        <div className="xm-dr-row-top">
+                          <Avatar name={prof?.display_name || h} size={30} online={prof?.online} />
+                          <div className="xm-dr-meta">
+                            <span className="xm-dr-name">
+                              <span className="xm-line-1">@{h}</span>
+                              {prof?.owner_name && <em className="xm-dr-role">{prof.owner_name}</em>}
+                            </span>
+                            <span className="xm-dr-sub">{[prof?.online ? t("在线", "Online") : t("离线", "Offline"), prof?.nodes?.[0], models[0]].filter(Boolean).join(" · ")}</span>
+                          </div>
+                          <button type="button" className="xm-dr-gov-btn" onClick={() => setExpandedAgModels(prev => ({ ...prev, [h]: !prev[h] }))}>
+                            {t(`模型(${models.length})`, `Models(${models.length})`)} {isExp ? "▴" : "▾"}
+                          </button>
+                          {active.kind === "group" && canManageGroup && (
+                            <button type="button" className="xm-icon-btn" aria-label={t("移出工作室", "Remove")} onClick={() => void onRemoveMember(h, "agent", "@" + h)}><Icon name="close" size={12} /></button>
+                          )}
+                        </div>
+                        {isExp && <div className="xm-dr-models">
+                          {models.map(m => (
+                            <button
+                              key={m}
+                              type="button"
+                              className="xm-dr-model-chip"
+                              title={t(`以 ${m} 派单给 @${h}`, `Dispatch @${h} with ${m}`)}
+                              onClick={() => {
+                                setDispatchModel(m);
+                                if (!input.includes("@" + h)) setInput(prev => `@${h} ${prev}`.trimStart());
+                                textareaRef.current?.focus();
+                              }}
+                            >
+                              {m}
+                            </button>
+                          ))}
+                        </div>}
+                      </div>;
+                    })}
+                    {matchedAgents.length === 0 && <div className="xm-chip-hint">{t("无匹配的在室智能体或模型", "No matching agent or model")}</div>}
+                  </div>
+                </div>
+
+                {active.kind !== "dm" && canEditMembers && <div className="xm-dr-sec">
+                  <div className="xm-dr-label"><span>{t("添加成员与智能体入室", "Add to studio")}</span></div>
+                  {addableAgents.length > 0 && <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                    {addableAgents.map(a => (
+                      <button key={a.handle} type="button" className="xm-dr-gov-btn" onClick={() => { setMemberPick(a.handle); if (demo) { setConversations(prev => prev.map(c => c.id === active.id ? { ...c, members: [...c.members, { member_type: "agent", member_id: a.handle, role: "member" }] } : c)); pushDemoAudit(active.id, "member.added", "@" + a.handle); setMemberPick(""); } else void addMember(active.id, "agent", a.handle).then(() => reloadActiveConversation(active.id)).catch(e => setError(errText(e))); }}>
+                        + @{a.handle}
+                      </button>
+                    ))}
+                  </div>}
+                  {active.kind === "group" && <span className="xm-add-human" style={{ width: "100%" }}>
+                    <input
+                      style={{ width: "100%", height: 30, borderStyle: "solid", borderRadius: 8 }}
+                      value={humanQuery}
+                      placeholder={t("搜索组织同事姓名或邮箱拉入本室…", "Search teammate by name or email…")}
+                      onChange={e => setHumanQuery(e.target.value)}
+                    />
+                    {humanBusy && <span className="xm-chip-hint">{t("搜索中…", "Searching…")}</span>}
+                    {humanErr && <span className="xm-chip-hint">{humanErr}</span>}
+                    {humanResults.length > 0 && <div className="xm-add-human-list" style={{ width: "100%" }}>
+                      {humanResults.map(h => <button type="button" key={h.id} onClick={() => void onAddHumanMember(h)}>
+                        <strong>{h.display_name || h.handle || h.id.slice(0, 8)}</strong>
+                        <em>{h.email || (h.handle ? "@" + h.handle : "")}</em>
+                      </button>)}
+                    </div>}
+                  </span>}
+                </div>}
+              </>;
+            })()}
+
+            {drawerTab === "sessions" && (() => {
+              const sq = sessDrawerQuery.trim().toLowerCase();
+              const matchedGroups = convsByAgent.map(g => ({
+                ...g,
+                convs: g.convs.filter(c => !sq || `${c.title || ""} ${c.last_message || ""} ${g.label}`.toLowerCase().includes(sq)),
+              })).filter(g => g.convs.length > 0);
+              return <>
+                <input
+                  type="search"
+                  className="xm-dr-search"
+                  value={sessDrawerQuery}
+                  onChange={e => setSessDrawerQuery(e.target.value)}
+                  placeholder={t("搜索智能体会话标题或摘要…", "Search session titles…")}
+                />
+                {matchedGroups.map(g => <div key={"ds-" + g.handle} className="xm-dr-sec">
+                  <div className="xm-dr-label"><span>{g.label}</span><span>{g.convs.length}</span></div>
+                  <div className="xm-dr-list">
+                    {g.convs.map(c => {
+                      const title = c.title || kindLabel(c.kind, t);
+                      return <button key={c.id} type="button" className={"xm-ag-conv xm-ag-conv-2" + (c.id === activeId ? " is-active" : "")} style={{ padding: "8px 6px", borderBottom: "1px solid var(--xm-line)", borderRadius: 6 }} onClick={() => { setMobileThread(true); void selectConversation(c.id); }}>
+                        <span className="xm-line-2" style={{ fontWeight: 500 }}>{title}</span>
+                        <span className="xm-ag-conv-meta"><span>{kindLabel(c.kind, t)}</span><time>{clock(c.last_at || c.updated_at)}</time></span>
+                      </button>;
+                    })}
+                  </div>
+                </div>)}
+                {matchedGroups.length === 0 && <div className="xm-chip-hint">{t("未找到匹配的智能体会话", "No matching sessions")}</div>}
+              </>;
+            })()}
+
+            {drawerTab === "settings" && <>
+              {active.kind === "group" && canManageGroup && <div className="xm-dr-sec">
+                <div className="xm-dr-label"><span>{t("工作室资料", "Studio profile")}</span></div>
+                <div className="xm-dr-field">
+                  <label>{t("名称", "Name")}</label>
+                  <input value={profileTitle || active.title || ""} maxLength={80} onChange={e => setProfileTitle(e.target.value)} />
+                </div>
+                <div className="xm-dr-field">
+                  <label>{t("简介", "Description")}</label>
+                  <textarea rows={2} value={profileDesc || active.description || ""} maxLength={500} onChange={e => setProfileDesc(e.target.value)} />
+                </div>
+                <div className="xm-dr-field">
+                  <label>{t("公告", "Announcement")}</label>
+                  <textarea rows={2} value={announceDraft || active.announcement || ""} maxLength={1000} onChange={e => setAnnounceDraft(e.target.value)} />
+                </div>
+                {profileErr && <div className="xm-form-err">{profileErr}</div>}
+                <div style={{ display: "flex", gap: 6, justifyContent: "flex-end" }}>
+                  <button type="button" className="xm-digest-btn" onClick={() => { void saveAnnouncement(); }}>{t("保存公告", "Save notice")}</button>
+                  <button type="button" className="xm-digest-btn is-on" onClick={() => { if (!profileTitle) setProfileTitle(active.title || ""); void saveGroupProfile(); }}>{t("保存资料", "Save profile")}</button>
+                </div>
+              </div>}
+
+              <div className="xm-dr-sec">
+                <div className="xm-dr-label"><span>{t("秩序与知识沉淀", "Governance & Knowledge")}</span></div>
+                {active.kind === "group" && canManageGroup && <div>
+                  <div className="xm-dr-label" style={{ marginBottom: 5 }}><span>{t("慢速模式", "Slow mode")}</span></div>
+                  <div className="xm-slow-seg" role="group" aria-label={t("慢速模式", "Slow mode")}>
+                    {[[0, t("关", "Off")], [5, "5s"], [10, "10s"], [30, "30s"], [60, "60s"]].map(([v, lb]) => (
+                      <button key={String(v)} type="button" className={(active.slow_mode_seconds || 0) === v ? "is-on" : ""} onClick={() => void onSlowModeChange(Number(v))}>{lb}</button>
+                    ))}
+                  </div>
+                </div>}
+                <div className="xm-dr-switch-row">
+                  <span>{t("自动沉淀决策到知识库", "Auto-digest decisions")}</span>
+                  <button type="button" className={"xm-digest-btn" + (active.auto_digest ? " is-on" : "")} onClick={() => void toggleAutoDigest()}>{active.auto_digest ? t("已开启", "On") : t("已关闭", "Off")}</button>
+                </div>
+                {active.kind === "group" && canManageGroup && <>
+                  <div className="xm-dr-switch-row">
+                    <span>{t("全员禁言", "Mute all")}</span>
+                    <button type="button" className={"xm-digest-btn" + (active.muted_all ? " is-on" : "")} onClick={() => void onToggleGroupMute()}>{active.muted_all ? t("解除禁言", "Unmute") : t("开启", "Mute")}</button>
+                  </div>
+                  <div className="xm-dr-switch-row">
+                    <span>{t("归档（只读）", "Archive")}</span>
+                    <button type="button" className={"xm-digest-btn" + (active.archived ? " is-on" : "")} onClick={() => void onToggleArchive()}>{active.archived ? t("取消归档", "Unarchive") : t("归档", "Archive")}</button>
+                  </div>
+                </>}
+                <button type="button" className="xm-digest-btn" disabled={digesting || messages.length === 0} onClick={() => void runDigest()}>{digesting ? t("沉淀中…", "Digesting…") : t("立即沉淀当前会话至知识库", "Save session to knowledge")}</button>
+              </div>
+
+              {active.kind === "group" && canManageGroup && <div className="xm-dr-sec">
+                <div className="xm-dr-label"><span>{t("邀请链接与入室审批", "Invites & Approvals")}</span></div>
+                <div className="xm-invite-create">
+                  <label style={{ fontSize: 12 }}><input type="checkbox" checked={inviteApproval} onChange={e => setInviteApproval(e.target.checked)} /> {t("需审批", "Approval")}</label>
+                  <input type="number" min={0} max={10000} value={inviteMaxUses} placeholder={t("次数上限(0不限)", "Max uses")} onChange={e => setInviteMaxUses(e.target.value)} />
+                  <button type="button" className="xm-digest-btn is-on" onClick={() => void onCreateInvite()}>{t("生成", "Create")}</button>
+                </div>
+                {inviteNote && <div className="xm-invite-note">{inviteNote}</div>}
+                {inviteErr && <div className="xm-invite-err">{inviteErr}</div>}
+                {invites.map(inv => {
+                  const expired = !!inv.expires_at && new Date(inv.expires_at).getTime() <= Date.now();
+                  const exhausted = inv.max_uses > 0 && inv.uses >= inv.max_uses;
+                  const dead = !!inv.revoked_at || expired || exhausted;
+                  return <div key={inv.id} className={"xm-invite-row" + (dead ? " is-dead" : "")} style={{ borderTop: "1px solid var(--xm-line)", paddingTop: 6 }}>
+                    <code style={{ wordBreak: "break-all" }}>{inv.token}</code>
+                    <span className="xm-chip-hint">{inv.uses}/{inv.max_uses || "∞"}{inv.requires_approval ? " · " + t("需审批", "Approval") : ""}{inv.revoked_at ? " · " + t("已撤销", "Revoked") : ""}</span>
+                    {!dead && <button type="button" className="xm-chip-textbtn" onClick={() => setQrInviteId(qrInviteId === inv.id ? "" : inv.id)}>{qrInviteId === inv.id ? t("收起二维码", "Hide QR") : t("二维码", "QR")}</button>}
+                    {!dead && <button type="button" className="xm-chip-textbtn" onClick={() => void onCopyInvite(inv.token)}>{t("复制", "Copy")}</button>}
+                    {!dead && <button type="button" className="xm-chip-textbtn" onClick={() => void onRevokeInvite(inv.id)}>{t("撤销", "Revoke")}</button>}
+                    {!dead && qrInviteId === inv.id && <InviteQr text={window.location.origin + "/studio?view=chat&invite=" + inv.token} caption={t("扫码加入工作室", "Scan to join")} size={140} />}
+                  </div>;
+                })}
+                {joinRequests.length > 0 && <div className="xm-invite-list" style={{ marginTop: 6 }}>
+                  <strong style={{ fontSize: 12 }}>{t("待审批申请", "Pending requests")} ({joinRequests.length})</strong>
+                  {joinRequests.map(r => <div key={r.id} className="xm-invite-row">
+                    <span>{r.display_name || r.user_id.slice(0, 8)}</span>
+                    <button type="button" className="xm-chip-textbtn" onClick={() => void onDecideJoinRequest(r.id, true)}>{t("批准", "Approve")}</button>
+                    <button type="button" className="xm-chip-textbtn" onClick={() => void onDecideJoinRequest(r.id, false)}>{t("拒绝", "Reject")}</button>
+                  </div>)}
+                </div>}
+              </div>}
+
+              {active.kind === "group" && canManageGroup && <div className="xm-dr-sec">
+                <div className="xm-dr-label"><span>{t("操作审计日志", "Audit log")}</span><span>{auditEvents.length}</span></div>
+                {auditEvents.map(ev => (
+                  <div key={ev.id} className="xm-dr-sub" style={{ whiteSpace: "normal", lineHeight: 1.45 }}>
+                    {clock(ev.created_at)} · {(ev.actor_name || ev.actor_id)} · {auditLabel(ev.action, t)}{ev.target_id ? " · " + ev.target_id : ""}
+                  </div>
+                ))}
+                {auditHasMore && <button type="button" className="xm-ag-more" onClick={() => void loadMoreAudit()}>{t("加载更多日志", "Load more")}</button>}
+                {auditEvents.length === 0 && <div className="xm-chip-hint">{t("暂无操作记录", "No events yet")}</div>}
+              </div>}
+
+              {active.kind === "group" && <div className="xm-dr-sec">
+                <div className="xm-dr-label"><span>{t("危险操作", "Danger zone")}</span></div>
+                {active.my_role !== "owner"
+                  ? <button type="button" className="xm-digest-btn is-danger" onClick={() => void onLeaveGroup()}>{t("退出工作室", "Leave studio")}</button>
+                  : <button type="button" className="xm-digest-btn is-danger" onClick={() => void onDissolveGroup()}>{t("解散工作室", "Dissolve studio")}</button>}
+              </div>}
+            </>}
+          </div>
+        </aside>}
+        </div>
       </>}
     </section>
 

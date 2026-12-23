@@ -142,6 +142,7 @@ export default function Rooms(props: StudioProps) {
   const [selectedSession, setSelectedSession] = useState("");
   const [roomSearchOpen, setRoomSearchOpen] = useState(false);
   const [roomSearchQuery, setRoomSearchQuery] = useState("");
+  const [cliFilter, setCliFilter] = useState("");
   const [stepCursorState, setStepCursorState] = useState<{ agent: string; value: number }>({ agent: "", value: -1 });
   const [freePromptState, setFreePromptState] = useState<{ agent: string; value: boolean }>({ agent: "", value: false });
 
@@ -1115,10 +1116,16 @@ export default function Rooms(props: StudioProps) {
         {data && peopleOpen && (
           <RoomPeoplePanel
             data={data}
+            fleet={fleet}
             room={room}
             demo={demo}
             t={t}
             onClose={() => setPeopleOpen(false)}
+            onFocusAgent={(ag, nodeId) => {
+              setSelectedAgent(ag.toLowerCase());
+              setSelectedNode(nodeId || "");
+              setStage("desk");
+            }}
             onInvite={handleInvitePerson}
             onDispatch={handleDispatchPerson}
             onClaim={handleClaimHumanTask}
@@ -1151,6 +1158,7 @@ export default function Rooms(props: StudioProps) {
                 setSelectedSession(prev => (prev === sessId ? "" : sessId));
                 setStage("desk");
               }}
+              selectedSession={selectedSession}
               onSelectStage={s => { setSelectedSession(""); setStage(s); }}
               onToggleCollapse={() => setLeftCollapsed(v => !v)}
             />
@@ -1834,7 +1842,20 @@ export default function Rooms(props: StudioProps) {
                       <span>{t("活跃终端会话", "Active CLI Sessions")}</span>
                       <small>{liveCliWindows.length}</small>
                     </div>
-                    {liveCliWindows.map(win => {
+                    {liveCliWindows.length > 4 && (
+                      <input
+                        type="search"
+                        className="rm-insp-search"
+                        value={cliFilter}
+                        onChange={e => setCliFilter(e.target.value)}
+                        placeholder={t("筛选终端会话标题或节点…", "Filter session title or node…")}
+                      />
+                    )}
+                    {liveCliWindows.filter(win => {
+                      const q = cliFilter.trim().toLowerCase();
+                      if (!q) return true;
+                      return `${win.title || ""} ${win.id} ${win.agent} ${win.nodeId}`.toLowerCase().includes(q);
+                    }).map(win => {
                       const cmd = buildXingyuOpenCommand(win.agent, win.room);
                       return (
                         <div className="rm-file-row" key={`${win.nodeId}:${win.id}`}>
@@ -1852,7 +1873,19 @@ export default function Rooms(props: StudioProps) {
                               {copiedCmd === cmd ? t("✓ 已复制", "✓") : t("复制命令", "Copy")}
                             </button>
                           </div>
-                          <div className="rm-file-dir">{win.title || win.id}</div>
+                          <button
+                            type="button"
+                            className="rm-file-title-2"
+                            title={win.title || win.id}
+                            onClick={() => {
+                              setSelectedAgent(win.agent.toLowerCase());
+                              setSelectedNode(win.nodeId);
+                              setSelectedSession(prev => (prev === win.id ? "" : win.id));
+                              setStage("desk");
+                            }}
+                          >
+                            {win.title || win.id}
+                          </button>
                         </div>
                       );
                     })}
