@@ -230,7 +230,7 @@ func registerCoreTools() []ToolDef {
 	defs := []ToolDef{
 		// Core (7): always loaded; keep this budget <= 8. knowledge_search MUST stay first so
 		// keyword-based tool discovery that truncates its results still surfaces the primary read tool.
-		{Name: "knowledge_search", Title: "知识检索（全空间通用知识库）", Profile: "reader", Toolset: "core", Meta: map[string]any{"anthropic/alwaysLoad": true}, Description: "Use FIRST ONLY for questions about content stored in XINGYU spaces (manuals/docs/chapters/ledgers/records/decisions); do NOT call for local files, code edits, shell commands, live web, or chit-chat. 全空间通用知识库检索（不限行业/领域/单个空间）：查文档、章节、段落、台账、手册、接口、配置、参数、日志、告警、记录、纪要、代码说明、检索片段等；中英文及技术术语均可，覆盖研发、运维、安全、医疗卫健、政务、项目、学习、生活等各类知识。先检索，不要先扫目录或大纲；一次返回每条命中的 space_id、章节路径(ast_path)、片段(snippet)、行号(lines)、document_id/chunk_id，以及 elapsed_ms 服务端耗时。space_id 支持 uuid/slug/name 或数组，省略即搜索全部可读空间；detail=auto 默认 top1 完整块，snippet_complete=true 可直接引用、无需再读；仅截断时再 document_get(mode='hit')。top_k is 1..20 (default 5).", InputSchema: obj(map[string]any{"query": str, "space_id": spaceRef, "tier": str, "top_k": num, "detail": enum("auto", "brief", "compact", "full"), "max_snippet_chars": num, "min_score_ratio": map[string]any{"type": "number"}, "private_key": str}, "query")},
+		{Name: "knowledge_search", Title: "知识检索（全空间通用知识库）", Profile: "reader", Toolset: "core", Meta: map[string]any{"anthropic/alwaysLoad": true}, Description: "Use FIRST ONLY for questions about content stored in XINGYU spaces (manuals/docs/chapters/ledgers/records/decisions); do NOT call for local files, code edits, shell commands, live web, or chit-chat. 全空间通用知识库检索（不限行业/领域/单个空间）：查文档、章节、段落、台账、手册、接口、配置、参数、日志、告警、记录、纪要、代码说明、检索片段等；中英文及技术术语均可，覆盖研发、运维、安全、医疗卫健、政务、项目、学习、生活等各类知识。先检索，不要先扫目录或大纲；一次返回每条命中的 space_id、章节路径(ast_path)、片段(snippet)、行号(lines)、document_id/chunk_id，以及 elapsed_ms 服务端耗时。space_id 支持 uuid/slug/name 或数组，省略即搜索全部可读空间；detail=auto 默认 top1 完整块，snippet_complete=true 可直接引用、无需再读；仅截断时再 document_get(mode='hit')。top_k is 1..20 (default 5). max_snippet_chars is 200..4000 (default 1200).", InputSchema: obj(map[string]any{"query": str, "space_id": spaceRef, "tier": str, "top_k": num, "detail": enum("auto", "brief", "compact", "full"), "max_snippet_chars": num, "min_score_ratio": map[string]any{"type": "number"}, "private_key": str}, "query")},
 		{Name: "agent_bootstrap_get", Title: "读取 Agent 自举配置（个人 > 项目 > 组织 > 全局）", Profile: "reader", Toolset: "core", Meta: map[string]any{"anthropic/alwaysLoad": true}, Description: "Use to read the effective Agent bootstrap config for the current project/user: 合并 XINGYU 全局、组织、项目、个人四层的 MCP、规则、技能（优先级 个人 > 项目 > 组织 > 全局），返回可直接安装的 effective 与来源；资源入口 xingyu://bootstrap/current。", InputSchema: obj(map[string]any{"room": str, "agent": str, "project_space_id": str, "include_layers": boolT})},
 		{Name: "space_list", Title: "空间列表", Profile: "reader", Toolset: "core", Description: "List readable spaces. Use when choosing a space_id to scope knowledge_search across any workspace or domain. Returns id/name/slug/description; descriptions are trigger metadata. limit is 1..50 (default 50).", InputSchema: obj(map[string]any{"workspace_id": str, "limit": num})},
 		{Name: "document_get", Title: "读取文档（片段/章节/大纲）", Profile: "reader", Toolset: "core", Meta: map[string]any{"anthropic/alwaysLoad": true}, Description: "Fallback reader after knowledge_search. Use only when knowledge_search misses, or to expand a hit or read a known section. mode=hit (chunk_id/chunk_ids from search), section (start_line..end_line), outline (broad browsing only), history (limit is 1..50, default 20), relations, full. Prefer hit/section; never outline several large docs before searching.", InputSchema: obj(map[string]any{"document_id": str, "chunk_id": str, "chunk_ids": strArr, "mode": enum("outline", "section", "hit", "history", "relations", "full"), "start_line": num, "end_line": num, "before": num, "after": num, "max_chars": num, "limit": num, "include_related": boolT, "private_key": str, "reveal_vaults": boolT})},
@@ -270,7 +270,7 @@ func registerCoreTools() []ToolDef {
 
 		// Knowledge (4): opt in with ?toolset=knowledge (or profile=core,knowledge).
 		{Name: "document_list", Title: "文档目录（检索未命中时兜底）", Profile: "reader", Toolset: "knowledge", Description: "Fallback directory browsing. Use only when knowledge_search misses or the query is too broad; do not start here for a specific section question. Returns compact title/summary/slug; then use document_get(mode='hit'|'section') only for chosen docs. limit is 1..50 (default 20).", InputSchema: obj(map[string]any{"space_id": str, "limit": num})},
-		{Name: "context_pack", Profile: "reader", Toolset: "knowledge", Description: "One-call budgeted context bundle: search hits + memories + relations + ADR decisions. Use for broad onboarding/research instead of many searches; format='markdown' saves ~35% tokens. Returns a pack within token_budget.", InputSchema: obj(map[string]any{"query": str, "space_id": str, "tier": str, "token_budget": num, "format": enum("json", "markdown"), "include_memories": boolT, "include_relations": boolT, "private_key": str}, "query")},
+		{Name: "context_pack", Profile: "reader", Toolset: "knowledge", Description: "One-call budgeted context bundle: search hits + memories + relations + ADR decisions. Use for broad onboarding/research instead of many searches; format='markdown' saves ~35% tokens. Returns a pack within token_budget (token_budget is 400..8000, default 1200).", InputSchema: obj(map[string]any{"query": str, "space_id": str, "tier": str, "token_budget": num, "format": enum("json", "markdown"), "include_memories": boolT, "include_relations": boolT, "private_key": str}, "query")},
 		{Name: "knowledge_health", Profile: "reader", Toolset: "knowledge", Description: "Workspace health audit or drill-down. Use for audit/review: view=all (default), summary, proposals, conflicts, stale, drifted, or misses; optional document_id filters proposals/conflicts; limit caps items (1..30, default 10). Returns issue lists with ids for follow-up.", InputSchema: obj(map[string]any{"view": enum("all", "summary", "proposals", "conflicts", "stale", "drifted", "misses"), "document_id": str, "limit": num})},
 		{Name: "knowledge_check_contradictions", Profile: "reader", Toolset: "knowledge", Description: "Check whether a statement or decision contradicts existing documents or memories. Use before recording a decision. Returns possible conflicts with evidence. top_k is 1..8 (default 5).", InputSchema: obj(map[string]any{"statement": str, "space_id": str, "top_k": num}, "statement")},
 
@@ -1254,13 +1254,17 @@ func (s *Server) callTool(ctx context.Context, pc *domain.PrincipalContext, name
 			Query            string `json:"query"`
 			SpaceID          string `json:"space_id"`
 			Tier             string `json:"tier"`
-			TokenBudget      int    `json:"token_budget"`
+			TokenBudget      *int   `json:"token_budget"`
 			Format           string `json:"format"`
 			IncludeMemories  *bool  `json:"include_memories"`
 			IncludeRelations *bool  `json:"include_relations"`
 			PrivateKey       string `json:"private_key"`
 		}
 		_ = json.Unmarshal(raw, &in)
+		tokenBudget, budgetErr := parseMCPRange("token_budget", in.TokenBudget, 1200, 400, 8000)
+		if budgetErr != nil {
+			return nil, budgetErr
+		}
 		if strings.TrimSpace(in.PrivateKey) != "" {
 			ctx = WithE2EEPrivateKey(ctx, in.PrivateKey)
 		}
@@ -1280,7 +1284,7 @@ func (s *Server) callTool(ctx context.Context, pc *domain.PrincipalContext, name
 		if in.IncludeRelations != nil {
 			incRel = *in.IncludeRelations
 		}
-		pack, err := s.buildContextPack(ctx, pc, in.Query, spaceIDs, in.Tier, in.TokenBudget, incMem, incRel)
+		pack, err := s.buildContextPack(ctx, pc, in.Query, spaceIDs, in.Tier, tokenBudget, incMem, incRel)
 		if err != nil {
 			return nil, err
 		}

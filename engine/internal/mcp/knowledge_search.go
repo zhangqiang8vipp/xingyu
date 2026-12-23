@@ -35,7 +35,7 @@ type knowledgeSearchInput struct {
 	Tier            string   `json:"tier"`
 	TopK            *int     `json:"top_k"`
 	Detail          string   `json:"detail"` // auto (default) | brief | compact | full
-	MaxSnippetChars int      `json:"max_snippet_chars"`
+	MaxSnippetChars *int     `json:"max_snippet_chars"`
 	MinScoreRatio   float64  `json:"min_score_ratio"`
 	PrivateKey      string   `json:"private_key"`
 }
@@ -111,6 +111,10 @@ func (s *Server) handleKnowledgeSearch(ctx context.Context, pc *domain.Principal
 	if err != nil {
 		return nil, err
 	}
+	snippetChars, err := parseMCPRange("max_snippet_chars", in.MaxSnippetChars, defaultMaxSnippetChars, minSnippetChars, maxSnippetChars)
+	if err != nil {
+		return nil, err
+	}
 	if s.ragSvc == nil {
 		return nil, domain.NewError(http.StatusServiceUnavailable, domain.ErrBadRequest, "search service unavailable", nil)
 	}
@@ -146,20 +150,10 @@ func (s *Server) handleKnowledgeSearch(ctx context.Context, pc *domain.Principal
 
 	detail := resolveSearchDetail(in)
 	previewChars := defaultPreviewChars
-	snippetChars := in.MaxSnippetChars
-	if snippetChars <= 0 {
-		snippetChars = defaultMaxSnippetChars
-	}
-	if snippetChars < minSnippetChars {
-		snippetChars = minSnippetChars
-	}
-	if snippetChars > maxSnippetChars {
-		snippetChars = maxSnippetChars
-	}
 	items := make([]map[string]any, 0, len(hits))
 	anyTruncated := false
 	top1SnippetChars := snippetChars
-	if detail == "auto" && in.MaxSnippetChars <= 0 && top1SnippetChars < defaultAutoTop1SnippetChars {
+	if detail == "auto" && in.MaxSnippetChars == nil && top1SnippetChars < defaultAutoTop1SnippetChars {
 		top1SnippetChars = defaultAutoTop1SnippetChars
 	}
 	for i, h := range hits {
@@ -188,7 +182,7 @@ func (s *Server) handleKnowledgeSearch(ctx context.Context, pc *domain.Principal
 	// keep every payload lean. Only truncation (an actionable anomaly) adds a hint.
 	out := map[string]any{"hits": items, "elapsed_ms": time.Since(searchStart).Milliseconds()}
 	if anyTruncated {
-		out["hint"] = "Truncated: raise max_snippet_chars (<=4000) or document_get(mode='hit', before=0, after=0)."
+		out["hint"] = "Truncated: raise max_snippet_chars (200..4000) or document_get(mode='hit', before=0, after=0)."
 	}
 	if len(res.AutoScopedSpaces) > 0 {
 		ids := make([]string, 0, len(res.AutoScopedSpaces))

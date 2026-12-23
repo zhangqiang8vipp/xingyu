@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"testing"
 
@@ -319,5 +320,96 @@ func TestKnowledgeTopKLimitValidation(t *testing.T) {
 	}
 	if !strings.Contains(productManualMarkdown, "knowledge_check_contradictions(statement, top_k 1..8 default 5)") {
 		t.Error("product manual missing knowledge_check_contradictions top_k range")
+	}
+}
+
+// knowledge_search max_snippet_chars (200..4000, default 1200) and context_pack token_budget
+// (400..8000, default 1200) validate explicit values strictly instead of silently clamping.
+func TestKnowledgeSnippetAndTokenBudgetValidation(t *testing.T) {
+	srv := NewServer(nil, nil, nil, nil, nil, nil, nil, nil)
+	pc := &domain.PrincipalContext{
+		TenantID:     uuid.New(),
+		ActorID:      uuid.New(),
+		ToolProfiles: []string{"reader", "writer"},
+		Scopes:       map[string]bool{"knowledge:read": true},
+	}
+	call := func(tool, args string) RPCResponse {
+		return srv.Dispatch(context.Background(), pc, RPCRequest{
+			JSONRPC: "2.0", ID: []byte("1"), Method: "tools/call",
+			Params: []byte(`{"name":"` + tool + `","arguments":` + args + `}`),
+		})
+	}
+
+	bad := []struct{ tool, args, want string }{
+		{"knowledge_search", `{"query":"x","max_snippet_chars":0}`, "max_snippet_chars must be between 200 and 4000"},
+		{"knowledge_search", `{"query":"x","max_snippet_chars":199}`, "max_snippet_chars must be between 200 and 4000"},
+		{"knowledge_search", `{"query":"x","max_snippet_chars":4001}`, "max_snippet_chars must be between 200 and 4000"},
+		{"knowledge_search", `{"query":"x","top_k":21,"max_snippet_chars":199}`, "top_k must be between 1 and 20"},
+		{"context_pack", `{"query":"x","token_budget":0}`, "token_budget must be between 400 and 8000"},
+		{"context_pack", `{"query":"x","token_budget":399}`, "token_budget must be between 400 and 8000"},
+		{"context_pack", `{"query":"x","token_budget":8001}`, "token_budget must be between 400 and 8000"},
+	}
+	for _, tc := range bad {
+		r := call(tc.tool, tc.args)
+		if r.Error == nil || !strings.Contains(r.Error.Message, tc.want) {
+			t.Errorf("%s %s: got %+v, want %q", tc.tool, tc.args, r.Error, tc.want)
+		}
+	}
+
+	for _, args := range []string{`{"query":"x"}`, `{"query":"x","max_snippet_chars":200}`, `{"query":"x","max_snippet_chars":4000}`, `{"query":"x","top_k":1,"max_snippet_chars":2000}`} {
+		r := call("knowledge_search", args)
+		if r.Error == nil || !strings.Contains(r.Error.Message, "search service unavailable") {
+			t.Errorf("knowledge_search %s: got %+v, want search service unavailable", args, r)
+		}
+	}
+	for _, tc := range []struct {
+		args string
+		want float64
+	}{
+		{`{"query":"x"}`, 1200},
+		{`{"query":"x","token_budget":400}`, 400},
+		{`{"query":"x","token_budget":8000}`, 8000},
+	} {
+		r := call("context_pack", tc.args)
+		if r.Error != nil {
+			t.Errorf("context_pack %s: unexpected error %+v", tc.args, r.Error)
+			continue
+		}
+		res, _ := r.Result.(map[string]any)
+		content, _ := res["content"].([]map[string]any)
+		pack := map[string]any{}
+		if len(content) > 0 {
+			if txt, ok := content[0]["text"].(string); ok {
+				_ = json.Unmarshal([]byte(txt), &pack)
+			}
+		}
+		if pack["token_budget"] != tc.want {
+			t.Errorf("context_pack %s: got %+v, want token_budget %v", tc.args, pack["token_budget"], tc.want)
+		}
+	}
+
+	want := map[string]string{
+		"knowledge_search": "max_snippet_chars is 200..4000 (default 1200)",
+		"context_pack":     "token_budget is 400..8000, default 1200",
+	}
+	seen := map[string]bool{}
+	for _, td := range srv.tools {
+		if phrase, ok := want[td.Name]; ok {
+			seen[td.Name] = true
+			if !strings.Contains(td.Description, phrase) {
+				t.Errorf("%s description missing %q", td.Name, phrase)
+			}
+		}
+	}
+	for name := range want {
+		if !seen[name] {
+			t.Errorf("tool %s not found in registry", name)
+		}
+	}
+	if !strings.Contains(productManualMarkdown, "max_snippet_chars` (200..4000, default 1200)") {
+		t.Error("product manual missing max_snippet_chars range")
+	}
+	if !strings.Contains(productManualMarkdown, "context_pack` bundles search + memories + relations (token_budget 400..8000 default 1200)") {
+		t.Error("product manual missing token_budget range")
 	}
 }
