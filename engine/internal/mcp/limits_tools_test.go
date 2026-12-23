@@ -180,3 +180,70 @@ func TestPublicToolLimitValidation(t *testing.T) {
 		t.Errorf("public tool %s not listed", name)
 	}
 }
+
+// document_get(mode='history') and the legacy document_history tool validate an explicit
+// limit strictly (1..50, default 20) before resolving the document or touching the DB.
+func TestDocumentHistoryLimitValidation(t *testing.T) {
+	srv := NewServer(nil, nil, nil, nil, nil, nil, nil, nil)
+	pc := &domain.PrincipalContext{
+		TenantID:     uuid.New(),
+		ActorID:      uuid.New(),
+		ToolProfiles: []string{"reader", "writer"},
+		Scopes:       map[string]bool{"knowledge:read": true},
+	}
+	call := func(tool, args string) RPCResponse {
+		return srv.Dispatch(context.Background(), pc, RPCRequest{
+			JSONRPC: "2.0", ID: []byte("1"), Method: "tools/call",
+			Params: []byte(`{"name":"` + tool + `","arguments":` + args + `}`),
+		})
+	}
+	docID := uuid.New().String()
+
+	bad := []struct{ tool, args, want string }{
+		{"document_get", `{"mode":"history","document_id":"` + docID + `","limit":0}`, "limit must be between 1 and 50"},
+		{"document_get", `{"mode":"history","document_id":"` + docID + `","limit":-1}`, "limit must be between 1 and 50"},
+		{"document_get", `{"mode":"history","document_id":"` + docID + `","limit":51}`, "limit must be between 1 and 50"},
+		{"document_get", `{"mode":"history","document_id":"missing-slug","limit":51}`, "limit must be between 1 and 50"},
+		{"document_history", `{"document_id":"` + docID + `","limit":0}`, "limit must be between 1 and 50"},
+		{"document_history", `{"document_id":"` + docID + `","limit":-2}`, "limit must be between 1 and 50"},
+		{"document_history", `{"document_id":"` + docID + `","limit":51}`, "limit must be between 1 and 50"},
+	}
+	for _, tc := range bad {
+		r := call(tc.tool, tc.args)
+		if r.Error == nil || !strings.Contains(r.Error.Message, tc.want) {
+			t.Errorf("%s %s: got %+v, want %q", tc.tool, tc.args, r.Error, tc.want)
+		}
+	}
+
+	ok := []struct{ tool, args, want string }{
+		{"document_get", `{"mode":"history","document_id":"` + docID + `"}`, "document service unavailable"},
+		{"document_get", `{"mode":"history","document_id":"` + docID + `","limit":1}`, "document service unavailable"},
+		{"document_get", `{"mode":"history","document_id":"` + docID + `","limit":50}`, "document service unavailable"},
+		{"document_history", `{"document_id":"` + docID + `"}`, "document service unavailable"},
+		{"document_history", `{"document_id":"` + docID + `","limit":1}`, "document service unavailable"},
+		{"document_history", `{"document_id":"` + docID + `","limit":50}`, "document service unavailable"},
+	}
+	for _, tc := range ok {
+		r := call(tc.tool, tc.args)
+		if r.Error == nil || !strings.Contains(r.Error.Message, tc.want) {
+			t.Errorf("%s %s: got %+v, want %q", tc.tool, tc.args, r.Error, tc.want)
+		}
+	}
+
+	// The history limit range is documented on the tool description and in the product manual.
+	found := false
+	for _, td := range srv.tools {
+		if td.Name == "document_get" {
+			found = true
+			if !strings.Contains(td.Description, "history (limit is 1..50, default 20)") {
+				t.Errorf("document_get description missing history limit range: %s", td.Description)
+			}
+		}
+	}
+	if !found {
+		t.Error("document_get not found in registry")
+	}
+	if !strings.Contains(productManualMarkdown, "history limit 1..50 default 20") {
+		t.Error("product manual missing document history limit range")
+	}
+}
