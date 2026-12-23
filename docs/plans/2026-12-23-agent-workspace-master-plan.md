@@ -860,3 +860,10 @@
 - 测试：`TestConversationLoopLive` 覆盖普通成员设置 403、过去时间 400、开启后成员发言 403 且群主仍可发言 201、GET 回读 `muted_all=true`、解除后成员恢复 201；`go test ./...` 与 live 测试全绿。
 - 双端：桌面端群聊管理面板新增「全员禁言 / 解除全员禁言」开关与生效状态提示；Web Agent 台群聊头部对群主/管理员新增全员禁言按钮，并在聊天区顶部展示「全员禁言中」提示条。
 - 部署验证：arm64 引擎重建部署（备份 `.bak-gmute`），容器 healthy；桌面 release 重建重启；Web 部署 Version ID `b61aa77c-2c61-4d92-93c2-b59b06ff2668`，`/studio?view=chat` 返回 200。
+
+### 2026-12-23 慢速模式（普通成员发言间隔）
+
+- 引擎：`PATCH /api/v1/conversations/{id}` 新增 `slow_mode_seconds`（0–300，0 关闭，仅群聊、仅群主/管理员）；会话列表/详情返回 `slow_mode_seconds`；慢速模式下普通成员在间隔内再次发言返回 429 `RATE_LIMITED`（提示还需等待秒数），群主/管理员不受限。
+- 测试：`TestConversationLoopLive` 覆盖普通成员设置 403、越界 301 400、开启 1 秒后立即发言 429、群主仍可发言 201、等待 1.1 秒后普通成员恢复 201、关闭慢速 200；`go test ./...` 与 live 测试全绿。
+- 双端：桌面端群聊管理面板新增慢速模式下拉（关闭 / 5 / 10 / 30 / 60 秒）；Web Agent 台群聊头部对群主/管理员新增慢速模式下拉选择。
+- 部署验证：arm64 引擎重建部署（备份 `.bak-slow`），容器 healthy；桌面 release 重建重启；Web 部署 Version ID `45106051-c558-449b-ad6a-64ecc61b0ad7`，`/studio?view=chat` 返回 200。

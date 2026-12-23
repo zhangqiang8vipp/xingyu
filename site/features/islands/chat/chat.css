@@ -322,3 +322,5 @@ html[data-theme="dark"] .xm-err { color: #fca5a5; }
 .xm-chip-textbtn { width: auto !important; padding: 0 5px; border-radius: 999px !important; font-size: 11px; color: var(--xm-muted); }
 .xm-chip-textbtn:hover { background: color-mix(in srgb, var(--xm-text) 10%, transparent); color: var(--xm-text); }
 .xm-chip-hint { font-size: 11.5px; color: var(--xm-muted); }
+
+.xm-slow-select { height: 28px; border: 1px solid var(--xm-line); border-radius: 999px; background: transparent; color: var(--xm-text); font-size: 12px; padding: 0 6px; }

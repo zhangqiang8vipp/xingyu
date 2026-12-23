@@ -25,6 +25,7 @@ import {
   searchConversationMessages,
   setConversationAnnouncement,
   setGroupMutedAll,
+  setConversationSlowMode,
   setConversationAutoDigest,
   taskAction,
   updateMember,
@@ -879,6 +880,19 @@ export default function AgentChat({ demo, locale }: StudioProps) {
     }
   }
 
+  async function onSlowModeChange(seconds: number) {
+    if (!active || demo) return;
+    setError("");
+    try {
+      const res = await setConversationSlowMode(active.id, seconds);
+      const val = typeof res.slow_mode_seconds === "number" ? res.slow_mode_seconds : seconds;
+      setConversations(prev => prev.map(c => (c.id === active.id ? { ...c, slow_mode_seconds: val } : c)));
+      setDigestNote(val ? t(`已开启慢速模式：${val} 秒`, `Slow mode: ${val}s`) : t("已关闭慢速模式。", "Slow mode off."));
+    } catch (e) {
+      setError(errText(e));
+    }
+  }
+
   async function onToggleGroupMute() {
     if (!active || demo) return;
     const on = !!active.muted_all && (!active.muted_all_until || new Date(active.muted_all_until).getTime() > Date.now());
@@ -975,6 +989,17 @@ export default function AgentChat({ demo, locale }: StudioProps) {
               title={t("编辑群公告，展示在群聊顶部", "Edit the announcement shown at the top of this group")}
               onClick={() => { setAnnounceDraft(active.announcement || ""); setAnnounceOpen(v => !v); }}
             >{announceOpen ? t("关闭公告", "Close notice") : t("群公告", "Announcement")}</button>}
+            {active.kind === "group" && canManageGroup && <select
+              className="xm-slow-select"
+              value={String(active.slow_mode_seconds || 0)}
+              disabled={demo}
+              title={t("慢速模式：限制普通成员发言间隔", "Slow mode: throttle regular members")}
+              onChange={e => void onSlowModeChange(parseInt(e.target.value, 10) || 0)}
+            >
+              {[[0, t("慢速：关", "Slow: off")], [5, t("慢速 5s", "Slow 5s")], [10, t("慢速 10s", "Slow 10s")], [30, t("慢速 30s", "Slow 30s")], [60, t("慢速 60s", "Slow 60s")]].map(([v, label]) => (
+                <option key={String(v)} value={String(v)}>{label}</option>
+              ))}
+            </select>}
             {active.kind === "group" && canManageGroup && <button
               className={"xm-digest-btn" + (active.muted_all && (!active.muted_all_until || new Date(active.muted_all_until).getTime() > Date.now()) ? " is-on" : "")}
               disabled={demo}

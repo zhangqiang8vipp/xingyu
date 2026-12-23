@@ -547,18 +547,19 @@ type conversationRow struct {
 	CreatedAt string    `json:"created_at"`
 	UpdatedAt string    `json:"updated_at"`
 	// UpdatedAtRaw keeps sub-second precision for keyset cursors (updated_at is RFC3339 text in JSON).
-	UpdatedAtRaw  time.Time               `json:"-"`
-	Members       []conversationMemberRow `json:"members"`
-	MyRole        string                  `json:"my_role,omitempty"`
-	MyMemberID    string                  `json:"my_member_id,omitempty"`
-	LastBody      string                  `json:"last_message,omitempty"`
-	LastFrom      string                  `json:"last_from,omitempty"`
-	LastAt        string                  `json:"last_at,omitempty"`
-	Unread        int                     `json:"unread"`
-	AutoDigest    bool                    `json:"auto_digest"`
-	Announcement  string                  `json:"announcement,omitempty"`
-	MutedAll      bool                    `json:"muted_all,omitempty"`
-	MutedAllUntil string                  `json:"muted_all_until,omitempty"`
+	UpdatedAtRaw    time.Time               `json:"-"`
+	Members         []conversationMemberRow `json:"members"`
+	MyRole          string                  `json:"my_role,omitempty"`
+	MyMemberID      string                  `json:"my_member_id,omitempty"`
+	LastBody        string                  `json:"last_message,omitempty"`
+	LastFrom        string                  `json:"last_from,omitempty"`
+	LastAt          string                  `json:"last_at,omitempty"`
+	Unread          int                     `json:"unread"`
+	AutoDigest      bool                    `json:"auto_digest"`
+	Announcement    string                  `json:"announcement,omitempty"`
+	MutedAll        bool                    `json:"muted_all,omitempty"`
+	MutedAllUntil   string                  `json:"muted_all_until,omitempty"`
+	SlowModeSeconds int                     `json:"slow_mode_seconds,omitempty"`
 }
 
 type conversationMessage struct {
@@ -661,6 +662,7 @@ const conversationSelectCols = `
 	COALESCE(c.metadata->>'announcement', ''),
 	COALESCE((c.metadata->>'muted_all')::boolean, FALSE),
 	COALESCE(c.metadata->>'muted_all_until', ''),
+	COALESCE((c.metadata->>'slow_mode_seconds')::int, 0),
 	COALESCE(NULLIF(m.role, ''), 'member'),
 	m.member_id`
 
@@ -691,7 +693,7 @@ func (r *Router) loadConversations(req *http.Request, tx pgx.Tx, tenantID uuid.U
 		var c conversationRow
 		var createdAt, updatedAt time.Time
 		if err := rows.Scan(&c.ID, &c.Kind, &c.Room, &c.ProjectID, &c.Title, &createdAt, &updatedAt,
-			&c.LastBody, &c.LastFrom, &c.LastAt, &c.Unread, &c.AutoDigest, &c.Announcement, &c.MutedAll, &c.MutedAllUntil, &c.MyRole, &c.MyMemberID); err != nil {
+			&c.LastBody, &c.LastFrom, &c.LastAt, &c.Unread, &c.AutoDigest, &c.Announcement, &c.MutedAll, &c.MutedAllUntil, &c.SlowModeSeconds, &c.MyRole, &c.MyMemberID); err != nil {
 			return nil, err
 		}
 		c.CreatedAt = createdAt.UTC().Format(time.RFC3339)
@@ -973,14 +975,15 @@ func (r *Router) createConversation(w http.ResponseWriter, req *http.Request, pc
 }
 
 type conversationScope struct {
-	ID            uuid.UUID
-	Kind          string
-	Room          string
-	Title         string
-	AutoDigest    bool
-	Announcement  string
-	MutedAll      bool
-	MutedAllUntil *time.Time
+	ID              uuid.UUID
+	Kind            string
+	Room            string
+	Title           string
+	AutoDigest      bool
+	Announcement    string
+	MutedAll        bool
+	MutedAllUntil   *time.Time
+	SlowModeSeconds int
 	// Role is the caller's membership role: owner, admin, member, or readonly.
 	Role       string
 	Muted      bool
@@ -1024,13 +1027,14 @@ func (r *Router) requireConversationMemberByID(ctx context.Context, tx pgx.Tx, p
 		       COALESCE((c.metadata->>'auto_digest')::boolean, FALSE),
 		       COALESCE(c.metadata->>'announcement', ''),
 		       COALESCE((c.metadata->>'muted_all')::boolean, FALSE), NULLIF(c.metadata->>'muted_all_until', '')::timestamptz,
+		       COALESCE((c.metadata->>'slow_mode_seconds')::int, 0),
 		       COALESCE(NULLIF(m.role, ''), 'member'), m.muted, m.muted_until
 		FROM agent_conversations c
 		JOIN agent_conversation_members m
 		  ON m.conversation_id = c.id AND m.tenant_id = c.tenant_id
 		 AND m.member_type = 'human' AND m.member_id = $3 AND m.left_at IS NULL
 		WHERE c.tenant_id = $1 AND c.id = $2 AND c.deleted_at IS NULL
-	`, pc.TenantID, id, pc.EffectiveUserID().String()).Scan(&c.ID, &c.Kind, &c.Room, &c.Title, &c.AutoDigest, &c.Announcement, &c.MutedAll, &c.MutedAllUntil, &c.Role, &c.Muted, &c.MutedUntil)
+	`, pc.TenantID, id, pc.EffectiveUserID().String()).Scan(&c.ID, &c.Kind, &c.Room, &c.Title, &c.AutoDigest, &c.Announcement, &c.MutedAll, &c.MutedAllUntil, &c.SlowModeSeconds, &c.Role, &c.Muted, &c.MutedUntil)
 	if err == pgx.ErrNoRows {
 		return nil, domain.NewError(http.StatusNotFound, domain.ErrNotFound, "conversation not found", nil)
 	}
@@ -1713,6 +1717,25 @@ func (r *Router) postConversationMessage(w http.ResponseWriter, req *http.Reques
 		}
 		if c.Kind == "group" && c.Role != "owner" && c.Role != "admin" && c.MutedAll && (c.MutedAllUntil == nil || c.MutedAllUntil.After(time.Now())) {
 			return domain.NewError(http.StatusForbidden, domain.ErrForbiddenACL, "group is muted by an admin", nil)
+		}
+		if c.Kind == "group" && c.Role != "owner" && c.Role != "admin" && c.SlowModeSeconds > 0 {
+			var elapsed float64
+			qerr := tx.QueryRow(req.Context(), `
+				SELECT COALESCE(EXTRACT(EPOCH FROM (NOW() - MAX(created_at))), 1000000)::float8
+				FROM agent_room_messages
+				WHERE tenant_id = $1 AND conversation_id = $2 AND from_agent = 'human' AND actor_id = $3
+				  AND COALESCE((metadata->>'retracted')::boolean, FALSE) = FALSE
+			`, pc.TenantID, c.ID, pc.ActorID).Scan(&elapsed)
+			if qerr != nil {
+				return qerr
+			}
+			if elapsed < float64(c.SlowModeSeconds) {
+				wait := int(float64(c.SlowModeSeconds) - elapsed)
+				if wait < 1 {
+					wait = 1
+				}
+				return domain.NewError(http.StatusTooManyRequests, domain.ErrRateLimited, fmt.Sprintf("slow mode: wait %ds", wait), nil)
+			}
 		}
 		rows, err := tx.Query(req.Context(), `
 			SELECT member_type, member_id, role FROM agent_conversation_members
@@ -2496,18 +2519,23 @@ func (r *Router) renameConversation(w http.ResponseWriter, req *http.Request, pc
 		return
 	}
 	var in struct {
-		Title         *string `json:"title"`
-		AutoDigest    *bool   `json:"auto_digest"`
-		Announcement  *string `json:"announcement"`
-		MutedAll      *bool   `json:"muted_all"`
-		MutedAllUntil *string `json:"muted_all_until"`
+		Title           *string `json:"title"`
+		AutoDigest      *bool   `json:"auto_digest"`
+		Announcement    *string `json:"announcement"`
+		MutedAll        *bool   `json:"muted_all"`
+		MutedAllUntil   *string `json:"muted_all_until"`
+		SlowModeSeconds *int    `json:"slow_mode_seconds"`
 	}
 	if err := json.NewDecoder(io.LimitReader(req.Body, 16*1024)).Decode(&in); err != nil {
 		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid JSON", nil))
 		return
 	}
-	if in.Title == nil && in.AutoDigest == nil && in.Announcement == nil && in.MutedAll == nil && in.MutedAllUntil == nil {
-		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "title, auto_digest, announcement, or muted_all is required", nil))
+	if in.Title == nil && in.AutoDigest == nil && in.Announcement == nil && in.MutedAll == nil && in.MutedAllUntil == nil && in.SlowModeSeconds == nil {
+		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "title, auto_digest, announcement, muted_all, or slow_mode_seconds is required", nil))
+		return
+	}
+	if in.SlowModeSeconds != nil && (*in.SlowModeSeconds < 0 || *in.SlowModeSeconds > 300) {
+		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "slow_mode_seconds must be between 0 and 300", nil))
 		return
 	}
 	var parsedUntil *time.Time
@@ -2570,6 +2598,9 @@ func (r *Router) renameConversation(w http.ResponseWriter, req *http.Request, pc
 		if muteSet && c.Kind != "group" {
 			return domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "muted_all is only supported for group conversations", nil)
 		}
+		if in.SlowModeSeconds != nil && c.Kind != "group" {
+			return domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "slow_mode_seconds is only supported for group conversations", nil)
+		}
 		convID = c.ID
 		if in.Title != nil {
 			if _, err := tx.Exec(req.Context(), `
@@ -2606,6 +2637,15 @@ func (r *Router) renameConversation(w http.ResponseWriter, req *http.Request, pc
 				return err
 			}
 		}
+		if in.SlowModeSeconds != nil {
+			if _, err := tx.Exec(req.Context(), `
+				UPDATE agent_conversations
+				SET metadata = COALESCE(metadata, '{}'::jsonb) || jsonb_build_object('slow_mode_seconds', $3::int)
+				WHERE tenant_id = $1 AND id = $2
+			`, pc.TenantID, c.ID, *in.SlowModeSeconds); err != nil {
+				return err
+			}
+		}
 		return nil
 	})
 	if err != nil {
@@ -2626,6 +2666,9 @@ func (r *Router) renameConversation(w http.ResponseWriter, req *http.Request, pc
 		data["muted_all"] = groupMuted
 		data["muted_all_until"] = groupMutedUntil
 	}
+	if in.SlowModeSeconds != nil {
+		data["slow_mode_seconds"] = *in.SlowModeSeconds
+	}
 	if r.svc.SSE != nil {
 		payload := map[string]any{"conversation_id": convID.String()}
 		if in.Title != nil {
@@ -2640,6 +2683,9 @@ func (r *Router) renameConversation(w http.ResponseWriter, req *http.Request, pc
 		if muteSet {
 			payload["muted_all"] = groupMuted
 			payload["muted_all_until"] = groupMutedUntil
+		}
+		if in.SlowModeSeconds != nil {
+			payload["slow_mode_seconds"] = *in.SlowModeSeconds
 		}
 		r.svc.SSE.Broadcast(pc.TenantID, "conversation.updated", payload)
 	}

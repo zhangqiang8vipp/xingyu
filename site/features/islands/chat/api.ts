@@ -26,6 +26,7 @@ export type Conversation = {
   announcement?: string;
   muted_all?: boolean;
   muted_all_until?: string;
+  slow_mode_seconds?: number;
   my_role?: string;
   my_member_id?: string;
 };
@@ -145,6 +146,14 @@ export async function setGroupMutedAll(id: string, muted: boolean, until = ""): 
   const res = await request<{ data: { id: string; muted_all: boolean; muted_all_until?: string } }>(
     "/api/v1/conversations/" + encodeURIComponent(id),
     { method: "PATCH", body: JSON.stringify({ muted_all: muted, muted_all_until: until }) },
+  );
+  return res.data;
+}
+
+export async function setConversationSlowMode(id: string, seconds: number): Promise<{ id: string; slow_mode_seconds: number }> {
+  const res = await request<{ data: { id: string; slow_mode_seconds: number } }>(
+    "/api/v1/conversations/" + encodeURIComponent(id),
+    { method: "PATCH", body: JSON.stringify({ slow_mode_seconds: seconds }) },
   );
   return res.data;
 }

@@ -942,6 +942,31 @@ func TestConversationLoopLive(t *testing.T) {
 	if code, _ := liveJSON(t, srv, "POST", "/api/v1/conversations/"+roleGroupID+"/messages", colleagueToken, map[string]any{"body": "unmuted group post ok"}); code != 201 {
 		t.Fatalf("member post after group unmute = %d, want 201", code)
 	}
+	// Slow mode: owner/admin configure seconds; regular members are throttled between messages.
+	if code, _ := liveJSON(t, srv, "PATCH", "/api/v1/conversations/"+roleGroupID, colleagueToken, map[string]any{"slow_mode_seconds": 5}); code != 403 {
+		t.Fatalf("member setting slow mode = %d, want 403", code)
+	}
+	if code, _ := liveJSON(t, srv, "PATCH", "/api/v1/conversations/"+roleGroupID, token, map[string]any{"slow_mode_seconds": 301}); code != 400 {
+		t.Fatalf("slow mode out of range = %d, want 400", code)
+	}
+	if code, sm := liveJSON(t, srv, "PATCH", "/api/v1/conversations/"+roleGroupID, token, map[string]any{"slow_mode_seconds": 1}); code != 200 {
+		t.Fatalf("owner set slow mode = %d %v", code, sm)
+	} else if data, _ := sm["data"].(map[string]any); data == nil || data["slow_mode_seconds"] != float64(1) {
+		t.Fatalf("slow mode response missing seconds: %v", sm)
+	}
+	if code, _ := liveJSON(t, srv, "POST", "/api/v1/conversations/"+roleGroupID+"/messages", colleagueToken, map[string]any{"body": "too fast"}); code != 429 {
+		t.Fatalf("member post within slow window = %d, want 429", code)
+	}
+	if code, _ := liveJSON(t, srv, "POST", "/api/v1/conversations/"+roleGroupID+"/messages", token, map[string]any{"body": "owner ignores slow mode"}); code != 201 {
+		t.Fatalf("owner post under slow mode = %d, want 201", code)
+	}
+	time.Sleep(1100 * time.Millisecond)
+	if code, _ := liveJSON(t, srv, "POST", "/api/v1/conversations/"+roleGroupID+"/messages", colleagueToken, map[string]any{"body": "after slow window"}); code != 201 {
+		t.Fatalf("member post after slow window = %d, want 201", code)
+	}
+	if code, _ := liveJSON(t, srv, "PATCH", "/api/v1/conversations/"+roleGroupID, token, map[string]any{"slow_mode_seconds": 0}); code != 200 {
+		t.Fatalf("owner disable slow mode = %d", code)
+	}
 	// my_role is exposed on conversation reads.
 	if code, convRead := liveJSON(t, srv, "GET", "/api/v1/conversations/"+roleGroupID, token, nil); code != 200 {
 		t.Fatalf("get role group = %d", code)

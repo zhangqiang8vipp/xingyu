@@ -2966,6 +2966,38 @@
       muteAllSec.appendChild(muteAllLabel);
       muteAllSec.appendChild(muteAllBtn);
       pane.appendChild(muteAllSec);
+
+      const slowSec = document.createElement("div");
+      slowSec.className = "cm-section";
+      const slowLabel = document.createElement("label");
+      slowLabel.className = "cm-label";
+      slowLabel.textContent = "慢速模式（普通成员发言间隔）";
+      const slowSel = document.createElement("select");
+      slowSel.className = "cm-input";
+      [["0", "关闭"], ["5", "5 秒"], ["10", "10 秒"], ["30", "30 秒"], ["60", "60 秒"]].forEach(([val, text]) => {
+        const o = document.createElement("option");
+        o.value = val;
+        o.textContent = text;
+        slowSel.appendChild(o);
+      });
+      slowSel.value = String(c.slow_mode_seconds || 0);
+      if (![...slowSel.options].some((o) => o.value === slowSel.value)) slowSel.value = "0";
+      slowSel.addEventListener("change", async () => {
+        const next = parseInt(slowSel.value, 10) || 0;
+        slowSel.disabled = true;
+        try {
+          const res = await studio("PATCH", "/conversations/" + encodeURIComponent(c.id), { slow_mode_seconds: next });
+          const val = res && res.data && typeof res.data.slow_mode_seconds === "number" ? res.data.slow_mode_seconds : next;
+          c.slow_mode_seconds = val;
+          ws.convs.forEach((x) => { if (x.id === c.id) x.slow_mode_seconds = val; });
+          renderChatHeader();
+          showWsToast(val ? "已开启慢速模式：" + val + " 秒" : "已关闭慢速模式");
+        } catch (e) { showWsToast(wsErr(e)); }
+        finally { slowSel.disabled = false; }
+      });
+      slowSec.appendChild(slowLabel);
+      slowSec.appendChild(slowSel);
+      pane.appendChild(slowSec);
     }
 
     const members = Array.isArray(c.members) ? c.members.slice() : [];
