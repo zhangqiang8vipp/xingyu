@@ -1079,3 +1079,15 @@
 - 测试：`internal/auth/tenant_roles_test.go`（角色归一化、scope/tool profile 映射与 fail-closed、权限矩阵顺序与标志、会话上下文按角色、缓存失效、无连接池兜底）；`internal/httpapi/tenant_members_test.go`（覆盖合并、视图 scopes、排序与查询、owner 判定、无 DB 下 403/400/503 与角色矩阵）；`tenant_members_live_test.go`（live 用例：角色解析/覆盖授权/越权 403/最后 owner 409/挂起 403/删除回退/缓存即时失效/审计计数，本地无 Postgres 跳过）。
 - 部署与验证：`go vet ./internal/auth ./internal/httpapi`、`go build ./...`、`go test ./internal/httpapi ./internal/mcp ./internal/doc ./internal/auth -count=1` 全过；arm64 引擎已发布（备份 `xingyu-engine.bak-20261223-tenantmembers`），migrator 应用 0028 成功，容器 healthy；OpenAPI 已含新路由、未鉴权 401。生产冒烟（临时 principal + 临时会话 + 真实 owner 会话，35 项全过）：真实 owner 由 `acl_grants owner:tenant` 解析为 owner 且具备完整 scopes；最后 owner 降级/挂起均 409 且未被改动；临时会话依次经历 readonly→member→owner→suspended(403)→admin→移除覆盖回 readonly；成员列表/查询过滤/角色 scopes/参数校验 400/未知 principal 404/重复删除 404 均符合预期；冒烟会话、审计、临时 principal 与覆盖记录已物理清理（`tenant_members` 0）。
 - 未覆盖：Web/桌面端成员管理界面（按用户口径暂不做）；跨租户成员邀请流程（当前由管理员按 principalID 显式设置）；live 测试本地未连 Postgres 实跑（已在生产按同路径冒烟覆盖）。
+
+### 2026-12-23 模板市场 MCP 工具封装（`template_list` / `template_get` / `template_apply`）
+
+- 背景：模板与工作流市场上一轮只做了 REST，Agent 侧通过 MCP 无法发现/应用模板。本轮把共享逻辑抽到 `engine/internal/workflowtpl`（内置目录、`NormalizeDefinition`/`RenderDefinition`/`MissingVariables`/`ScopeFilter`/`Filter`、`ScanTemplateRow`/`SelectColumns`/`UsesCount`/`ValidateConversation` 等），`httpapi/templates.go` 改为类型别名 + 薄包装，REST 行为不变。
+- MCP 新增 `templates` 工具集（不挤占 11 个 core 工具，默认 core 不加载，`?toolset=templates` 或 `all` 可见）：
+  - `template_list`（reader）：按 `scope=all|official|org|mine`、`q`、`category`、`limit/offset` 列出官方内置 + 租户可见自定义模板，返回紧凑字段（无 `definition`，含 `variables/uses`）。
+  - `template_get`（reader）：按 `builtin:<key>` 或 uuid 返回完整模板定义（含 `definition` 与 `uses`）；私有/停用模板对非所有者与管理员返回 not found。
+  - `template_apply`（writer）：归一化变量、缺变量报错并列出缺失项、按 `conversation_id` 校验会话成员资格、渲染 `system_prompt/steps/starter_message` 并写入 `workflow_template_uses`，返回 `use_id/rendered/uses`；非 writer profile 直接 403。
+- 顺带修正 `toolAllowedByToolset`：未知/新增工具集名（如 `templates`）此前对不匹配工具会误回落 core 工具，现在显式标记已识别，过滤结果只含该工具集工具。
+- 测试：新增 `engine/internal/mcp/workflow_templates_test.go`（工具集可见性/profile/注解、无 DB 下列表与内置详情、参数校验、缺变量、writer 限制、无 DB 503 兜底）；更新 `compact_test.go` 总工具数 34→37 并断言 `templates=3`。`go vet ./internal/workflowtpl ./internal/mcp ./internal/httpapi`、`go build ./...`、`go test ./internal/httpapi ./internal/mcp ./internal/doc ./internal/auth ./internal/workflowtpl -count=1` 全过。
+- 部署与生产验证：arm64 引擎发布（备份 `xingyu-engine.bak-20261223-mcptemplates`），容器 healthy；生产 MCP 冒烟 13/13 通过（`?toolset=templates` 恰 3 个工具、默认 core 仍 11 且不含 template_*、official 列表 5、`q=复盘` 命中 incident-review、内置详情 3 步 2 变量、非法 scope/缺变量/坏 conversation_id/未知 uuid/未知会话/未暴露 `template_delete` 均按预期报错、`template_apply` 成功渲染并累加 uses）；REST `/workflow-templates?scope=official` 与详情回归正常；冒烟产生的 usage 行已物理清理（`workflow_template_uses` 0 / `workflow_templates` 0）。
+- 未覆盖：模板的创建/更新/删除/停用仍只走 REST（MCP 仅开放发现、读取、应用）；Web/桌面端界面按用户口径暂不做。

@@ -1,0 +1,397 @@
+package mcp
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/xingyu/engine/internal/domain"
+	"github.com/xingyu/engine/internal/workflowtpl"
+)
+
+// Workflow template marketplace MCP tools (V5).
+// These are thin wrappers over the shared internal/workflowtpl helpers so agents
+// can discover official/tenant templates and apply one with variables to get
+// rendered prompts, without going through the REST endpoints.
+
+func workflowTemplateTools() []ToolDef {
+	return []ToolDef{
+		{
+			Name:    "template_list",
+			Title:   "工作流模板列表（官方 + 组织）",
+			Profile: "reader",
+			Toolset: "templates",
+			Description: "Use to browse workflow templates (official built-ins plus your tenant's shared/private templates) before applying one. " +
+				"Pass scope=all|official|org|mine, optional q/category and limit/offset. Returns id/kind/name/description/category/tags/variables/uses; call template_get for the full definition.",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"scope":    map[string]any{"type": "string", "enum": []any{"all", "official", "org", "mine"}},
+					"q":        map[string]any{"type": "string"},
+					"category": map[string]any{"type": "string"},
+					"limit":    map[string]any{"type": "integer"},
+					"offset":   map[string]any{"type": "integer"},
+				},
+			},
+		},
+		{
+			Name:        "template_get",
+			Title:       "读取工作流模板详情",
+			Profile:     "reader",
+			Toolset:     "templates",
+			Description: "Use to read one workflow template (built-in id like builtin:code-review or a custom uuid) including its definition (system_prompt, steps, starter_messages, variables) before applying it.",
+			InputSchema: map[string]any{
+				"type":       "object",
+				"properties": map[string]any{"id": map[string]any{"type": "string"}},
+				"required":   []string{"id"},
+			},
+		},
+		{
+			Name:    "template_apply",
+			Title:   "应用工作流模板并渲染提示词",
+			Profile: "writer",
+			Toolset: "templates",
+			Description: "Use to apply a workflow template with variables (map of name to value); returns rendered system_prompt/steps/starter_message and records a usage row. " +
+				"Missing required variables return an error listing missing_variables. Optional conversation_id links the usage to a conversation you belong to.",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"id":              map[string]any{"type": "string"},
+					"variables":       map[string]any{"type": "object", "additionalProperties": map[string]any{"type": "string"}},
+					"conversation_id": map[string]any{"type": "string"},
+				},
+				"required": []string{"id"},
+			},
+		},
+	}
+}
+
+func templateDBUnavailable() error {
+	return domain.NewError(http.StatusServiceUnavailable, domain.ErrInternal, "db unavailable", nil)
+}
+
+func compactTemplateView(v workflowtpl.View) map[string]any {
+	out := map[string]any{
+		"id":          v.ID,
+		"kind":        v.Kind,
+		"name":        v.Name,
+		"description": v.Description,
+		"category":    v.Category,
+		"tags":        v.Tags,
+		"visibility":  v.Visibility,
+		"status":      v.Status,
+		"is_owner":    v.IsOwner,
+		"uses":        v.Uses,
+		"variables":   v.Definition.Variables,
+	}
+	if v.Icon != "" {
+		out["icon"] = v.Icon
+	}
+	if v.OwnerID != "" {
+		out["owner_id"] = v.OwnerID
+	}
+	return out
+}
+
+// handleTemplateList returns official built-ins plus tenant custom templates visible to the caller.
+func (s *Server) handleTemplateList(ctx context.Context, pc *domain.PrincipalContext, raw json.RawMessage) (any, error) {
+	var in struct {
+		Scope    string `json:"scope"`
+		Q        string `json:"q"`
+		Category string `json:"category"`
+		Limit    int    `json:"limit"`
+		Offset   int    `json:"offset"`
+	}
+	_ = json.Unmarshal(raw, &in)
+	scope, ok := workflowtpl.ScopeFilter(in.Scope)
+	if !ok {
+		return nil, workflowtpl.ValidationErr("scope must be all, mine, org, or official")
+	}
+	limit := in.Limit
+	if limit <= 0 {
+		limit = 50
+	}
+	if limit > 100 {
+		limit = 100
+	}
+	offset := in.Offset
+	if offset < 0 {
+		offset = 0
+	}
+	me := pc.EffectiveUserID()
+	isAdmin := workflowtpl.IsAdmin(pc)
+
+	uses := map[string]int64{}
+	var custom []workflowtpl.View
+	if scope != "official" && s.appPool != nil && pc.TenantID != uuid.Nil {
+		err := s.appPool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
+			rows, err := tx.Query(ctx, `
+				SELECT `+workflowtpl.SelectColumns+`
+				WHERE t.tenant_id = $1 AND t.status = 'active'
+				  AND (t.visibility = 'org' OR t.owner_id = $2 OR $3::boolean)
+				ORDER BY t.updated_at DESC
+				LIMIT 500
+			`, pc.TenantID, me, isAdmin)
+			if err != nil {
+				return err
+			}
+			defer rows.Close()
+			for rows.Next() {
+				v, err := workflowtpl.ScanTemplateRow(rows, me.String())
+				if err != nil {
+					return err
+				}
+				custom = append(custom, v)
+			}
+			if err := rows.Err(); err != nil {
+				return err
+			}
+			ids := make([]string, 0, len(custom)+8)
+			for _, t := range workflowtpl.BuiltinTemplates() {
+				ids = append(ids, t.ID)
+			}
+			for _, t := range custom {
+				ids = append(ids, t.ID)
+			}
+			urows, err := tx.Query(ctx, `
+				SELECT template_id, COUNT(*) FROM workflow_template_uses
+				WHERE tenant_id = $1 AND template_id = ANY($2)
+				GROUP BY template_id
+			`, pc.TenantID, ids)
+			if err != nil {
+				return err
+			}
+			defer urows.Close()
+			for urows.Next() {
+				var tid string
+				var n int64
+				if err := urows.Scan(&tid, &n); err != nil {
+					return err
+				}
+				uses[tid] = n
+			}
+			return urows.Err()
+		})
+		if err != nil {
+			return nil, err
+		}
+	}
+	items := make([]workflowtpl.View, 0, 16)
+	builtins := workflowtpl.BuiltinTemplates()
+	for i := range builtins {
+		builtins[i].Uses = uses[builtins[i].ID]
+	}
+	if scope == "all" || scope == "official" {
+		items = append(items, builtins...)
+	}
+	for i := range custom {
+		custom[i].Uses = uses[custom[i].ID]
+		items = append(items, custom[i])
+	}
+	filtered := workflowtpl.Filter(items, scope, in.Q, in.Category)
+	total := len(filtered)
+	if offset > total {
+		offset = total
+	}
+	end := offset + limit
+	if end > total {
+		end = total
+	}
+	page := make([]map[string]any, 0, end-offset)
+	for _, v := range filtered[offset:end] {
+		page = append(page, compactTemplateView(v))
+	}
+	return map[string]any{
+		"templates": page,
+		"total":     total,
+		"limit":     limit,
+		"offset":    offset,
+		"hint":      "Call template_get for the full definition, then template_apply with variables to render prompts.",
+	}, nil
+}
+
+// handleTemplateGet returns one built-in or custom template visible to the caller.
+func (s *Server) handleTemplateGet(ctx context.Context, pc *domain.PrincipalContext, raw json.RawMessage) (any, error) {
+	var in struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(raw, &in); err != nil {
+		return nil, workflowtpl.ValidationErr("invalid arguments")
+	}
+	id := strings.TrimSpace(in.ID)
+	if id == "" {
+		return nil, workflowtpl.ValidationErr("id is required")
+	}
+	if b := workflowtpl.BuiltinByID(id); b != nil {
+		if s.appPool != nil && pc.TenantID != uuid.Nil {
+			_ = s.appPool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
+				n, err := workflowtpl.UsesCount(ctx, tx, pc.TenantID, id)
+				if err != nil {
+					return err
+				}
+				b.Uses = n
+				return nil
+			})
+		}
+		return map[string]any{"template": b}, nil
+	}
+	tid, err := uuid.Parse(id)
+	if err != nil {
+		return nil, workflowtpl.ValidationErr("template id must be a builtin key or uuid")
+	}
+	if s.appPool == nil {
+		return nil, domain.NewError(http.StatusNotFound, domain.ErrNotFound, "template not found", nil)
+	}
+	me := pc.EffectiveUserID()
+	isAdmin := workflowtpl.IsAdmin(pc)
+	var out workflowtpl.View
+	err = s.appPool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
+		row, err := workflowtpl.ScanTemplateRow(tx.QueryRow(ctx, `
+			SELECT `+workflowtpl.SelectColumns+`
+			WHERE t.tenant_id = $1 AND t.id = $2
+		`, pc.TenantID, tid), me.String())
+		if errors.Is(err, pgx.ErrNoRows) {
+			return domain.NewError(http.StatusNotFound, domain.ErrNotFound, "template not found", nil)
+		}
+		if err != nil {
+			return err
+		}
+		canManage := row.IsOwner || isAdmin
+		if !canManage && (row.Status != "active" || row.Visibility == "private") {
+			return domain.NewError(http.StatusNotFound, domain.ErrNotFound, "template not found", nil)
+		}
+		n, err := workflowtpl.UsesCount(ctx, tx, pc.TenantID, row.ID)
+		if err != nil {
+			return err
+		}
+		row.Uses = n
+		out = row
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"template": out}, nil
+}
+
+// handleTemplateApply renders a template with caller-supplied variables and records a usage row.
+func (s *Server) handleTemplateApply(ctx context.Context, pc *domain.PrincipalContext, raw json.RawMessage) (any, error) {
+	if !pc.HasProfile("writer") {
+		return nil, domain.NewError(http.StatusForbidden, domain.ErrScopeInsufficient, "writer profile required", nil)
+	}
+	var in struct {
+		ID             string            `json:"id"`
+		Variables      map[string]string `json:"variables"`
+		ConversationID string            `json:"conversation_id"`
+	}
+	if err := json.Unmarshal(raw, &in); err != nil {
+		return nil, workflowtpl.ValidationErr("invalid arguments")
+	}
+	id := strings.TrimSpace(in.ID)
+	if id == "" {
+		return nil, workflowtpl.ValidationErr("id is required")
+	}
+	vars, err := workflowtpl.NormalizeVars(in.Variables)
+	if err != nil {
+		return nil, err
+	}
+	builtin := workflowtpl.BuiltinByID(id)
+	var tid uuid.UUID
+	if builtin != nil {
+		if missing := workflowtpl.MissingVariables(builtin.Definition, vars); len(missing) > 0 {
+			return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "missing template variables: "+strings.Join(missing, ", "), map[string]any{"missing_variables": missing})
+		}
+	} else {
+		parsed, err := uuid.Parse(id)
+		if err != nil {
+			return nil, workflowtpl.ValidationErr("template id must be a builtin key or uuid")
+		}
+		tid = parsed
+	}
+	if s.appPool == nil {
+		return nil, templateDBUnavailable()
+	}
+	me := pc.EffectiveUserID()
+	isAdmin := workflowtpl.IsAdmin(pc)
+
+	var (
+		view      workflowtpl.View
+		rendered  workflowtpl.Rendered
+		convID    *uuid.UUID
+		useID     uuid.UUID
+		usedAt    time.Time
+		usesTotal int64
+		varsJSON  []byte
+	)
+	err = s.appPool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
+		if builtin != nil {
+			view = *builtin
+		} else {
+			row, err := workflowtpl.ScanTemplateRow(tx.QueryRow(ctx, `
+				SELECT `+workflowtpl.SelectColumns+`
+				WHERE t.tenant_id = $1 AND t.id = $2
+			`, pc.TenantID, tid), me.String())
+			if errors.Is(err, pgx.ErrNoRows) {
+				return domain.NewError(http.StatusNotFound, domain.ErrNotFound, "template not found", nil)
+			}
+			if err != nil {
+				return err
+			}
+			canManage := row.IsOwner || isAdmin
+			if row.Status != "active" || (row.Visibility == "private" && !canManage) {
+				return domain.NewError(http.StatusNotFound, domain.ErrNotFound, "template not found", nil)
+			}
+			view = row
+		}
+		missing := workflowtpl.MissingVariables(view.Definition, vars)
+		if len(missing) > 0 {
+			return domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "missing template variables: "+strings.Join(missing, ", "), map[string]any{"missing_variables": missing})
+		}
+		rendered = workflowtpl.RenderDefinition(view.Definition, vars)
+		cid, err := workflowtpl.ValidateConversation(ctx, tx, pc.TenantID, me.String(), in.ConversationID)
+		if err != nil {
+			return err
+		}
+		convID = cid
+		varsJSON, err = json.Marshal(vars)
+		if err != nil {
+			return err
+		}
+		if err := tx.QueryRow(ctx, `
+			INSERT INTO workflow_template_uses (tenant_id, template_id, used_by, conversation_id, variables)
+			VALUES ($1, $2, $3, $4, $5::jsonb)
+			RETURNING id, created_at
+		`, pc.TenantID, view.ID, me, convID, varsJSON).Scan(&useID, &usedAt); err != nil {
+			return err
+		}
+		n, err := workflowtpl.UsesCount(ctx, tx, pc.TenantID, view.ID)
+		if err != nil {
+			return err
+		}
+		usesTotal = n
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	payload := map[string]any{
+		"use_id":      useID.String(),
+		"template_id": view.ID,
+		"kind":        view.Kind,
+		"title":       view.Name,
+		"rendered":    rendered,
+		"variables":   vars,
+		"uses":        usesTotal,
+		"used_at":     usedAt,
+		"hint":        "Send the rendered prompts via conversation_send or use them as task instructions.",
+	}
+	if convID != nil {
+		payload["conversation_id"] = convID.String()
+	}
+	return payload, nil
+}

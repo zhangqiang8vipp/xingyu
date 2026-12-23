@@ -78,8 +78,8 @@ func toolAllowedByToolset(t ToolDef, filter string) bool {
 				return true
 			}
 		default:
+			recognized = true
 			if t.Toolset == part {
-				recognized = true
 				return true
 			}
 		}
@@ -206,7 +206,7 @@ func NewServer(authSvc *auth.Service, spaceSvc *space.Service, docSvc *doc.Servi
 		tasks:    tasks,
 		catalog:  catalog,
 	}
-	s.tools = registerCoreTools()
+	s.tools = append(registerCoreTools(), finalizeToolDefs(workflowTemplateTools())...)
 	return s
 }
 
@@ -1339,6 +1339,15 @@ func (s *Server) callTool(ctx context.Context, pc *domain.PrincipalContext, name
 		return s.handleConversationSend(ctx, pc, raw)
 	case "conversation_task":
 		return s.handleConversationTask(ctx, pc, raw)
+
+	case "template_list":
+		return s.handleTemplateList(ctx, pc, raw)
+
+	case "template_get":
+		return s.handleTemplateGet(ctx, pc, raw)
+
+	case "template_apply":
+		return s.handleTemplateApply(ctx, pc, raw)
 
 	case "room_post":
 		return s.handleRoomPost(ctx, pc, raw)
