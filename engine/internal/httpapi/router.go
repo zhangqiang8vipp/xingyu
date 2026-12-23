@@ -453,6 +453,7 @@ func (r *Router) registerRoutes() {
 	r.mux.HandleFunc("POST /api/v1/conversations/{id}/messages/{messageID}/retry", r.withAuth(r.retryConversationTask))
 	r.mux.HandleFunc("GET /api/v1/conversations/{id}/tasks", r.withAuth(r.listConversationTasks))
 	r.mux.HandleFunc("POST /api/v1/conversations/{id}/read", r.withAuth(r.conversationMarkRead))
+	r.mux.HandleFunc("DELETE /api/v1/conversations/{id}/read", r.withAuth(r.conversationMarkUnread))
 	r.mux.HandleFunc("PATCH /api/v1/conversations/{id}/preferences", r.withAuth(r.updateConversationPreferences))
 	r.mux.HandleFunc("POST /api/v1/conversations/{id}/digest", r.withAuth(r.digestConversation))
 	r.mux.HandleFunc("POST /api/v1/conversations/{id}/members", r.withAuth(r.addConversationMembers))

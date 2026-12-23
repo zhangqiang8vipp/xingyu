@@ -93,7 +93,7 @@ func OpenAPISpec(baseURL string) map[string]any {
 			"/api/v1/conversations/{id}/messages/{messageID}/retry":        p("post", "Reopen a claimed/done task card as open", "agents", true),
 			"/api/v1/conversations/messages/search":                        p("get", "Search message bodies across the caller's conversations (q, optional conversation_ids comma-separated/repeated filter max 50, kind message-kind filter, from_agent sender filter, before, limit)", "agents", true),
 			"/api/v1/conversations/{id}/tasks":                             p("get", "List task cards in a conversation (status=open|claimed|done)", "agents", true),
-			"/api/v1/conversations/{id}/read":                              p("post", "Advance read cursor", "agents", true),
+			"/api/v1/conversations/{id}/read":                              map[string]any{"post": p("post", "Advance read cursor", "agents", true)["post"], "delete": p("delete", "Reset the caller's read cursor back to unread (optional ?from=<message_id> marks that message and newer unread)", "agents", true)["delete"]},
 			"/api/v1/conversations/{id}/preferences":                       p("patch", "Set the caller's own conversation preferences (pinned, notify_muted)", "agents", true),
 			"/api/v1/conversations/{id}/digest":                            p("post", "Sediment conversation into a searchable, redacted knowledge document", "agents", true),
 			"/api/v1/conversations/{id}/members":                           p("post", "Add conversation members", "agents", true),

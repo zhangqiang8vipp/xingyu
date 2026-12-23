@@ -2985,6 +2985,118 @@ func (r *Router) conversationMarkRead(w http.ResponseWriter, req *http.Request, 
 	domain.WriteJSON(w, http.StatusOK, res)
 }
 
+// parseConversationMarkUnreadFrom parses the optional ?from=<message_id> query of
+// DELETE /api/v1/conversations/{id}/read: empty disables the target (full reset), a valid
+// non-nil UUID keeps messages from that message onward unread, anything else is 400.
+func parseConversationMarkUnreadFrom(raw string) (uuid.UUID, error) {
+	v := strings.TrimSpace(raw)
+	if v == "" {
+		return uuid.Nil, nil
+	}
+	id, err := uuid.Parse(v)
+	if err != nil || id == uuid.Nil {
+		return uuid.Nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid message_id", nil)
+	}
+	return id, nil
+}
+
+// conversationMarkUnread handles DELETE /api/v1/conversations/{id}/read: it resets the calling
+// user's read cursor on this conversation so the messages become unread again. Without ?from it
+// clears the cursor entirely (every visible message counts as unread); with ?from=<message_id>
+// it moves the cursor to the message just before that one, so that message and newer are unread.
+// The response echoes the resulting cursor (when one remains) and the new unread count, and the
+// reader's own SSE connections receive conversation.read with reset=true for multi-device sync.
+func (r *Router) conversationMarkUnread(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
+	w.Header().Set("Cache-Control", "no-store")
+	if !r.tenantReadOK(w, pc, "knowledge:read") {
+		return
+	}
+	fromID, ferr := parseConversationMarkUnreadFrom(req.URL.Query().Get("from"))
+	if ferr != nil {
+		domain.WriteError(w, pc.RequestID, ferr)
+		return
+	}
+	reader := roomUserReaderKey(pc)
+	var (
+		room   string
+		convID uuid.UUID
+		readAt time.Time
+		readID uuid.UUID
+		unread int
+	)
+	err := r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
+		c, err := r.requireConversationMember(req, tx, pc, req.PathValue("id"))
+		if err != nil {
+			return err
+		}
+		room = c.Room
+		convID = c.ID
+		if fromID != uuid.Nil {
+			var targetAt time.Time
+			var targetID uuid.UUID
+			if err := tx.QueryRow(req.Context(), `SELECT created_at, id FROM agent_room_messages WHERE tenant_id=$1 AND conversation_id=$2 AND id=$3`, pc.TenantID, c.ID, fromID).Scan(&targetAt, &targetID); err != nil {
+				if err == pgx.ErrNoRows {
+					return domain.NewError(http.StatusNotFound, domain.ErrNotFound, "message not found in conversation", nil)
+				}
+				return err
+			}
+			if err := tx.QueryRow(req.Context(), `
+				SELECT created_at, id FROM agent_room_messages
+				WHERE tenant_id=$1 AND conversation_id=$2 AND (created_at, id) < ($3, $4)
+				ORDER BY created_at DESC, id DESC LIMIT 1
+			`, pc.TenantID, c.ID, targetAt, targetID).Scan(&readAt, &readID); err != nil && err != pgx.ErrNoRows {
+				return err
+			}
+		}
+		if readID == uuid.Nil {
+			if _, err := tx.Exec(req.Context(), `DELETE FROM agent_room_read_state WHERE tenant_id=$1 AND room=$2 AND reader=$3`, pc.TenantID, room, reader); err != nil {
+				return err
+			}
+		} else {
+			if _, err := tx.Exec(req.Context(), `
+				INSERT INTO agent_room_read_state (tenant_id, room, reader, last_read_at, last_read_id)
+				VALUES ($1, $2, $3, $4, $5)
+				ON CONFLICT (tenant_id, room, reader) DO UPDATE
+				SET last_read_at = EXCLUDED.last_read_at, last_read_id = EXCLUDED.last_read_id, updated_at = NOW()
+			`, pc.TenantID, room, reader, readAt, readID); err != nil {
+				return err
+			}
+		}
+		return tx.QueryRow(req.Context(), `
+			SELECT COUNT(*) FROM agent_room_messages msg
+			LEFT JOIN agent_room_read_state rs
+			  ON rs.tenant_id = msg.tenant_id AND rs.room = $2 AND rs.reader = $3
+			WHERE msg.tenant_id = $1 AND msg.conversation_id = $4
+			  AND COALESCE((msg.metadata->>'compacted')::boolean, FALSE) = FALSE
+			  AND COALESCE((msg.metadata->>'retracted')::boolean, FALSE) = FALSE
+			  AND (rs.last_read_at IS NULL OR (msg.created_at, msg.id) > (rs.last_read_at, rs.last_read_id))
+		`, pc.TenantID, room, reader, convID).Scan(&unread)
+	})
+	if err != nil {
+		domain.WriteError(w, pc.RequestID, err)
+		return
+	}
+	res := map[string]any{"ok": true, "room": room, "reader": reader, "reset": true, "unread": unread}
+	payload := map[string]any{
+		"conversation_id": convID.String(), "room": room, "reader": reader,
+		"last_read_id": "", "last_read_at": "", "unread": unread, "source": "rest", "reset": true,
+	}
+	if readID != uuid.Nil {
+		readAtText := readAt.UTC().Format(time.RFC3339)
+		res["last_read_at"] = readAtText
+		res["last_read_id"] = readID.String()
+		payload["last_read_at"] = readAtText
+		payload["last_read_id"] = readID.String()
+	}
+	// Announce the reset cursor to the reader's own SSE connections only (multi-device unread sync).
+	if r.svc.SSE != nil {
+		if recipients := selfRecipients(pc); recipients != nil {
+			r.svc.SSE.BroadcastScoped(pc.TenantID, "conversation.read", payload, recipients)
+		}
+	}
+	domain.WriteJSON(w, http.StatusOK, res)
+}
+
 type conversationMembersRequest struct {
 	Members    []conversationMemberInput `json:"members"`
 	MemberType string                    `json:"member_type"`

@@ -38,7 +38,7 @@ func (m conversationMemberSpec) key() string {
 func conversationManageTool() ToolDef {
 	return ToolDef{
 		Name:    "conversation_manage",
-		Title:   "管理会话（查看详情/建群/建单聊、加人、移人、改标题/群设置、改角色/禁言、退群/转让群主/解散、置顶/免打扰、编辑/撤回/置顶消息、群邀请与入群审批、审计事件、会话沉淀）",
+		Title:   "管理会话（查看详情/建群/建单聊、加人、移人、改标题/群设置、改角色/禁言、退群/转让群主/解散、置顶/免打扰、编辑/撤回/置顶消息、群邀请与入群审批、审计事件、会话沉淀、标记未读）",
 		Profile: "writer",
 		Toolset: "rooms",
 		Description: "Use to create an Agent Desk group or DM and manage its members without the Web UI. " +
@@ -56,11 +56,12 @@ func conversationManageTool() ToolDef {
 			"Group invites and join requests (group only, owner/admin required, human caller or from_agent role): action=create_invite (conversation_id or room; optional requires_approval=true|false, expires_in_seconds 0..2592000 with 0 = never expires, max_uses 0..10000 with 0 = unlimited) mints an invite token and returns ok + invite {id, conversation_id, token, requires_approval, expires_at, max_uses, uses, created_at, join_path} (audited as invite.created; join_path is the /studio?view=chat&invite=<token> link to hand to a human); action=list_invites lists up to 50 newest invites (tokens included, revoked ones show revoked_at); action=revoke_invite (invite_id) marks the invite revoked (404 invite not found, audited as invite.revoked); action=list_join_requests (optional status=pending|approved|rejected|all, default pending) lists up to 100 newest join requests with display_name; action=approve_join_request (request_id) adds the requester as an active human member (role member; an active owner/admin keeps their role and is never demoted), consumes one use of the originating invite when present, and broadcasts SSE conversation.updated (+ lifecycle webhook); action=reject_join_request (request_id) marks the request rejected; both decisions are audited (join_request.approved / join_request.rejected), already-decided requests are 400 and missing ones 404. " +
 			"action=get (conversation_id or room, optional from_agent) reads one conversation's metadata and settings like REST GET /api/v1/conversations/{id}: title, kind, project_id, created_at/updated_at, archived, auto_digest, muted_all/muted_all_until, slow_mode_seconds, announcement/description/avatar_url/model, pinned_message_id/pinned_by/pinned_at, readable by any active member (human caller or for_agent), non-members get conversation not found; it returns my_role (best of human_role and agent_role), the calling human's pinned/notify_muted/muted_until/conversation_pinned_at preferences, unread + reader (agent:<handle> when from_agent is set, else user:<uuid>) and members[] with member_type/member_id/role/muted/muted_until/notify_muted/pinned/joined_at (+display_name for humans). " +
 			"action=digest (conversation_id or room, optional space_id, optional title, optional from_agent) distills the conversation into a traceable knowledge document like REST POST /api/v1/conversations/{id}/digest: it reads up to the latest 500 messages (decisions/results/reviews highlighted first, full chronological timeline with message ids and references/sources, secrets auto-redacted), then creates the document in space_id (or the first readable space when omitted) or updates the single existing digest document for that conversation (legacy_source_system=xingyu-conversation, so re-digesting never duplicates); any active member may digest (human caller or the for_agent agent), non-members get conversation not found; returns message_count, highlights, redacted, redaction_findings, source_conversation_id, source_room, document_id, space_id, title, slug, head_version, head_version_id, updated (on re-digest) and hint. " +
+			"action=mark_unread (conversation_id or room, optional message_id, optional from_agent) resets the effective reader's read cursor backwards like REST DELETE /api/v1/conversations/{id}/read: without message_id the cursor is cleared so every visible message is unread again; with message_id the cursor moves to the message just before it so that message and newer are unread (404 message not found in conversation when unknown); without for_agent the caller's human cursor user:<uuid> is reset (same key as conversation_list/get/REST), with for_agent the agent:<handle> cursor is reset and unread counts only messages addressed to that agent or broadcasts; any active member may reset their own cursor, non-members get conversation not found; returns ok, conversation_id, room, reader, reset, unread, via, last_read_id/last_read_at (when a cursor remains) and hint. " +
 			"Group owner/admin may add, remove and rename; for agents pass from_agent (its agent role counts too); non-members get conversation not found. Returns conversation_id, room and the active members.",
 		InputSchema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
-				"action":             map[string]any{"type": "string", "enum": []string{"create", "add_members", "remove_member", "rename", "update_member", "update_settings", "leave", "transfer_owner", "dissolve", "set_preferences", "edit_message", "retract_message", "create_invite", "list_invites", "revoke_invite", "list_join_requests", "approve_join_request", "reject_join_request", "pin_message", "unpin_message", "list_events", "get", "digest"}},
+				"action":             map[string]any{"type": "string", "enum": []string{"create", "add_members", "remove_member", "rename", "update_member", "update_settings", "leave", "transfer_owner", "dissolve", "set_preferences", "edit_message", "retract_message", "create_invite", "list_invites", "revoke_invite", "list_join_requests", "approve_join_request", "reject_join_request", "pin_message", "unpin_message", "list_events", "get", "digest", "mark_unread"}},
 				"space_id":           map[string]any{"type": "string"},
 				"kind":               map[string]any{"type": "string", "enum": []string{"group", "dm"}},
 				"title":              map[string]any{"type": "string"},
@@ -385,11 +386,11 @@ func (s *Server) handleConversationManage(ctx context.Context, pc *domain.Princi
 	if err := json.Unmarshal(raw, &in); err != nil {
 		return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid arguments", nil)
 	}
-	const actionList = "action must be create, add_members, remove_member, rename, update_member, update_settings, leave, transfer_owner, dissolve, set_preferences, edit_message, retract_message, create_invite, list_invites, revoke_invite, list_join_requests, approve_join_request, reject_join_request, pin_message, unpin_message, list_events, get or digest"
+	const actionList = "action must be create, add_members, remove_member, rename, update_member, update_settings, leave, transfer_owner, dissolve, set_preferences, edit_message, retract_message, create_invite, list_invites, revoke_invite, list_join_requests, approve_join_request, reject_join_request, pin_message, unpin_message, list_events, get, digest or mark_unread"
 	action := strings.ToLower(strings.TrimSpace(in.Action))
 	switch action {
 	case "create", "add_members", "remove_member", "rename", "update_member", "update_settings", "leave", "transfer_owner", "dissolve", "set_preferences", "edit_message", "retract_message",
-		"create_invite", "list_invites", "revoke_invite", "list_join_requests", "approve_join_request", "reject_join_request", "pin_message", "unpin_message", "list_events", "get", "digest":
+		"create_invite", "list_invites", "revoke_invite", "list_join_requests", "approve_join_request", "reject_join_request", "pin_message", "unpin_message", "list_events", "get", "digest", "mark_unread":
 	default:
 		return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, actionList, nil)
 	}
@@ -501,6 +502,14 @@ func (s *Server) handleConversationManage(ctx context.Context, pc *domain.Princi
 			}
 		}
 	}
+	if action == "mark_unread" {
+		if err := validateConversationManageSelector(in.ConversationID, in.Room); err != nil {
+			return nil, err
+		}
+		if _, err := validateConversationMarkUnreadMessageID(in.MessageID); err != nil {
+			return nil, err
+		}
+	}
 	if s.appPool == nil {
 		return nil, domain.NewError(http.StatusServiceUnavailable, domain.ErrInternal, "db unavailable", nil)
 	}
@@ -552,6 +561,8 @@ func (s *Server) handleConversationManage(ctx context.Context, pc *domain.Princi
 		return s.conversationManageGet(ctx, pc, in.ConversationID, in.Room, agent)
 	case "digest":
 		return s.conversationManageDigest(ctx, pc, in.ConversationID, in.Room, agent, in.SpaceID, in.Title)
+	case "mark_unread":
+		return s.conversationManageMarkUnread(ctx, pc, in.ConversationID, in.Room, agent, in.MessageID)
 	}
 	return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, actionList, nil)
 }
