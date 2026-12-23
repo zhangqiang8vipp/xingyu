@@ -143,6 +143,47 @@ func TestBuildConversationListQuery(t *testing.T) {
 	}
 }
 
+func TestBuildConversationListQueryParityFields(t *testing.T) {
+	tenant := uuid.New()
+	user := uuid.New()
+	q, _ := buildConversationListQuery(tenant, user, conversationListInput{Limit: 5})
+	// SELECT column list must stay ordered the same way handleConversationList scans it:
+	// base 14 cols followed by the REST parity cols, with member_count last before FROM.
+	for _, want := range []string{
+		"mem.pinned, COALESCE(NULLIF(mem.role, ''), 'member'),\n\t\t       c.created_at,",
+		"COALESCE((c.metadata->>'archived')::boolean, FALSE)",
+		"COALESCE((c.metadata->>'auto_digest')::boolean, FALSE)",
+		"COALESCE(c.metadata->>'announcement', '')",
+		"COALESCE(c.metadata->>'description', '')",
+		"COALESCE(c.metadata->>'avatar_url', '')",
+		"COALESCE((c.metadata->>'muted_all')::boolean, FALSE)",
+		"COALESCE(c.metadata->>'muted_all_until', '')",
+		"COALESCE((c.metadata->>'slow_mode_seconds')::int, 0)",
+		"COALESCE(c.metadata->>'pinned_message_id', '')",
+		"COALESCE(c.metadata->>'pinned_by', '')",
+		"COALESCE(c.metadata->>'pinned_at', '')",
+		"COALESCE(pm.body, ''), COALESCE(pm.from_agent, '')",
+		"mem.member_id, COALESCE(mem.notify_muted, FALSE), mem.pinned_at",
+		"SELECT COUNT(*) FROM agent_conversation_members mm",
+		"id::text = COALESCE(c.metadata->>'pinned_message_id', '')",
+	} {
+		if !strings.Contains(q, want) {
+			t.Fatalf("parity query missing %q:\n%s", want, q)
+		}
+	}
+	// The pinned-message lateral join must be bound before the outer WHERE, not inside the unread subquery.
+	pmIdx := strings.Index(q, "SELECT body, from_agent FROM agent_room_messages")
+	whereIdx := strings.Index(q, "\n\t\tWHERE c.tenant_id = $1")
+	if pmIdx < 0 || whereIdx < 0 || pmIdx > whereIdx {
+		t.Fatalf("pinned-message lateral join misplaced (pm=%d where=%d):\n%s", pmIdx, whereIdx, q)
+	}
+	// Adding parity columns must not shift bound parameter positions.
+	_, args := buildConversationListQuery(tenant, user, conversationListInput{Limit: 10, ForAgent: "claude"})
+	if len(args) != 9 || args[7] != "agent:claude" || args[8] != 11 {
+		t.Fatalf("args shifted by parity fields: %#v", args)
+	}
+}
+
 func TestConversationListValidationWithoutDB(t *testing.T) {
 	srv := NewServer(nil, nil, nil, nil, nil, nil, nil, nil)
 	pc := &domain.PrincipalContext{
@@ -201,13 +242,16 @@ func TestConversationListToolAdvertisesFilters(t *testing.T) {
 			t.Fatalf("conversation_list schema missing %s", key)
 		}
 	}
-	for _, want := range []string{"next_cursor", "for_agent", "unread"} {
+	for _, want := range []string{"next_cursor", "for_agent", "unread", "archived", "announcement", "notify_muted", "member_count", "conversation_manage(action=get)"} {
 		if !strings.Contains(list.Description, want) {
 			t.Fatalf("conversation_list description missing %q: %s", want, list.Description)
 		}
 	}
 	if !strings.Contains(productManualMarkdown, "conversation_list") || !strings.Contains(productManualMarkdown, "next_cursor") {
 		t.Fatal("product manual should document conversation_list filters and cursor")
+	}
+	if !strings.Contains(productManualMarkdown, "REST list parity fields") {
+		t.Fatal("product manual should document conversation_list REST parity fields")
 	}
 	if read == nil {
 		t.Fatal("room_read missing from core toolset")

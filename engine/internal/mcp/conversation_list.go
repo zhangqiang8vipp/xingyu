@@ -175,7 +175,25 @@ func buildConversationListQuery(tenantID, userID uuid.UUID, in conversationListI
 		             AND COALESCE((msg.metadata->>'retracted')::boolean, FALSE) = FALSE%s
 		             AND (rs.last_read_at IS NULL OR (msg.created_at, msg.id) > (rs.last_read_at, rs.last_read_id))
 		       ), 0),
-		       mem.pinned, COALESCE(NULLIF(mem.role, ''), 'member')
+		       mem.pinned, COALESCE(NULLIF(mem.role, ''), 'member'),
+		       c.created_at,
+		       COALESCE((c.metadata->>'archived')::boolean, FALSE),
+		       COALESCE((c.metadata->>'auto_digest')::boolean, FALSE),
+		       COALESCE(c.metadata->>'announcement', ''),
+		       COALESCE(c.metadata->>'description', ''),
+		       COALESCE(c.metadata->>'avatar_url', ''),
+		       COALESCE((c.metadata->>'muted_all')::boolean, FALSE),
+		       COALESCE(c.metadata->>'muted_all_until', ''),
+		       COALESCE((c.metadata->>'slow_mode_seconds')::int, 0),
+		       COALESCE(c.metadata->>'pinned_message_id', ''),
+		       COALESCE(c.metadata->>'pinned_by', ''),
+		       COALESCE(c.metadata->>'pinned_at', ''),
+		       COALESCE(pm.body, ''), COALESCE(pm.from_agent, ''),
+		       mem.member_id, COALESCE(mem.notify_muted, FALSE), mem.pinned_at,
+		       COALESCE((
+		           SELECT COUNT(*) FROM agent_conversation_members mm
+		           WHERE mm.tenant_id = c.tenant_id AND mm.conversation_id = c.id AND mm.left_at IS NULL
+		       ), 0)
 		FROM agent_conversations c
 		JOIN agent_conversation_members mem
 		  ON mem.conversation_id = c.id AND mem.tenant_id = c.tenant_id
@@ -186,6 +204,12 @@ func buildConversationListQuery(tenantID, userID uuid.UUID, in conversationListI
 		      AND COALESCE((metadata->>'retracted')::boolean, FALSE) = FALSE
 		    ORDER BY created_at DESC, id DESC LIMIT 1
 		) lm ON TRUE
+		LEFT JOIN LATERAL (
+		    SELECT body, from_agent FROM agent_room_messages
+		    WHERE tenant_id = c.tenant_id AND conversation_id = c.id
+		      AND id::text = COALESCE(c.metadata->>'pinned_message_id', '')
+		    LIMIT 1
+		) pm ON TRUE
 		WHERE %s
 		ORDER BY mem.pinned DESC, c.updated_at DESC, c.id DESC
 		LIMIT $%d
@@ -208,6 +232,25 @@ type conversationListRow struct {
 	unread    int
 	pinned    bool
 	role      string
+	// REST GET /api/v1/conversations parity fields (conversationSelectCols).
+	createdAt       time.Time
+	archived        bool
+	autoDigest      bool
+	announcement    string
+	description     string
+	avatarURL       string
+	mutedAll        bool
+	mutedAllUntil   string
+	slowModeSeconds int
+	pinnedMessageID string
+	pinnedBy        string
+	pinnedAt        string
+	pinnedBody      string
+	pinnedFrom      string
+	memberID        string
+	notifyMuted     bool
+	memPinnedAt     *time.Time
+	memberCount     int
 }
 
 // handleConversationList lists DM/group/room conversations visible to the calling human or to
@@ -239,7 +282,11 @@ func (s *Server) handleConversationList(ctx context.Context, pc *domain.Principa
 		for rows.Next() {
 			var r conversationListRow
 			if err := rows.Scan(&r.id, &r.kind, &r.room, &r.title, &r.projectID, &r.updatedAt, &r.model,
-				&r.msgCount, &r.lastBody, &r.lastFrom, &r.lastAt, &r.unread, &r.pinned, &r.role); err != nil {
+				&r.msgCount, &r.lastBody, &r.lastFrom, &r.lastAt, &r.unread, &r.pinned, &r.role,
+				&r.createdAt, &r.archived, &r.autoDigest, &r.announcement, &r.description, &r.avatarURL,
+				&r.mutedAll, &r.mutedAllUntil, &r.slowModeSeconds,
+				&r.pinnedMessageID, &r.pinnedBy, &r.pinnedAt, &r.pinnedBody, &r.pinnedFrom,
+				&r.memberID, &r.notifyMuted, &r.memPinnedAt, &r.memberCount); err != nil {
 				return err
 			}
 			rowsOut = append(rowsOut, r)
@@ -264,15 +311,51 @@ func (s *Server) handleConversationList(ctx context.Context, pc *domain.Principa
 			"project_id": r.projectID, "message_count": r.msgCount, "updated_at": r.updatedAt.UTC().Format(time.RFC3339Nano),
 			"unread": r.unread, "pinned": r.pinned, "my_role": r.role,
 			"last_message": r.lastBody, "last_from": r.lastFrom, "last_at": r.lastAt,
+			"created_at": r.createdAt.UTC().Format(time.RFC3339), "archived": r.archived,
+			"auto_digest": r.autoDigest, "muted_all": r.mutedAll,
+			"notify_muted": r.notifyMuted, "my_member_id": r.memberID, "member_count": r.memberCount,
 		}
 		if r.model != "" {
 			item["model"] = r.model
+		}
+		if r.announcement != "" {
+			item["announcement"] = r.announcement
+		}
+		if r.description != "" {
+			item["description"] = r.description
+		}
+		if r.avatarURL != "" {
+			item["avatar_url"] = r.avatarURL
+		}
+		if r.mutedAllUntil != "" {
+			item["muted_all_until"] = r.mutedAllUntil
+		}
+		if r.slowModeSeconds > 0 {
+			item["slow_mode_seconds"] = r.slowModeSeconds
+		}
+		if r.pinnedMessageID != "" {
+			item["pinned_message_id"] = r.pinnedMessageID
+		}
+		if r.pinnedBy != "" {
+			item["pinned_by"] = r.pinnedBy
+		}
+		if r.pinnedAt != "" {
+			item["pinned_at"] = r.pinnedAt
+		}
+		if r.pinnedBody != "" {
+			item["pinned_body"] = r.pinnedBody
+		}
+		if r.pinnedFrom != "" {
+			item["pinned_from"] = r.pinnedFrom
+		}
+		if r.memPinnedAt != nil {
+			item["conversation_pinned_at"] = r.memPinnedAt.UTC().Format(time.RFC3339)
 		}
 		items = append(items, item)
 	}
 	return map[string]any{
 		"conversations": items, "total": len(items), "count": len(items),
 		"has_more": hasMore, "next_cursor": nextCursor,
-		"hint": "Pass conversation_id (or room) to conversation_read; it only returns messages addressed to for_agent plus broadcasts and unread increments.",
+		"hint": "Items carry REST GET /api/v1/conversations parity fields (archived, announcement, description, auto_digest, muted_all, slow_mode_seconds, notify_muted, pinned_message_id, member_count). Pass conversation_id (or room) to conversation_manage(action=get) for full members/settings, or conversation_read for messages (addressed to for_agent plus broadcasts).",
 	}, nil
 }
