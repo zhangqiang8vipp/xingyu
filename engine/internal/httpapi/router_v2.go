@@ -645,24 +645,7 @@ func (r *Router) registerExtendedRoutes() {
 	}
 
 	if r.svc.Webhooks != nil {
-		r.mux.HandleFunc("POST /api/v1/webhooks", r.withAuth(func(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
-			var in struct {
-				Name             string   `json:"name"`
-				TargetURL        string   `json:"target_url"`
-				SubscribedEvents []string `json:"subscribed_events"`
-				ConversationIDs  []string `json:"conversation_ids"`
-			}
-			if err := json.NewDecoder(req.Body).Decode(&in); err != nil {
-				domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid JSON", nil))
-				return
-			}
-			id, secret, err := r.svc.Webhooks.CreateWebhook(req.Context(), pc, in.Name, in.TargetURL, in.SubscribedEvents, in.ConversationIDs)
-			if err != nil {
-				domain.WriteError(w, pc.RequestID, err)
-				return
-			}
-			domain.WriteJSON(w, http.StatusCreated, map[string]any{"id": id, "signing_secret": secret})
-		}))
+		r.mux.HandleFunc("POST /api/v1/webhooks", r.withAuth(r.createWebhook))
 		r.mux.HandleFunc("GET /api/v1/webhooks", r.withAuth(r.listWebhooks))
 		r.mux.HandleFunc("GET /api/v1/webhooks/{id}", r.withAuth(r.getWebhook))
 		r.mux.HandleFunc("GET /api/v1/webhooks/{id}/deliveries", r.withAuth(r.listWebhookDeliveries))

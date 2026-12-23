@@ -23,6 +23,33 @@ func requireWebhookAdmin(w http.ResponseWriter, pc *domain.PrincipalContext) boo
 	return false
 }
 
+// createWebhook handles POST /api/v1/webhooks. Registering a webhook mints a signing secret and
+// lets the caller push tenant events to an arbitrary external URL, so creation is gated on the
+// same tenant admin scope as the rest of the webhook management API. The response carries the
+// one-time signing secret, so it must never be cached.
+func (r *Router) createWebhook(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
+	w.Header().Set("Cache-Control", "no-store")
+	if !requireWebhookAdmin(w, pc) {
+		return
+	}
+	var in struct {
+		Name             string   `json:"name"`
+		TargetURL        string   `json:"target_url"`
+		SubscribedEvents []string `json:"subscribed_events"`
+		ConversationIDs  []string `json:"conversation_ids"`
+	}
+	if err := json.NewDecoder(req.Body).Decode(&in); err != nil {
+		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid JSON", nil))
+		return
+	}
+	id, secret, err := r.svc.Webhooks.CreateWebhook(req.Context(), pc, in.Name, in.TargetURL, in.SubscribedEvents, in.ConversationIDs)
+	if err != nil {
+		domain.WriteError(w, pc.RequestID, err)
+		return
+	}
+	domain.WriteJSON(w, http.StatusCreated, map[string]any{"id": id, "signing_secret": secret})
+}
+
 // decodeUpdateWebhookRequest parses the JSON body of PATCH /api/v1/webhooks/{id}. Omitted fields
 // stay nil so the service can tell "leave unchanged" from an explicit zero value.
 func decodeUpdateWebhookRequest(r io.Reader) (events.UpdateWebhookInput, error) {

@@ -49,6 +49,7 @@ func TestWebhookManagementRequiresAdmin(t *testing.T) {
 	req.SetPathValue("id", "01a2a2c2-472e-7936-84c6-ec2b90b7c75e")
 	r := &Router{}
 	for name, h := range map[string]func(http.ResponseWriter, *http.Request, *domain.PrincipalContext){
+		"create":     r.createWebhook,
 		"list":       r.listWebhooks,
 		"get":        r.getWebhook,
 		"update":     r.updateWebhook,
@@ -64,6 +65,31 @@ func TestWebhookManagementRequiresAdmin(t *testing.T) {
 		if !strings.Contains(rec.Body.String(), "SCOPE_INSUFFICIENT") {
 			t.Fatalf("%s body = %s, want SCOPE_INSUFFICIENT", name, rec.Body.String())
 		}
+	}
+}
+
+func TestCreateWebhookRejectsInvalidJSONAndDisablesCaching(t *testing.T) {
+	admin := &domain.PrincipalContext{TenantRole: "owner", Scopes: map[string]bool{"admin": true}}
+	r := &Router{}
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/webhooks", strings.NewReader(`{"name":`))
+	r.createWebhook(rec, req, admin)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("malformed JSON = %d, want 400 (body %s)", rec.Code, rec.Body.String())
+	}
+	if got := rec.Header().Get("Cache-Control"); got != "no-store" {
+		t.Fatalf("Cache-Control = %q, want no-store", got)
+	}
+
+	// A caller without admin scope must be rejected before the body is even parsed.
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/webhooks", strings.NewReader(`{"name":`))
+	r.createWebhook(rec, req, &domain.PrincipalContext{Scopes: map[string]bool{"knowledge.read": true}, TenantRole: "member"})
+	if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "SCOPE_INSUFFICIENT") {
+		t.Fatalf("non-admin create = %d body %s, want 403 SCOPE_INSUFFICIENT", rec.Code, rec.Body.String())
+	}
+	if got := rec.Header().Get("Cache-Control"); got != "no-store" {
+		t.Fatalf("non-admin Cache-Control = %q, want no-store", got)
 	}
 }
 
