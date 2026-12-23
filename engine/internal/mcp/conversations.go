@@ -128,8 +128,10 @@ func (s *Server) broadcastConversationEvent(ctx context.Context, pc *domain.Prin
 }
 
 // humanReaderPrincipal maps a read-cursor reader key back to the human principal whose unread
-// badge it represents. Only human keys count ("user:<uid>" from REST, "principal:<uid>" from the
-// MCP default); agent-scoped cursors ("agent:<handle>", named cursors) never touch a human's unread.
+// badge it represents. "user:<uid>" is the canonical human key (REST, conversation_list/get/
+// manage and room_read/conversation_read defaults); "principal:<uid>" is the legacy MCP default
+// still accepted so cursors written by older builds keep announcing. Agent-scoped cursors
+// ("agent:<handle>", named cursors) never touch a human's unread.
 func humanReaderPrincipal(pc *domain.PrincipalContext, readerKey string) (uuid.UUID, bool) {
 	if pc == nil {
 		return uuid.Nil, false
@@ -209,11 +211,16 @@ func (s *Server) handleConversationRead(ctx context.Context, pc *domain.Principa
 	if err != nil {
 		return nil, err
 	}
-	forward, _ := json.Marshal(map[string]any{
-		"room": room, "for_agent": in.ForAgent, "mention": in.Mention, "reader": "agent:" + strings.ToLower(strings.TrimPrefix(strings.TrimSpace(in.ForAgent), "@")),
+	forAgent := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(in.ForAgent), "@"))
+	forwardMap := map[string]any{
+		"room": room, "for_agent": in.ForAgent, "mention": in.Mention,
 		"kind": in.Kind, "only_open": in.OnlyOpen, "unread": in.Unread, "after": in.After, "before": in.Before,
 		"mark_read": in.MarkRead, "limit": in.Limit, "compact": in.Compact, "full": in.Full, "max_body_chars": in.MaxBodyChars,
-	})
+	}
+	if forAgent != "" {
+		forwardMap["reader"] = "agent:" + forAgent
+	}
+	forward, _ := json.Marshal(forwardMap)
 	res, err := s.handleRoomRead(ctx, pc, forward)
 	if err != nil {
 		return nil, err

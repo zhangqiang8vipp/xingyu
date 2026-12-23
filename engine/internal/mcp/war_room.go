@@ -647,6 +647,46 @@ func roomMentionPredicate(mention, forAgent string, userID uuid.UUID) (pattern s
 	return "(" + allClause + " OR COALESCE(metadata->'mention_users', '[]'::jsonb) @> $%d::jsonb)", string(encoded), true
 }
 
+// resolveRoomReaderKey picks the read-cursor key for room_read / conversation_read.
+// An explicit reader wins; agents default to agent:<handle>; the calling human defaults to
+// user:<uid>, the canonical key already used by REST /conversations/{id}/read, conversation_list,
+// conversation_get and conversation_manage so an MCP read advances the same unread badge.
+func resolveRoomReaderKey(pc *domain.PrincipalContext, forAgent, explicit string) string {
+	key := strings.TrimSpace(explicit)
+	if key == "" {
+		if forAgent != "" {
+			key = "agent:" + strings.ToLower(forAgent)
+		} else if pc != nil && pc.EffectiveUserID() != uuid.Nil {
+			key = "user:" + pc.EffectiveUserID().String()
+		} else {
+			key = "principal:" + uuid.Nil.String()
+		}
+	} else if !strings.Contains(key, ":") {
+		key = "reader:" + key
+	}
+	if len(key) > 160 {
+		key = key[:160]
+	}
+	return key
+}
+
+// legacyRoomReaderKey returns the pre-unification human cursor key (principal:<uid>) that older
+// MCP clients stored for the calling human. It is only consulted as a fallback when the reader
+// key is the caller's own canonical user:<uid>; agent, named and foreign cursors get no fallback.
+func legacyRoomReaderKey(readerKey string, pc *domain.PrincipalContext) string {
+	if pc == nil {
+		return ""
+	}
+	uid := pc.EffectiveUserID()
+	if uid == uuid.Nil {
+		return ""
+	}
+	if readerKey == "user:"+uid.String() {
+		return "principal:" + uid.String()
+	}
+	return ""
+}
+
 func (s *Server) handleRoomRead(ctx context.Context, pc *domain.PrincipalContext, raw json.RawMessage) (any, error) {
 	var in struct {
 		Room            string `json:"room"`
@@ -677,8 +717,10 @@ func (s *Server) handleRoomRead(ctx context.Context, pc *domain.PrincipalContext
 	if kindFilter != "" && !conversationSearchMessageKinds[kindFilter] {
 		return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "kind must be chat, handoff, decision, question, status, review, dispatch, result, or checkpoint", nil)
 	}
+	forAgent := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(in.ForAgent), "@"))
+	readerKey := resolveRoomReaderKey(pc, forAgent, in.Reader)
 	if s.appPool == nil {
-		return map[string]any{"room": "default", "messages": []any{}, "active_leases": []any{}}, nil
+		return map[string]any{"room": "default", "messages": []any{}, "active_leases": []any{}, "reader": readerKey}, nil
 	}
 	room := normalizeRoom(in.Room)
 	sessionFilter := strings.TrimSpace(in.Session)
@@ -691,24 +733,12 @@ func (s *Server) handleRoomRead(ctx context.Context, pc *domain.PrincipalContext
 	} else if maxBody > 4000 {
 		maxBody = 4000
 	}
-	forAgent := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(in.ForAgent), "@"))
 	claimFor := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(in.ClaimFor), "@"))
 	nodeID := strings.TrimSpace(in.NodeID)
 	if nodeID == "" && claimFor != "" {
 		nodeID = "unnamed-node"
 	}
-	readerKey := strings.TrimSpace(in.Reader)
-	if readerKey == "" && forAgent != "" {
-		readerKey = "agent:" + strings.ToLower(forAgent)
-	}
-	if readerKey == "" {
-		readerKey = "principal:" + pc.EffectiveUserID().String()
-	} else if !strings.Contains(readerKey, ":") {
-		readerKey = "reader:" + readerKey
-	}
-	if len(readerKey) > 160 {
-		readerKey = readerKey[:160]
-	}
+	legacyReaderKey := legacyRoomReaderKey(readerKey, pc)
 	useAscending := in.Unread || strings.TrimSpace(in.After) != ""
 	cursorIDText := strings.TrimSpace(in.Before)
 	if useAscending {
@@ -815,10 +845,19 @@ func (s *Server) handleRoomRead(ctx context.Context, pc *domain.PrincipalContext
 		}
 
 		// Read cursor: explicit After/Before wins; Unread resumes from this reader's saved cursor.
-		if err := tx.QueryRow(ctx, `SELECT last_read_id FROM agent_room_read_state WHERE tenant_id=$1 AND room=$2 AND reader=$3`, pc.TenantID, room, readerKey).Scan(&storedReadID); err == nil && storedReadID != nil {
+		cursorErr := tx.QueryRow(ctx, `SELECT last_read_id FROM agent_room_read_state WHERE tenant_id=$1 AND room=$2 AND reader=$3`, pc.TenantID, room, readerKey).Scan(&storedReadID)
+		if cursorErr == nil && storedReadID != nil {
 			unreadCursorInitialized = true
 			if useAscending && strings.TrimSpace(in.After) == "" {
 				cursorIDText = storedReadID.String()
+			}
+		} else if legacyReaderKey != "" {
+			// Backward compatibility: older MCP builds stored human cursors as principal:<uid>.
+			if lerr := tx.QueryRow(ctx, `SELECT last_read_id FROM agent_room_read_state WHERE tenant_id=$1 AND room=$2 AND reader=$3`, pc.TenantID, room, legacyReaderKey).Scan(&storedReadID); lerr == nil && storedReadID != nil {
+				unreadCursorInitialized = true
+				if useAscending && strings.TrimSpace(in.After) == "" {
+					cursorIDText = storedReadID.String()
+				}
 			}
 		}
 		var cursorAt time.Time
@@ -993,6 +1032,9 @@ func (s *Server) handleRoomRead(ctx context.Context, pc *domain.PrincipalContext
 					SET last_read_at = EXCLUDED.last_read_at, last_read_id = EXCLUDED.last_read_id, updated_at = NOW()
 					WHERE EXCLUDED.last_read_at >= agent_room_read_state.last_read_at
 				`, pc.TenantID, room, readerKey, newestID)
+				if legacyReaderKey != "" {
+					_, _ = tx.Exec(ctx, `DELETE FROM agent_room_read_state WHERE tenant_id=$1 AND room=$2 AND reader=$3`, pc.TenantID, room, legacyReaderKey)
+				}
 				storedReadID = &newestID
 				markedReadID = newestID
 			}
