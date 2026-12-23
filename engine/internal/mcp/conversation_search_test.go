@@ -52,6 +52,12 @@ func TestConversationSearchToolAdvertisedInRoomsToolset(t *testing.T) {
 	if _, ok := props["q"]; !ok {
 		t.Fatal("conversation_search schema missing q")
 	}
+	if _, ok := props["conversation_ids"]; !ok {
+		t.Fatal("conversation_search schema missing conversation_ids")
+	}
+	if !strings.Contains(search.Description, "conversation_ids") || !strings.Contains(search.Description, "50") {
+		t.Fatal("conversation_search description should document the conversation_ids filter and its 50 id cap")
+	}
 	req, _ := search.InputSchema["required"].([]string)
 	if len(req) != 1 || req[0] != "q" {
 		t.Fatalf("conversation_search required should be [q], got %v", req)
@@ -108,6 +114,66 @@ func TestConversationSearchValidationWithoutDB(t *testing.T) {
 	}
 	if r := call(`{"q":"deploy","conversation_id":"` + uuid.NewString() + `","for_agent":"agy"}`); r.Error == nil || !strings.Contains(r.Error.Message, "db unavailable") {
 		t.Fatalf("expected db unavailable for scoped search, got %+v", r.Error)
+	}
+}
+
+func TestConversationSearchConversationIDsValidation(t *testing.T) {
+	srv := NewServer(nil, nil, nil, nil, nil, nil, nil, nil)
+	pc := &domain.PrincipalContext{
+		TenantID:     uuid.New(),
+		ActorID:      uuid.New(),
+		ToolProfiles: []string{"reader", "writer", "publisher", "admin"},
+		Scopes:       map[string]bool{"knowledge:read": true},
+	}
+	call := func(args string) RPCResponse {
+		return srv.Dispatch(context.Background(), pc, RPCRequest{
+			JSONRPC: "2.0", ID: []byte("1"), Method: "tools/call",
+			Params: []byte(`{"name":"conversation_search","arguments":` + args + `}`),
+		})
+	}
+	a, b := uuid.NewString(), uuid.NewString()
+
+	// Invalid and nil UUIDs are rejected before any DB access.
+	if r := call(`{"q":"deploy","conversation_ids":["not-a-uuid"]}`); r.Error == nil || !strings.Contains(r.Error.Message, "conversation_ids entries must be uuids") {
+		t.Fatalf("expected conversation_ids uuid validation error, got %+v", r.Error)
+	}
+	if r := call(`{"q":"deploy","conversation_ids":["00000000-0000-0000-0000-000000000000"]}`); r.Error == nil || !strings.Contains(r.Error.Message, "conversation_ids entries must be uuids") {
+		t.Fatalf("nil uuid must be rejected, got %+v", r.Error)
+	}
+	// More than 50 distinct ids is rejected.
+	many := make([]string, conversationSearchFilterMax+1)
+	for i := range many {
+		many[i] = `"` + uuid.NewString() + `"`
+	}
+	if r := call(`{"q":"deploy","conversation_ids":[` + strings.Join(many, ",") + `]}`); r.Error == nil || !strings.Contains(r.Error.Message, "conversation_ids supports at most 50 ids") {
+		t.Fatalf("expected max-50 error, got %+v", r.Error)
+	}
+	// The array filter cannot be combined with single-conversation scoping.
+	if r := call(`{"q":"deploy","conversation_ids":["` + a + `"],"conversation_id":"` + b + `"}`); r.Error == nil || !strings.Contains(r.Error.Message, "conversation_ids cannot be combined with conversation_id or room") {
+		t.Fatalf("expected combine error with conversation_id, got %+v", r.Error)
+	}
+	if r := call(`{"q":"deploy","conversation_ids":["` + a + `"],"room":"general"}`); r.Error == nil || !strings.Contains(r.Error.Message, "conversation_ids cannot be combined with conversation_id or room") {
+		t.Fatalf("expected combine error with room, got %+v", r.Error)
+	}
+	// Valid filters reach the DB layer (unavailable in unit tests) rather than failing validation.
+	if r := call(`{"q":"deploy","conversation_ids":["` + a + `","` + b + `","` + a + `"]}`); r.Error == nil || !strings.Contains(r.Error.Message, "db unavailable") {
+		t.Fatalf("expected db unavailable for filtered search, got %+v", r.Error)
+	}
+	if r := call(`{"q":"deploy","conversation_ids":[],"for_agent":"agy"}`); r.Error == nil || !strings.Contains(r.Error.Message, "db unavailable") {
+		t.Fatalf("expected db unavailable for empty filter list, got %+v", r.Error)
+	}
+
+	// Normalization helper: trims, drops blanks, de-duplicates in first-seen order, keeps an empty list as "no filter".
+	got, err := normalizeConversationSearchFilter(nil)
+	if err != nil || len(got) != 0 {
+		t.Fatalf("nil = %v err=%v, want empty", got, err)
+	}
+	got, err = normalizeConversationSearchFilter([]string{" " + a + " ", "", a, b, "   "})
+	if err != nil || len(got) != 2 || got[0].String() != a || got[1].String() != b {
+		t.Fatalf("normalized = %v err=%v, want [%s %s]", got, err, a, b)
+	}
+	if _, err := normalizeConversationSearchFilter([]string{uuid.Nil.String()}); err == nil {
+		t.Fatal("nil uuid must be rejected")
 	}
 }
 

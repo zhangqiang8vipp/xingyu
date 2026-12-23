@@ -1345,6 +1345,48 @@ func escapeLikePattern(s string) string {
 	return r.Replace(s)
 }
 
+// conversationSearchFilterMax bounds how many conversation ids one cross-conversation search may filter on.
+const conversationSearchFilterMax = 50
+
+// parseConversationSearchFilter parses the optional conversation_ids query filter of the
+// cross-conversation message search. Values may repeat and/or be comma-separated; entries are
+// trimmed, dropped when empty, parsed as UUIDs (nil UUID rejected) and de-duplicated in first-seen
+// order. An empty result means "no filter". Invalid ids or more than 50 distinct ids are 400.
+func parseConversationSearchFilter(values []string) ([]uuid.UUID, error) {
+	out := make([]uuid.UUID, 0, len(values))
+	seen := make(map[uuid.UUID]bool, len(values))
+	for _, raw := range values {
+		for _, part := range strings.Split(raw, ",") {
+			v := strings.TrimSpace(part)
+			if v == "" {
+				continue
+			}
+			id, err := uuid.Parse(v)
+			if err != nil || id == uuid.Nil {
+				return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "conversation_ids entries must be uuids", nil)
+			}
+			if seen[id] {
+				continue
+			}
+			seen[id] = true
+			out = append(out, id)
+		}
+	}
+	if len(out) > conversationSearchFilterMax {
+		return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "conversation_ids supports at most 50 ids", nil)
+	}
+	return out, nil
+}
+
+// uuidStrings renders a UUID slice as lowercase strings for JSON output.
+func uuidStrings(in []uuid.UUID) []string {
+	out := make([]string, 0, len(in))
+	for _, id := range in {
+		out = append(out, id.String())
+	}
+	return out
+}
+
 func parseConversationSearchLimit(raw string) int {
 	limit := 30
 	if raw != "" {
@@ -1461,15 +1503,24 @@ func (r *Router) searchAllConversationMessages(w http.ResponseWriter, req *http.
 	}
 	limit := parseConversationSearchLimit(strings.TrimSpace(q.Get("limit")))
 	before := strings.TrimSpace(q.Get("before"))
+	convFilter, err := parseConversationSearchFilter(q["conversation_ids"])
+	if err != nil {
+		domain.WriteError(w, pc.RequestID, err)
+		return
+	}
 	items := make([]map[string]any, 0)
 	hasMore := false
 	nextCursor := ""
 	userID := pc.EffectiveUserID().String()
-	err := r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
+	err = r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
 		where := `m.tenant_id = $1 AND m.body ILIKE $2 ESCAPE '\'
 			AND COALESCE((m.metadata->>'compacted')::boolean, FALSE) = FALSE
 			AND COALESCE((m.metadata->>'retracted')::boolean, FALSE) = FALSE`
 		args := []any{pc.TenantID, "%" + escapeLikePattern(query) + "%"}
+		if len(convFilter) > 0 {
+			where += fmt.Sprintf(" AND m.conversation_id = ANY($%d::uuid[])", len(args)+1)
+			args = append(args, convFilter)
+		}
 		if before != "" {
 			cur, err := uuid.Parse(before)
 			if err != nil {
@@ -1536,9 +1587,13 @@ func (r *Router) searchAllConversationMessages(w http.ResponseWriter, req *http.
 		domain.WriteError(w, pc.RequestID, err)
 		return
 	}
-	domain.WriteJSON(w, http.StatusOK, map[string]any{
+	resp := map[string]any{
 		"data": items, "results": items, "q": query, "has_more": hasMore, "next_cursor": nextCursor,
-	})
+	}
+	if len(convFilter) > 0 {
+		resp["conversation_ids"] = uuidStrings(convFilter)
+	}
+	domain.WriteJSON(w, http.StatusOK, resp)
 }
 
 type postConversationMessageRequest struct {

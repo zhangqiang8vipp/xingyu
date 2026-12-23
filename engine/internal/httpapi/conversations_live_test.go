@@ -460,6 +460,21 @@ func TestConversationLoopLive(t *testing.T) {
 	if len(ghits) != 1 || ghits[0].(map[string]any)["conversation_id"] != groupID {
 		t.Fatalf("global search hits unexpected: %v", gsr)
 	}
+	// Global search narrowed by conversation_ids: matching id keeps the hit, another id excludes it.
+	code, gsr = liveJSON(t, srv, "GET", "/api/v1/conversations/messages/search?q=codex&conversation_ids="+groupID, token, nil)
+	if code != 200 || len(gsr["data"].([]any)) != 1 {
+		t.Fatalf("global search conversation_ids match = %d %v", code, gsr)
+	}
+	if echoed, _ := gsr["conversation_ids"].([]any); len(echoed) != 1 || echoed[0] != groupID {
+		t.Fatalf("global search conversation_ids echo unexpected: %v", gsr)
+	}
+	code, gsr = liveJSON(t, srv, "GET", "/api/v1/conversations/messages/search?q=codex&conversation_ids="+uuid.NewString(), token, nil)
+	if code != 200 || len(gsr["data"].([]any)) != 0 {
+		t.Fatalf("global search conversation_ids mismatch must exclude hit: %d %v", code, gsr)
+	}
+	if code, _ = liveJSON(t, srv, "GET", "/api/v1/conversations/messages/search?q=codex&conversation_ids=nope", token, nil); code != 400 {
+		t.Fatalf("global search invalid conversation_ids = %d, want 400", code)
+	}
 	code, gsr = liveJSON(t, srv, "GET", "/api/v1/conversations/messages/search?q="+url.QueryEscape("构建"), otherToken, nil)
 	if code != 200 || len(gsr["data"].([]any)) != 0 {
 		t.Fatalf("global search must be tenant-isolated: %d %v", code, gsr)

@@ -217,6 +217,32 @@ func TestConversationSearchLive(t *testing.T) {
 	if res, err := call(map[string]any{"q": "deploy", "conversation_id": convA.String(), "for_agent": "agy"}); err != nil || len(msgs(res)) != 4 {
 		t.Fatalf("agent member scoped search failed: %v %+v", err, res)
 	}
+	// 3b) conversation_ids narrows an all-conversations search without widening membership.
+	onlyB, err := call(map[string]any{"q": "deploy", "conversation_ids": []string{convB.String()}, "limit": 20})
+	if err != nil {
+		t.Fatalf("conversation_ids filter: %v", err)
+	}
+	if got := msgs(onlyB); len(got) != 1 || got[0]["conversation_id"] != convB {
+		t.Fatalf("conversation_ids=[B] should return only the convB match, got %+v", got)
+	}
+	if echoed, _ := onlyB["conversation_ids"].([]string); len(echoed) != 1 || echoed[0] != convB.String() {
+		t.Fatalf("conversation_ids echo unexpected: %+v", onlyB)
+	}
+	both, err := call(map[string]any{"q": "deploy", "conversation_ids": []string{convA.String(), convB.String()}, "limit": 20})
+	if err != nil || len(msgs(both)) != 5 {
+		t.Fatalf("conversation_ids=[A,B] should return 5 matches: %v %+v", err, both)
+	}
+	// Agent filter still intersects membership: agy is in A only, so [B] yields nothing and [A] yields 4.
+	if res, err := call(map[string]any{"q": "deploy", "conversation_ids": []string{convB.String()}, "for_agent": "agy", "limit": 20}); err != nil || len(msgs(res)) != 0 {
+		t.Fatalf("agent + conversation_ids=[B] must not leak conversation B: %v %+v", err, res)
+	}
+	if res, err := call(map[string]any{"q": "deploy", "conversation_ids": []string{convA.String()}, "for_agent": "agy", "limit": 20}); err != nil || len(msgs(res)) != 4 {
+		t.Fatalf("agent + conversation_ids=[A] should return 4 matches: %v %+v", err, res)
+	}
+	// Deleted conversation id in the filter yields no results instead of leaking or erroring.
+	if res, err := call(map[string]any{"q": "deploy", "conversation_ids": []string{convDeleted.String()}, "limit": 20}); err != nil || len(msgs(res)) != 0 {
+		t.Fatalf("deleted conversation id in filter must yield nothing: %v %+v", err, res)
+	}
 	// Scoped where human is not a member → 404.
 	if _, err := call(map[string]any{"q": "deploy", "conversation_id": convDeleted.String()}); err == nil {
 		t.Fatal("expected not found for non-member human (deleted conversation)")

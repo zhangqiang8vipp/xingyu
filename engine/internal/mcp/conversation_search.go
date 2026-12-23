@@ -26,19 +26,20 @@ func conversationSearchTool() ToolDef {
 		Profile: "reader",
 		Toolset: "rooms",
 		Description: "Use to find earlier Agent Desk messages by keyword (case-insensitive substring of the body) instead of paging whole threads. " +
-			"Pass q (required); optional conversation_id or room narrows to one conversation you belong to, for_agent scopes to conversations where that agent is a member, before=<message_id> pages older matches. " +
+			"Pass q (required); optional conversation_id or room narrows to one conversation you belong to, conversation_ids (array of up to 50 conversation UUIDs, only conversations you belong to) narrows an all-conversations search and cannot be combined with conversation_id/room, for_agent scopes to conversations where that agent is a member, before=<message_id> pages older matches. " +
 			"Retracted/compacted messages and deleted conversations are excluded; bodies are truncated to max_body_chars (default 480, full=true lifts it).",
 		InputSchema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
-				"q":               map[string]any{"type": "string"},
-				"conversation_id": map[string]any{"type": "string"},
-				"room":            map[string]any{"type": "string"},
-				"for_agent":       map[string]any{"type": "string"},
-				"limit":           map[string]any{"type": "integer"},
-				"before":          map[string]any{"type": "string"},
-				"max_body_chars":  map[string]any{"type": "integer"},
-				"full":            map[string]any{"type": "boolean"},
+				"q":                map[string]any{"type": "string"},
+				"conversation_id":  map[string]any{"type": "string"},
+				"room":             map[string]any{"type": "string"},
+				"conversation_ids": map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+				"for_agent":        map[string]any{"type": "string"},
+				"limit":            map[string]any{"type": "integer"},
+				"before":           map[string]any{"type": "string"},
+				"max_body_chars":   map[string]any{"type": "integer"},
+				"full":             map[string]any{"type": "boolean"},
 			},
 			"required": []string{"q"},
 		},
@@ -48,6 +49,36 @@ func conversationSearchTool() ToolDef {
 func conversationSearchEscapeLike(s string) string {
 	r := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
 	return r.Replace(s)
+}
+
+// conversationSearchFilterMax bounds how many conversation ids one conversation_search may filter on.
+const conversationSearchFilterMax = 50
+
+// normalizeConversationSearchFilter trims, drops empty entries, parses UUIDs (nil UUID rejected)
+// and de-duplicates the optional conversation_ids scope of conversation_search, preserving
+// first-seen order. An empty result means "no filter"; invalid ids or more than 50 distinct ids 400.
+func normalizeConversationSearchFilter(in []string) ([]uuid.UUID, error) {
+	out := make([]uuid.UUID, 0, len(in))
+	seen := make(map[uuid.UUID]bool, len(in))
+	for _, raw := range in {
+		v := strings.TrimSpace(raw)
+		if v == "" {
+			continue
+		}
+		id, err := uuid.Parse(v)
+		if err != nil || id == uuid.Nil {
+			return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "conversation_ids entries must be uuids", nil)
+		}
+		if seen[id] {
+			continue
+		}
+		seen[id] = true
+		out = append(out, id)
+	}
+	if len(out) > conversationSearchFilterMax {
+		return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "conversation_ids supports at most 50 ids", nil)
+	}
+	return out, nil
 }
 
 // handleConversationSearch mirrors the REST search semantics for MCP callers:
@@ -61,14 +92,15 @@ func (s *Server) handleConversationSearch(ctx context.Context, pc *domain.Princi
 		return nil, domain.NewError(http.StatusNotFound, domain.ErrNotFound, "feature disabled: conv_search", nil)
 	}
 	var in struct {
-		Q              string `json:"q"`
-		ConversationID string `json:"conversation_id"`
-		Room           string `json:"room"`
-		ForAgent       string `json:"for_agent"`
-		Limit          int    `json:"limit"`
-		Before         string `json:"before"`
-		MaxBodyChars   int    `json:"max_body_chars"`
-		Full           bool   `json:"full"`
+		Q               string   `json:"q"`
+		ConversationID  string   `json:"conversation_id"`
+		Room            string   `json:"room"`
+		ConversationIDs []string `json:"conversation_ids"`
+		ForAgent        string   `json:"for_agent"`
+		Limit           int      `json:"limit"`
+		Before          string   `json:"before"`
+		MaxBodyChars    int      `json:"max_body_chars"`
+		Full            bool     `json:"full"`
 	}
 	if err := json.Unmarshal(raw, &in); err != nil {
 		return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid arguments", nil)
@@ -100,6 +132,13 @@ func (s *Server) handleConversationSearch(ctx context.Context, pc *domain.Princi
 	convRaw := strings.TrimSpace(in.ConversationID)
 	roomRaw := strings.TrimSpace(in.Room)
 	scoped := convRaw != "" || roomRaw != ""
+	convFilter, err := normalizeConversationSearchFilter(in.ConversationIDs)
+	if err != nil {
+		return nil, err
+	}
+	if len(convFilter) > 0 && scoped {
+		return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "conversation_ids cannot be combined with conversation_id or room", nil)
+	}
 
 	var convID uuid.UUID
 	if convRaw != "" {
@@ -140,7 +179,7 @@ func (s *Server) handleConversationSearch(ctx context.Context, pc *domain.Princi
 		AND COALESCE((m.metadata->>'retracted')::boolean, FALSE) = FALSE`
 	pattern := "%" + conversationSearchEscapeLike(query) + "%"
 
-	err := s.appPool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
+	err = s.appPool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
 		var (
 			where      string
 			memberJoin string
@@ -221,6 +260,13 @@ func (s *Server) handleConversationSearch(ctx context.Context, pc *domain.Princi
 				memberMatch = "LOWER(mem.member_id) = $3"
 			}
 			scope = map[string]any{"scope": "all", "member_type": memberType, "member_id": identity}
+			if len(convFilter) > 0 {
+				ids := make([]string, 0, len(convFilter))
+				for _, id := range convFilter {
+					ids = append(ids, id.String())
+				}
+				scope["conversation_ids"] = ids
+			}
 			memberJoin = `JOIN agent_conversation_members mem
 			  ON mem.conversation_id = c.id AND mem.tenant_id = c.tenant_id`
 			where = `m.tenant_id = $1
@@ -229,6 +275,10 @@ func (s *Server) handleConversationSearch(ctx context.Context, pc *domain.Princi
 				AND COALESCE((m.metadata->>'compacted')::boolean, FALSE) = FALSE
 				AND COALESCE((m.metadata->>'retracted')::boolean, FALSE) = FALSE`
 			args = []any{pc.TenantID, memberType, identity, pattern}
+			if len(convFilter) > 0 {
+				where += " AND m.conversation_id = ANY($" + strconv.Itoa(len(args)+1) + "::uuid[])"
+				args = append(args, convFilter)
+			}
 			if beforeID != uuid.Nil {
 				var at time.Time
 				err := tx.QueryRow(ctx, `SELECT created_at FROM agent_room_messages WHERE tenant_id = $1 AND id = $2`, pc.TenantID, beforeID).Scan(&at)
