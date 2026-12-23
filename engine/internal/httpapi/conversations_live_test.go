@@ -882,6 +882,37 @@ func TestConversationLoopLive(t *testing.T) {
 	if code, _ := liveJSON(t, srv, "POST", "/api/v1/conversations/"+roleGroupID+"/messages", colleagueToken, map[string]any{"body": "unmuted post ok"}); code != 201 {
 		t.Fatalf("post after unmute = %d, want 201", code)
 	}
+	// @all / @全体成员: only owner/admin may broadcast-mention; expands to all active agents.
+	if code, _ := liveJSON(t, srv, "POST", "/api/v1/conversations/"+roleGroupID+"/messages", colleagueToken, map[string]any{"body": "@all standup"}); code != 403 {
+		t.Fatalf("member @all post = %d, want 403", code)
+	}
+	if code, _ := liveJSON(t, srv, "POST", "/api/v1/conversations/"+roleGroupID+"/messages", colleagueToken, map[string]any{"body": "explicit all", "mentions": []string{"all"}}); code != 403 {
+		t.Fatalf("member explicit all mention = %d, want 403", code)
+	}
+	if code, allResp := liveJSON(t, srv, "POST", "/api/v1/conversations/"+roleGroupID+"/messages", token, map[string]any{"body": "@全体成员 开会"}); code != 201 {
+		t.Fatalf("owner @all post = %d %v", code, allResp)
+	} else if data, _ := allResp["data"].(map[string]any); data == nil {
+		t.Fatalf("@all response missing data: %v", allResp)
+	} else {
+		found := false
+		for _, h := range stringSlice(data["mentions"]) {
+			if strings.EqualFold(h, "agy") {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("@all mentions should include agy, got %v", data["mentions"])
+		}
+	}
+	if code, _ := liveJSON(t, srv, "PATCH", memberPath+"?type=human", token, map[string]any{"role": "admin"}); code != 200 {
+		t.Fatalf("promote admin for @all = %d", code)
+	}
+	if code, adminAll := liveJSON(t, srv, "POST", "/api/v1/conversations/"+roleGroupID+"/messages", colleagueToken, map[string]any{"body": "@all admin notice"}); code != 201 {
+		t.Fatalf("admin @all post = %d %v", code, adminAll)
+	}
+	if code, _ := liveJSON(t, srv, "PATCH", memberPath+"?type=human", token, map[string]any{"role": "member"}); code != 200 {
+		t.Fatalf("demote admin after @all = %d", code)
+	}
 	// my_role is exposed on conversation reads.
 	if code, convRead := liveJSON(t, srv, "GET", "/api/v1/conversations/"+roleGroupID, token, nil); code != 200 {
 		t.Fatalf("get role group = %d", code)

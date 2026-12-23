@@ -77,7 +77,7 @@ function Avatar({ name, size = 32, online }: { name: string; size?: number; onli
 }
 
 function renderBody(body: string) {
-  const parts = body.split(/(@[A-Za-z0-9_.-]+)/g);
+  const parts = body.split(/(@(?:全体成员|所有人)|@[A-Za-z0-9_.-]+)/g);
   return parts.map((part, i) =>
     part.startsWith("@") && part.length > 1
       ? <span key={i} className="xm-mention">{part}</span>
@@ -658,6 +658,9 @@ export default function AgentChat({ demo, locale }: StudioProps) {
       .filter(h => !q || h.toLowerCase().includes(q))
       .slice(0, 6);
   }, [activeAgents, mentionQuery]);
+  const mentionAllVisible = mentionOpen && canManageGroup && (
+    mentionQuery === "" || mentionQuery === "@全体成员 " || "all".startsWith(mentionQuery.toLowerCase()) || "全体成员".startsWith(mentionQuery)
+  );
 
   function handleInput(value: string, caret: number) {
     setInput(value);
@@ -688,6 +691,10 @@ export default function AgentChat({ demo, locale }: StudioProps) {
   function onKeyDown(e: KeyboardEvent<HTMLTextAreaElement>) {
     if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
       e.preventDefault();
+      if (mentionOpen && mentionAllVisible) {
+        insertMention("all");
+        return;
+      }
       if (mentionOpen && mentionCandidates.length > 0) {
         insertMention(mentionCandidates[0]);
         return;
@@ -1188,8 +1195,13 @@ export default function AgentChat({ demo, locale }: StudioProps) {
 
         {error && <div className="xm-err" role="alert">{error}</div>}
         <footer className="xm-composer">
-          {mentionOpen && mentionCandidates.length > 0 && <div className="xm-mentions" role="listbox">
+          {mentionOpen && (mentionAllVisible || mentionCandidates.length > 0) && <div className="xm-mentions" role="listbox">
             <div className="xm-mentions-head">{t("选择要 @ 的 Agent（只唤醒被 @ 的 Agent）", "Mention an agent (only mentioned agents are woken)")}</div>
+            {mentionAllVisible && <button role="option" aria-selected="false" onClick={() => insertMention("all")}>
+              <span className="xm-av xm-h0" style={{ width: 22, height: 22, fontSize: 10, display: "inline-flex", alignItems: "center", justifyContent: "center", borderRadius: "50%" }}>全</span>
+              <span>@all · {t("全体成员", "Everyone")}</span>
+              <small>{t("仅群主和管理员可用", "Owner/admin only")}</small>
+            </button>}
             {mentionCandidates.map(h => {
               const a = agentByHandle.get(h.toLowerCase());
               return <button key={h} role="option" aria-selected="false" onClick={() => insertMention(h)}>

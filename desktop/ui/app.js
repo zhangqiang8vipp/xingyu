@@ -3379,9 +3379,20 @@
     const m = /@([A-Za-z0-9_.-]*)$/.exec(input.value.slice(0, caret));
     if (!m) { W.chatMentionPop.hidden = true; return; }
     const q = m[1].toLowerCase();
+    const group = ws.activeConv && ws.activeConv.kind === "group";
+    const canAll = group && (ws.activeConv.my_role === "owner" || ws.activeConv.my_role === "admin")
+      && (!q || "all".startsWith(q));
     const cands = ws.agents.map((a) => a.handle).filter((h) => h && (!q || h.toLowerCase().includes(q))).slice(0, 6);
-    if (!cands.length) { W.chatMentionPop.hidden = true; return; }
+    if (!cands.length && !canAll) { W.chatMentionPop.hidden = true; return; }
     W.chatMentionPop.innerHTML = "";
+    if (canAll) {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "chat-mention-item";
+      b.textContent = "@all · 全体成员";
+      b.addEventListener("click", () => insertMention("all"));
+      W.chatMentionPop.appendChild(b);
+    }
     cands.forEach((h) => {
       const b = document.createElement("button");
       b.type = "button";

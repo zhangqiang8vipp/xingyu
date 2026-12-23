@@ -846,3 +846,10 @@
 - Web `api.ts`：`ChatMember` 增加 `display_name` / `muted` / `muted_until`，会话增加 `my_role` / `my_member_id`；新增 `updateMember(id, memberId, {role, muted, muted_until})` 调用 `PATCH /api/v1/conversations/{id}/members/{memberID}?type=human`。
 - Web Agent 台群聊头部成员区：展示人类成员显示名与角色标签（群主/管理员/成员/只读）、当前账号“（我）”、已禁言标签；群主/管理员可调整人类成员角色（群主可任免管理员，管理员仅可切换成员/只读）、禁言/解禁、移出成员；Agent 移出与添加仅对有管理权限者展示；普通成员看到权限说明提示。
 - 校验与部署：`npm run typecheck`、`npm run build` 通过；wrangler 部署成功，最新 Version ID `2830e9e9-0629-4ec0-a480-1a4ea069eccd`；`/studio?view=chat` 返回 200。
+
+### 2026-12-23 @全体成员（后端权限 + 双端 @ 选择器）
+
+- 引擎：群聊消息识别 `@all` / `@全体成员` / `@所有人` 以及显式 `mentions` 中的 all 别名；仅群主/管理员可用，普通成员返回 403 "only the group owner and admins can mention all members"；通过后将提及展开为全部活跃 Agent 成员并设置 `metadata.mention_all=true`，路由指向全部 Agent；单聊中该标记被忽略。
+- 测试：`TestConversationLoopLive` 覆盖普通成员 `@all` 与显式 all 403、群主 `@全体成员` 201 且 mentions 包含全部 Agent、管理员 `@all` 201；`go test ./...` 与 live 会话测试全绿。
+- 双端：桌面端 @ 弹层与 Web Agent 台 @ 选择器在群聊中对群主/管理员新增 `@all · 全体成员` 选项，普通成员不显示；Web 消息正文高亮 `@全体成员` / `@所有人`。
+- 部署验证：arm64 引擎重建部署（备份 `.bak-all`），容器 healthy；桌面 release 重建重启；Web 部署 Version ID `165768c7-70ad-4660-81f3-bf09b5f94841`，`/studio?view=chat` 返回 200。

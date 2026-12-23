@@ -1516,6 +1516,56 @@ func extractMentions(body string, handles []string) []string {
 	return out
 }
 
+// isMentionAllToken reports whether a mention token addresses every member.
+func isMentionAllToken(raw string) bool {
+	v := strings.ToLower(strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(raw), "@")))
+	switch v {
+	case "all", "全体", "全体成员", "所有人":
+		return true
+	}
+	return false
+}
+
+func dropMentionAllTokens(in []string) []string {
+	out := make([]string, 0, len(in))
+	for _, raw := range in {
+		if isMentionAllToken(raw) {
+			continue
+		}
+		out = append(out, raw)
+	}
+	return out
+}
+
+// mentionsAll checks both explicit mention entries and @all / @全体成员 tokens in the body.
+func mentionsAll(body string, mentions []string) bool {
+	for _, m := range mentions {
+		if isMentionAllToken(m) {
+			return true
+		}
+	}
+	lower := strings.ToLower(body)
+	for i := 0; i < len(lower); i++ {
+		if lower[i] != '@' {
+			continue
+		}
+		rest := lower[i+1:]
+		for _, tok := range []string{"all", "全体成员", "所有人", "全体"} {
+			if !strings.HasPrefix(rest, tok) {
+				continue
+			}
+			if tok == "all" && len(rest) > 3 {
+				ch := rest[3]
+				if (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch == '-' || ch == '_' || ch == '.' {
+					continue
+				}
+			}
+			return true
+		}
+	}
+	return false
+}
+
 // restrictMentionsToMembers keeps only handles that are active agent members of
 // the conversation (case-insensitive), returning the member's canonical ID.
 // Explicit mentions supplied in the request body must not route to non-members.
@@ -1682,12 +1732,25 @@ func (r *Router) postConversationMessage(w http.ResponseWriter, req *http.Reques
 		for _, m := range extractMentions(body, agentHandles) {
 			mentions = append(mentions, m)
 		}
+		mentionAll := mentionsAll(body, mentions)
+		mentions = dropMentionAllTokens(mentions)
+		mentionAllActive := false
+		if mentionAll && c.Kind == "group" {
+			if c.Role != "owner" && c.Role != "admin" {
+				return domain.NewError(http.StatusForbidden, domain.ErrForbiddenACL, "only the group owner and admins can mention all members", nil)
+			}
+			mentions = append(mentions, agentHandles...)
+			mentionAllActive = true
+		}
 		if r.featureOnFor(req.Context(), pc, FeatureConvMentionGuard) {
 			mentions = restrictMentionsToMembers(mentions, agentHandles)
 		}
 		toAgent, toAgents := resolveConversationRecipients(c.Kind, in.ToAgent, in.ToAgents, in.Broadcast, mentions, members)
 		replyTo := strings.TrimSpace(in.ReplyToID)
 		meta := map[string]any{}
+		if mentionAllActive {
+			meta["mention_all"] = true
+		}
 		if replyTo != "" {
 			meta["reply_to_id"] = replyTo
 		}
