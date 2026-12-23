@@ -68,7 +68,7 @@ func OpenAPISpec(baseURL string) map[string]any {
 				"delete": p("delete", "Remove a tenant member role override so the principal falls back to the implicit base role; admin scope only", "agents", true)["delete"],
 			},
 			"/api/v1/workflow-templates": map[string]any{
-				"get":  p("get", "List workflow templates: built-in official catalog plus visible tenant templates (scope=all|mine|org|official, q, category, limit, offset)", "agents", true)["get"],
+				"get":  p("get", "List workflow templates: built-in official catalog plus visible tenant templates (scope=all|mine|org|official, q, category, limit 1..100 default 50, offset >= 0; out-of-range limit/offset rejected with 400)", "agents", true)["get"],
 				"post": p("post", "Publish a custom workflow template owned by the caller (name, description, category, icon, tags, definition, visibility=org|private)", "agents", true)["post"],
 			},
 			"/api/v1/workflow-templates/{id}": map[string]any{

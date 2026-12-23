@@ -28,7 +28,7 @@ func workflowTemplateTools() []ToolDef {
 			Profile: "reader",
 			Toolset: "templates",
 			Description: "Use to browse workflow templates (official built-ins plus your tenant's shared/private templates) before applying one. " +
-				"Pass scope=all|official|org|mine, optional q/category, limit is 1..100 (default 50), offset is >= 0. Returns id/kind/name/description/category/tags/variables/uses; call template_get for the full definition.",
+				"Pass scope=all|official|org|mine, optional q/category, limit is 1..100 (default 50), offset is >= 0 (out-of-range limit or offset is rejected with 400). Returns id/kind/name/description/category/tags/variables/uses; call template_get for the full definition.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{

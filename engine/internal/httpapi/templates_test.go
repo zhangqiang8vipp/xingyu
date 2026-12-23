@@ -266,7 +266,29 @@ func TestWorkflowTemplateHandlersWithoutDB(t *testing.T) {
 		t.Fatalf("list bad scope = %d, want 400", rec.Code)
 	}
 
-	// 2. Builtin catalog list works without a DB pool (custom rows simply absent).
+	// Out-of-range limit / offset are rejected like MCP template_list instead of being clamped.
+	for _, tc := range []struct{ query, wantMsg string }{
+		{"limit=0", "limit must be between 1 and 100"},
+		{"limit=101", "limit must be between 1 and 100"},
+		{"limit=-3", "limit must be between 1 and 100"},
+		{"limit=abc", "limit must be between 1 and 100"},
+		{"offset=-1", "offset must be greater than or equal to 0"},
+		{"offset=abc", "offset must be greater than or equal to 0"},
+	} {
+		rec = httptest.NewRecorder()
+		r.listTemplates(rec, httptest.NewRequest(http.MethodGet, "/api/v1/workflow-templates?"+tc.query, nil), pcRead)
+		if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), tc.wantMsg) {
+			t.Fatalf("list %s = %d %s, want 400 %q", tc.query, rec.Code, rec.Body.String(), tc.wantMsg)
+		}
+	}
+	// Boundary values still accepted (limit=100, offset=0, trimmed whitespace).
+	for _, query := range []string{"limit=1", "limit=100", "offset=0", "limit=%2010%20", "offset=%205%20"} {
+		rec = httptest.NewRecorder()
+		r.listTemplates(rec, httptest.NewRequest(http.MethodGet, "/api/v1/workflow-templates?scope=official&"+query, nil), pcRead)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("list %s = %d %s, want 200", query, rec.Code, rec.Body.String())
+		}
+	}
 	rec = httptest.NewRecorder()
 	r.listTemplates(rec, httptest.NewRequest(http.MethodGet, "/api/v1/workflow-templates?scope=official&limit=2&offset=1", nil), pcRead)
 	if rec.Code != http.StatusOK {

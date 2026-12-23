@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -85,8 +86,19 @@ func builtinTemplates() []templateView { return workflowtpl.BuiltinTemplates() }
 func builtinTemplateByID(id string) *templateView {
 	return workflowtpl.BuiltinByID(id)
 }
-func templateClampInt(raw string, def, min, max int) int {
-	return workflowtpl.ClampInt(raw, def, min, max)
+
+// templateParseOffset parses the optional offset query value strictly: empty -> 0,
+// any explicit value must be a base-10 integer >= 0 (mirrors MCP template_list).
+func templateParseOffset(raw string) (int, error) {
+	v := strings.TrimSpace(raw)
+	if v == "" {
+		return 0, nil
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil || n < 0 {
+		return 0, templateValidationErr("offset must be greater than or equal to 0")
+	}
+	return n, nil
 }
 
 // listTemplates lists official built-ins plus tenant custom templates visible to the caller.
@@ -100,8 +112,16 @@ func (r *Router) listTemplates(w http.ResponseWriter, req *http.Request, pc *dom
 		domain.WriteError(w, pc.RequestID, templateValidationErr("scope must be all, mine, org, or official"))
 		return
 	}
-	limit := templateClampInt(q.Get("limit"), 50, 1, 100)
-	offset := templateClampInt(q.Get("offset"), 0, 0, 1<<20)
+	limit, limitErr := parseBoundedLimit(q.Get("limit"), 50, 100)
+	if limitErr != nil {
+		domain.WriteError(w, pc.RequestID, limitErr)
+		return
+	}
+	offset, offsetErr := templateParseOffset(q.Get("offset"))
+	if offsetErr != nil {
+		domain.WriteError(w, pc.RequestID, offsetErr)
+		return
+	}
 	me := pc.EffectiveUserID()
 	isAdmin := templateIsAdmin(pc)
 
