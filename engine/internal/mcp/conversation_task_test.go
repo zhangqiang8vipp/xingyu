@@ -4,10 +4,48 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/xingyu/engine/internal/domain"
 )
+
+// action=list must page newest-first with a (created_at, id) keyset cursor and fetch limit+1 rows
+// so has_more/next_cursor are accurate (master plan §37).
+func TestConversationTaskListQueryKeysetPaging(t *testing.T) {
+	tenant, conv, before := uuid.New(), uuid.New(), uuid.New()
+	at := time.Date(2026, 12, 24, 10, 0, 0, 0, time.UTC)
+
+	sql, args := buildConversationTaskListQuery(tenant, conv, "", "", uuid.Nil, time.Time{}, 20)
+	if !strings.Contains(sql, "ORDER BY created_at DESC, id DESC LIMIT $3") {
+		t.Fatalf("base list query should fetch limit+1 via $3:\n%s", sql)
+	}
+	if len(args) != 3 || args[0] != tenant || args[1] != conv || args[2] != 21 {
+		t.Fatalf("base list args = %v", args)
+	}
+	if strings.Contains(sql, "status=$") || strings.Contains(sql, "(created_at, id) <") || strings.Contains(sql, "LOWER(to_agent)") {
+		t.Fatalf("base list query should not include optional filters:\n%s", sql)
+	}
+
+	sql2, args2 := buildConversationTaskListQuery(tenant, conv, "open", "claude", before, at, 50)
+	for _, want := range []string{
+		"status=$3",
+		"LOWER(to_agent)=$4",
+		"EXISTS (SELECT 1 FROM unnest(to_agents) a WHERE LOWER(a)=$4)",
+		"EXISTS (SELECT 1 FROM unnest(mentions) mm WHERE LOWER(mm)=$4)",
+		"(created_at, id) < ($5, $6)",
+		"ORDER BY created_at DESC, id DESC LIMIT $7",
+		"COALESCE((metadata->>'retracted')::boolean, FALSE) = FALSE",
+		"kind IN ('dispatch','handoff','question')",
+	} {
+		if !strings.Contains(sql2, want) {
+			t.Errorf("filtered list query missing %q:\n%s", want, sql2)
+		}
+	}
+	if len(args2) != 7 || args2[0] != tenant || args2[1] != conv || args2[2] != "open" || args2[3] != "claude" || args2[4] != at || args2[5] != before || args2[6] != 51 {
+		t.Fatalf("filtered list args = %v", args2)
+	}
+}
 
 // conversation_task must validate every argument before touching the DB, accept the room
 // selector declared in its schema, and degrade cleanly when no DB is configured (master plan §35).
@@ -38,6 +76,8 @@ func TestConversationTaskValidationWithoutDB(t *testing.T) {
 		{"claim without message", `{"room":"r1","action":"claim"}`, "message_id must be a uuid"},
 		{"complete bad message", `{"conversation_id":"` + uuid.NewString() + `","action":"complete","message_id":"bad"}`, "message_id must be a uuid"},
 		{"retry nil message", `{"conversation_id":"` + uuid.NewString() + `","action":"retry","message_id":"00000000-0000-0000-0000-000000000000"}`, "message_id must be a uuid"},
+		{"bad before", `{"room":"r1","before":"nope"}`, "before must be a uuid"},
+		{"nil before", `{"room":"r1","before":"00000000-0000-0000-0000-000000000000"}`, "before must be a uuid"},
 	} {
 		r := call(tc.args)
 		if r.Error == nil || !strings.Contains(r.Error.Message, tc.want) {
@@ -49,6 +89,8 @@ func TestConversationTaskValidationWithoutDB(t *testing.T) {
 		`{"conversation_id":"` + uuid.NewString() + `","status":"open","limit":10}`,
 		`{"room":"team-room","for_agent":"@Claude"}`,
 		`{"room":"team-room","action":"claim","message_id":"` + uuid.NewString() + `"}`,
+		`{"room":"team-room","action":"list","before":"` + uuid.NewString() + `","limit":10}`,
+		`{"conversation_id":"` + uuid.NewString() + `","before":"` + uuid.NewString() + `"}`,
 	} {
 		if r := call(args); r.Error == nil || !strings.Contains(r.Error.Message, "db unavailable") {
 			t.Errorf("valid args %s without DB: expected db unavailable, got %+v", args, r.Error)
@@ -103,17 +145,17 @@ func TestConversationTaskToolAdvertisesRoomMembershipGate(t *testing.T) {
 		t.Fatal("conversation_task missing from toolset")
 	}
 	props, _ := task.InputSchema["properties"].(map[string]any)
-	for _, key := range []string{"conversation_id", "room", "action", "message_id", "status", "for_agent", "limit"} {
+	for _, key := range []string{"conversation_id", "room", "action", "message_id", "status", "for_agent", "before", "limit"} {
 		if _, ok := props[key]; !ok {
 			t.Errorf("conversation_task schema missing %s", key)
 		}
 	}
-	for _, want := range []string{"conversation_id or room", "active member", "conversation not found"} {
+	for _, want := range []string{"conversation_id or room", "active member", "conversation not found", "before=", "has_more", "next_cursor"} {
 		if !strings.Contains(task.Description, want) {
 			t.Errorf("conversation_task description missing %q: %s", want, task.Description)
 		}
 	}
-	for _, want := range []string{"conversation_id or room selector", "active member of that conversation", "conversation not found"} {
+	for _, want := range []string{"conversation_id or room selector", "active member of that conversation", "conversation not found", "has_more", "next_cursor"} {
 		if !strings.Contains(productManualMarkdown, want) {
 			t.Errorf("product manual should document conversation_task room selector and membership gate (%q)", want)
 		}

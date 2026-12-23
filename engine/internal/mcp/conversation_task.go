@@ -43,6 +43,33 @@ const (
 		WHERE tenant_id=$1 AND id=$2 AND conversation_id=$3`
 )
 
+// buildConversationTaskListQuery returns the newest-first keyset-paginated task list query.
+// beforeID/beforeAt (when non-nil) restrict rows to (created_at, id) older than the cursor; the
+// caller fetches limit+1 rows to detect has_more.
+func buildConversationTaskListQuery(tenantID, convID uuid.UUID, status, agent string, beforeID uuid.UUID, beforeAt time.Time, limit int) (string, []any) {
+	where := "tenant_id=$1 AND conversation_id=$2 AND kind IN ('dispatch','handoff','question') AND COALESCE((metadata->>'retracted')::boolean, FALSE) = FALSE"
+	args := []any{tenantID, convID}
+	if status != "" {
+		where += " AND status=$" + strconv.Itoa(len(args)+1)
+		args = append(args, status)
+	}
+	if agent != "" {
+		n := "$" + strconv.Itoa(len(args)+1)
+		where += " AND ((COALESCE(to_agent,'')='' AND cardinality(to_agents)=0) OR LOWER(to_agent)=" + n +
+			" OR EXISTS (SELECT 1 FROM unnest(to_agents) a WHERE LOWER(a)=" + n + ")" +
+			" OR EXISTS (SELECT 1 FROM unnest(mentions) mm WHERE LOWER(mm)=" + n + "))"
+		args = append(args, agent)
+	}
+	if beforeID != uuid.Nil {
+		where += " AND (created_at, id) < ($" + strconv.Itoa(len(args)+1) + ", $" + strconv.Itoa(len(args)+2) + ")"
+		args = append(args, beforeAt, beforeID)
+	}
+	args = append(args, limit+1)
+	query := `SELECT id, kind, status, COALESCE(body,''), COALESCE(to_agent,''), to_agents, COALESCE(NULLIF((metadata->>'claimed_by_name'),''), COALESCE(metadata->>'claimed_by_human','')), COALESCE(NULLIF((metadata->>'completed_by_name'),''), COALESCE(metadata->>'completed_by_human','')), COALESCE((metadata->>'retry_count')::int, 0), created_at, updated_at
+		FROM agent_room_messages WHERE ` + where + ` ORDER BY created_at DESC, id DESC LIMIT $` + strconv.Itoa(len(args))
+	return query, args
+}
+
 // handleConversationTask lists task cards or advances one through open -> claimed -> done -> open.
 // It mirrors the REST task lifecycle (which requires active conversation membership) so an agent
 // brought back online can drain its queue via MCP without seeing or mutating other conversations.
@@ -58,6 +85,7 @@ func (s *Server) handleConversationTask(ctx context.Context, pc *domain.Principa
 		MessageID      string `json:"message_id"`
 		Status         string `json:"status"`
 		ForAgent       string `json:"for_agent"`
+		Before         string `json:"before"`
 		Limit          int    `json:"limit"`
 	}
 	if err := json.Unmarshal(raw, &in); err != nil {
@@ -104,6 +132,16 @@ func (s *Server) handleConversationTask(ctx context.Context, pc *domain.Principa
 	if limit > 200 {
 		limit = 200
 	}
+	beforeID := uuid.Nil
+	if action == "list" {
+		if b := strings.TrimSpace(in.Before); b != "" {
+			id, err := uuid.Parse(b)
+			if err != nil || id == uuid.Nil {
+				return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "before must be a uuid", nil)
+			}
+			beforeID = id
+		}
+	}
 	if s.appPool == nil {
 		return nil, domain.NewError(http.StatusServiceUnavailable, domain.ErrInternal, "db unavailable", nil)
 	}
@@ -148,23 +186,18 @@ func (s *Server) handleConversationTask(ctx context.Context, pc *domain.Principa
 			return gateErr
 		}
 		if action == "list" {
-			where := "tenant_id=$1 AND conversation_id=$2 AND kind IN ('dispatch','handoff','question') AND COALESCE((metadata->>'retracted')::boolean, FALSE) = FALSE"
-			args := []any{pc.TenantID, convID}
-			if status != "" {
-				where += " AND status=$3"
-				args = append(args, status)
+			var beforeAt time.Time
+			if beforeID != uuid.Nil {
+				cerr := tx.QueryRow(ctx, `SELECT created_at FROM agent_room_messages WHERE tenant_id=$1 AND conversation_id=$2 AND id=$3`, pc.TenantID, convID, beforeID).Scan(&beforeAt)
+				if errors.Is(cerr, pgx.ErrNoRows) {
+					return domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "before cursor message not found", nil)
+				}
+				if cerr != nil {
+					return cerr
+				}
 			}
-			if agent != "" {
-				n := "$" + strconv.Itoa(len(args)+1)
-				where += " AND ((COALESCE(to_agent,'')='' AND cardinality(to_agents)=0) OR LOWER(to_agent)=" + n +
-					" OR EXISTS (SELECT 1 FROM unnest(to_agents) a WHERE LOWER(a)=" + n + ")" +
-					" OR EXISTS (SELECT 1 FROM unnest(mentions) mm WHERE LOWER(mm)=" + n + "))"
-				args = append(args, agent)
-			}
-			n := "$" + strconv.Itoa(len(args)+1)
-			args = append(args, limit)
-			rows, err := tx.Query(ctx, `SELECT id, kind, status, COALESCE(body,''), COALESCE(to_agent,''), to_agents, COALESCE(NULLIF((metadata->>'claimed_by_name'),''), COALESCE(metadata->>'claimed_by_human','')), COALESCE(NULLIF((metadata->>'completed_by_name'),''), COALESCE(metadata->>'completed_by_human','')), COALESCE((metadata->>'retry_count')::int, 0), created_at, updated_at
-				FROM agent_room_messages WHERE `+where+` ORDER BY created_at DESC, id DESC LIMIT `+n, args...)
+			sqlText, args := buildConversationTaskListQuery(pc.TenantID, convID, status, agent, beforeID, beforeAt, limit)
+			rows, err := tx.Query(ctx, sqlText, args...)
 			if err != nil {
 				return err
 			}
@@ -189,7 +222,22 @@ func (s *Server) handleConversationTask(ctx context.Context, pc *domain.Principa
 			if err := rows.Err(); err != nil {
 				return err
 			}
-			result = map[string]any{"conversation_id": convID.String(), "room": room, "tasks": items, "total": len(items), "action": "list"}
+			hasMore := false
+			if len(items) > limit {
+				hasMore = true
+				items = items[:limit]
+			}
+			nextCursor := ""
+			if len(items) > 0 {
+				if lastID, ok := items[len(items)-1]["message_id"].(string); ok {
+					nextCursor = lastID
+				}
+			}
+			result = map[string]any{
+				"conversation_id": convID.String(), "room": room, "tasks": items, "total": len(items), "action": "list",
+				"limit": limit, "has_more": hasMore, "next_cursor": nextCursor,
+				"hint": "Tasks are newest first; pass before=next_cursor for older task cards (cursor is a message_id from this conversation).",
+			}
 			return nil
 		}
 		var kind, st string
