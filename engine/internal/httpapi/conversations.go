@@ -230,6 +230,274 @@ func (r *Router) listAgents(w http.ResponseWriter, req *http.Request, pc *domain
 	})
 }
 
+type agentProfileInput struct {
+	Handle       string         `json:"handle"`
+	DisplayName  string         `json:"display_name"`
+	AvatarURL    string         `json:"avatar_url"`
+	RuntimeKind  string         `json:"runtime_kind"`
+	Capabilities map[string]any `json:"capabilities"`
+	Visibility   string         `json:"visibility"`
+}
+
+type agentProfilePatch struct {
+	DisplayName  *string          `json:"display_name"`
+	AvatarURL    *string          `json:"avatar_url"`
+	RuntimeKind  *string          `json:"runtime_kind"`
+	Capabilities *json.RawMessage `json:"capabilities"`
+	Visibility   *string          `json:"visibility"`
+	Status       *string          `json:"status"`
+}
+
+func normalizeAgentHandle(raw string) string {
+	return strings.ToLower(strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(raw), "@")))
+}
+
+func validAgentHandle(handle string) bool {
+	if len(handle) < 1 || len(handle) > 32 {
+		return false
+	}
+	for i, r := range handle {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
+			continue
+		}
+		if i > 0 && (r == '.' || r == '_' || r == '-') {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+func normalizeRuntimeKind(v string) (string, bool) {
+	v = strings.ToLower(strings.TrimSpace(v))
+	if v == "" {
+		return "cli", true
+	}
+	switch v {
+	case "cli", "remote", "relay":
+		return v, true
+	default:
+		return "", false
+	}
+}
+
+func normalizeVisibility(v string) (string, bool) {
+	v = strings.ToLower(strings.TrimSpace(v))
+	if v == "" {
+		return "workspace", true
+	}
+	if v == "private" || v == "workspace" {
+		return v, true
+	}
+	return "", false
+}
+
+func (r *Router) createAgentProfile(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
+	if !r.tenantReadOK(w, pc, "knowledge:read") {
+		return
+	}
+	var in agentProfileInput
+	if err := json.NewDecoder(io.LimitReader(req.Body, 1<<20)).Decode(&in); err != nil {
+		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid JSON", nil))
+		return
+	}
+	handle := normalizeAgentHandle(in.Handle)
+	if !validAgentHandle(handle) {
+		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "handle must be 1-32 lowercase letters, digits, or . _ - (not starting with punctuation)", nil))
+		return
+	}
+	displayName := strings.TrimSpace(in.DisplayName)
+	if displayName == "" {
+		displayName = handle
+	}
+	if utf8.RuneCountInString(displayName) > 80 {
+		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "display_name is too long", nil))
+		return
+	}
+	runtimeKind, ok := normalizeRuntimeKind(in.RuntimeKind)
+	if !ok {
+		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "runtime_kind must be cli, remote, or relay", nil))
+		return
+	}
+	visibility, ok := normalizeVisibility(in.Visibility)
+	if !ok {
+		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "visibility must be private or workspace", nil))
+		return
+	}
+	caps := []byte("{}")
+	if in.Capabilities != nil {
+		var err error
+		caps, err = json.Marshal(in.Capabilities)
+		if err != nil || len(caps) > 4096 {
+			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "capabilities must be a JSON object under 4KB", nil))
+			return
+		}
+	}
+	me := pc.EffectiveUserID()
+	row := &agentProfileRow{
+		Handle: handle, DisplayName: displayName, AvatarURL: strings.TrimSpace(in.AvatarURL),
+		RuntimeKind: runtimeKind, Capabilities: in.Capabilities, Visibility: visibility,
+		Status: "active", Source: "profile", Scope: "mine",
+	}
+	err := r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
+		err := tx.QueryRow(req.Context(), `
+			INSERT INTO agent_profiles (tenant_id, handle, display_name, avatar_url, runtime_kind, capabilities, owner_principal_id, visibility)
+			VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8)
+			ON CONFLICT DO NOTHING
+			RETURNING id
+		`, pc.TenantID, handle, displayName, row.AvatarURL, runtimeKind, caps, me, visibility).Scan(&row.ID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return domain.NewError(http.StatusConflict, domain.ErrConflict, "agent handle already exists", nil)
+		}
+		if err != nil {
+			return err
+		}
+		row.OwnerPrincipalID = me.String()
+		_ = tx.QueryRow(req.Context(), `SELECT display_name FROM principals WHERE id = $1`, me).Scan(&row.OwnerName)
+		return nil
+	})
+	if err != nil {
+		domain.WriteError(w, pc.RequestID, err)
+		return
+	}
+	domain.WriteJSON(w, http.StatusCreated, map[string]any{"data": row})
+}
+
+// updateAgentProfile updates a profile owned by the caller. Other members can
+// discover workspace-visible profiles but cannot edit someone else's agent.
+func (r *Router) updateAgentProfile(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
+	if !r.tenantReadOK(w, pc, "knowledge:read") {
+		return
+	}
+	var in agentProfilePatch
+	if err := json.NewDecoder(io.LimitReader(req.Body, 1<<20)).Decode(&in); err != nil {
+		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid JSON", nil))
+		return
+	}
+	handle := normalizeAgentHandle(req.PathValue("handle"))
+	if !validAgentHandle(handle) {
+		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid agent handle", nil))
+		return
+	}
+	me := pc.EffectiveUserID()
+	var out *agentProfileRow
+	err := r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
+		var row agentProfileRow
+		var capsJSON []byte
+		err := tx.QueryRow(req.Context(), `
+			SELECT a.id, a.handle, a.display_name, a.avatar_url, a.runtime_kind, a.capabilities, a.visibility, a.status,
+			       COALESCE(a.owner_principal_id::text, ''), COALESCE(p.display_name, '')
+			FROM agent_profiles a
+			LEFT JOIN principals p ON p.id = a.owner_principal_id
+			WHERE a.tenant_id = $1 AND LOWER(a.handle) = $2
+		`, pc.TenantID, handle).Scan(&row.ID, &row.Handle, &row.DisplayName, &row.AvatarURL, &row.RuntimeKind, &capsJSON, &row.Visibility, &row.Status, &row.OwnerPrincipalID, &row.OwnerName)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return domain.NewError(http.StatusNotFound, domain.ErrNotFound, "agent profile not found", nil)
+		}
+		if err != nil {
+			return err
+		}
+		if row.OwnerPrincipalID == "" || !strings.EqualFold(row.OwnerPrincipalID, me.String()) {
+			return domain.NewError(http.StatusForbidden, domain.ErrForbiddenACL, "only the owner can update this agent profile", nil)
+		}
+		_ = json.Unmarshal(capsJSON, &row.Capabilities)
+		if in.DisplayName != nil {
+			dn := strings.TrimSpace(*in.DisplayName)
+			if dn == "" {
+				return domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "display_name cannot be empty", nil)
+			}
+			if utf8.RuneCountInString(dn) > 80 {
+				return domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "display_name is too long", nil)
+			}
+			row.DisplayName = dn
+		}
+		if in.AvatarURL != nil {
+			row.AvatarURL = strings.TrimSpace(*in.AvatarURL)
+		}
+		if in.RuntimeKind != nil {
+			rk, ok := normalizeRuntimeKind(*in.RuntimeKind)
+			if !ok {
+				return domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "runtime_kind must be cli, remote, or relay", nil)
+			}
+			row.RuntimeKind = rk
+		}
+		if in.Visibility != nil {
+			vis, ok := normalizeVisibility(*in.Visibility)
+			if !ok {
+				return domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "visibility must be private or workspace", nil)
+			}
+			row.Visibility = vis
+		}
+		if in.Status != nil {
+			st := strings.ToLower(strings.TrimSpace(*in.Status))
+			if st != "active" && st != "disabled" {
+				return domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "status must be active or disabled", nil)
+			}
+			row.Status = st
+		}
+		if in.Capabilities != nil {
+			if len(*in.Capabilities) > 4096 {
+				return domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "capabilities must be a JSON object under 4KB", nil)
+			}
+			var caps map[string]any
+			if err := json.Unmarshal(*in.Capabilities, &caps); err != nil || caps == nil {
+				return domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "capabilities must be a JSON object under 4KB", nil)
+			}
+			capsJSON = *in.Capabilities
+			row.Capabilities = caps
+		}
+		if _, err := tx.Exec(req.Context(), `
+			UPDATE agent_profiles
+			SET display_name = $3, avatar_url = $4, runtime_kind = $5, capabilities = $6::jsonb,
+			    visibility = $7, status = $8, updated_at = NOW()
+			WHERE tenant_id = $1 AND id = $2
+		`, pc.TenantID, row.ID, row.DisplayName, row.AvatarURL, row.RuntimeKind, capsJSON, row.Visibility, row.Status); err != nil {
+			return err
+		}
+		row.Source = "profile"
+		row.Scope = "mine"
+		out = &row
+		return nil
+	})
+	if err != nil {
+		domain.WriteError(w, pc.RequestID, err)
+		return
+	}
+	domain.WriteJSON(w, http.StatusOK, map[string]any{"data": out})
+}
+
+func (r *Router) disableAgentProfile(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
+	if !r.tenantReadOK(w, pc, "knowledge:read") {
+		return
+	}
+	handle := normalizeAgentHandle(req.PathValue("handle"))
+	if !validAgentHandle(handle) {
+		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid agent handle", nil))
+		return
+	}
+	me := pc.EffectiveUserID().String()
+	err := r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
+		var ownerID string
+		err := tx.QueryRow(req.Context(), `SELECT COALESCE(owner_principal_id::text, '') FROM agent_profiles WHERE tenant_id = $1 AND LOWER(handle) = $2`, pc.TenantID, handle).Scan(&ownerID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return domain.NewError(http.StatusNotFound, domain.ErrNotFound, "agent profile not found", nil)
+		}
+		if err != nil {
+			return err
+		}
+		if ownerID == "" || !strings.EqualFold(ownerID, me) {
+			return domain.NewError(http.StatusForbidden, domain.ErrForbiddenACL, "only the owner can disable this agent profile", nil)
+		}
+		_, err = tx.Exec(req.Context(), `UPDATE agent_profiles SET status = 'disabled', updated_at = NOW() WHERE tenant_id = $1 AND LOWER(handle) = $2`, pc.TenantID, handle)
+		return err
+	})
+	if err != nil {
+		domain.WriteError(w, pc.RequestID, err)
+		return
+	}
+	domain.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "handle": handle, "status": "disabled"})
+}
+
 func appendUnique(dst []string, items ...string) []string {
 	seen := map[string]bool{}
 	for _, v := range dst {

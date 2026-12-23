@@ -48,8 +48,15 @@ func OpenAPISpec(baseURL string) map[string]any {
 			"/api/v1/spaces/{id}/documents": p("get", "List documents in space", "documents", true),
 			"/api/v1/spaces/{id}/acl":       map[string]any{"get": p("get", "List space ACL grants", "spaces", true)["get"], "post": p("post", "Grant space ACL", "spaces", true)["post"]},
 			"/api/v1/documents":             p("post", "Create document", "documents", true),
-			"/api/v1/agents":                p("get", "List agent roster: caller's own + organization workspace agents (profiles + shared relay online + history; optional scope=all|mine|org)", "agents", true),
-			"/api/v1/features":              p("get", "Get effective feature-flag snapshot for the caller", "agents", true),
+			"/api/v1/agents": map[string]any{
+				"get":  p("get", "List agent roster: caller's own + organization workspace agents (profiles + shared relay online + history; optional scope=all|mine|org)", "agents", true)["get"],
+				"post": p("post", "Register an agent profile owned by the caller (handle, display_name, runtime_kind, capabilities, visibility)", "agents", true)["post"],
+			},
+			"/api/v1/agents/{handle}": map[string]any{
+				"patch":  p("patch", "Update an agent profile owned by the caller", "agents", true)["patch"],
+				"delete": p("delete", "Disable an agent profile owned by the caller", "agents", true)["delete"],
+			},
+			"/api/v1/features": p("get", "Get effective feature-flag snapshot for the caller", "agents", true),
 			"/api/v1/features/{name}": map[string]any{
 				"put":    p("put", "Upsert tenant/user feature-flag override (admin scope)", "agents", true)["put"],
 				"delete": p("delete", "Delete tenant/user feature-flag override (admin scope)", "agents", true)["delete"],

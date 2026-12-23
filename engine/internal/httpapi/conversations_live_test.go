@@ -170,6 +170,7 @@ func TestConversationLoopLive(t *testing.T) {
 		t.Fatalf("create admin pat: %v", err)
 	}
 	otherToken := issueTestPAT(t, ctx, authSvc, otherTenantID, otherUserID, "other")
+	colleagueToken := issueTestPAT(t, ctx, authSvc, tenantID, colleagueID, "colleague")
 
 	// 1. Agents: the roster includes the caller's own agents plus organization-wide agents
 	// owned by other members and shared relay agents, while hiding other members' private agents.
@@ -233,6 +234,81 @@ func TestConversationLoopLive(t *testing.T) {
 	}
 	if code, otherBody := liveJSON(t, srv, "GET", "/api/v1/agents", otherToken, nil); code != 200 || otherBody["total"] != float64(0) {
 		t.Fatalf("other tenant must not see this tenant's agents: %d %v", code, otherBody)
+	}
+
+	// 1b. Agent profile management: register/update/disable with ownership enforcement.
+	code, body = liveJSON(t, srv, "POST", "/api/v1/agents", token, map[string]any{
+		"handle": "@DesignBot", "display_name": "设计助手", "runtime_kind": "remote", "visibility": "workspace",
+		"capabilities": map[string]any{"model": "claude"},
+	})
+	if code != 201 {
+		t.Fatalf("create agent profile = %d %v", code, body)
+	}
+	createdProfile, _ := body["data"].(map[string]any)
+	if createdProfile["handle"] != "designbot" || createdProfile["scope"] != "mine" || createdProfile["owner_principal_id"] != userID.String() {
+		t.Fatalf("unexpected created agent profile: %v", createdProfile)
+	}
+	if code, _ := liveJSON(t, srv, "POST", "/api/v1/agents", token, map[string]any{"handle": "DesignBot", "display_name": "Dup"}); code != 409 {
+		t.Fatalf("duplicate agent handle status = %d, want 409", code)
+	}
+	if code, _ := liveJSON(t, srv, "POST", "/api/v1/agents", token, map[string]any{"handle": "bad handle", "display_name": "Bad"}); code != 400 {
+		t.Fatalf("invalid handle status = %d, want 400", code)
+	}
+	if code, _ := liveJSON(t, srv, "POST", "/api/v1/agents", token, map[string]any{"handle": "badkind", "runtime_kind": "magic"}); code != 400 {
+		t.Fatalf("invalid runtime_kind status = %d, want 400", code)
+	}
+	if code, _ := liveJSON(t, srv, "POST", "/api/v1/agents", token, map[string]any{"handle": "badvis", "visibility": "public"}); code != 400 {
+		t.Fatalf("invalid visibility status = %d, want 400", code)
+	}
+
+	// A colleague sees the workspace-visible profile as an org agent but cannot edit it.
+	code, colleagueAgents := liveJSON(t, srv, "GET", "/api/v1/agents", colleagueToken, nil)
+	if code != 200 {
+		t.Fatalf("colleague GET agents = %d %v", code, colleagueAgents)
+	}
+	colleagueSeen := map[string]map[string]any{}
+	for _, raw := range colleagueAgents["data"].([]any) {
+		m := raw.(map[string]any)
+		colleagueSeen[strings.ToLower(m["handle"].(string))] = m
+	}
+	if db := colleagueSeen["designbot"]; db == nil || db["scope"] != "org" || db["owner_name"] != "Conv Tester" {
+		t.Fatalf("colleague should see designbot as org agent owned by Conv Tester, got %v", db)
+	}
+	if code, _ := liveJSON(t, srv, "PATCH", "/api/v1/agents/designbot", colleagueToken, map[string]any{"display_name": "Hijack"}); code != 403 {
+		t.Fatalf("colleague editing another owner's profile status = %d, want 403", code)
+	}
+
+	// Owner updates visibility to private and removes org visibility.
+	code, body = liveJSON(t, srv, "PATCH", "/api/v1/agents/designbot", token, map[string]any{"display_name": "设计助手 v2", "visibility": "private"})
+	if code != 200 {
+		t.Fatalf("patch agent profile = %d %v", code, body)
+	}
+	if patched := body["data"].(map[string]any); patched["display_name"] != "设计助手 v2" || patched["visibility"] != "private" {
+		t.Fatalf("unexpected patched profile: %v", patched)
+	}
+	code, colleagueAfter := liveJSON(t, srv, "GET", "/api/v1/agents", colleagueToken, nil)
+	if code != 200 {
+		t.Fatalf("colleague GET agents after private = %d %v", code, colleagueAfter)
+	}
+	for _, raw := range colleagueAfter["data"].([]any) {
+		if m := raw.(map[string]any); strings.EqualFold(m["handle"].(string), "designbot") {
+			t.Fatalf("private profile must be hidden from colleague: %v", m)
+		}
+	}
+	if code, _ := liveJSON(t, srv, "DELETE", "/api/v1/agents/designbot", colleagueToken, nil); code != 403 {
+		t.Fatalf("colleague disabling another owner's profile status = %d, want 403", code)
+	}
+	if code, _ := liveJSON(t, srv, "DELETE", "/api/v1/agents/designbot", token, nil); code != 200 {
+		t.Fatalf("owner disable profile status = %d, want 200", code)
+	}
+	code, afterDisable := liveJSON(t, srv, "GET", "/api/v1/agents?scope=mine", token, nil)
+	if code != 200 {
+		t.Fatalf("GET agents after disable = %d %v", code, afterDisable)
+	}
+	for _, raw := range afterDisable["data"].([]any) {
+		if m := raw.(map[string]any); strings.EqualFold(m["handle"].(string), "designbot") {
+			t.Fatalf("disabled profile must not be listed: %v", m)
+		}
 	}
 
 	// 2. Create group conversation.

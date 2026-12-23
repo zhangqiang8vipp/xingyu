@@ -790,3 +790,9 @@
 - 桌面端：Agent 台空态新增「全部 / 我的 Agent / 组织内其他 Agent」范围标签与分组计数，卡片展示「我的 / 组织 · 归属人 / 组织共享」；新对话选择器同步展示 Agent 归属范围。
 - Web 端：新建会话弹窗新增范围筛选（全部 / 我的 / 组织内其他）与归属说明，添加成员下拉同步标注归属；`api.ts` 扩展 `AgentProfile` 字段。
 - 部署验证：arm64 引擎重建部署（备份 `.bak-orgagents`），容器 healthy；生产 `GET /api/v1/agents` 返回 16 个组织共享 Agent（`counts.mine=0, counts.org=16`），`?scope=org` 同样 16 个。桌面 release 重建并重启；Web 已部署，Version ID `434470a9-a19c-41e4-9793-210415f4f0c1`。
+
+### 2026-12-23 Agent 档案注册、更新与停用 API（Phase 0/1 基础协议）
+
+- 引擎 `POST /api/v1/agents`：登录用户登记自己的 Agent 档案（`handle` 规范化小写并校验 1–32 位、`display_name`、`avatar_url`、`runtime_kind=cli|remote|relay`、`capabilities` ≤4KB、`visibility=private|workspace`）；重复 handle 返回 409，非法参数 400。
+- 引擎 `PATCH /api/v1/agents/{handle}`：仅归属人可修改展示名、头像、运行时、能力、可见性与状态，非归属人返回 403；`DELETE /api/v1/agents/{handle}` 仅归属人可停用（软禁用，不再出现在名册）。
+- 测试：`TestConversationLoopLive` 增加注册、重复冲突、非法参数、同事可见但不可修改、切换私有后对同事隐藏、归属人停用后名册移除等断言；live 与 `go test ./...` 全绿。
