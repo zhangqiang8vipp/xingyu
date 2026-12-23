@@ -300,6 +300,7 @@ export default function AgentChat({ demo, locale }: StudioProps) {
   const [auditHasMore, setAuditHasMore] = useState(false);
   const [auditBusy, setAuditBusy] = useState(false);
   const [auditErr, setAuditErr] = useState("");
+  const [replyTarget, setReplyTarget] = useState<{ id: string; author: string; body: string } | null>(null);
   const demoMore = useRef<Record<string, ChatMessage[]>>({});
   const listRef = useRef<HTMLDivElement | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
@@ -332,7 +333,7 @@ export default function AgentChat({ demo, locale }: StudioProps) {
   }, [activeId, messages, msgCursor, msgHasMore, putMsgCache]);
 
   const active = useMemo(() => conversations.find(c => c.id === activeId), [conversations, activeId]);
-  useEffect(() => { setAnnounceOpen(false); setAnnounceDraft(""); setProfileOpen(false); setProfileErr(""); setInvitesOpen(false); setInviteNote(""); setInviteErr(""); setHumanQuery(""); setHumanResults([]); setHumanErr(""); setMembersOpen(false); setQrInviteId(""); }, [activeId]);
+  useEffect(() => { setAnnounceOpen(false); setAnnounceDraft(""); setProfileOpen(false); setProfileErr(""); setInvitesOpen(false); setInviteNote(""); setInviteErr(""); setHumanQuery(""); setHumanResults([]); setHumanErr(""); setMembersOpen(false); setQrInviteId(""); setReplyTarget(null); }, [activeId]);
   useEffect(() => {
     if (demo || typeof window === "undefined") return;
     const tok = new URLSearchParams(window.location.search).get("invite") || "";
@@ -577,6 +578,31 @@ export default function AgentChat({ demo, locale }: StudioProps) {
     });
   }, []);
 
+  const msgById = useMemo(() => {
+    const map = new Map<string, ChatMessage>();
+    for (const m of messages) map.set(m.id, m);
+    return map;
+  }, [messages]);
+
+  const authorLabel = useCallback((author: string) => (author === "human" ? t("我", "Me") : "@" + author), [t]);
+
+  const beginReply = useCallback((m: ChatMessage) => {
+    setReplyTarget({ id: m.id, author: m.from_agent === "human" ? t("我", "Me") : "@" + m.from_agent, body: String(m.body || "").replace(/\s+/g, " ").slice(0, 120) });
+    setError("");
+    requestAnimationFrame(() => textareaRef.current?.focus());
+  }, [t]);
+
+  const scrollToMessage = useCallback((id: string) => {
+    const el = document.getElementById("xm-msg-" + id);
+    if (!el) {
+      setError(t("原消息不在当前已加载的消息中", "The quoted message is not in the loaded history yet"));
+      return;
+    }
+    el.scrollIntoView({ block: "center", behavior: "smooth" });
+    el.classList.add("is-quote-hit");
+    window.setTimeout(() => el.classList.remove("is-quote-hit"), 1600);
+  }, [t]);
+
   const selectConversation = useCallback(async (id: string) => {
     activeIdRef.current = id;
     setActiveId(id);
@@ -745,22 +771,25 @@ export default function AgentChat({ demo, locale }: StudioProps) {
     }
     setSending(true);
     setError("");
+    const replyTo = replyTarget;
     try {
       if (demo) {
         const msg: ChatMessage = {
           id: "local-" + Date.now(), conversation_id: activeId, room: activeId,
           kind: "chat", status: "open", from_agent: "human", body: text, at: new Date().toISOString(),
+          ...(replyTo ? { reply_to_id: replyTo.id } : {}),
         };
         const next = [...(demoMore.current[activeId] ?? []), msg];
         demoMore.current[activeId] = next;
         setMessages(next);
       } else {
-        const msg = await postMessage(activeId, { body: text });
+        const msg = await postMessage(activeId, { body: text, ...(replyTo ? { reply_to_id: replyTo.id } : {}) });
         setMessages(prev => (prev.some(m => m.id === msg.id) ? prev : [...prev, msg]));
         void refreshConversations();
       }
       setInput("");
       setMentionOpen(false);
+      setReplyTarget(null);
       stickBottomRef.current = true;
       scrollToBottom(true);
     } catch (e) {
@@ -768,7 +797,7 @@ export default function AgentChat({ demo, locale }: StudioProps) {
     } finally {
       setSending(false);
     }
-  }, [active, activeId, demo, input, refreshConversations, scrollToBottom, sending]);
+  }, [active, activeId, demo, input, refreshConversations, replyTarget, scrollToBottom, sending]);
 
   const runTask = useCallback(async (messageId: string, action: TaskAction) => {
     if (!activeId || taskBusy) return;
@@ -844,7 +873,7 @@ export default function AgentChat({ demo, locale }: StudioProps) {
       }
       void send();
     }
-    if (e.key === "Escape") setMentionOpen(false);
+    if (e.key === "Escape") { setMentionOpen(false); setReplyTarget(null); }
   }
 
   async function reloadActiveConversation(id: string) {
@@ -1907,7 +1936,7 @@ export default function AgentChat({ demo, locale }: StudioProps) {
             const statusText = taskStatus === "done" ? t("已完成", "Done") : taskStatus === "claimed" ? t("处理中", "Claimed") : t("待认领", "Open");
             const prev = messages[idx - 1];
             const showDay = !prev || new Date(prev.at).toDateString() !== new Date(m.at).toDateString();
-            return <div key={m.id} className="xm-msg-row">
+            return <div key={m.id} id={"xm-msg-" + m.id} className="xm-msg-row">
               {showDay && <div className="xm-day"><span>{new Date(m.at).toLocaleDateString(locale.lang === "en" ? "en-US" : "zh-CN", { month: "short", day: "numeric", weekday: "short" })}</span></div>}
               <div className={"xm-msg" + (mine ? " is-mine" : "") + (retracted ? " is-retracted" : "")}>
                 {!mine && <Avatar name={m.from_agent} size={30} />}
@@ -1918,11 +1947,24 @@ export default function AgentChat({ demo, locale }: StudioProps) {
                     {!mine && !retracted && (isBroadcast(m) ? <span className="xm-route">{t("广播", "Broadcast")}</span> : rec.length > 0 && <span className="xm-route">→ {rec.join("、")}</span>)}
                     <time>{clock(m.at)}</time>
                     {retracted && <span className="xm-retracted-tag">{t("已撤回", "Retracted")}</span>}
+                    {!retracted && <button type="button" className="xm-retract-btn" onClick={() => beginReply(m)}>{t("回复", "Reply")}</button>}
                     {mine && !retracted && <button type="button" className="xm-retract-btn" disabled={demo} onClick={() => void retractMessage(m.id)}>{t("撤回", "Retract")}</button>}
                     {!retracted && (active.kind !== "group" || canManageGroup) && (active.pinned_message_id === m.id
                       ? <button type="button" className="xm-retract-btn" disabled={demo} onClick={() => void togglePin(m.id, true)}>{t("取消置顶", "Unpin")}</button>
                       : <button type="button" className="xm-retract-btn" disabled={demo} onClick={() => void togglePin(m.id, false)}>{t("置顶", "Pin")}</button>)}
                   </div>
+                  {!retracted && m.reply_to_id ? (() => {
+                    const orig = msgById.get(m.reply_to_id);
+                    return orig
+                      ? <button type="button" className="xm-quote" onClick={() => scrollToMessage(orig.id)} title={t("点击跳转到原消息", "Jump to the original message")}>
+                          <span className="xm-quote-author">{authorLabel(orig.from_agent)}</span>
+                          <span className="xm-quote-text">{orig.retracted ? t("此消息已撤回", "This message was retracted") : String(orig.body || "").replace(/\s+/g, " ").slice(0, 120)}</span>
+                        </button>
+                      : <div className="xm-quote is-missing">
+                          <span className="xm-quote-author">{t("引用", "Reply")}</span>
+                          <span className="xm-quote-text">{t("原消息不在当前已加载的消息中", "The quoted message is not in the loaded history yet")}</span>
+                        </div>;
+                  })() : null}
                   <div className={"xm-bubble" + (isTaskCard ? " is-task" : "") + (retracted ? " is-retracted" : "")}>
                     {retracted ? t("此消息已撤回", "This message was retracted") : renderBody(m.body)}
                   </div>
@@ -1968,6 +2010,10 @@ export default function AgentChat({ demo, locale }: StudioProps) {
                 <small>{a?.online ? t("在线", "online") : t("离线 · 上线后按未读补偿", "offline · will catch up on unread")}</small>
               </button>;
             })}
+          </div>}
+          {replyTarget && <div className="xm-reply-bar">
+            <span className="xm-reply-text">{t("回复", "Replying to")} <b>{replyTarget.author}</b>：{replyTarget.body || t("（无正文）", "(empty)")}</span>
+            <button type="button" className="xm-reply-cancel" aria-label={t("取消回复", "Cancel reply")} onClick={() => setReplyTarget(null)}>✕</button>
           </div>}
           <textarea
             ref={textareaRef}

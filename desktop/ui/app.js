@@ -1926,6 +1926,9 @@
     chatInput: $("chatInput"),
     btnChatSend: $("btnChatSend"),
     chatMentionPop: $("chatMentionPop"),
+    chatReplyBar: $("chatReplyBar"),
+    chatReplyText: $("chatReplyText"),
+    btnChatReplyCancel: $("btnChatReplyCancel"),
     chatDigestNote: $("chatDigestNote"),
     chatAnnounce: $("chatAnnounce"),
     chatPinned: $("chatPinned"),
@@ -1998,6 +2001,7 @@
     msgCursor: "",
     msgOlderLoading: false,
     msgCache: new Map(),
+    replyTarget: null,
     sending: false,
     digesting: false,
     pollTimer: null,
@@ -2565,6 +2569,7 @@
     W.chatEmpty.hidden = true;
     W.chatThread.hidden = false;
     W.chatDigestNote.hidden = true;
+    clearReplyTarget();
     closeChatSearch();
     closeChatTasks();
     closeChatMembers();
@@ -2781,6 +2786,37 @@
     const elx = W.chatMessages;
     return elx.scrollHeight - elx.scrollTop - elx.clientHeight < 80;
   }
+  function chatAuthorLabel(author) {
+    return author === "human" ? "我" : "@" + (author || "agent");
+  }
+  function clearReplyTarget() {
+    ws.replyTarget = null;
+    if (W.chatReplyBar) W.chatReplyBar.hidden = true;
+    if (W.chatReplyText) W.chatReplyText.textContent = "";
+  }
+  function beginReply(m) {
+    if (!m || !m.id) return;
+    ws.replyTarget = { id: m.id, author: chatAuthorLabel(m.from_agent), body: String(m.body || "").replace(/\s+/g, " ").slice(0, 120) };
+    if (W.chatReplyText) {
+      W.chatReplyText.innerHTML = "";
+      const label = document.createElement("span");
+      label.textContent = "回复 ";
+      const b = document.createElement("b");
+      b.textContent = ws.replyTarget.author;
+      label.appendChild(b);
+      label.appendChild(document.createTextNode("：" + (ws.replyTarget.body || "（无正文）")));
+      W.chatReplyText.appendChild(label);
+    }
+    if (W.chatReplyBar) W.chatReplyBar.hidden = false;
+    if (W.chatInput) W.chatInput.focus();
+  }
+  function scrollToChatMessage(id) {
+    const target = W.chatMessages && W.chatMessages.querySelector('[data-msg-id="' + String(id || "").replace(/"/g, "") + '"]');
+    if (!target) { showWsToast("原消息不在当前已加载的消息中"); return; }
+    target.scrollIntoView({ block: "center", behavior: "smooth" });
+    target.classList.add("is-quote-hit");
+    setTimeout(() => target.classList.remove("is-quote-hit"), 1800);
+  }
   function renderMessages() {
     W.chatMessages.innerHTML = "";
     W.chatMessages.removeAttribute("aria-busy");
@@ -2811,6 +2847,14 @@
       const meta = document.createElement("div");
       meta.className = "chat-msg-meta";
       meta.textContent = who + " → " + to + " · " + fmtTime(m.at || m.created_at) + (m.kind && m.kind !== "chat" ? " · " + m.kind : "") + (retracted ? " · 已撤回" : "");
+      if (!retracted && m.id) {
+        const replyBtn = document.createElement("button");
+        replyBtn.type = "button";
+        replyBtn.className = "chat-retract-btn chat-reply-btn";
+        replyBtn.textContent = "回复";
+        replyBtn.addEventListener("click", () => beginReply(m));
+        meta.appendChild(replyBtn);
+      }
       if (mine && !retracted && m.id) {
         const retractBtn = document.createElement("button");
         retractBtn.type = "button";
@@ -2835,6 +2879,27 @@
       const wrap = document.createElement("div");
       wrap.className = "bubble-wrap";
       wrap.appendChild(meta);
+      if (!retracted && m.reply_to_id) {
+        const orig = ws.messages.find((x) => x.id === m.reply_to_id);
+        const quote = document.createElement(orig ? "button" : "div");
+        if (orig) {
+          quote.type = "button";
+          quote.title = "点击跳转到原消息";
+          quote.addEventListener("click", () => scrollToChatMessage(orig.id));
+        }
+        quote.className = "chat-quote" + (orig ? "" : " is-missing");
+        const qAuthor = document.createElement("span");
+        qAuthor.className = "chat-quote-author";
+        qAuthor.textContent = orig ? chatAuthorLabel(orig.from_agent) : "引用";
+        const qText = document.createElement("span");
+        qText.className = "chat-quote-text";
+        qText.textContent = orig
+          ? (orig.retracted ? "此消息已撤回" : String(orig.body || "").replace(/\s+/g, " ").slice(0, 120))
+          : "原消息不在当前已加载的消息中";
+        quote.appendChild(qAuthor);
+        quote.appendChild(qText);
+        wrap.appendChild(quote);
+      }
       wrap.appendChild(bubble);
       const cites = document.createElement("div");
       cites.className = "chat-cites";
@@ -4184,6 +4249,7 @@
     });
   }
   W.btnChatTasks.addEventListener("click", () => { if (ws.tasks.open) closeChatTasks(); else openChatTasks(); });
+  if (W.btnChatReplyCancel) W.btnChatReplyCancel.addEventListener("click", () => { clearReplyTarget(); W.chatInput.focus(); });
   W.btnChatSearch.addEventListener("click", () => {
     if (!ws.activeConv) return;
     if (ws.search.open) closeChatSearch(); else openChatSearch();
@@ -4212,10 +4278,14 @@
     ws.sending = true;
     W.btnChatSend.disabled = true;
     const id = ws.activeConv.id;
+    const replyTo = ws.replyTarget;
     try {
-      await studio("POST", "/conversations/" + encodeURIComponent(id) + "/messages", { body: text });
+      const payload = { body: text };
+      if (replyTo && replyTo.id) payload.reply_to_id = replyTo.id;
+      await studio("POST", "/conversations/" + encodeURIComponent(id) + "/messages", payload);
       W.chatInput.value = "";
       W.chatMentionPop.hidden = true;
+      clearReplyTarget();
       await loadMessages(id, true);
       try { const newest = ws.messages.length ? ws.messages[ws.messages.length - 1].id : ""; await studio("POST", "/conversations/" + encodeURIComponent(id) + "/read", newest ? { message_id: newest } : {}); } catch (_) {}
       await loadConversations(true);

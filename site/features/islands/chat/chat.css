@@ -409,3 +409,16 @@ html[data-theme="dark"] .xm-err { color: #fca5a5; }
   .xm-chat .xm-main-head > select { align-self: flex-start; height: 26px; font-size: 11.5px; }
   .xm-chat .xm-main-head > select { padding: 0 8px; border-radius: 999px; border: 1px solid var(--xm-line); background: var(--xm-panel); color: var(--xm-text); }
 }
+
+/* Reply quoting */
+.xm-quote { display: flex; align-items: baseline; gap: 6px; max-width: 100%; margin: 2px 0 1px; padding: 3px 8px; border: 0; border-left: 2px solid var(--xm-accent); border-radius: 4px; background: var(--xm-soft); color: var(--xm-muted); font: inherit; font-size: 11.5px; text-align: left; cursor: pointer; overflow: hidden; }
+.xm-quote:hover { color: var(--xm-text); }
+.xm-quote.is-missing { cursor: default; }
+.xm-quote-author { flex: none; font-weight: 600; color: var(--xm-text); }
+.xm-quote-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.xm-msg-row.is-quote-hit .xm-bubble { box-shadow: 0 0 0 2px var(--xm-accent); }
+.xm-reply-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 5px 8px 5px 10px; border-left: 2px solid var(--xm-accent); border-radius: 6px; background: var(--xm-soft); color: var(--xm-muted); font-size: 12px; }
+.xm-reply-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.xm-reply-text b { color: var(--xm-text); }
+.xm-reply-cancel { flex: none; border: 0; background: none; color: var(--xm-muted); font: inherit; font-size: 13px; line-height: 1; padding: 2px 4px; cursor: pointer; border-radius: 4px; }
+.xm-reply-cancel:hover { color: var(--xm-text); background: var(--xm-line); }

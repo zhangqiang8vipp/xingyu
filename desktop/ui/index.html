@@ -279,6 +279,10 @@
             <div id="chatMessages" class="chat-messages" role="log"></div>
             <footer class="chat-compose">
               <div id="chatMentionPop" class="chat-mention-pop" hidden></div>
+              <div id="chatReplyBar" class="chat-reply-bar" hidden>
+                <span id="chatReplyText"></span>
+                <button id="btnChatReplyCancel" type="button" class="mini">取消</button>
+              </div>
               <div class="chat-compose-box">
                 <textarea id="chatInput" rows="2" placeholder="输入 @Agent 派任务；不 @ 则广播给全员。Enter 发送，Shift+Enter 换行"></textarea>
                 <button id="btnChatSend" class="chat-send" type="button">发送</button>

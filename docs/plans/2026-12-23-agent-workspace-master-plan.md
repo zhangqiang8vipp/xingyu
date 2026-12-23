@@ -956,3 +956,10 @@
 - Web：会话头部显示群头像与群简介；群主/管理员操作区新增「群资料」按钮与编辑面板（群名称 / 群简介 / 群头像 URL，保存后即时更新列表与提示），`api.ts` 新增 `setConversationProfile`；demo 群聊补简介便于演示。`npm run typecheck`、`npm run build` 通过。
 - 桌面端：头部新增 `#chatAvatar` 与 `#chatDesc`（群头像 + 群简介），SSE `conversation.updated` 与刷新逻辑同步这两个字段；成员管理面板在「群名称」后新增「群简介 / 群头像 URL / 保存群资料」区块并校验 URL；`node --check app.js` 通过。
 - 部署：引擎 arm64 重新构建上线并 healthy（旧版备份 `.bak-groupprofile`；生产探针非法 `avatar_url` 返回 400 "avatar_url must be an http(s) URL"，合法 description 对不存在会话返回 404 说明路由生效，OpenAPI 已含新描述）；站点发布 Version ID `d2e6bef3-273a-4c2f-ae40-c8f1ee86a2d9`（`/studio?view=chat` 200）；桌面 release 重建并重启（新 PID 449756）。
+
+### 2026-12-23 消息引用回复（回复 / 引用预览 / 点击跳转原消息，双端）
+
+- 复用既有 `reply_to_id` 协议（引擎 `POST /api/v1/conversations/{id}/messages` 接收 `reply_to_id` 存入 `metadata`，消息列表返回 `reply_to_id`），无需引擎改动与迁移。
+- Web：消息操作区新增「回复」按钮；发送前在输入框上方显示回复条（可取消 / Esc 关闭）；消息气泡上方渲染引用块（作者 + 原文摘要，点击平滑滚动并高亮原消息；原消息未加载时提示）；发送时携带 `reply_to_id` 并在成功后清空回复目标；`postMessage` 入参新增 `reply_to_id`；适配 demo 本地消息。
+- 桌面端：消息元信息新增「回复」按钮；输入区上方 `#chatReplyBar` 回复条 + 「取消」按钮；气泡上方 `chat-quote` 引用块与点击跳转高亮；切换会话自动清空回复目标；`sendChat` 携带 `reply_to_id`。
+- 验证与部署：`node --check app.js` 通过；`npm run typecheck`、`npm run build` 通过；站点已发布（Version ID `0f7da52b-c4bd-4d6c-9046-f2050d64e0ac`，生产 `/studio?view=chat` 200）；桌面 release 重建并重启（新 PID 408696，exe 12:20:02）。

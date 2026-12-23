@@ -1199,3 +1199,15 @@ body { font-size: 13px; }
 .cm-qr { display:flex; flex-direction:column; align-items:center; gap:6px; padding:10px; margin:2px 0 6px; border:1px solid var(--line); border-radius:12px; background:#fff; }
 .cm-qr-svg { width:168px; height:168px; display:block; image-rendering:pixelated; }
 .cm-qr .cm-hint { text-align:center; }
+
+/* Reply quoting (desktop) */
+.chat-quote { display:flex; align-items:baseline; gap:6px; max-width:100%; margin:0 0 3px; padding:4px 9px; border:0; border-left:2px solid var(--ink3); border-radius:5px; background:var(--tint); color:var(--ink3); font:inherit; font-size:11px; text-align:left; cursor:pointer; overflow:hidden; box-sizing:border-box; }
+.chat-quote:hover { color:var(--ink); }
+.chat-quote.is-missing { cursor:default; }
+.chat-quote-author { flex:none; font-weight:600; color:var(--ink); }
+.chat-quote-text { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.chat-msg.is-quote-hit .chat-bubble { outline:2px solid var(--sea, #2563eb); outline-offset:2px; }
+.chat-reply-bar { display:flex; align-items:center; justify-content:space-between; gap:8px; padding:5px 8px 5px 10px; border-left:2px solid var(--ink3); border-radius:6px; background:var(--tint); color:var(--ink3); font-size:12px; }
+.chat-reply-bar[hidden] { display:none; }
+.chat-reply-bar b { color:var(--ink); }
+.chat-reply-bar .mini { flex:none; }

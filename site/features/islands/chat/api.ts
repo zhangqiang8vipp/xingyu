@@ -369,7 +369,7 @@ export async function listMessages(
 
 export async function postMessage(
   id: string,
-  input: { body: string; kind?: string; to_agents?: string[]; broadcast?: boolean; mentions?: string[] },
+  input: { body: string; kind?: string; to_agents?: string[]; broadcast?: boolean; mentions?: string[]; reply_to_id?: string },
 ): Promise<ChatMessage> {
   const res = await request<{ data: ChatMessage; id: string; at: string }>(
     "/api/v1/conversations/" + encodeURIComponent(id) + "/messages",
