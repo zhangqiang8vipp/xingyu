@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -817,15 +818,10 @@ func (r *Router) listConversations(w http.ResponseWriter, req *http.Request, pc 
 	}
 	projectID := strings.TrimSpace(q.Get("project_id"))
 	search := strings.TrimSpace(q.Get("q"))
-	limit := 50
-	if raw := strings.TrimSpace(q.Get("limit")); raw != "" {
-		var n int
-		if _, err := fmt.Sscanf(raw, "%d", &n); err == nil && n > 0 {
-			if n > 100 {
-				n = 100
-			}
-			limit = n
-		}
+	limit, lerr := parseConversationLimit(q.Get("limit"), 50)
+	if lerr != nil {
+		domain.WriteError(w, pc.RequestID, lerr)
+		return
 	}
 	pinnedFilter := strings.ToLower(strings.TrimSpace(q.Get("pinned")))
 	switch pinnedFilter {
@@ -1233,15 +1229,10 @@ func (r *Router) listConversationMessages(w http.ResponseWriter, req *http.Reque
 		domain.WriteError(w, pc.RequestID, oerr)
 		return
 	}
-	limit := 50
-	if raw := strings.TrimSpace(q.Get("limit")); raw != "" {
-		var n int
-		if _, err := fmt.Sscanf(raw, "%d", &n); err == nil && n > 0 {
-			if n > 100 {
-				n = 100
-			}
-			limit = n
-		}
+	limit, lerr := parseConversationLimit(q.Get("limit"), 50)
+	if lerr != nil {
+		domain.WriteError(w, pc.RequestID, lerr)
+		return
 	}
 	messages := make([]conversationMessage, 0)
 	hasMore := false
@@ -1408,18 +1399,19 @@ func uuidStrings(in []uuid.UUID) []string {
 	return out
 }
 
-func parseConversationSearchLimit(raw string) int {
-	limit := 30
-	if raw != "" {
-		var n int
-		if _, err := fmt.Sscanf(raw, "%d", &n); err == nil && n > 0 {
-			if n > 100 {
-				n = 100
-			}
-			limit = n
-		}
+// parseConversationLimit parses the optional limit query value of the conversation list,
+// message list and message search endpoints strictly: empty falls back to def; any explicit
+// value must be a base-10 integer between 1 and 100, otherwise 400 limit must be between 1 and 100.
+func parseConversationLimit(raw string, def int) (int, error) {
+	v := strings.TrimSpace(raw)
+	if v == "" {
+		return def, nil
 	}
-	return limit
+	n, err := strconv.Atoi(v)
+	if err != nil || n < 1 || n > 100 {
+		return 0, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "limit must be between 1 and 100", nil)
+	}
+	return n, nil
 }
 
 // conversationSearchKindError is the shared 400 message for the optional kind filter on both
@@ -1474,7 +1466,11 @@ func (r *Router) searchConversationMessages(w http.ResponseWriter, req *http.Req
 	if len([]rune(query)) > 200 {
 		query = string([]rune(query)[:200])
 	}
-	limit := parseConversationSearchLimit(strings.TrimSpace(q.Get("limit")))
+	limit, lerr := parseConversationLimit(q.Get("limit"), 30)
+	if lerr != nil {
+		domain.WriteError(w, pc.RequestID, lerr)
+		return
+	}
 	before := strings.TrimSpace(q.Get("before"))
 	kind, kerr := parseConversationSearchKind(q.Get("kind"))
 	if kerr != nil {
@@ -1578,7 +1574,11 @@ func (r *Router) searchAllConversationMessages(w http.ResponseWriter, req *http.
 	if len([]rune(query)) > 200 {
 		query = string([]rune(query)[:200])
 	}
-	limit := parseConversationSearchLimit(strings.TrimSpace(q.Get("limit")))
+	limit, lerr := parseConversationLimit(q.Get("limit"), 30)
+	if lerr != nil {
+		domain.WriteError(w, pc.RequestID, lerr)
+		return
+	}
 	before := strings.TrimSpace(q.Get("before"))
 	kind, kerr := parseConversationSearchKind(q.Get("kind"))
 	if kerr != nil {
