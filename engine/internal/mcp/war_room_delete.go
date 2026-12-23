@@ -10,8 +10,8 @@ import (
 	"github.com/xingyu/engine/internal/domain"
 )
 
-// DeleteRoom 删除作战室项目（房间）：清空消息、文件锁、成员绑定与在线状态。
-// 当 deleteKnowledge 为 true 时，同时删除该项目在「作战实验室」下的知识空间子树
+// DeleteRoom 删除工作室项目（房间）：清空消息、文件锁、成员绑定与在线状态。
+// 当 deleteKnowledge 为 true 时，同时删除该项目在「工作室」空间树（兼容历史「作战实验室」）下的知识空间子树
 // （Tier 1 项目空间 + Tier 2 自动记录子空间及其嵌套空间、全部文档与检索分块）。
 // 注意：知识空间按项目空间树归属，不会删除或归档整个工作区（一个工作区承载多个项目）。
 // 该破坏性分支需要调用者输入完整房间名作为 confirmName，并对目标工作区具备管理员权限。
@@ -70,7 +70,7 @@ func (s *Server) DeleteRoom(ctx context.Context, pc *domain.PrincipalContext, ro
 				return err
 			}
 			if pk == nil || len(pk.AllIDs) == 0 {
-				return domain.NewError(http.StatusConflict, domain.ErrConflict, "未找到该项目对应的知识空间（作战实验室下的项目空间），请确认项目名后再试", nil)
+				return domain.NewError(http.StatusConflict, domain.ErrConflict, "未找到该项目对应的知识空间（工作室项目空间），请确认项目名后再试", nil)
 			}
 			// 逐个工作区校验管理员权限，避免跨工作区误删
 			checked := map[uuid.UUID]bool{}

@@ -469,7 +469,7 @@ def resolve_node_id(explicit: str) -> str:
         except Exception:
             pass
     if sys.stdin.isatty():
-        entered = input("首次加入星屿作战室，请给这台电脑起个名字（例如：家里台式机 / 公司笔记本）: ").strip()
+        entered = input("首次加入星屿工作室，请给这台电脑起个名字（例如：家里台式机 / 公司笔记本）: ").strip()
         if entered:
             NODE_CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
             NODE_CONFIG_PATH.write_text(json.dumps({"node_id": entered}, ensure_ascii=False, indent=2), encoding="utf-8")

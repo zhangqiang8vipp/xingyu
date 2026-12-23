@@ -77,8 +77,8 @@ export default function DeleteRoomDialog({ room, project, t, onCancel, onDeleted
           <div className="rm-delete-body">
             <p>
               {t(
-                "将永久删除该项目的作战室消息、文件锁、成员绑定与本地项目映射，删除后无法恢复。",
-                "This permanently removes the project's war-room messages, leases, member bindings and local mapping. This cannot be undone.",
+                "将永久删除该项目的工作室消息、文件锁、成员绑定与本地项目映射，删除后无法恢复。",
+                "This permanently removes the project's studio messages, leases, member bindings and local mapping. This cannot be undone.",
               )}
             </p>
             <div className="rm-delete-actions">

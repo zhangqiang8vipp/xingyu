@@ -346,3 +346,17 @@ node scripts/browser-e2e.mjs
 - [ ] 涉及公开/后台文章展示或编辑时，确认仍唯一复用 `MarkdownRenderer.tsx`，Mermaid 保持本地按需导入，Vditor 未泄漏到前台，深/浅色与跳转/弹窗阅读无漂移。
 - [ ] 涉及数据层或权限变更时，确认工作区隔离、组织不自动授权、受限空间祖先链 ACL、乐观并发 `version` 与 `document_revisions` 无损重建契约未被破坏；若涉及 Schema 变更，同步升级 `schemaVersion`、`requiredMigrationObjects`、编号迁移与专项发布 Runbook。
 - [ ] 生产发布仅在项目所有者明确批准后，通过 GitHub Actions 受保护发布工作流执行并核对部署后冒烟结果。
+
+---
+
+## 12. 双端「工作室」UI 与协作规范（2026-12-24 同步）
+
+- **唯一视觉与交互基准**：[XINGYU-STUDIO-DESIGN-SYSTEM.md](file:///e:/ProjectMyNew/xingyu/docs/design/XINGYU-STUDIO-DESIGN-SYSTEM.md) 与 [2026-12-23-desktop-warroom-people-v15.html](file:///e:/ProjectMyNew/xingyu/docs/design/2026-12-23-desktop-warroom-people-v15.html)（排版源 [xingyu-people.html](file:///e:/ProjectMyNew/xingyu/docs/design/xingyu-people.html)），历史旧版视觉草稿不再作为参考。
+- **外部规范基线（零新增运行时依赖）**：
+  - [Web Awesome v3.16](https://webawesome.com/docs/ai/llms)：语义化 Surface / Ink / Border / Focus Token、极细 `1px` 分割线列表、键盘可达的轻量 Popover/Drawer。
+  - [Diff2Html](https://diff2html.xyz/demo)：文件摘要导航（`M/A/D`、`+add/-del`）、Unified 逐行与 Side-by-Side 并排切换、行内词级差异高亮、双列粘性行号与窄窗 `white-space: pre` 横向滚动。
+- **硬性产品规则**：
+  1. 用户可见文案统一将「作战室」更名为「工作室」（保留 `/api/v1/war-room/*`、`war_room.*` SSE、`?toolset=war-room` 与历史空间 Slug/名称 100% 兼容）。
+  2. **仅在室成员可 `@`**：桌面端与网页端 `@` 候选列表严格限定于当前会话/工作室内已加入的真人与 Agent，不在室成员不可被 `@` 出，并提供一键「找人 / 拉入本室」引导。
+  3. **问答（Q&A）优先**：取消阻塞式确认批准门禁，决策场景统一使用内联问答卡片收集选项或自由回答并回传会话。
+  4. **零原生 `<select>` 与单屏约束**：网页端 `/studio?demo=1&view=rooms` 保持单屏零外层滚动且零原生 `<select>`，满足 `site/tests/e2e/collaboration.spec.ts` 契约。

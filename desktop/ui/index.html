@@ -1,447 +1,408 @@
 <!doctype html>
-<html lang="zh-CN">
-  <head>
-    <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>星屿节点 · Xingyu Node</title>
-    <link rel="stylesheet" href="./style.css" />
-  </head>
-  <body>
-    <div class="app" id="app">
-      <aside class="rail" id="railNav" aria-label="主导航">
-        <img class="rail-logo" src="./logo.png" alt="" />
-        <button type="button" data-view="chat" class="is-on" title="Agent 台" aria-label="Agent 台">
-          <svg viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" /></svg>
-        </button>
-        <button type="button" data-view="library" title="知识库" aria-label="知识库">
-          <svg viewBox="0 0 24 24"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z" /></svg>
-        </button>
-        <button type="button" data-view="node" title="节点与设置" aria-label="节点与设置">
-          <svg viewBox="0 0 24 24"><path d="M4 13h4l3 7 4-16 3 9h4" /></svg>
-        </button>
-        <button type="button" id="railSearch" title="快速打开 (Ctrl+K)" aria-label="快速打开">
-          <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7" /><path d="M21 21l-4.3-4.3" /></svg>
-        </button>
-        <div class="rail-gap"></div>
-        <button type="button" id="railUnfold" class="rail-unfold" title="展开会话列表 (Ctrl+B)" aria-label="展开会话列表">
-          <svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16" /></svg>
-        </button>
-        <button type="button" data-view="node" class="rail-gear" title="节点与设置" aria-label="节点与设置">
-          <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3" /><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" /></svg>
-          <i class="rail-dot" id="railDot" title="节点运行中"></i>
-        </button>
-      </aside>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>星屿 · Xingyu</title>
+  <link rel="stylesheet" href="style.css" />
+  <link rel="stylesheet" href="layout.css" />
+</head>
+<body>
+  <div class="app-shell" id="appShell">
+    <!-- Left Translucent macOS Sidebar (268px) -->
+    <aside class="sidebar" id="sidebar">
+      <div class="sb-top">
+        <div class="sb-brand">
+          <span class="sb-brand-mark" aria-hidden="true">星</span>
+          <span class="sb-brand-name">星屿</span>
+          <span class="sb-brand-tag">工作室</span>
+        </div>
+        <div class="sb-top-actions">
+          <button class="icon-btn" id="btnToggleSidebar" title="收起侧栏 (⌘B)" aria-label="收起侧栏">
+            <svg class="sf" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M9 4v16"/></svg>
+          </button>
+          <button class="icon-btn" id="btnNewChat" title="新建工作室或群聊" aria-label="新建工作室或群聊">
+            <svg class="sf" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
+          </button>
+        </div>
+      </div>
 
-      <aside class="side" id="sidePanel">
-        <div class="side-top">
-          <div class="side-top-row">
-            <span class="brand-title serif">星屿</span>
-            <span class="brand-sub">本地节点</span>
-            <button id="btnSideFold" class="icon-btn" type="button" title="折叠会话列表 (Ctrl+B)" aria-label="折叠会话列表">
-              <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="4" /><path d="M9 4v16" /></svg>
+      <div class="sb-search-wrap">
+        <button class="sb-search-btn" id="btnOpenSpotlight" title="快速跳转 (⌘K)">
+          <svg class="sf" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <span class="trunc">搜索会话、好友、文档…</span>
+          <kbd class="kbd-hint">⌘K</kbd>
+        </button>
+      </div>
+
+      <nav class="sb-nav" aria-label="主导航">
+        <button class="nav-row active" data-nav="chat" id="navChat">
+          <svg class="sf" viewBox="0 0 24 24"><path d="M21 11.5a8.4 8.4 0 0 1-.9 3.8A8.5 8.5 0 0 1 12.5 20a8.4 8.4 0 0 1-3.8-.9L3 21l1.9-5.7a8.4 8.4 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.4 8.4 0 0 1 3.8-.9h.5a8.5 8.5 0 0 1 8 8z"/></svg>
+          <span>协作会话</span>
+          <span class="nav-badge" id="navChatBadge" hidden>0</span>
+        </button>
+        <button class="nav-row" data-nav="directory" id="navDirectory">
+          <svg class="sf" viewBox="0 0 24 24"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+          <span>通讯录与架构</span>
+          <span class="nav-badge" id="navDirBadge" hidden>0</span>
+        </button>
+        <button class="nav-row" data-nav="projects" id="navProjects">
+          <svg class="sf" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
+          <span>本地项目与会话</span>
+        </button>
+        <button class="nav-row" data-nav="knowledge" id="navKnowledge">
+          <svg class="sf" viewBox="0 0 24 24"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v16H6.5A2.5 2.5 0 0 0 4 21.5z"/><path d="M4 19.5V5.5"/></svg>
+          <span>知识文库</span>
+        </button>
+      </nav>
+
+      <!-- Multi-Org Conversations Section -->
+      <div class="sb-section-head" id="sbConvHead">
+        <div class="sb-conv-search-row">
+          <div class="mini-search sb-conv-search">
+            <svg class="sf" viewBox="0 0 24 24" style="width:13px;height:13px;color:var(--muted)"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+            <input type="search" id="sideConvSearch" placeholder="过滤会话标题、智能体…" autocomplete="off" spellcheck="false" />
+          </div>
+          <button class="icon-btn sm" id="btnJoinByInvite" title="通过邀请码加入工作室" aria-label="通过邀请码加入工作室">
+            <svg class="sf" viewBox="0 0 24 24" style="width:13px;height:13px"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
+          </button>
+        </div>
+        <div class="sb-filter-seg" role="tablist" aria-label="会话筛选">
+          <button class="active" data-cfilter="all">全部</button>
+          <button data-cfilter="unread">未读</button>
+          <button data-cfilter="dm">私聊</button>
+          <button data-cfilter="group">工作室</button>
+          <button data-cfilter="agents">按智能体</button>
+        </div>
+      </div>
+
+      <div class="conv-scroll" id="convList"></div>
+
+      <!-- Quiet Local-Node Footer -->
+      <div class="sb-footer">
+        <button class="node-foot-btn" id="btnFooterNode" title="打开偏好设置与节点状态 (⌘,)">
+          <span class="ava-wrap" style="width:28px;height:28px">
+            <span class="ava ava-round ava-t0" id="footerUserAva" style="width:28px;height:28px;font-size:12px">星</span>
+            <span class="ava-dot" id="footerNodeDot"></span>
+          </span>
+          <span class="node-foot-text">
+            <span class="node-foot-name trunc" id="footerNodeName">星屿节点</span>
+            <span class="node-foot-sub trunc" id="footerNodeSub">连接检测中…</span>
+          </span>
+        </button>
+        <div class="foot-icon-actions">
+          <button class="icon-btn sm" id="btnThemeToggle" title="切换浅色 / 深色外观" aria-label="切换主题"></button>
+          <button class="icon-btn sm" id="btnOpenPrefs" title="偏好设置… (⌘,)" aria-label="偏好设置">
+            <svg class="sf" viewBox="0 0 24 24"><path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M2 14h4M10 8h4M18 16h4"/></svg>
+          </button>
+        </div>
+      </div>
+    </aside>
+
+    <!-- Main Detail Stage -->
+    <main class="main-stage">
+      <!-- Onboarding / Offline Banner -->
+      <div class="onboard-banner" id="onboardBanner" hidden>
+        <span id="onboardBannerText"><strong>尚未连接星屿账号：</strong>请填写 PAT 与服务地址以同步会话、好友与组织架构。</span>
+        <div class="onboard-actions">
+          <button class="btn-xs" id="btnEnterDemo">体验演示数据</button>
+          <button class="btn-xs primary" id="btnOnboardConnect">配置连接</button>
+        </div>
+      </div>
+
+      <!-- VIEW 1: Collaborative Chat -->
+      <section class="view-pane" id="view-chat">
+        <header class="toolbar">
+          <div class="toolbar-leading">
+            <button class="icon-btn" id="btnExpandSidebar" hidden title="展开侧栏 (⌘B)" aria-label="展开侧栏">
+              <svg class="sf" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M9 4v16"/></svg>
+            </button>
+            <button class="conv-head-btn" id="btnChatHead" title="会话详情与设置">
+              <span id="chatHeadAva"></span>
+              <span class="conv-head-text">
+                <span class="conv-head-title trunc" id="chatTitle">协作会话</span>
+                <span class="conv-head-sub trunc" id="chatSub">选择一个会话或发起新对话</span>
+              </span>
+            </button>
+            <button class="icon-btn sm" id="btnRenameConv" title="重命名会话标题" aria-label="重命名会话标题" hidden>
+              <svg class="sf" viewBox="0 0 24 24" style="width:13px;height:13px"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4Z"/></svg>
             </button>
           </div>
-          <input id="sideConvSearch" class="side-search" type="search" placeholder="搜索会话…" autocomplete="off" spellcheck="false" />
-          <button id="btnNewChat" class="new-chat-btn" type="button">
-            <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14" /></svg>
-            <span>新对话</span>
-          </button>
-        </div>
-
-        <div class="side-list-head">
-          <span>最近会话</span>
-          <button id="btnRefreshConvs" type="button" title="刷新会话">↻</button>
-        </div>
-        <div id="sideConversations" class="side-convs"></div>
-
-        <div class="side-list-head side-proj-label"><span>项目</span></div>
-        <div class="side-proj-head">
-          <button id="sideProjToggle" class="side-proj-fold" type="button" aria-expanded="true" title="折叠项目列表" aria-label="折叠或展开项目列表">▾</button>
-          <span class="side-proj-caption">项目与目录</span>
-        </div>
-        <div class="side-proj-tools" id="sideProjTools" hidden>
-          <input id="sideProjSearch" type="search" placeholder="搜索项目…" autocomplete="off" spellcheck="false">
-        </div>
-        <div id="sideProjects" class="side-projects"></div>
-
-        <div class="side-foot">
-          <button id="btnCmdk" class="side-cmdk-btn" type="button" title="快速打开项目或操作 (Ctrl+K)">
-            <span>快速打开</span>
-            <kbd>Ctrl K</kbd>
-          </button>
-          <button id="btnAgentDesk" type="button" hidden></button>
-          <button id="btnLibrary" type="button" hidden></button>
-          <button id="btnCockpit" class="side-cta" type="button">
-            <span>浏览器版指挥台</span>
-            <svg viewBox="0 0 24 24"><path d="M7 17L17 7M9 7h8v8" /></svg>
-          </button>
-          <div class="side-meta">
-            <i class="side-dot" id="sideDot"></i>
-            <span id="sideMetaText">改动即时保存</span>
-          </div>
-          <div class="side-ver">
-            v<span id="verText">0.1.0</span> · Tauri 2 ·
-            <button id="btnConfigDir" type="button">配置目录</button>
-          </div>
-        </div>
-      </aside>
-
-      <main class="main" id="main">
-        <nav class="node-tabs" id="nav" aria-label="节点导航">
-          <a href="#secOverview" data-target="secOverview" class="is-active">概览与连接</a>
-          <a href="#secProjects" data-target="secProjects">项目与目录</a>
-          <a href="#secClis" data-target="secClis">本机 CLI</a>
-          <a href="#secLogs" data-target="secLogs">运行日志</a>
-        </nav>
-        <!-- ============ 01 概览与连接 ============ -->
-        <section id="secOverview" class="sec">
-          <header class="sec-head">
-            <div class="sec-title">
-              <div class="eyebrow">01 · 节点与连接</div>
-              <h1 class="serif">概览与连接</h1>
-              <p>管理本机节点、星屿账号与开机自启</p>
-            </div>
-            <button id="btnRefresh" class="pill-btn" type="button">
-              <svg viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2.3 6.3" /><path d="M20 5v6h-6" /></svg>
-              刷新
+          <div class="toolbar-trailing">
+            <button class="tool-chip-btn" id="btnFindPeople" title="找人拉入当前工作室" aria-label="找人协作">
+              <svg class="sf" viewBox="0 0 24 24" style="width:14px;height:14px"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M19 8v6M22 11h-6"/></svg>
+              <span>找人</span>
             </button>
-          </header>
+            <button class="icon-btn" id="btnFilterMention" title="只看 @ 我的消息" aria-label="只看@我的消息">
+              <span style="font-size:14px;font-weight:600;line-height:1">@</span>
+            </button>
+            <button class="icon-btn" id="btnToggleChatSearch" title="搜索消息 (⌘F)" aria-label="搜索消息">
+              <svg class="sf" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+            </button>
+            <button class="icon-btn" id="btnOpenDiff" title="查看代码变更对比 (Diff2Html)" aria-label="文件对比">
+              <svg class="sf" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M12 4v16"/></svg>
+            </button>
+            <button class="icon-btn" id="btnToggleInspector" title="在室成员、找人、任务与设置 (⌘.)" aria-label="会话信息">
+              <svg class="sf" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 16v-4M12 8h.01"/></svg>
+            </button>
+          </div>
+        </header>
 
-          <div class="banner" id="banner">
-            <img class="banner-art" src="./hero.webp" alt="" />
-            <div class="capsule" id="capsule" data-status="off">
-              <i class="cap-dot"></i>
-              <b id="capName">这台电脑</b>
-              <i class="cap-sep"></i>
-              <span id="capState">读取中…</span>
-            </div>
-            <div class="banner-bar">
-              <div class="banner-actions">
-                <button id="btnStart" class="glass-btn is-solid" type="button">
-                  <svg viewBox="0 0 24 24"><path d="M7 4.5v15l12-7.5z" fill="currentColor" stroke="none" /></svg>
-                  启动节点
-                </button>
-                <button id="btnRestart" class="glass-btn" type="button">
-                  <svg viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2.3 6.3" /><path d="M20 5v6h-6" /></svg>
-                  重启
-                </button>
-                <button id="btnStop" class="glass-btn" type="button">
-                  <svg viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2.5" fill="currentColor" stroke="none" /></svg>
-                  停止
-                </button>
-              </div>
-              <span class="banner-pid" id="bannerPid"></span>
-            </div>
-          </div>
-          <div id="errBox" class="err" hidden></div>
+        <div class="inline-search-bar" id="chatSearchBar" hidden>
+          <svg class="sf" viewBox="0 0 24 24" style="color:var(--muted)"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <input type="text" id="chatSearchInput" placeholder="搜索本会话消息内容（实时高亮，Enter 立即检索）…" />
+          <button class="btn-xs" id="btnChatSearchScope" title="切换本会话 / 全部会话搜索">本会话</button>
+          <span class="inline-search-count" id="chatSearchCount"></span>
+          <button class="icon-btn sm" id="btnCloseChatSearch" aria-label="关闭搜索">
+            <svg class="sf" viewBox="0 0 24 24" style="width:12px;height:12px"><path d="M18 6 6 18M6 6l12 12"/></svg>
+          </button>
+        </div>
 
-          <div class="group-label">账号与连接</div>
-          <div class="card rows">
-            <div class="row">
-              <div class="row-text">
-                <b>星屿账号</b>
-                <span id="acctDesc">用访问令牌（PAT）连接你的组织与项目，项目列表自动同步</span>
-              </div>
-              <div class="row-ctl" id="acctCtl"></div>
-            </div>
-            <div class="row" id="rowUrl">
-              <div class="row-text">
-                <b>服务地址</b>
-                <span>节点、项目与指挥台都来自这个星屿服务</span>
-              </div>
-              <div class="row-ctl">
-                <code class="chip" id="endpointChip">zhangwansen.click</code>
-                <button class="mini" id="btnEditUrl" type="button">更改</button>
-              </div>
-            </div>
-            <div class="row is-edit" id="rowUrlEdit" hidden>
-              <div class="row-ctl wide">
-                <input id="fUrl" class="input" type="text" placeholder="https://zhangwansen.click/mcp" autocomplete="off" />
-                <button class="mini strong" id="btnSaveUrl" type="button">保存</button>
-                <button class="mini" id="btnCancelUrl" type="button">取消</button>
-              </div>
-            </div>
-            <div class="row" id="rowName">
-              <div class="row-text">
-                <b>这台电脑的名字</b>
-                <span>其他成员在指挥台里看到的名字；默认使用主机名</span>
-              </div>
-              <div class="row-ctl">
-                <span class="chip" id="deviceChip">—</span>
-                <button class="mini" id="btnEditName" type="button">更改</button>
-              </div>
-            </div>
-            <div class="row is-edit" id="rowNameEdit" hidden>
-              <div class="row-ctl wide">
-                <input id="fNodeId" class="input" type="text" placeholder="" autocomplete="off" />
-                <button class="mini strong" id="btnSaveName" type="button">保存</button>
-                <button class="mini" id="btnCancelName" type="button">取消</button>
-              </div>
-            </div>
-            <div class="row">
-              <div class="row-text">
-                <b>开机自启</b>
-                <span>登录 Windows 后自动在托盘启动，不打扰使用</span>
-              </div>
-              <div class="row-ctl">
-                <label class="switch">
-                  <input id="chkAutostart" type="checkbox" />
-                  <i></i>
-                </label>
-              </div>
-            </div>
-          </div>
-        </section>
+        <div class="digest-strip" id="digestStrip" hidden></div>
+        <div class="announcement-strip" id="announcementStrip" hidden></div>
+        <div class="pin-strip" id="pinStrip" hidden></div>
 
-        <!-- ============ 02 项目与目录 ============ -->
-        <section id="secProjects" class="sec">
-          <div class="group-label">
-            02 · 项目与目录
-            <span id="roomSummary"></span>
-          </div>
-          <div class="card rows" id="projectsCard">
-            <div class="list-tools" id="projTools">
-              <input id="projSearch" class="input" type="search" placeholder="搜索项目名或目录…" autocomplete="off" spellcheck="false" />
-              <span class="list-count" id="projCount"></span>
-            </div>
-            <div id="projList"></div>
-            <div class="list-pager" id="projPager"></div>
-          </div>
-          <p class="sec-foot">
-            房间来自你的星屿账号；本机存在同名目录（如 <code>D:\ai\房间名</code>）时会自动勾选，开关或目录改动即时保存，重启节点后生效。
-          </p>
-        </section>
+        <div class="stress-banner" id="stressBanner" hidden>
+          <span id="stressBannerText">压测模式已启用</span>
+          <button class="btn-xs" id="btnExitStress">退出压测</button>
+        </div>
 
-        <!-- ============ 03 本机 CLI ============ -->
-        <section id="secClis" class="sec">
-          <div class="group-label">
-            03 · 本机 CLI
-            <span id="cliSummary"></span>
-            <button class="mini" id="btnProbe" type="button">重新探测</button>
-          </div>
-          <div class="card">
-            <ul id="cliList" class="clis"></ul>
-          </div>
-        </section>
+        <div class="chat-body-split">
+          <div class="chat-main-col">
+            <div class="chat-search-pane" id="chatSearchPane" hidden></div>
+            <div class="msg-scroll" id="chatMessages"></div>
+            <button class="jump-latest" id="btnJumpLatest" hidden>回到最新消息</button>
 
-        <!-- ============ 04 运行日志 ============ -->
-        <section id="secLogs" class="sec">
-          <div class="group-label">
-            04 · 运行日志
-            <span id="logHint"></span>
-            <span class="live"><i></i>LIVE</span>
-          </div>
-          <div class="card log-card">
-            <div id="logBox" class="log" role="log"></div>
-          </div>
-        </section>
-        <!-- ============ Agent 台（原生内嵌） ============ -->
-        <div id="viewAgent" class="ws-view" hidden>
-          <section id="chatEmpty" class="chat-empty">
-            <div class="chat-empty-inner">
-              <div class="eyebrow">星屿 · 作战室</div>
-              <h1 class="serif">今天想和谁一起干活？</h1>
-              <p>和自己的 Agent 单聊，调组织成员的 Agent 协作，拉真人同事进群；在群聊里 @Agent 派任务，不 @ 则广播给全员。</p>
-              <div id="agentScopeTabs" class="agent-scope-tabs" role="tablist" aria-label="Agent 范围"></div>
-              <div class="agent-manage-bar">
-                <button id="btnAgentNew" class="mini" type="button">＋ 登记我的 Agent</button>
-                <span class="agent-manage-hint">登记的 Agent 可被组织成员发现并拉进群聊</span>
-              </div>
-              <div id="agentCards" class="agent-cards"></div>
-              <p class="hero-cta"><kbd>Ctrl</kbd> <kbd>K</kbd> 快速打开 · <kbd>Ctrl</kbd> <kbd>B</kbd> 专注模式 · 输入 <kbd>@</kbd> 定向 Agent</p>
-            </div>
-          </section>
-          <section id="chatThread" class="chat-thread" hidden>
-            <header class="chat-head">
-              <div class="chat-head-main">
-                <div class="chat-head-title">
-                  <img id="chatAvatar" class="chat-head-avatar" alt="" hidden />
-                  <b id="chatTitle">—</b>
+            <!-- Composer & NSBrowser 3-Column @ Cascade -->
+            <div class="composer-wrap" id="composerWrap">
+              <div class="mention-popover" id="mentionPopover" hidden>
+                <div class="mp-head">
+                  <svg class="sf" viewBox="0 0 24 24" style="width:14px;height:14px;color:var(--muted)"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+                  <input type="text" id="mpSearch" placeholder="仅检索本室在室成员与智能体…" />
+                  <span class="mp-keys">↑↓ · ←→ · Tab · Enter</span>
                 </div>
-                <span id="chatMeta"></span>
-                <span id="chatDesc" class="chat-head-desc" hidden></span>
+                <div class="mp-cols">
+                  <div class="mp-col" id="mpColPeople"></div>
+                  <div class="mp-col" id="mpColAgents"></div>
+                  <div class="mp-col" id="mpColModels"></div>
+                </div>
+                <div class="mp-foot" id="mpFoot"></div>
               </div>
-              <div class="chat-head-actions">
-                <button id="btnChatMembers" class="mini" type="button">成员</button>
-                <button id="btnChatTasks" class="mini" type="button">任务</button>
-                <button id="btnChatMentionOnly" class="mini" type="button" title="只看 @我 和 @全体成员 的消息">@我</button>
-                <button id="btnChatSearch" class="mini" type="button">搜索</button>
-                <button id="btnAutoDigest" class="mini" type="button" title="开启后，结果/决策消息会自动沉淀到知识库">自动沉淀：关</button>
-                <button id="btnDigest" class="mini" type="button">沉淀为知识</button>
-              </div>
-            </header>
-            <div id="chatDigestNote" class="chat-digest-note" hidden></div>
-            <div id="chatAnnounce" class="chat-announce" hidden></div>
-            <div id="chatModelEdit" class="chat-announce" hidden></div>
-            <div id="chatPinned" class="chat-announce chat-pinned" hidden></div>
-            <div id="chatSearchBar" class="chat-search-bar" hidden>
-              <input id="chatSearchInput" type="search" placeholder="搜索本会话消息…" autocomplete="off" />
-              <button id="btnChatSearchScope" class="mini" type="button">本会话</button>
-              <button id="btnChatSearchGo" class="mini strong" type="button">搜索</button>
-              <button id="btnChatSearchClose" class="mini" type="button">关闭</button>
-            </div>
-            <div id="chatTasksPane" class="chat-search-pane" hidden></div>
-            <div id="chatMembersPane" class="chat-search-pane" hidden></div>
-            <div id="chatSearchPane" class="chat-search-pane" hidden></div>
-            <div id="chatMessages" class="chat-messages" role="log"></div>
-            <footer class="chat-compose">
-              <div id="chatMentionPop" class="chat-mention-pop" hidden></div>
-              <div id="chatReplyBar" class="chat-reply-bar" hidden>
-                <span id="chatReplyText"></span>
-                <button id="btnChatReplyCancel" type="button" class="mini">取消</button>
-              </div>
-              <div class="chat-compose-box">
-                <textarea id="chatInput" rows="1" placeholder="输入 @Agent 派任务；不 @ 则广播给全员。Enter 发送，Shift+Enter 换行"></textarea>
-                <button id="btnChatSend" class="chat-send" type="button">发送<svg viewBox="0 0 24 24"><path d="M22 2L11 13M22 2l-7 20-4-9-9-4z" /></svg></button>
-              </div>
-              <div class="chat-compose-foot">
-                <span class="chat-compose-hint"><kbd>@</kbd> 定向 Agent · <kbd>不 @</kbd> 广播全员 · <kbd>Shift</kbd>+<kbd>Enter</kbd> 换行</span>
-                <button id="btnChatModel" class="chat-pill" type="button" title="会话默认模型：新消息未单独指定模型时自动带上（点击设置或清空）">模型：默认</button>
-              </div>
-            </footer>
-          </section>
-        </div>
 
-        <!-- ============ 知识库（原生内嵌） ============ -->
-        <div id="viewLibrary" class="ws-view lib-shell" hidden>
-          <aside class="lib-spaces">
-            <div class="lib-head"><span>知识库</span><button id="btnLibRefresh" class="mini" type="button">刷新</button></div>
-            <div id="libSpaces" class="lib-space-list"></div>
+              <div class="mention-popover slash-popover" id="slashPopover" hidden>
+                <div class="mp-head">
+                  <svg class="sf" viewBox="0 0 24 24" style="width:14px;height:14px;color:var(--muted)"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v16H6.5A2.5 2.5 0 0 0 4 21.5z"/></svg>
+                  <input type="text" id="slashSearch" placeholder="检索并引用知识文库文档…" />
+                  <span class="mp-keys">↑↓ 选择 · Enter 引用 · Esc</span>
+                </div>
+                <div class="mp-col" id="slashList" style="border-right:0"></div>
+              </div>
+
+              <div class="model-popover" id="modelPopover" hidden></div>
+
+              <div class="composer-box" id="composerBox">
+                <div class="composer-reply-bar" id="composerReplyBar" hidden></div>
+                <div class="composer-chips" id="composerChips" hidden></div>
+                <textarea id="composerInput" rows="1" placeholder="输入消息…  @ 派单给智能体或提及好友  / 引用知识文档"></textarea>
+                <div class="composer-bar">
+                  <div class="composer-tools">
+                    <button class="comp-tool" id="btnOpenAt" title="选择派单智能体 / 提及好友 (@)">@</button>
+                    <button class="comp-tool" id="btnOpenSlash" title="引用知识文档 (/)">/</button>
+                    <button class="comp-tool-text" id="btnAttachCliSession" title="查看并挂载本机 CLI 会话续聊">会话</button>
+                    <span class="comp-divider"></span>
+                    <button class="model-anchor-btn" id="btnSessionModel" title="当前会话默认模型"></button>
+                  </div>
+                  <button class="send-btn" id="btnSend" title="发送 (Enter)" aria-label="发送">
+                    <svg class="sf" viewBox="0 0 24 24" style="width:15px;height:15px;stroke-width:2.1"><path d="M12 19V5M5 12l7-7 7 7"/></svg>
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Trailing Info Inspector (312px) -->
+          <aside class="inspector" id="inspector" hidden>
+            <div class="insp-head">
+              <div class="seg-ctrl insp-tabs-5" role="tablist">
+                <button class="seg-btn active" data-itab="members">在室</button>
+                <button class="seg-btn" data-itab="find">找人</button>
+                <button class="seg-btn" data-itab="sessions">会话</button>
+                <button class="seg-btn" data-itab="tasks">任务</button>
+                <button class="seg-btn" data-itab="settings">设置</button>
+              </div>
+              <button class="icon-btn sm" id="btnCloseInspector" aria-label="关闭检查器">
+                <svg class="sf" viewBox="0 0 24 24" style="width:12px;height:12px"><path d="M18 6 6 18M6 6l12 12"/></svg>
+              </button>
+            </div>
+            <div class="insp-body" id="inspectorBody"></div>
           </aside>
-          <section class="lib-docs">
-            <div class="lib-head"><span id="libSpaceTitle">文档</span><span id="libDocCount" class="list-count"></span></div>
-            <input id="libDocSearch" class="input lib-search" type="search" placeholder="筛选文档标题…" autocomplete="off" />
-            <div id="libDocs" class="lib-doc-list"></div>
-          </section>
-          <section class="lib-reader">
-            <div class="lib-reader-head">
-              <h2 id="libDocTitle" class="serif">选择一篇文档</h2>
-              <span id="libDocMeta" class="lib-doc-meta"></span>
+        </div>
+      </section>
+
+      <!-- VIEW 2: Unified Directory & Multi-Org Architecture -->
+      <section class="view-pane" id="view-directory" hidden>
+        <header class="toolbar">
+          <div class="toolbar-leading">
+            <span class="conv-head-title">通讯录与架构</span>
+            <div class="seg-ctrl" role="tablist" style="margin-left:10px">
+              <button class="seg-btn active" data-dtab="friends">好友与联系人</button>
+              <button class="seg-btn" data-dtab="orgs">组织架构拓扑</button>
+              <button class="seg-btn" data-dtab="agents">智能体编队</button>
+              <button class="seg-btn" data-dtab="lan">内网与节点</button>
+              <button class="seg-btn" data-dtab="table">全员名录</button>
             </div>
-            <div id="libDocBody" class="md-body"></div>
-          </section>
-        </div>      </main>
-    </div>
-
-    <!-- 删除项目：三段式确认 -->
-    <div id="delModal" class="dm-backdrop" hidden>
-      <div class="dm-card" role="dialog" aria-modal="true" aria-labelledby="dmTitle">
-        <div class="dm-head">
-          <div>
-            <span id="dmStep" class="dm-step"></span>
-            <h3 id="dmTitle"></h3>
           </div>
-          <button id="dmClose" class="dm-x" type="button" aria-label="关闭">✕</button>
-        </div>
+          <div class="toolbar-trailing" id="dirToolbarActions"></div>
+        </header>
+        <div class="page-scroll" id="directoryBody"></div>
+      </section>
 
-        <div id="dmPane1" class="dm-pane">
-          <p id="dmDesc1"></p>
-        </div>
-
-        <div id="dmPane2" class="dm-pane" hidden>
-          <p id="dmDesc2"></p>
-          <label id="dmKnowWrap" class="dm-check">
-            <input id="dmKnow" type="checkbox" />
-            <span>
-              <b id="dmKnowText"></b>
-              <small id="dmKnowHint"></small>
-            </span>
-          </label>
-        </div>
-
-        <div id="dmPane3" class="dm-pane" hidden>
-          <p id="dmDesc3"></p>
-          <code id="dmTarget" class="dm-target"></code>
-          <input id="dmInput" class="dm-input" type="text" autocomplete="off" spellcheck="false" />
-          <small class="dm-hint">必须与上方项目名完全一致，删除按钮才会启用。</small>
-        </div>
-
-        <div id="dmError" class="dm-error" role="alert" hidden></div>
-
-        <div class="dm-foot">
-          <button id="dmBack" class="mini" type="button" hidden>返回</button>
-          <div class="dm-foot-right">
-            <button id="dmCancel" class="mini" type="button">取消</button>
-            <button id="dmNext" class="mini strong danger" type="button"></button>
+      <!-- VIEW 3: Local Projects & CLI Sessions -->
+      <section class="view-pane" id="view-projects" hidden>
+        <header class="toolbar">
+          <div class="toolbar-leading">
+            <span class="conv-head-title">本地项目与会话</span>
+            <span class="muted-note" id="projectsSummary">本机目录绑定与历史 CLI 会话恢复</span>
           </div>
+          <div class="toolbar-trailing">
+            <button class="btn-xs" id="btnRefreshProjects">刷新</button>
+            <button class="btn-xs primary" id="btnAddProjectBinding">+ 绑定本地目录</button>
+          </div>
+        </header>
+        <div class="projects-split" id="projectsBody"></div>
+      </section>
+
+      <!-- VIEW 4: 3-Pane Knowledge Library -->
+      <section class="view-pane" id="view-knowledge" hidden>
+        <header class="toolbar">
+          <div class="toolbar-leading">
+            <span class="conv-head-title">知识文库</span>
+            <div class="mini-search" style="width:260px;margin-left:10px">
+              <svg class="sf" viewBox="0 0 24 24" style="width:13px;height:13px;color:var(--muted)"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+              <input type="text" id="kbSearchInput" placeholder="混合检索文档与决策…" />
+            </div>
+          </div>
+          <div class="toolbar-trailing">
+            <button class="btn-xs" id="btnKbExport">导出 ZIP</button>
+            <button class="btn-xs" id="btnKbNewSpace">+ 新建空间</button>
+            <button class="btn-xs primary" id="btnKbNewDoc">+ 新建文档</button>
+          </div>
+        </header>
+        <div class="kb-split" id="kbBody">
+          <div class="kb-col-spaces" id="kbSpaces"></div>
+          <div class="kb-col-docs" id="kbDocs"></div>
+          <div class="kb-col-reader" id="kbReader"></div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Worktree & Message Split Diff Sheet (Read-only, zero accept/revert buttons) -->
+  <div class="xy-modal-backdrop" id="diffSheetBackdrop" hidden>
+    <div class="diff-sheet" id="diffSheet" role="dialog" aria-label="工作树与文件修改对比">
+      <div class="diff-sheet-head">
+        <div class="diff-head-left">
+          <span style="font-weight:600;font-size:0.9375rem">变更审阅</span>
+          <select class="form-select" id="diffSourceSelect" style="width:auto;padding:4px 8px;font-size:0.75rem"></select>
+          <span class="status-pill" id="diffBranchPill">—</span>
+          <span class="diff-summary-totals" id="diffSummaryTotals"></span>
+        </div>
+        <div class="diff-head-right">
+          <div class="seg-ctrl">
+            <button class="seg-btn active" data-diffmode="split">并排对比</button>
+            <button class="seg-btn" data-diffmode="unified">逐行视图</button>
+          </div>
+          <button class="btn-xs" id="btnRefreshDiff">刷新</button>
+          <button class="icon-btn sm" id="btnCloseDiff" aria-label="关闭对比">
+            <svg class="sf" viewBox="0 0 24 24" style="width:13px;height:13px"><path d="M18 6 6 18M6 6l12 12"/></svg>
+          </button>
         </div>
       </div>
-    </div>
-
-    <!-- 快速打开：Ctrl/Cmd + K -->
-    <div id="cmdk" class="cmdk" hidden>
-      <div class="cmdk-panel" role="dialog" aria-modal="true" aria-label="快速打开">
-        <div class="cmdk-top">
-          <span class="cmdk-mark">⌘</span>
-          <input id="cmdkInput" class="cmdk-input" type="text" autocomplete="off" spellcheck="false" placeholder="搜索项目，或输入操作…" />
-          <kbd class="cmdk-key">ESC</kbd>
-        </div>
-        <div id="cmdkList" class="cmdk-list" role="listbox"></div>
-        <div class="cmdk-foot"><span>↑ ↓ 选择</span><span>Enter 打开</span><span>Ctrl K 唤起</span></div>
-      </div>
-    </div>
-
-
-    <!-- 新对话：选择 Agent -->
-    <div id="newChatModal" class="dm-backdrop" hidden>
-      <div class="dm-card nc-card" role="dialog" aria-modal="true">
-        <div class="dm-head">
-          <div><span class="dm-step">新对话</span><h3>选择要对话的 Agent</h3></div>
-          <button id="ncClose" class="dm-x" type="button" aria-label="关闭">✕</button>
-        </div>
-        <div class="nc-body">
-          <input id="ncTitle" class="input" type="text" placeholder="会话标题（可选）" autocomplete="off" />
-          <div id="ncAgents" class="nc-agents"></div>
-        </div>
-        <div class="dm-foot">
-          <span class="nc-hint" id="ncHint">选 1 位开始单聊 · 选多位建群聊</span>
-          <div class="dm-foot-right">
-            <button id="ncCancel" class="mini" type="button">取消</button>
-            <button id="ncCreate" class="mini strong" type="button">开始对话</button>
+      <div class="diff-sheet-body">
+        <div class="diff-files-wrap">
+          <div class="diff-files-filter">
+            <input type="text" id="diffFileFilter" placeholder="筛选变更文件…" />
           </div>
+          <div class="diff-files" id="diffFiles"></div>
         </div>
+        <div class="diff-canvas" id="diffCanvas"></div>
       </div>
     </div>
-    <!-- Agent 档案登记 / 编辑 -->
-    <div id="agentModal" class="dm-backdrop" hidden>
-      <div class="dm-card nc-card" role="dialog" aria-modal="true" aria-label="Agent 档案">
-        <div class="dm-head">
-          <div><span class="dm-step">Agent 档案</span><h3 id="agentModalTitle">登记我的 Agent</h3></div>
-          <button id="agentModalClose" class="dm-x" type="button" aria-label="关闭">✕</button>
+  </div>
+
+  <!-- Authentic macOS Auxiliary Preferences Window (Cmd+,) -->
+  <div class="xy-modal-backdrop" id="prefBackdrop" hidden>
+    <div class="pref-modal" id="prefModal" role="dialog" aria-label="偏好设置">
+      <div class="pref-toolbar">
+        <div class="pref-tabs" id="prefTabs">
+          <button class="pref-tab active" data-ptab="general">
+            <svg class="sf" viewBox="0 0 24 24"><path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M2 14h4M10 8h4M18 16h4"/></svg>
+            <span>通用与节点</span>
+          </button>
+          <button class="pref-tab" data-ptab="cli">
+            <svg class="sf" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/><rect x="9" y="9" width="6" height="6"/><path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"/></svg>
+            <span>CLI 与模型</span>
+          </button>
+          <button class="pref-tab" data-ptab="worktree">
+            <svg class="sf" viewBox="0 0 24 24"><circle cx="6" cy="6" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="6" cy="18" r="2.5"/><path d="M6 8.5v7M18 8.5a6.5 6.5 0 0 1-6.5 6.5H8.5"/></svg>
+            <span>工作树</span>
+          </button>
+          <button class="pref-tab" data-ptab="bootstrap">
+            <svg class="sf" viewBox="0 0 24 24"><path d="m12 2 9 5-9 5-9-5z"/><path d="m3 12 9 5 9-5M3 17l9 5 9-5"/></svg>
+            <span>装配与特性</span>
+          </button>
+          <button class="pref-tab" data-ptab="security">
+            <svg class="sf" viewBox="0 0 24 24"><path d="M12 2 4 5.5v6c0 5 3.4 9.5 8 10.5 4.6-1 8-5.5 8-10.5v-6z"/><path d="m9 12 2 2 4-4"/></svg>
+            <span>网络与安全</span>
+          </button>
+          <button class="pref-tab" data-ptab="perf">
+            <svg class="sf" viewBox="0 0 24 24"><path d="M12 14 16 9"/><path d="M3.5 17a9 9 0 1 1 17 0"/></svg>
+            <span>性能与日志</span>
+          </button>
         </div>
-        <div class="nc-body agent-form">
-          <label class="af-label" for="afHandle">标识（handle）</label>
-          <input id="afHandle" class="input" type="text" placeholder="agy" autocomplete="off" />
-          <label class="af-label" for="afDisplay">显示名称</label>
-          <input id="afDisplay" class="input" type="text" placeholder="可选，默认同标识" autocomplete="off" />
-          <label class="af-label" for="afRuntime">运行方式</label>
-          <select id="afRuntime" class="input">
-            <option value="cli">cli · 本机命令行</option>
-            <option value="remote">remote · 远程节点</option>
-            <option value="relay">relay · 桌面中继</option>
-          </select>
-          <label class="af-label" for="afVisibility">可见范围</label>
-          <select id="afVisibility" class="input">
-            <option value="workspace">组织内可见</option>
-            <option value="private">仅自己可见</option>
-          </select>
-          <label class="af-label" for="afAvatar">头像地址（可选）</label>
-          <input id="afAvatar" class="input" type="text" placeholder="https://..." autocomplete="off" />
-          <label class="af-label" for="afCaps">能力配置（JSON 对象，可选）</label>
-          <textarea id="afCaps" class="input af-textarea" rows="3" spellcheck="false">{}</textarea>
-          <div id="afErr" class="af-err" hidden></div>
-        </div>
-        <div class="dm-foot">
-          <span class="nc-hint"><button id="afDisable" class="mini is-danger" type="button" hidden>停用此 Agent</button><span id="afHint">登记后仅自己可编辑</span></span>
-          <div class="dm-foot-right">
-            <button id="afCancel" class="mini" type="button">取消</button>
-            <button id="afSave" class="mini strong" type="button">保存</button>
-          </div>
-        </div>
+        <button class="icon-btn sm pref-close" id="btnClosePref" aria-label="关闭偏好设置">
+          <svg class="sf" viewBox="0 0 24 24" style="width:13px;height:13px"><path d="M18 6 6 18M6 6l12 12"/></svg>
+        </button>
       </div>
+      <div class="pref-body" id="prefBody"></div>
     </div>
-    <div id="toast" class="toast" role="status"></div>
-    <script src="./qr.js"></script>
-    <script src="./app.js"></script>
-  </body>
+  </div>
+
+  <!-- Instant 0ms Spotlight (Cmd+K) -->
+  <div class="xy-modal-backdrop" id="spotlightBackdrop" hidden>
+    <div class="spotlight" role="dialog" aria-label="快速跳转">
+      <div class="spot-head">
+        <svg class="sf" viewBox="0 0 24 24" style="width:17px;height:17px;color:var(--muted)"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input type="text" id="spotlightInput" placeholder="搜索会话、好友、组织成员、智能体、项目、文档…" />
+        <kbd class="kbd-hint">ESC</kbd>
+      </div>
+      <div class="spot-list" id="spotlightList"></div>
+    </div>
+  </div>
+
+  <!-- Generic Sheet Modal Root -->
+  <div class="xy-modal-backdrop" id="sheetBackdrop" hidden>
+    <div class="xy-modal" id="sheetBox" role="dialog">
+      <div class="xy-modal-head">
+        <h3 id="sheetTitle">操作</h3>
+        <button class="icon-btn sm" id="btnCloseSheet" aria-label="关闭">
+          <svg class="sf" viewBox="0 0 24 24" style="width:12px;height:12px"><path d="M18 6 6 18M6 6l12 12"/></svg>
+        </button>
+      </div>
+      <div class="xy-modal-body" id="sheetBody"></div>
+      <div class="xy-modal-foot" id="sheetFoot"></div>
+    </div>
+  </div>
+
+  <!-- Subtle Top-Right HUD Toast -->
+  <div class="hud-toast" id="hudToast" hidden></div>
+
+  <script src="qr.js"></script>
+  <script src="icons.js"></script>
+  <script src="bridge.js"></script>
+  <script src="chat.js"></script>
+  <script src="directory.js"></script>
+  <script src="preferences.js"></script>
+  <script src="app.js"></script>
+</body>
 </html>

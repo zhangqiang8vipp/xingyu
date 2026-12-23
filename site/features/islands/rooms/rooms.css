@@ -2405,3 +2405,63 @@ html[data-theme="dark"] .rm-step-pill.is-answered {
   .rm-prompt-box .rm-lip-left { grid-template-columns: minmax(0, 1fr) minmax(0, 1.75fr); }
   .rm-lip-left .ui-select { padding-inline: 6px; font-size: 12px; }
 }
+
+/* Per-agent sessions list & compact in-room search */
+.rm-side-ag-block { display: flex; flex-direction: column; gap: 2px; }
+.rm-side-sessions {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 0 4px 4px 20px;
+}
+.rm-side-sess-btn {
+  border: 0;
+  background: transparent;
+  padding: 3px 6px;
+  border-radius: 5px;
+  color: var(--faint);
+  font-size: 11.5px;
+  text-align: left;
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.rm-side-sess-btn:hover {
+  background: var(--wash);
+  color: var(--tone);
+}
+.rm-search-inline {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 8px;
+  border-radius: 999px;
+  border: 1px solid var(--sea);
+  background: var(--paper);
+  flex: none;
+}
+.rm-search-inline input {
+  width: 150px;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: var(--tone);
+  font-size: 12px;
+}
+.rm-search-inline small {
+  font-size: 11px;
+  color: var(--sea);
+  font-variant-numeric: tabular-nums;
+}
+.rm-search-inline button {
+  border: 0;
+  background: transparent;
+  color: var(--faint);
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+  padding: 0 2px;
+}

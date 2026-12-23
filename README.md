@@ -5,7 +5,7 @@
 <h1 align="center">星屿 XINGYU</h1>
 
 <p align="center">
-  <strong>AI 原生主权知识操作系统 · 多 Agent 作战室 · 可发布出版引擎</strong><br />
+  <strong>AI 原生主权知识操作系统 · 多 Agent 工作室 · 可发布出版引擎</strong><br />
   让 ChatGPT、Claude Code、Codex、Cursor、Antigravity、Gemini、Grok 留在各自原生客户端里，共享同一套主权记忆、知识图谱与本地代码协作工作流。
 </p>
 
@@ -38,8 +38,8 @@
 
 **星屿 XINGYU** 把三件事合成一个轻量闭环：
 - **主权跨 AI 知识底座**：Go + PostgreSQL 18 ParadeDB（BM25 + `pgvector` HNSW 混合检索），自带 `context_pack` 一键上下文编排与 `document_patch` 增量编辑，省掉 70%+ 无效 Token。
-- **多 Agent 作战室（War Room）+ 本地原生 CLI 桥接器**：保留各家官方 CLI 原生体验，通过多 PC 命名防呆、`FOR UPDATE SKIP LOCKED` 原子认领、按会话隔离的 `git worktree`、`PreToolUse` 硬锁拦截、已有窗口复用与 `[XY:<room>/<session>]` 统一命名，彻底锁死多机多 Agent 撞车风险。
-- **自生长知识飞轮 + 安全公开发布**：作战室沉淀的真实结论可一键蒸馏回知识库，配合矛盾守卫（Contradiction Guard）与敏感信息扫描/自动脱敏，一键发布为公开博客，并对外暴露免登录只读 `/mcp/public`。
+- **多 Agent 工作室（兼容旧路由 `/war-room/*`）+ 本地原生 CLI 桥接器**：保留各家官方 CLI 原生体验，通过多 PC 命名防呆、`FOR UPDATE SKIP LOCKED` 原子认领、按会话隔离的 `git worktree`、`PreToolUse` 硬锁拦截、已有窗口复用与 `[XY:<room>/<session>]` 统一命名，彻底锁死多机多 Agent 撞车风险。
+- **自生长知识飞轮 + 安全公开发布**：工作室沉淀的真实结论可一键蒸馏回知识库，配合矛盾守卫（Contradiction Guard）与敏感信息扫描/自动脱敏，一键发布为公开博客，并对外暴露免登录只读 `/mcp/public`。
 
 ---
 
@@ -97,7 +97,7 @@ flowchart TB
 
 ## 核心工作流
 
-### 1. 多 Agent 作战室、多电脑防呆与已有会话复用
+### 1. 多 Agent 工作室、多电脑防呆与已有会话复用
 
 ```mermaid
 sequenceDiagram
@@ -130,7 +130,7 @@ sequenceDiagram
 
 ```mermaid
 flowchart LR
-    Work["多 Agent 作战室实战\n决策 · 排障 · 方案收敛"] --> Check["knowledge_check_contradictions\npgvector + LLM 矛盾守卫"]
+    Work["多 Agent 工作室实战\n决策 · 排障 · 方案收敛"] --> Check["knowledge_check_contradictions\npgvector + LLM 矛盾守卫"]
     Check --> Write["document_patch 增量更新\nmemory_remember 沉淀记忆\nrelation_create 建立引用图谱"]
     Write --> Index["PostgreSQL 18 ParadeDB\nBM25 + pgvector HNSW 混合索引"]
     Index --> Recall["context_pack 一键召回\n按 token_budget 自动裁剪"]
@@ -149,7 +149,7 @@ flowchart LR
 | **混合语义检索 & 图谱** | PG18 ParadeDB `pg_search`（BM25）+ `pgvector`（1536d HNSW）+ RRF 融合 + 反链/语义推荐 | 中英文关键词与语义双路精准召回 |
 | **真相守卫 & 安全发布** | `knowledge_check_contradictions` + `SanitizeMarkdown`（支持 `auto_redact=true`） | 防止新决策与历史规范打架，杜绝密钥与内网信息误公开 |
 | **团队协同与治理** | `space_invite`、`document_propose`、PR 式 `proposal_review`、三方冲突解决、`knowledge_health` | 小团队共享 AI 知识库也能做到有审核、有版本、有审计 |
-| **多机多 Agent 作战室** | 电脑显式命名、Git 新鲜度防呆、原子抢单、多会话隔离 Worktree、单次指定 `--model` | 多台电脑同时在线不乱抢、不写错旧代码、并行开发不互相覆盖 |
+| **多机多 Agent 工作室** | 电脑显式命名、Git 新鲜度防呆、原子抢单、多会话隔离 Worktree、单次指定 `--model` | 多台电脑同时在线不乱抢、不写错旧代码、并行开发不互相覆盖 |
 | **无卡顿非交互执行** | 官方非交互审批参数 + 仅首轮注入的本项目精简 Brief（`<= 1600` 字符）+ `[NEED_DECISION]` 自动升级为决策卡 | 彻底消除 CLI 弹窗卡住与反复追问，同时严格控住 Token 成本 |
 | **交叉评审 & 自动合流** | `xingyu_merge_gate.py` 跨模型家族只读 Diff 评审 + 自动跑测试 + 一键 squash-merge | Claude 审 Codex、Codex 审 Claude，补齐并行开发最后一公里 |
 | **两层知识飞轮 & 冷热分层** | `xingyu_knowledge.py`：第一层主空间硬隔离 + 第二层按人 `raw`（`vectorize=false`）→ `daily`（O(1) `derived` 边）→ `weekly` → `monthly` | 防止 AI 自动日志污染主知识库，支持海量条目下的 BM25 强锚点精准检索 |
@@ -200,7 +200,7 @@ flowchart LR
 uv tool install "git+https://github.com/zhangqiang8vipp/xingyu.git#subdirectory=engine/scripts"
 # 或从本地仓库安装：uv tool install ./engine/scripts
 
-# 首次初始化 & 一键体检修复 & 启动作战室 Relay（也可不安装直接跑 python engine/scripts/xingyu.py ...）
+# 首次初始化 & 一键体检修复 & 启动工作室 Relay（也可不安装直接跑 python engine/scripts/xingyu.py ...）
 xingyu init
 xingyu doctor --fix
 xingyu agents          # 查看本机自动探测出的所有可用 CLI（含 ~/.xingyu/agents.json 可插拔适配器）
@@ -214,7 +214,7 @@ xingyu status
 # 扫描当前项目下已有的本地 CLI 会话（Claude / Codex / Antigravity）
 python engine/scripts/xingyu.py sessions list
 
-# 指定已有 session_id 加入作战室并统一改名为 [XY:xingyu/auth] OAuth2.1 回调加固
+# 指定已有 session_id 加入工作室并统一改名为 [XY:xingyu/auth] OAuth2.1 回调加固
 python engine/scripts/xingyu.py sessions attach --session auth --agent claude --id <SESSION_ID> --title "OAuth2.1 回调加固"
 
 # 预览/刷新本项目精简上下文 Brief（<= 1600 字符）
@@ -240,12 +240,12 @@ python engine/scripts/xingyu.py monthly
 > - 直接复用你所用 AI 客户端自带的定时任务即可；如果只需把多个 Agent 的 `raw` 合并为 `daily`，`xingyu.py daily` 是零 LLM 消耗的确定性汇总。
 > - 涉及 LLM 整理（`curate` / 定时任务）时，**完全由用户自行选择所用模型**，不在文档或工具里写死/推荐具体模型型号。
 
-### 4. 实战边界：何时单兵，何时开作战室？
+### 4. 实战边界：何时单兵，何时开工作室？
 
 多 Agent 并非银弹，按任务规模务实选型效果最好：
 
 - **适合单兵直出的场景**：小 Bug 修复、单文件改动、200 行以内一次性脚本——直接用单个客户端最快、最省 Token，无需额外编排开销。
-- **适合开启作战室的场景**：多模块协同、前后端齐头并进、高并发/高风险改动需要**黑盒盲测 + 异构交叉评审**、以及需要跨天/跨周沉淀知识档案的持续研发项目。
+- **适合开启工作室的场景**：多模块协同、前后端齐头并进、高并发/高风险改动需要**黑盒盲测 + 异构交叉评审**、以及需要跨天/跨周沉淀知识档案的持续研发项目。
 - **并行不翻车的 3 条法则**：
   1. **契约先行**：先锁定共享接口/类型契约（如 `types.ts`），再按文件/模块边界多路并行，合流几乎零冲突；
   2. **分工独立上下文**：让不同会话各自保持干净上下文（实现 / 对抗测试 / 独立 `curator` 知识整理），避免单对话拉长后质量衰减；

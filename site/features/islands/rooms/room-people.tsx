@@ -41,9 +41,9 @@ function roleLabel(role: string | undefined, zh: boolean): string {
 }
 
 /**
- * 项目成员面板：把「同事账号」接进作战室。
- * - 成员列表来自房间绑定的组织工作区（workspace owner + acl_grants）
- * - 邀请：已有星屿账号的邮箱 → 授予工作区成员权限，加入后即可进入本房间
+ * 项目成员面板：把「同事账号」接进工作室。
+ * - 成员列表来自工作室绑定的组织工作区（workspace owner + acl_grants）
+ * - 邀请：已有星屿账号的邮箱 → 授予工作区成员权限，加入后即可进入本工作室
  * - 派单：把一条任务交给某位同事（demo 本地生效，live 走 room_post to_human）
  * - 待同事接手：指派给人的 open dispatch，可一键认领
  */

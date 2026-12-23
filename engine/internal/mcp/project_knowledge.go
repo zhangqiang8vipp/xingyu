@@ -9,15 +9,36 @@ import (
 )
 
 // 星屿的项目知识空间不是「一个房间一个 workspace」，而是统一放在工作区的
-// 「作战实验室 (war-room-projects)」空间树里：
-//   - Tier 1 项目空间：作战实验室 / <room>
-//   - Tier 2 自动记录：项目空间 / 作战实验室 · 自动记录（slug = <room>-war-room-log）
+// 项目空间树里（兼容历史「作战实验室 (war-room-projects)」与新名「工作室 (studio-projects)」）：
+//   - Tier 1 项目空间：工作室 / <room>
+//   - Tier 2 自动记录：项目空间 / 工作室 · 自动记录（兼容历史 slug = <room>-war-room-log / <room>-studio-log）
 // 另外兼容早期放在实验室外、但带配套自动记录子空间的历史项目空间。
 const (
-	projectLabSlug   = "war-room-projects"
-	projectLogName   = "作战实验室 · 自动记录"
-	projectLogSuffix = "-war-room-log"
+	projectLabSlug          = "war-room-projects"
+	projectLabSlugStudio    = "studio-projects"
+	projectLogName          = "作战实验室 · 自动记录"
+	projectLogNameStudio    = "工作室 · 自动记录"
+	projectLogSuffix        = "-war-room-log"
+	projectLogSuffixStudio  = "-studio-log"
 )
+
+func isProjectLabSlug(slug string) bool {
+	s := strings.ToLower(strings.TrimSpace(slug))
+	return s == projectLabSlug || s == projectLabSlugStudio
+}
+
+func isProjectLogSpace(name, slug string) bool {
+	ls := strings.ToLower(strings.TrimSpace(slug))
+	return name == projectLogName || name == projectLogNameStudio ||
+		strings.HasSuffix(ls, projectLogSuffix) || strings.HasSuffix(ls, projectLogSuffixStudio)
+}
+
+func isProjectLogChildOf(parentSlug, childName, childSlug string) bool {
+	return strings.EqualFold(childSlug, parentSlug+projectLogSuffix) ||
+		strings.EqualFold(childSlug, parentSlug+projectLogSuffixStudio) ||
+		childName == projectLogName ||
+		childName == projectLogNameStudio
+}
 
 type projectSpaceNode struct {
 	ID            uuid.UUID
@@ -104,7 +125,7 @@ func collectProjectKnowledge(nodes []projectSpaceNode, docs map[uuid.UUID]int) [
 	for _, n := range nodes {
 		byID[n.ID] = n
 		if n.ParentID == uuid.Nil {
-			if n.Slug == projectLabSlug {
+			if isProjectLabSlug(n.Slug) {
 				labs[n.ID] = true
 			}
 		} else {
@@ -120,7 +141,7 @@ func collectProjectKnowledge(nodes []projectSpaceNode, docs map[uuid.UUID]int) [
 		underLab := n.ParentID != uuid.Nil && labs[n.ParentID]
 		hasLogChild := false
 		for _, c := range children[n.ID] {
-			if strings.EqualFold(c.Slug, n.Slug+projectLogSuffix) || c.Name == projectLogName {
+			if isProjectLogChildOf(n.Slug, c.Name, c.Slug) {
 				hasLogChild = true
 				break
 			}
@@ -129,7 +150,7 @@ func collectProjectKnowledge(nodes []projectSpaceNode, docs map[uuid.UUID]int) [
 			continue
 		}
 		// 自动记录子空间本身不是项目根
-		if n.Name == projectLogName || strings.HasSuffix(strings.ToLower(n.Slug), projectLogSuffix) {
+		if isProjectLogSpace(n.Name, n.Slug) {
 			continue
 		}
 
@@ -157,7 +178,7 @@ func collectProjectKnowledge(nodes []projectSpaceNode, docs map[uuid.UUID]int) [
 				"name":           cur.Name,
 				"slug":           cur.Slug,
 				"document_count": docCount,
-				"is_log":         cur.ID != n.ID && (cur.Name == projectLogName || strings.HasSuffix(strings.ToLower(cur.Slug), projectLogSuffix)),
+				"is_log":         cur.ID != n.ID && isProjectLogSpace(cur.Name, cur.Slug),
 			})
 			queue = append(queue, children[cur.ID]...)
 		}

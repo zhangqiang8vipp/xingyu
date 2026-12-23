@@ -2,7 +2,7 @@
   "name": "xingyu-node",
   "private": true,
   "version": "0.1.0",
-  "description": "星屿节点 · 本机常驻客户端（托盘 + 节点运行时 + 指挥台入口）",
+  "description": "星屿节点 · 本机常驻客户端（托盘 + 节点运行时 + 工作室入口）",
   "scripts": {
     "tauri": "tauri",
     "dev": "tauri dev",

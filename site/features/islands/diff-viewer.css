@@ -1,0 +1,231 @@
+/* Diff2Html-inspired code diff reviewer — inherits Studio Light/Dark tokens */
+.xy-d2h {
+  --d2h-bg: var(--paper, #ffffff);
+  --d2h-head: var(--wash, #f6f6f4);
+  --d2h-line: var(--rule, #e6e6e4);
+  --d2h-ink: var(--ink, #20232a);
+  --d2h-muted: var(--faint, #6c727d);
+  --d2h-add-bg: #eaf6ef;
+  --d2h-add-word: #bce7c9;
+  --d2h-add-ink: #16794c;
+  --d2h-del-bg: #fdecec;
+  --d2h-del-word: #f8c6c6;
+  --d2h-del-ink: #b91c1c;
+  --d2h-hunk-bg: #e8f1ff;
+  --d2h-hunk-ink: #1462d5;
+  margin: 8px 0;
+  border: 1px solid var(--d2h-line);
+  border-radius: 10px;
+  background: var(--d2h-bg);
+  color: var(--d2h-ink);
+  overflow: hidden;
+  font-size: 12px;
+}
+
+html[data-theme="dark"] .xy-d2h {
+  --d2h-add-bg: rgba(88, 211, 140, 0.14);
+  --d2h-add-word: rgba(88, 211, 140, 0.28);
+  --d2h-add-ink: #58d38c;
+  --d2h-del-bg: rgba(255, 122, 115, 0.14);
+  --d2h-del-word: rgba(255, 122, 115, 0.30);
+  --d2h-del-ink: #ff7a73;
+  --d2h-hunk-bg: #253650;
+  --d2h-hunk-ink: #84b6ff;
+}
+
+.xy-d2h-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  background: var(--d2h-head);
+  border-bottom: 1px solid var(--d2h-line);
+  flex-wrap: wrap;
+}
+.xy-d2h-bar-l, .xy-d2h-bar-r {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+.xy-d2h-path {
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 12px;
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 360px;
+}
+.xy-d2h-tag {
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 5px;
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 12px;
+  font-weight: 700;
+}
+.xy-d2h-tag.is-m { background: #fef5e4; color: #8a5300; }
+.xy-d2h-tag.is-a { background: var(--d2h-add-bg); color: var(--d2h-add-ink); }
+.xy-d2h-tag.is-d { background: var(--d2h-del-bg); color: var(--d2h-del-ink); }
+html[data-theme="dark"] .xy-d2h-tag.is-m { background: rgba(245, 180, 60, 0.16); color: #f3c159; }
+
+.xy-d2h-stat {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.xy-d2h-stat .is-add { color: var(--d2h-add-ink); font-weight: 600; }
+.xy-d2h-stat .is-del { color: var(--d2h-del-ink); font-weight: 600; }
+
+.xy-d2h-chip {
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid var(--d2h-line);
+  background: var(--d2h-bg);
+  color: var(--d2h-ink);
+  font-size: 12px;
+  cursor: pointer;
+}
+.xy-d2h-seg {
+  display: inline-flex;
+  padding: 2px;
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--d2h-ink) 7%, transparent);
+  gap: 2px;
+}
+.xy-d2h-seg button {
+  height: 22px;
+  padding: 0 9px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--d2h-muted);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.xy-d2h-seg button.is-on {
+  background: var(--d2h-bg);
+  color: var(--d2h-ink);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+}
+
+.xy-d2h-summary {
+  display: flex;
+  flex-direction: column;
+  max-height: 160px;
+  overflow-y: auto;
+  border-bottom: 1px solid var(--d2h-line);
+}
+.xy-d2h-file {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border: 0;
+  border-bottom: 1px solid var(--d2h-line);
+  background: transparent;
+  color: var(--d2h-ink);
+  text-align: left;
+  cursor: pointer;
+}
+.xy-d2h-file:last-child { border-bottom: 0; }
+.xy-d2h-file.is-on { background: var(--d2h-hunk-bg); }
+.xy-d2h-file-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 12px;
+}
+
+.xy-d2h-scroll {
+  overflow: auto;
+  max-height: 360px;
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.58;
+}
+.xy-d2h.is-compact .xy-d2h-scroll { max-height: 240px; }
+
+.xy-d2h-unified { width: max-content; min-width: 100%; }
+.xy-d2h-row {
+  display: grid;
+  grid-template-columns: 40px 40px 18px minmax(0, 1fr);
+}
+.xy-d2h-row.is-add { background: var(--d2h-add-bg); }
+.xy-d2h-row.is-del { background: var(--d2h-del-bg); }
+.xy-d2h-row.is-hunk { background: var(--d2h-hunk-bg); color: var(--d2h-hunk-ink); }
+.xy-d2h-ln {
+  position: sticky;
+  text-align: right;
+  padding: 0 6px;
+  color: var(--d2h-muted);
+  background: var(--d2h-head);
+  border-right: 1px solid var(--d2h-line);
+  user-select: none;
+  font-variant-numeric: tabular-nums;
+}
+.xy-d2h-ln:first-child { left: 0; z-index: 2; }
+.xy-d2h-ln:nth-child(2) { left: 40px; z-index: 2; }
+.xy-d2h-row.is-add .xy-d2h-ln { background: var(--d2h-add-bg); }
+.xy-d2h-row.is-del .xy-d2h-ln { background: var(--d2h-del-bg); }
+.xy-d2h-sig { text-align: center; user-select: none; color: var(--d2h-muted); }
+.xy-d2h-row.is-add .xy-d2h-sig { color: var(--d2h-add-ink); }
+.xy-d2h-row.is-del .xy-d2h-sig { color: var(--d2h-del-ink); }
+.xy-d2h-code { white-space: pre; padding: 0 12px 0 4px; }
+
+.xy-d2h-split {
+  width: max-content;
+  min-width: 100%;
+  border-collapse: collapse;
+}
+.xy-d2h-sln {
+  width: 40px;
+  min-width: 40px;
+  text-align: right;
+  padding: 0 6px;
+  color: var(--d2h-muted);
+  background: var(--d2h-head);
+  border-right: 1px solid var(--d2h-line);
+  user-select: none;
+  font-variant-numeric: tabular-nums;
+}
+.xy-d2h-scode {
+  min-width: 280px;
+  padding: 0 10px;
+  white-space: pre;
+  vertical-align: top;
+  border-right: 1px solid var(--d2h-line);
+}
+.xy-d2h-scode:last-child { border-right: 0; }
+.xy-d2h-sln.is-add, .xy-d2h-scode.is-add { background: var(--d2h-add-bg); }
+.xy-d2h-sln.is-del, .xy-d2h-scode.is-del { background: var(--d2h-del-bg); }
+.xy-d2h-sln.is-hunk, .xy-d2h-scode.is-hunk { background: var(--d2h-hunk-bg); color: var(--d2h-hunk-ink); }
+.xy-d2h-sln.is-empty, .xy-d2h-scode.is-empty { background: color-mix(in srgb, var(--d2h-ink) 4%, transparent); }
+
+.xy-d2h-wdel {
+  background: var(--d2h-del-word);
+  color: var(--d2h-ink);
+  border-radius: 3px;
+  padding: 0 1px;
+  text-decoration: none;
+}
+.xy-d2h-wins {
+  background: var(--d2h-add-word);
+  color: var(--d2h-ink);
+  border-radius: 3px;
+  padding: 0 1px;
+  text-decoration: none;
+}

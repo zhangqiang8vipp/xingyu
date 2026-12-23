@@ -119,7 +119,7 @@ export async function fetchMyTenants() {
   return request<{ tenants: TenantSummary[] }>("/api/v1/auth/tenants");
 }
 
-/** 把当前登录会话切到另一个所属组织；切换后当前账号的可见项目、成员与作战室随之变化。 */
+/** 把当前登录会话切到另一个所属组织；切换后当前账号的可见项目、成员与工作室随之变化。 */
 export async function switchTenant(tenantId: string) {
   return request<{ ok: boolean; tenant: TenantSummary }>("/api/v1/auth/switch-tenant", {
     method: "POST",
@@ -155,7 +155,7 @@ export type RoomProjectSpace = {
   is_log?: boolean;
 };
 
-/** 房间对应的项目知识空间概况（作战实验室下的项目空间 + 自动记录子空间，用于删除时提示）。 */
+/** 工作室对应的项目知识空间概况（工作室项目空间 + 自动记录子空间，用于删除时提示）。 */
 export type RoomProjectSummary = {
   workspace_id: string;
   workspace_name: string;
@@ -496,7 +496,7 @@ async function readRoom(room: string, signal: AbortSignal): Promise<Snapshot> {
   return snap;
 }
 
-/** 游标加载更早的作战室消息（before=当前最旧消息 id）。 */
+/** 游标加载更早的工作室消息（before=当前最旧消息 id）。 */
 export async function fetchOlderActivity(room: string, before: string, limit = 50): Promise<Activity> {
   const params = new URLSearchParams();
   if (room) params.set("room", room);
@@ -685,7 +685,7 @@ async function callMcpTool<T>(name: string, args: Record<string, unknown>): Prom
   return JSON.parse(reply.result?.content?.[0]?.text || "{}") as T;
 }
 
-/** 人类成员在作战室内的在线心跳（页面可见时由 useRoom 定时调用）。 */
+/** 人类成员在工作室内的在线心跳（页面可见时由 useRoom 定时调用）。 */
 export async function heartbeatPresence(room: string, status: "online" | "away" = "online") {
   return request<{ ok: boolean }>("/api/v1/war-room/presence", {
     method: "POST",

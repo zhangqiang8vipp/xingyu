@@ -110,3 +110,11 @@ npm --prefix d:\ai\xingyu\site run dev
 2. **批准合入推送与清理临时工作树（已执行完毕）**：`chore/ai-handoff-schema28-sync`（`7beb5ad`，校准后的 `site/AI_HANDOFF.md`）连同本定稿版 `docs/TEAM_STATE.md` 已合入本地 `main` 并推送至 `beta-fork/main`；临时工作树 `D:\ai\xingyu-wt-handoff` 与本地已合并分支已通过 `git worktree remove` / `git branch -d` 规范清理。
 3. **冻结 Draft PR #87，转向项目整体改革（已执行完毕）**：按项目所有者明确指示（“不用，我们要整体对项目进行改革了。”），Draft PR #87 保持原状不作修改，团队全员切换至“就绪迎接项目整体改革方案”状态。
 4. **归档关闭 Open PR #80 并保留历史 `stash@{0}`（已执行完毕）**：已归档关闭 `zhangqiang8vipp/xingyu#80`（保留远端分支 `design/workspace-axis-2-full-preview-20261028` 备查），本地历史 `stash@{0}`（`pre-sync-2026-09-30-local-package-changes`）原封不动保留。
+
+---
+
+## 7. 双端「工作室」开发上下文基线（2026-12-24 同步）
+
+- **唯一视觉基准**：[docs/design/XINGYU-STUDIO-DESIGN-SYSTEM.md](file:///e:/ProjectMyNew/xingyu/docs/design/XINGYU-STUDIO-DESIGN-SYSTEM.md) 与 [docs/design/2026-12-23-desktop-warroom-people-v15.html](file:///e:/ProjectMyNew/xingyu/docs/design/2026-12-23-desktop-warroom-people-v15.html)（源排版 [xingyu-people.html](file:///e:/ProjectMyNew/xingyu/docs/design/xingyu-people.html)）。旧版 `v4–v14` 等视觉探索稿已淘汰归零。
+- **纳入规范**：Web Awesome（`https://webawesome.com/docs/ai/llms`）语义 Token/无障碍组件交互规范 + Diff2Html（`https://diff2html.xyz/demo`）文件摘要/逐行并排/词级差异高亮代码审阅体验（零新增依赖/CDN）。
+- **核心业务红线**：「作战室」统一更名为「工作室」（保留 `/api/v1/war-room/*` 与历史空间兼容）；**没在室的成员/Agent 严禁出现在 `@` 列表中**；以「内联问答卡（Q&A）+ 事后 Diff2Html 审阅」替代阻塞式审批门禁；双端禁止用模拟数据替代真实业务接口。

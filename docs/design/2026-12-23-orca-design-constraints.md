@@ -1,7 +1,7 @@
 # ORCA 设计约束与组件清单（Phase 0 基线）
 
 日期：2026-12-23
-适用：星屿桌面端（`desktop/ui`）与 Web 作战室（`site/features/islands/chat`）。
+适用：星屿桌面端（`desktop/ui`）与 Web 工作室（`site/features/islands/chat`、`site/features/islands/rooms`）。
 
 ## 1. 原则
 

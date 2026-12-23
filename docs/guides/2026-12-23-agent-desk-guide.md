@@ -1,6 +1,6 @@
 # Agent 台使用指南（DM / 群聊 / 任务 / 引用）
 
-面向星屿（Xingyu）用户与接入 Agent 的操作说明，覆盖 Web 作战室与桌面端。
+面向星屿（Xingyu）用户与接入 Agent 的操作说明，覆盖 Web 工作室与桌面端（底层 REST `/api/v1/war-room/*` 与 MCP `?toolset=war-room` 保持向后兼容）。
 
 ## 1. 入口与视图
 

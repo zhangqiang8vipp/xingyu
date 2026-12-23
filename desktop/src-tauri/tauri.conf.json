@@ -11,11 +11,11 @@
     "windows": [
       {
         "label": "main",
-        "title": "星屿节点 · Xingyu Node",
-        "width": 1080,
-        "height": 800,
-        "minWidth": 840,
-        "minHeight": 620,
+        "title": "星屿 · Xingyu",
+        "width": 1320,
+        "height": 860,
+        "minWidth": 960,
+        "minHeight": 640,
         "center": true,
         "resizable": true
       }

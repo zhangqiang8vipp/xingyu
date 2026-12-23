@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent }
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { Icon } from "../icons";
 import type { StudioProps } from "../studio-kit";
+import DiffViewer from "../diff-viewer";
 import { qrSvg } from "./qr";
 import {
   addMember,
@@ -127,16 +128,65 @@ function clock(iso?: string): string {
 function hueOf(name: string): number {
   let h = 0;
   for (let i = 0; i < name.length; i++) h = (h * 31 + name.charCodeAt(i)) % 997;
-  return h % 5;
+  return h % 6;
 }
 
 function Avatar({ name, size = 32, online }: { name: string; size?: number; online?: boolean }) {
   return (
-    <span className={"xm-av xm-h" + hueOf(name) + (size >= 36 ? " is-lg" : "")} style={{ width: size, height: size, fontSize: size * 0.42 }} aria-hidden="true">
+    <span className={"xm-av xm-h" + hueOf(name) + (size >= 36 ? " is-lg" : "")} style={{ width: size, height: size, fontSize: Math.max(12, Math.round(size * 0.42)) }} aria-hidden="true">
       {(name || "?").replace(/^@/, "").slice(0, 1).toUpperCase()}
       {online !== undefined && <i className={"xm-presence" + (online ? " is-on" : "")} />}
     </span>
   );
+}
+
+function renderRichMessageBody(body: string, mentionRegex: RegExp, zh: boolean) {
+  const raw = String(body || "");
+  const fenceRe = /```([a-zA-Z0-9_-]*)\n([\s\S]*?)```/g;
+  const out: import("react").ReactNode[] = [];
+  let last = 0;
+  let match: RegExpExecArray | null;
+  let k = 0;
+  while ((match = fenceRe.exec(raw)) !== null) {
+    if (match.index > last) {
+      const text = raw.slice(last, match.index);
+      if (text.trim()) out.push(<div key={"p" + k++} className="xm-prose">{renderBody(text.trim(), mentionRegex)}</div>);
+    }
+    const lang = (match[1] || "").toLowerCase();
+    const code = match[2].replace(/\n$/, "");
+    if (lang === "diff" || lang === "patch") {
+      out.push(<DiffViewer key={"d" + k++} raw={code} zh={zh} />);
+    } else if (["bash", "sh", "shell", "pwsh", "powershell", "console"].includes(lang)) {
+      const lineCnt = code.split("\n").length;
+      const failed = /FAIL|exit status [1-9]|Error:/i.test(code);
+      out.push(
+        <details key={"s" + k++} className="xm-cmd-fold">
+          <summary>
+            <span>{zh ? `已运行命令（${lineCnt} 行输出）` : `Ran command (${lineCnt} lines)`}</span>
+            <em className={failed ? "is-err" : "is-ok"}>{failed ? (zh ? "异常退出" : "Non-zero") : (zh ? "退出码 0" : "Exit 0")}</em>
+          </summary>
+          <pre className="xm-cmd-pre"><code>{code}</code></pre>
+        </details>,
+      );
+    } else {
+      out.push(<pre key={"c" + k++} className="xm-code-pre"><code>{code}</code></pre>);
+    }
+    last = match.index + match[0].length;
+  }
+  if (last < raw.length) {
+    const tail = raw.slice(last);
+    if (tail.trim()) out.push(<div key={"p" + k++} className="xm-prose">{renderBody(tail.trim(), mentionRegex)}</div>);
+  }
+  return out.length ? out : renderBody(raw, mentionRegex);
+}
+
+function extractInlineOptions(body: string): string[] {
+  const opts: string[] = [];
+  for (const line of String(body || "").split("\n")) {
+    const m = line.trim().match(/^(?:\d+[.)、]|[-*]\s*\[[ ]?\])\s+(.+)$/);
+    if (m && m[1].trim()) opts.push(m[1].trim());
+  }
+  return opts.length >= 2 ? opts.slice(0, 6) : [];
 }
 
 function escapeMentionPattern(value: string) {
@@ -198,10 +248,14 @@ function buildPerfDemoMessages(n: number): ChatMessage[] {
 }
 
 function Snippet({ text, q }: { text: string; q: string }) {
-  const raw = text.replace(/\s+/g, " ").slice(0, 220);
+  const flat = text.replace(/\s+/g, " ");
+  const needle = q.toLowerCase();
+  const firstAt = needle ? flat.toLowerCase().indexOf(needle) : -1;
+  const start = firstAt > 100 ? Math.max(0, firstAt - 50) : 0;
+  const end = Math.min(flat.length, start + 220);
+  const raw = (start > 0 ? "…" : "") + flat.slice(start, end) + (end < flat.length ? "…" : "");
   if (!q) return <>{raw}</>;
   const lower = raw.toLowerCase();
-  const needle = q.toLowerCase();
   const parts: import("react").ReactNode[] = [];
   let from = 0, at = lower.indexOf(needle, from), k = 0;
   while (at >= 0 && needle.length > 0) {
@@ -290,6 +344,8 @@ export default function AgentChat({ demo, locale }: StudioProps) {
   const [convLoading, setConvLoading] = useState(!demo);
   const [convMoreLoading, setConvMoreLoading] = useState(false);
   const [query, setQuery] = useState("");
+  const [sideMode, setSideMode] = useState<"recent" | "agents">("recent");
+  const [collapsedSideAgents, setCollapsedSideAgents] = useState<Record<string, boolean>>({});
   const [activeId, setActiveId] = useState("");
   const [mobileThread, setMobileThread] = useState(false);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
@@ -308,6 +364,12 @@ export default function AgentChat({ demo, locale }: StudioProps) {
   const [announceDraft, setAnnounceDraft] = useState("");
   const [announceBusy, setAnnounceBusy] = useState(false);
   const [modelOpen, setModelOpen] = useState(false);
+  const [mentionIdx, setMentionIdx] = useState(0);
+  const [slashOpen, setSlashOpen] = useState(false);
+  const [slashQuery, setSlashQuery] = useState("");
+  const [slashIdx, setSlashIdx] = useState(0);
+  const [collabPop, setCollabPop] = useState<{ kind: "agent" | "human"; handle: string; name: string; online?: boolean; role?: string } | null>(null);
+  const [qaDrafts, setQaDrafts] = useState<Record<string, string>>({});
   const [modelDraft, setModelDraft] = useState("");
   const [modelBusy, setModelBusy] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
@@ -403,6 +465,7 @@ export default function AgentChat({ demo, locale }: StudioProps) {
   const virtualizerRef = useRef(msgVirtualizer);
   virtualizerRef.current = msgVirtualizer;
   const pendingHitRef = useRef("");
+  const pendingCrossJumpRef = useRef("");
   const olderAnchorRef = useRef<{ id: string; top: number } | null>(null);
 
   const putMsgCache = useCallback((id: string, msgs: ChatMessage[], cursor: string, hasMore: boolean) => {
@@ -1032,6 +1095,15 @@ export default function AgentChat({ demo, locale }: StudioProps) {
     if (stickBottomRef.current) scrollToBottom();
   }, [messages.length, scrollToBottom]);
 
+  // Execute cross-conversation or post-search message jump once target messages load
+  useEffect(() => {
+    const targetId = pendingCrossJumpRef.current;
+    if (!targetId || msgLoading || searchOpen || tasksOpen) return;
+    if (!messages.some(m => m.id === targetId)) return;
+    pendingCrossJumpRef.current = "";
+    requestAnimationFrame(() => scrollToMessage(targetId));
+  }, [messages, msgLoading, searchOpen, tasksOpen, scrollToMessage]);
+
   const send = useCallback(async () => {
     const text = input.trim();
     if (!text || !activeId || sending) return;
@@ -1113,14 +1185,17 @@ export default function AgentChat({ demo, locale }: StudioProps) {
       };
     });
     const humanCandidates: Candidate[] = activeHumans
-      .filter(m => !!m.handle)
-      .map(m => ({
-        value: m.handle!,
-        label: "@" + m.handle,
-        hint: m.display_name ? t("人类成员 · ", "Human · ") + m.display_name : t("人类成员", "Human"),
-        avatar: m.display_name || m.handle!,
-        kind: "human",
-      }));
+      .filter(m => !!(m.handle || m.display_name))
+      .map(m => {
+        const key = (m.handle || m.display_name || "").trim();
+        return {
+          value: key,
+          label: "@" + key,
+          hint: m.display_name && m.handle ? t("在室成员 · ", "In room · ") + m.display_name : t("在室成员", "In room"),
+          avatar: m.display_name || key,
+          kind: "human",
+        };
+      });
     const seen = new Set<string>();
     return [...humanCandidates, ...agentCandidates]
       .filter(c => {
@@ -1135,14 +1210,84 @@ export default function AgentChat({ demo, locale }: StudioProps) {
     mentionQuery === "" || mentionQuery === "@全体成员 " || "all".startsWith(mentionQuery.toLowerCase()) || "全体成员".startsWith(mentionQuery)
   );
 
+  const slashCandidates = useMemo(() => {
+    const q = slashQuery.trim().toLowerCase();
+    const docs: { id: string; title: string; hint: string }[] = [];
+    const seen = new Set<string>();
+    for (const m of messages) {
+      for (const r of (m.references ?? [])) {
+        if (r && !seen.has(r)) {
+          seen.add(r);
+          docs.push({ id: r, title: r, hint: t("本室已引用", "Referenced") });
+        }
+      }
+    }
+    const builtIn = [
+      { id: "decision-summary", title: t("当前工作室决策摘要", "Studio decision summary"), hint: t("快捷指令", "Command") },
+      { id: "recent-diff", title: t("最近代码变更 Diff", "Recent code diff"), hint: t("快捷指令", "Command") },
+    ];
+    for (const b of builtIn) if (!seen.has(b.title)) docs.push(b);
+    return docs.filter(d => !q || d.title.toLowerCase().includes(q)).slice(0, 8);
+  }, [messages, slashQuery, t]);
+
   function handleInput(value: string, caret: number) {
     setInput(value);
-    const m = /@([^\s@]*)$/.exec(value.slice(0, caret));
+    const slice = value.slice(0, caret);
+    const m = /@([^\s@]*)$/.exec(slice);
     if (m) {
       setMentionQuery(m[1]);
+      setMentionIdx(0);
       setMentionOpen(true);
+      setSlashOpen(false);
+      return;
+    }
+    setMentionOpen(false);
+    const sm = /(?:^|\s)\/([^\s/]*)$/.exec(slice);
+    if (sm) {
+      setSlashQuery(sm[1]);
+      setSlashIdx(0);
+      setSlashOpen(true);
     } else {
-      setMentionOpen(false);
+      setSlashOpen(false);
+    }
+  }
+
+  function insertSlashRef(title: string) {
+    const el = textareaRef.current;
+    const caret = el?.selectionStart ?? input.length;
+    const before = input.slice(0, caret).replace(/\/([^\s/]*)$/, "");
+    const insert = `[[${title}]] `;
+    setInput(before + insert + input.slice(caret));
+    setSlashOpen(false);
+    requestAnimationFrame(() => {
+      const pos = before.length + insert.length;
+      el?.focus();
+      el?.setSelectionRange(pos, pos);
+    });
+  }
+
+  async function replyToQuestion(orig: ChatMessage, answer: string) {
+    const clean = answer.trim();
+    if (!clean || !activeId || sending) return;
+    const text = (orig.from_agent && orig.from_agent !== "human" ? `@${orig.from_agent} ` : "") + t("回答：", "Answer: ") + clean;
+    setSending(true);
+    try {
+      if (demo) {
+        const msg: ChatMessage = {
+          id: "local-" + Date.now(), conversation_id: activeId, room: activeId,
+          kind: "chat", status: "open", from_agent: "human", body: text, at: new Date().toISOString(), reply_to_id: orig.id,
+        };
+        setMessages(prev => [...prev, msg]);
+      } else {
+        const msg = await postMessage(activeId, { body: text, reply_to_id: orig.id });
+        setMessages(prev => (prev.some(m => m.id === msg.id) ? prev : [...prev, msg]));
+        void refreshConversations();
+      }
+      setQaDrafts(prev => ({ ...prev, [orig.id]: "" }));
+    } catch (e) {
+      setError(errText(e));
+    } finally {
+      setSending(false);
     }
   }
 
@@ -1162,19 +1307,31 @@ export default function AgentChat({ demo, locale }: StudioProps) {
   }
 
   function onKeyDown(e: KeyboardEvent<HTMLTextAreaElement>) {
-    if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+    if (e.nativeEvent.isComposing) return;
+    if (mentionOpen) {
+      const total = (mentionAllVisible ? 1 : 0) + mentionCandidates.length;
+      if (e.key === "ArrowDown" && total > 0) { e.preventDefault(); setMentionIdx(i => (i + 1) % total); return; }
+      if (e.key === "ArrowUp" && total > 0) { e.preventDefault(); setMentionIdx(i => (i - 1 + total) % total); return; }
+      if ((e.key === "Enter" || e.key === "Tab") && total > 0) {
+        e.preventDefault();
+        if (mentionAllVisible && mentionIdx === 0) insertMention("all");
+        else {
+          const picked = mentionCandidates[mentionIdx - (mentionAllVisible ? 1 : 0)] ?? mentionCandidates[0];
+          if (picked) insertMention(picked.value);
+        }
+        return;
+      }
+    }
+    if (slashOpen && slashCandidates.length > 0) {
+      if (e.key === "ArrowDown") { e.preventDefault(); setSlashIdx(i => (i + 1) % slashCandidates.length); return; }
+      if (e.key === "ArrowUp") { e.preventDefault(); setSlashIdx(i => (i - 1 + slashCandidates.length) % slashCandidates.length); return; }
+      if (e.key === "Enter" || e.key === "Tab") { e.preventDefault(); insertSlashRef(slashCandidates[slashIdx]?.title ?? slashCandidates[0].title); return; }
+    }
+    if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
-      if (mentionOpen && mentionAllVisible) {
-        insertMention("all");
-        return;
-      }
-      if (mentionOpen && mentionCandidates.length > 0) {
-        insertMention(mentionCandidates[0].value);
-        return;
-      }
       void send();
     }
-    if (e.key === "Escape") { setMentionOpen(false); setReplyTarget(null); }
+    if (e.key === "Escape") { setMentionOpen(false); setSlashOpen(false); setCollabPop(null); setReplyTarget(null); }
   }
 
   async function reloadActiveConversation(id: string) {
@@ -1378,6 +1535,28 @@ export default function AgentChat({ demo, locale }: StudioProps) {
       agentMembers(c).some(h => h.toLowerCase().includes(q)),
     );
   }, [conversations, query]);
+
+  const convsByAgent = useMemo(() => {
+    const groups = new Map<string, { handle: string; label: string; convs: Conversation[] }>();
+    for (const c of filtered) {
+      const ags = agentMembers(c);
+      const list = ags.length ? ags : ["unassigned"];
+      for (const h of list) {
+        const k = h.toLowerCase();
+        if (!groups.has(k)) {
+          const prof = agentByHandle.get(k);
+          groups.set(k, {
+            handle: k,
+            label: k === "unassigned" ? t("纯人协作", "Humans only") : `@${prof?.display_name || h}`,
+            convs: [],
+          });
+        }
+        const grp = groups.get(k)!;
+        if (!grp.convs.some(x => x.id === c.id)) grp.convs.push(c);
+      }
+    }
+    return [...groups.values()].sort((a, b) => b.convs.length - a.convs.length);
+  }, [agentByHandle, filtered, t]);
 
   // Virtualized sidebar: only render rows near the scroll viewport.
   const CONV_ROW = 54;
@@ -1790,10 +1969,16 @@ export default function AgentChat({ demo, locale }: StudioProps) {
     return <div key={m.id} id={"xm-msg-" + m.id} className="xm-msg-row">
       {showDay && <div className="xm-day"><span>{new Date(m.at).toLocaleDateString(locale.lang === "en" ? "en-US" : "zh-CN", { month: "short", day: "numeric", weekday: "short" })}</span></div>}
       <div className={"xm-msg" + (mine ? " is-mine" : "") + (retracted ? " is-retracted" : "")}>
-        {!mine && <Avatar name={m.from_agent} size={30} />}
+        {!mine && <button type="button" className="xm-av-btn" aria-label={t("查看协作者详情", "View collaborator")} onClick={() => {
+          const prof = agentByHandle.get(m.from_agent.toLowerCase());
+          setCollabPop({ kind: prof ? "agent" : "human", handle: m.from_agent, name: prof?.display_name || m.from_agent, online: prof?.online, role: prof ? (prof.owner_name || t("智能体", "Agent")) : t("在室成员", "In room") });
+        }}><Avatar name={m.from_agent} size={30} online={agentByHandle.get(m.from_agent.toLowerCase())?.online} /></button>}
         <div className="xm-bubble-wrap">
           <div className="xm-msg-meta">
-            {!mine && <strong>@{m.from_agent}</strong>}
+            {!mine && <button type="button" className="xm-author-btn" onClick={() => {
+              const prof = agentByHandle.get(m.from_agent.toLowerCase());
+              setCollabPop({ kind: prof ? "agent" : "human", handle: m.from_agent, name: prof?.display_name || m.from_agent, online: prof?.online, role: prof ? (prof.owner_name || t("智能体", "Agent")) : t("在室成员", "In room") });
+            }}><strong>@{m.from_agent}</strong></button>}
             {kindText && !retracted && <span className={"xm-kchip is-" + m.kind}>{kindText}</span>}
             {!mine && !retracted && (isBroadcast(m) ? <span className="xm-route">{t("广播", "Broadcast")}</span> : rec.length > 0 && <span className="xm-route">→ {rec.join("、")}</span>)}
             <time>{clock(m.at)}</time>
@@ -1817,8 +2002,31 @@ export default function AgentChat({ demo, locale }: StudioProps) {
                 </div>;
           })() : null}
           <div className={"xm-bubble" + (isTaskCard ? " is-task" : "") + (retracted ? " is-retracted" : "")}>
-            {retracted ? t("此消息已撤回", "This message was retracted") : renderBody(m.body, bodyMentionRegex)}
+            {retracted ? t("此消息已撤回", "This message was retracted") : renderRichMessageBody(m.body, bodyMentionRegex, locale.lang !== "en")}
           </div>
+          {!retracted && m.kind === "question" && (() => {
+            const opts = extractInlineOptions(m.body);
+            const draft = qaDrafts[m.id] ?? "";
+            return <div className="xm-qa-card">
+              <div className="xm-qa-head"><strong>{t("问答选择", "Question")}</strong><span>{t("直接回复原提问 Agent", "Replies directly to sender")}</span></div>
+              {opts.length > 0 && <div className="xm-qa-opts">
+                {opts.map((opt, oi) => (
+                  <button key={oi} type="button" className="xm-qa-opt" disabled={sending} onClick={() => void replyToQuestion(m, opt)}>
+                    <i>{oi + 1}</i><span>{opt}</span>
+                  </button>
+                ))}
+              </div>}
+              <div className="xm-qa-free">
+                <input
+                  value={draft}
+                  onChange={e => setQaDrafts(prev => ({ ...prev, [m.id]: e.target.value }))}
+                  onKeyDown={e => { if (e.key === "Enter" && !e.nativeEvent.isComposing) { e.preventDefault(); void replyToQuestion(m, draft); } }}
+                  placeholder={t("或输入你的回答 / 补充说明…", "Or type your answer…")}
+                />
+                <button type="button" disabled={!draft.trim() || sending} onClick={() => void replyToQuestion(m, draft)}>{t("发送回答", "Reply")}</button>
+              </div>
+            </div>;
+          })()}
           {!retracted && (m.references?.length || m.sources?.length) ? <div className="xm-cites">
             {m.references?.length ? <div className="xm-cite-row">
               <span className="xm-cite-label">{t("引用", "Refs")}</span>
@@ -1855,12 +2063,37 @@ export default function AgentChat({ demo, locale }: StudioProps) {
       </div>
       <div className="xm-search">
         <Icon name="search" size={15} />
-        <input value={query} onChange={e => setQuery(e.target.value)} placeholder={t("搜索会话或 Agent", "Search conversations or agents")} />
+        <input value={query} onChange={e => setQuery(e.target.value)} placeholder={t("搜索会话标题或 Agent", "Search conversations or agents")} />
+      </div>
+      <div className="xm-side-mode" role="tablist" aria-label={t("会话分组方式", "Conversation grouping")}>
+        <button type="button" role="tab" aria-selected={sideMode === "recent"} className={sideMode === "recent" ? "is-on" : ""} onClick={() => setSideMode("recent")}>{t("最近会话", "Recent")}</button>
+        <button type="button" role="tab" aria-selected={sideMode === "agents"} className={sideMode === "agents" ? "is-on" : ""} onClick={() => setSideMode("agents")}>{t("按智能体", "By agent")}</button>
       </div>
       <div className="xm-conv-list" ref={convListRef}>
         {convLoading && conversations.length === 0 && [0, 1, 2, 3].map(i => <div key={i} className="xm-skel-row"><i className="xm-skel-av" /><div><i className="xm-skel-line" style={{ width: "55%" }} /><i className="xm-skel-line" style={{ width: "80%" }} /></div></div>)}
         {!convLoading && filtered.length === 0 && <div className="xm-empty-list">{t("还没有会话，点右上角 + 开始", "No conversations yet. Tap + to start.")}</div>}
-        {filtered.length > 0 && <div className="xm-conv-vlist" role="list" style={{ height: filtered.length * CONV_ROW }}>
+        {sideMode === "agents" && filtered.length > 0 && <div className="xm-ag-tree">
+          {convsByAgent.map(g => {
+            const folded = Boolean(collapsedSideAgents[g.handle]);
+            return <div key={g.handle} className="xm-ag-group">
+              <button type="button" className="xm-ag-head" aria-expanded={!folded} onClick={() => setCollapsedSideAgents(prev => ({ ...prev, [g.handle]: !folded }))}>
+                <span>{folded ? "▸" : "▾"}</span>
+                <strong>{g.label}</strong>
+                <small>{g.convs.length} {t("个会话", "")}</small>
+              </button>
+              {!folded && <div className="xm-ag-items">
+                {g.convs.map(c => {
+                  const title = c.title || kindLabel(c.kind, t);
+                  return <button key={c.id} type="button" className={"xm-ag-conv" + (c.id === activeId ? " is-active" : "")} title={title} onClick={() => { setMobileThread(true); void selectConversation(c.id); }}>
+                    <span className="xm-line-1">{title}</span>
+                    <time>{clock(c.last_at || c.updated_at)}</time>
+                  </button>;
+                })}
+              </div>}
+            </div>;
+          })}
+        </div>}
+        {sideMode === "recent" && filtered.length > 0 && <div className="xm-conv-vlist" role="list" style={{ height: filtered.length * CONV_ROW }}>
           {visibleConvs.map((c, vi) => {
           const title = c.title || kindLabel(c.kind, t);
           const ag = agentMembers(c)[0] || title;
@@ -2321,7 +2554,12 @@ export default function AgentChat({ demo, locale }: StudioProps) {
                 return <button key={m.id || i} className="xm-search-hit" onClick={() => {
                   setSearchOpen(false);
                   setSearchQuery("");
-                  if (cid && cid !== activeId) void selectConversation(cid);
+                  if (cid && cid !== activeId) {
+                    if (m.id) pendingCrossJumpRef.current = m.id;
+                    void selectConversation(cid);
+                  } else if (m.id) {
+                    requestAnimationFrame(() => scrollToMessage(m.id));
+                  }
                 }}>
                   <span className="xm-search-meta">{who} · {clock(m.at)} · {hit.conversation_title || (cid === activeId ? (active.title || kindLabel(active.kind, t)) : kindLabel(hit.conversation_kind || "", t))}{msgKindLabel(m.kind, t) ? " · " + msgKindLabel(m.kind, t) : ""}</span>
                   <span className="xm-search-snippet"><Snippet text={m.body} q={searchQuery.trim()} /></span>
@@ -2366,18 +2604,45 @@ export default function AgentChat({ demo, locale }: StudioProps) {
 
         {error && <div className="xm-err" role="alert">{error}</div>}
         <footer className="xm-composer">
-          {mentionOpen && (mentionAllVisible || mentionCandidates.length > 0) && <div className="xm-mentions" role="listbox">
-            <div className="xm-mentions-head">{t("选择要 @ 的成员或 Agent（Agent 只在被 @ 时唤醒）", "Mention a member or agent (agents are woken only when mentioned)")}</div>
-            {mentionAllVisible && <button role="option" aria-selected="false" onClick={() => insertMention("all")}>
-              <span className="xm-av xm-h0" style={{ width: 22, height: 22, fontSize: 10, display: "inline-flex", alignItems: "center", justifyContent: "center", borderRadius: "50%" }}>全</span>
+          {collabPop && <div className="xm-collab-pop" role="dialog" aria-label={t("协作者信息", "Collaborator")}>
+            <Avatar name={collabPop.name} size={40} online={collabPop.online} />
+            <div className="xm-collab-meta">
+              <strong>{collabPop.name}</strong>
+              <small>@{collabPop.handle} · {collabPop.role || t("在室成员", "Member")}</small>
+            </div>
+            <div className="xm-collab-acts">
+              <button type="button" className="xm-digest-btn is-on" onClick={() => { insertMention(collabPop.handle); setCollabPop(null); }}>@ {t("提及", "Mention")}</button>
+              <button type="button" className="xm-icon-btn" aria-label={t("关闭", "Close")} onClick={() => setCollabPop(null)}><Icon name="close" size={14} /></button>
+            </div>
+          </div>}
+          {mentionOpen && <div className="xm-mentions" role="listbox">
+            <div className="xm-mentions-head">{t("仅列出已在当前工作室的成员与智能体（没在室不能 @）", "Only members in this studio can be mentioned")}</div>
+            {mentionAllVisible && <button role="option" className={mentionIdx === 0 ? "is-focus" : ""} aria-selected={mentionIdx === 0} onClick={() => insertMention("all")}>
+              <span className="xm-av xm-h0" style={{ width: 22, height: 22, fontSize: 12, display: "inline-flex", alignItems: "center", justifyContent: "center", borderRadius: "50%" }}>全</span>
               <span>@all · {t("全体成员", "Everyone")}</span>
               <small>{t("仅群主和管理员可用", "Owner/admin only")}</small>
             </button>}
-            {mentionCandidates.map(c => (
-              <button key={c.kind + ":" + c.value} role="option" aria-selected="false" onClick={() => insertMention(c.value)}>
+            {mentionCandidates.map((c, ci) => {
+              const rowIdx = ci + (mentionAllVisible ? 1 : 0);
+              return <button key={c.kind + ":" + c.value} role="option" className={mentionIdx === rowIdx ? "is-focus" : ""} aria-selected={mentionIdx === rowIdx} onClick={() => insertMention(c.value)}>
                 <Avatar name={c.avatar} size={22} online={c.online} />
                 <span>{c.label}</span>
                 <small>{c.hint}</small>
+              </button>;
+            })}
+            {!mentionAllVisible && mentionCandidates.length === 0 && <div className="xm-mentions-empty">{t("当前工作室内没有匹配成员；未加入本室的人不能直接 @。", "No matching member inside this studio.")}</div>}
+            <div className="xm-mentions-foot">
+              <span>{t("不在本室的成员？", "Not in this studio?")}</span>
+              <button type="button" onClick={() => { setMentionOpen(false); setMembersOpen(true); }}>{t("去添加成员入室", "Add members")}</button>
+            </div>
+          </div>}
+          {slashOpen && slashCandidates.length > 0 && <div className="xm-mentions" role="listbox">
+            <div className="xm-mentions-head">{t("快捷引用文档或上下文（↑↓ 选择 · Enter 插入）", "Quick cite context")}</div>
+            {slashCandidates.map((sc, si) => (
+              <button key={sc.id} role="option" className={slashIdx === si ? "is-focus" : ""} aria-selected={slashIdx === si} onClick={() => insertSlashRef(sc.title)}>
+                <Icon name="folder" size={14} />
+                <span>{sc.title}</span>
+                <small>{sc.hint}</small>
               </button>
             ))}
           </div>}

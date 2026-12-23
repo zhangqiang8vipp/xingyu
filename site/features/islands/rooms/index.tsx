@@ -30,6 +30,7 @@ import {
 import ChoiceCard from "./choice-card";
 import CommandDeck from "./command-deck";
 import Composer, { type ConsoleTarget } from "./composer";
+import DiffViewer, { parseUnifiedDiff, type ParsedDiffFile } from "../diff-viewer";
 import { demoRoomSnapshot } from "./demo";
 import DeleteRoomDialog from "./delete-room-dialog";
 import DispatchBoard from "./dispatch-board";
@@ -138,6 +139,9 @@ export default function Rooms(props: StudioProps) {
   const [stage, setStage] = useState<"desk" | "timeline" | "lanes" | "decisions">("timeline");
   const [selectedAgent, setSelectedAgent] = useState("");
   const [selectedNode, setSelectedNode] = useState("");
+  const [selectedSession, setSelectedSession] = useState("");
+  const [roomSearchOpen, setRoomSearchOpen] = useState(false);
+  const [roomSearchQuery, setRoomSearchQuery] = useState("");
   const [stepCursorState, setStepCursorState] = useState<{ agent: string; value: number }>({ agent: "", value: -1 });
   const [freePromptState, setFreePromptState] = useState<{ agent: string; value: boolean }>({ agent: "", value: false });
 
@@ -184,6 +188,7 @@ export default function Rooms(props: StudioProps) {
     };
   }, [demo]);
   const [inspectorTab, setInspectorTab] = useState<"diff" | "locks" | "env">("diff");
+  const [diffOverlayOpen, setDiffOverlayOpen] = useState(false);
   const canvasRef = useRef<HTMLDivElement>(null);
   const [feedAllFolded, setFeedAllFolded] = useState(false);
 
@@ -385,7 +390,7 @@ export default function Rooms(props: StudioProps) {
   const roomAskSummary = useMemo(() => {
     const activeRoom = room || rooms[0] || "main";
     const lines = [
-      `# 多端协作房间 #${activeRoom}`,
+      `# 多端协作工作室 #${activeRoom}`,
       activeProfile
         ? `当前聚焦智能体：@${activeProfile.agent}（状态：${activeProfile.state}，终端：${activeProfile.primaryNode || "local"}，摘要：${activeProfile.currentHeadline}）`
         : "",
@@ -503,6 +508,27 @@ export default function Rooms(props: StudioProps) {
     }
     return [...fileMap.values()];
   }, [activeAgentName, data?.messages, stage]);
+
+  // Extract real unified diff patches from room message fences for Diff2Html-style review
+  const roomParsedPatches = useMemo<ParsedDiffFile[]>(() => {
+    const out: ParsedDiffFile[] = [];
+    const seen = new Set<string>();
+    const liveMsgs = (data?.messages ?? []).filter(m => !m.retracted && !m.rewind_event);
+    for (const m of liveMsgs) {
+      const re = /```(?:diff|patch)\n([\s\S]*?)```/gi;
+      let match: RegExpExecArray | null;
+      while ((match = re.exec(m.body || "")) !== null) {
+        for (const f of parseUnifiedDiff(match[1], `${m.from_agent || "agent"}.diff`)) {
+          const key = f.path + ":" + f.add + ":" + f.del;
+          if (!seen.has(key)) {
+            seen.add(key);
+            out.push(f);
+          }
+        }
+      }
+    }
+    return out;
+  }, [data?.messages]);
 
   // Aggregate live CLI sessions across all 4 endpoints for Right Inspector Tab 3 ("终端")
   const liveCliWindows = useMemo(() => {
@@ -987,6 +1013,18 @@ export default function Rooms(props: StudioProps) {
     return combined.sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
   }, [activeAgentName, data]);
 
+  const roomSearchNeedle = roomSearchQuery.trim().toLowerCase();
+  const matchesRoomFilter = useCallback((m: Message) => {
+    if (selectedSession && (m.session || "") !== selectedSession) return false;
+    if (!roomSearchNeedle) return true;
+    const hay = `${m.body || ""} ${m.session_title || ""} ${m.session || ""} ${m.from_agent || ""}`.toLowerCase();
+    return hay.includes(roomSearchNeedle);
+  }, [roomSearchNeedle, selectedSession]);
+  const filteredDeskMessages = useMemo(
+    () => deskThreadMessages.filter(matchesRoomFilter),
+    [deskThreadMessages, matchesRoomFilter],
+  );
+
   const currentStepId = currentStepMsg?.id;
   // 回看步骤时保留定位，避免实时消息刷新把阅读位置拉回末尾。
   useEffect(() => {
@@ -1104,9 +1142,16 @@ export default function Rooms(props: StudioProps) {
               onSelectAgent={(ag, nodeId) => {
                 setSelectedAgent(ag);
                 setSelectedNode(nodeId || "");
+                setSelectedSession("");
                 setStage("desk");
               }}
-              onSelectStage={s => setStage(s)}
+              onSelectSession={(ag, sessId, nodeId) => {
+                setSelectedAgent(ag);
+                setSelectedNode(nodeId || "");
+                setSelectedSession(prev => (prev === sessId ? "" : sessId));
+                setStage("desk");
+              }}
+              onSelectStage={s => { setSelectedSession(""); setStage(s); }}
               onToggleCollapse={() => setLeftCollapsed(v => !v)}
             />
           )}
@@ -1169,10 +1214,49 @@ export default function Rooms(props: StudioProps) {
                     </button>
                   );
                 })}
+                {roomSearchOpen ? (
+                  <div className="rm-search-inline">
+                    <input
+                      autoFocus
+                      value={roomSearchQuery}
+                      onChange={e => setRoomSearchQuery(e.target.value)}
+                      onKeyDown={e => { if (e.key === "Escape") { setRoomSearchOpen(false); setRoomSearchQuery(""); } }}
+                      placeholder={t("搜会话标题或正文…", "Search title or content…")}
+                    />
+                    {roomSearchQuery && (
+                      <small>{(stage === "desk" ? filteredDeskMessages : data.messages.filter(matchesRoomFilter)).length}</small>
+                    )}
+                    <button
+                      type="button"
+                      aria-label={t("关闭搜索", "Close search")}
+                      onClick={() => { setRoomSearchOpen(false); setRoomSearchQuery(""); }}
+                    >×</button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    className="rm-member-fold-btn"
+                    onClick={() => setRoomSearchOpen(true)}
+                    title={t("搜索当前工作室消息内容与会话标题", "Search room content and session titles")}
+                  >
+                    {t("搜索", "Search")}
+                  </button>
+                )}
+                {selectedSession && (
+                  <button
+                    type="button"
+                    className="rm-member-chip is-active"
+                    onClick={() => setSelectedSession("")}
+                    title={t("点击清除会话筛选", "Clear session filter")}
+                  >
+                    <span>{selectedSession.slice(0, 14)} ×</span>
+                  </button>
+                )}
                 {stage === "timeline" && (
                   <button
                     type="button"
                     className="rm-member-fold-btn"
+                    style={{ marginLeft: 0 }}
                     onClick={() => setFeedAllFolded(v => !v)}
                     title={feedAllFolded ? t("展开全员对话详情", "Expand all turns") : t("将全部对话折叠为单行摘要", "Fold all turns to 1 line")}
                   >
@@ -1284,13 +1368,13 @@ export default function Rooms(props: StudioProps) {
               {data && stage === "desk" && (() => {
                 const deskLive = activeProfile?.liveStream;
                 const matchedOnThread = deskLive
-                  ? deskThreadMessages.some(m => matchLiveStream(m)?.agent === deskLive.agent)
+                  ? filteredDeskMessages.some(m => matchLiveStream(m)?.agent === deskLive.agent)
                   : false;
-                if (deskThreadMessages.length > 0 || deskLive) {
+                if (filteredDeskMessages.length > 0 || (deskLive && !roomSearchNeedle)) {
                   let lastDeskSess = "";
                   return (
                     <div className="rm-thread">
-                      {deskThreadMessages.map((msg, idx) => {
+                      {filteredDeskMessages.map((msg, idx) => {
                         const sessKey = `${msg.room}::${msg.session || "default"}`;
                         const showDivider = sessKey !== lastDeskSess;
                         lastDeskSess = sessKey;
@@ -1311,7 +1395,7 @@ export default function Rooms(props: StudioProps) {
                               message={msg}
                               liveStream={matchLiveStream(msg)}
                               variant="desk"
-                              hasLaterSteps={idx < deskThreadMessages.length - 1}
+                              hasLaterSteps={idx < filteredDeskMessages.length - 1}
                               lang={lang}
                               t={t}
                               canPost={data.can_post}
@@ -1364,6 +1448,7 @@ export default function Rooms(props: StudioProps) {
                 ordered.forEach((msg, idx) => {
                   if (msg.rewind_event) return;
                   if (isRedundantHandoff(msg, ordered, data.live_streams)) return;
+                  if (!matchesRoomFilter(msg)) return;
                   if (msg.retracted && msg.retract_batch_id) {
                     const last = timelineNodes[timelineNodes.length - 1];
                     if (last && last.type === "batch" && last.batchId === msg.retract_batch_id) {
@@ -1631,10 +1716,18 @@ export default function Rooms(props: StudioProps) {
               </div>
 
               <div className="rm-insp-body">
-                {/* Tab 1: Minimal Diff File Tree */}
+                {/* Tab 1: Diff2Html-inspired File Summary & Interactive Patch Preview */}
                 {inspectorTab === "diff" && (
                   <div className="rm-insp-sec">
-                    {!aggregatedDiffFiles.length ? (
+                    {roomParsedPatches.length > 0 && (
+                      <DiffViewer
+                        files={roomParsedPatches}
+                        compact
+                        zh={zh}
+                        onExpandSplit={() => setDiffOverlayOpen(true)}
+                      />
+                    )}
+                    {!aggregatedDiffFiles.length && roomParsedPatches.length === 0 ? (
                       <p className="rm-meta-quiet">{t("暂无代码变更统计", "No modified files recorded yet")}</p>
                     ) : (
                       aggregatedDiffFiles.map(f => {
@@ -1843,6 +1936,29 @@ export default function Rooms(props: StudioProps) {
             );
           }}
         />
+      )}
+
+      {diffOverlayOpen && roomParsedPatches.length > 0 && (
+        <div
+          className="rm-modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label={t("代码变更对比", "Code diff review")}
+          onClick={() => setDiffOverlayOpen(false)}
+        >
+          <div
+            style={{ width: "min(1120px, 94vw)", maxHeight: "86vh", background: "var(--paper)", borderRadius: 14, border: "1px solid var(--rule)", padding: 14, display: "flex", flexDirection: "column", gap: 10 }}
+            onClick={e => e.stopPropagation()}
+          >
+            <div className="rm-between">
+              <strong style={{ fontSize: 14 }}>{t("代码变更对比（Diff2Html 视图）", "Code Diff Review")}</strong>
+              <button type="button" className="rm-text-btn" onClick={() => setDiffOverlayOpen(false)}>
+                {t("关闭", "Close")}
+              </button>
+            </div>
+            <DiffViewer files={roomParsedPatches} defaultMode="split" zh={zh} />
+          </div>
+        </div>
       )}
     </div>
   );

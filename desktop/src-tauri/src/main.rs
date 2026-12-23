@@ -583,6 +583,13 @@ fn studio_api(method: String, path: String, body: Option<serde_json::Value>) -> 
                 None => req.send_string(""),
             }
         }
+        "PUT" => {
+            let req = agent.put(&url).set("Authorization", &auth).set("Accept", "application/json");
+            match body {
+                Some(b) => req.send_json(b),
+                None => req.send_string(""),
+            }
+        }
         "DELETE" => {
             let req = agent.delete(&url).set("Authorization", &auth).set("Accept", "application/json");
             match body {
@@ -680,7 +687,7 @@ fn studio_sse_start(app: AppHandle) -> Result<(), String> {
 }
 
 /// Open the unified cloud workspace in the system browser for a given studio view.
-/// Lets the desktop node act as the entry point for Agent Desk (chat), War Room and knowledge.
+/// Lets the desktop node act as the entry point for Agent Desk (chat), Studio Room and knowledge.
 #[tauri::command]
 fn open_studio_view(view: String) -> Result<String, String> {
     let cfg = read_config();
@@ -872,7 +879,7 @@ fn spawn_relay(state: &AppState) -> Result<(), String> {
             return Err(msg);
         }
         if config_projects(&cfg).is_empty() {
-            let msg = "缺少项目映射：请至少绑定一个 项目房间 → 本地目录".to_string();
+            let msg = "缺少项目映射：请至少绑定一个 项目工作室 → 本地目录".to_string();
             inner.last_error = Some(msg.clone());
             return Err(msg);
         }
@@ -935,7 +942,254 @@ fn api_base(cfg: &serde_json::Value) -> Option<String> {
     }
     let b = raw.trim_end_matches('/');
     let b = b.strip_suffix("/mcp").unwrap_or(b).trim_end_matches('/');
+    if b.ends_with("/api/engine/api/v1") || b.ends_with("/api/v1") {
+        return Some(b.to_string());
+    }
+    let lower = b.to_lowercase();
+    if (lower.starts_with("http://127.0.0.1:8080")
+        || lower.starts_with("http://localhost:8080")
+        || lower.starts_with("http://127.0.0.1:17890")
+        || lower.starts_with("http://localhost:17890"))
+        && !lower.contains("/api/engine")
+    {
+        return Some(format!("{b}/api/v1"));
+    }
     Some(format!("{b}/api/engine/api/v1"))
+}
+
+fn run_git_silent(dir: &PathBuf, args: &[&str]) -> Option<String> {
+    let mut cmd = Command::new("git");
+    cmd.args(["-c", "core.quotepath=false"])
+        .args(args)
+        .current_dir(dir)
+        .env("LC_ALL", "C")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        cmd.creation_flags(0x08000000);
+    }
+    let out = cmd.output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    Some(String::from_utf8_lossy(&out.stdout).to_string())
+}
+
+fn parse_unified_diff_files(raw: &str) -> Vec<serde_json::Value> {
+    let mut files: Vec<serde_json::Value> = Vec::new();
+    let mut cur_path = String::new();
+    let mut cur_tag = "M".to_string();
+    let mut cur_add: usize = 0;
+    let mut cur_del: usize = 0;
+    let mut cur_rows: Vec<serde_json::Value> = Vec::new();
+    let mut old_ln: usize = 0;
+    let mut new_ln: usize = 0;
+    let mut in_hunk = false;
+
+    let flush = |files: &mut Vec<serde_json::Value>,
+                 path: &mut String,
+                 tag: &mut String,
+                 add: &mut usize,
+                 del: &mut usize,
+                 rows: &mut Vec<serde_json::Value>| {
+        if !path.is_empty() {
+            files.push(serde_json::json!({
+                "path": path.clone(),
+                "tag": tag.clone(),
+                "add": *add,
+                "del": *del,
+                "rows": rows.clone(),
+            }));
+        }
+        path.clear();
+        *tag = "M".to_string();
+        *add = 0;
+        *del = 0;
+        rows.clear();
+    };
+
+    for line in raw.lines() {
+        if let Some(rest) = line.strip_prefix("diff --git ") {
+            flush(&mut files, &mut cur_path, &mut cur_tag, &mut cur_add, &mut cur_del, &mut cur_rows);
+            in_hunk = false;
+            if let Some(idx) = rest.rfind(" b/") {
+                cur_path = rest[idx + 3..].trim().to_string();
+            } else {
+                cur_path = rest.split_whitespace().last().unwrap_or("").trim_start_matches("b/").to_string();
+            }
+            continue;
+        }
+        if line.starts_with("new file mode") {
+            cur_tag = "A".to_string();
+            continue;
+        }
+        if line.starts_with("deleted file mode") {
+            cur_tag = "D".to_string();
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix("@@ ") {
+            in_hunk = true;
+            if let Some(end) = rest.find(" @@") {
+                let header = &rest[..end];
+                for part in header.split_whitespace() {
+                    if let Some(o) = part.strip_prefix('-') {
+                        old_ln = o.split(',').next().and_then(|s| s.parse::<usize>().ok()).unwrap_or(1);
+                    } else if let Some(n) = part.strip_prefix('+') {
+                        new_ln = n.split(',').next().and_then(|s| s.parse::<usize>().ok()).unwrap_or(1);
+                    }
+                }
+            }
+            if !cur_rows.is_empty() && cur_rows.len() < 400 {
+                cur_rows.push(serde_json::json!({ "t": "hunk", "o": serde_json::Value::Null, "n": serde_json::Value::Null, "c": line }));
+            }
+            continue;
+        }
+        if !in_hunk || cur_rows.len() >= 400 {
+            continue;
+        }
+        if let Some(c) = line.strip_prefix('+') {
+            cur_add += 1;
+            cur_rows.push(serde_json::json!({ "t": "add", "o": serde_json::Value::Null, "n": new_ln, "c": c }));
+            new_ln += 1;
+        } else if let Some(c) = line.strip_prefix('-') {
+            cur_del += 1;
+            cur_rows.push(serde_json::json!({ "t": "del", "o": old_ln, "n": serde_json::Value::Null, "c": c }));
+            old_ln += 1;
+        } else if let Some(c) = line.strip_prefix(' ') {
+            cur_rows.push(serde_json::json!({ "t": "ctx", "o": old_ln, "n": new_ln, "c": c }));
+            old_ln += 1;
+            new_ln += 1;
+        }
+    }
+    flush(&mut files, &mut cur_path, &mut cur_tag, &mut cur_add, &mut cur_del, &mut cur_rows);
+    files
+}
+
+#[tauri::command]
+fn get_project_git_diff(project_dir: String) -> Result<serde_json::Value, String> {
+    let dir = PathBuf::from(project_dir.trim());
+    if !dir.is_dir() {
+        return Err(format!("项目目录不存在：{}", dir.display()));
+    }
+    let branch = run_git_silent(&dir, &["rev-parse", "--abbrev-ref", "HEAD"])
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "HEAD".to_string());
+
+    let mut worktrees: Vec<serde_json::Value> = Vec::new();
+    if let Some(wt_raw) = run_git_silent(&dir, &["worktree", "list", "--porcelain"]) {
+        let mut wt_path = String::new();
+        let mut wt_head = String::new();
+        let mut wt_branch = String::new();
+        for line in wt_raw.lines() {
+            if let Some(p) = line.strip_prefix("worktree ") {
+                if !wt_path.is_empty() {
+                    worktrees.push(serde_json::json!({ "path": wt_path, "head": wt_head, "branch": wt_branch }));
+                }
+                wt_path = p.trim().to_string();
+                wt_head.clear();
+                wt_branch.clear();
+            } else if let Some(h) = line.strip_prefix("HEAD ") {
+                wt_head = h.trim().chars().take(8).collect();
+            } else if let Some(b) = line.strip_prefix("branch ") {
+                wt_branch = b.trim().strip_prefix("refs/heads/").unwrap_or(b.trim()).to_string();
+            }
+        }
+        if !wt_path.is_empty() {
+            worktrees.push(serde_json::json!({ "path": wt_path, "head": wt_head, "branch": wt_branch }));
+        }
+    }
+
+    let diff_raw = run_git_silent(&dir, &["diff", "HEAD", "--unified=3"])
+        .or_else(|| run_git_silent(&dir, &["diff", "--unified=3"]))
+        .unwrap_or_default();
+    let capped = if diff_raw.len() > 512 * 1024 {
+        &diff_raw[..512 * 1024]
+    } else {
+        diff_raw.as_str()
+    };
+    let mut files = parse_unified_diff_files(capped);
+    let mut seen_paths: std::collections::HashSet<String> = files
+        .iter()
+        .filter_map(|f| f.get("path").and_then(|v| v.as_str()).map(|s| s.to_string()))
+        .collect();
+
+    if let Some(status_raw) = run_git_silent(&dir, &["status", "--porcelain"]) {
+        for line in status_raw.lines() {
+            if files.len() >= 60 {
+                break;
+            }
+            if !line.starts_with("?? ") {
+                continue;
+            }
+            let rel = line[3..].trim().trim_matches('"').to_string();
+            if rel.is_empty() || seen_paths.contains(&rel) {
+                continue;
+            }
+            let full = dir.join(&rel);
+            let mut rows: Vec<serde_json::Value> = Vec::new();
+            let mut add_cnt: usize = 0;
+            if let Ok(meta) = std::fs::metadata(&full) {
+                if meta.is_file() && meta.len() <= 64 * 1024 {
+                    if let Ok(bytes) = std::fs::read(&full) {
+                        if !bytes.contains(&0) {
+                            let txt = String::from_utf8_lossy(&bytes);
+                            for (i, l) in txt.lines().take(80).enumerate() {
+                                add_cnt += 1;
+                                rows.push(serde_json::json!({ "t": "add", "o": serde_json::Value::Null, "n": i + 1, "c": l }));
+                            }
+                        }
+                    }
+                }
+            }
+            seen_paths.insert(rel.clone());
+            files.push(serde_json::json!({
+                "path": rel,
+                "tag": "A",
+                "add": add_cnt,
+                "del": 0,
+                "rows": rows,
+            }));
+        }
+    }
+
+    Ok(serde_json::json!({
+        "project_dir": dir.to_string_lossy().to_string(),
+        "branch": branch,
+        "worktrees": worktrees,
+        "files": files,
+    }))
+}
+
+#[tauri::command]
+fn discover_lan_peers() -> Vec<serde_json::Value> {
+    let mut peers: Vec<serde_json::Value> = Vec::new();
+    let cfg = read_config();
+    let local_node = cfg
+        .get("node_id")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.trim().is_empty())
+        .map(|s| s.to_string())
+        .unwrap_or_else(hostname);
+    let mut local_ip = String::new();
+    if let Ok(sock) = std::net::UdpSocket::bind("0.0.0.0:0") {
+        let _ = sock.connect("8.8.8.8:80");
+        if let Ok(addr) = sock.local_addr() {
+            local_ip = addr.ip().to_string();
+        }
+    }
+    let rooms: Vec<String> = config_projects(&cfg).into_iter().map(|p| p.room).collect();
+    peers.push(serde_json::json!({
+        "node_id": local_node,
+        "hostname": hostname(),
+        "address": if local_ip.is_empty() { "127.0.0.1".to_string() } else { local_ip },
+        "source": "self",
+        "online": true,
+        "rooms": rooms,
+    }));
+    peers
 }
 
 fn candidate_dirs(room: &str) -> Vec<PathBuf> {
@@ -1770,7 +2024,9 @@ fn main() {
             get_session_detail,
             list_project_sessions,
             delete_session,
-            pick_folder
+            pick_folder,
+            get_project_git_diff,
+            discover_lan_peers
         ])
         .setup(move |app| {
             let handle = app.handle().clone();
@@ -1821,7 +2077,7 @@ fn toggle_main_window(app: &AppHandle) {
 
 fn build_tray(app: &AppHandle) -> tauri::Result<()> {
     let show = MenuItem::with_id(app, "show", "显示主窗口", true, None::<&str>)?;
-    let cockpit = MenuItem::with_id(app, "cockpit", "打开指挥台", true, None::<&str>)?;
+    let cockpit = MenuItem::with_id(app, "cockpit", "打开工作室", true, None::<&str>)?;
     let restart = MenuItem::with_id(app, "restart", "重启节点", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "退出星屿节点", true, None::<&str>)?;
     let sep1 = PredefinedMenuItem::separator(app)?;

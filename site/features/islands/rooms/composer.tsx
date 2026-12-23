@@ -82,6 +82,7 @@ function ComposerInner({
   const [ccAgents, setCcAgents] = useState<string[]>([]);
   const [broadcastMode, setBroadcastMode] = useState(false);
   const [mentionQuery, setMentionQuery] = useState<string | null>(null);
+  const [mentionIdx, setMentionIdx] = useState(0);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
@@ -175,27 +176,45 @@ function ComposerInner({
     return sessions.filter(s => s.agent.toLowerCase() === activeAgent);
   }, [activeAgent, activeNode, data.online_relays, effectiveRoom]);
 
+  // Strictly scope @ mentions to agents on relays ALREADY joined to effectiveRoom
+  // and human members ALREADY in data.room_members. Never leak out-of-room people/agents.
   const mentionCandidates = useMemo(() => {
     if (mentionQuery === null) return [];
     const q = mentionQuery.toLowerCase();
-    return routeOptions.filter(
-      r => !q || r.agent.includes(q) || r.nodeId.toLowerCase().includes(q),
-    );
-  }, [mentionQuery, routeOptions]);
+    type MentionItem = { value: string; label: string; sub: string; kind: "agent" | "human"; agent?: string };
+    const agentItems: MentionItem[] = routeOptions
+      .filter(r => !q || r.agent.toLowerCase().includes(q) || r.nodeId.toLowerCase().includes(q))
+      .map(r => ({ value: r.value, label: r.agent, sub: r.nodeId, kind: "agent", agent: r.agent }));
+    const humanItems: MentionItem[] = (data.room_members ?? [])
+      .filter(h => {
+        const name = (h.display_name || h.email || "").trim();
+        return name && (!q || name.toLowerCase().includes(q) || (h.email || "").toLowerCase().includes(q));
+      })
+      .map(h => {
+        const name = (h.display_name || h.email || "").trim();
+        return { value: "human:" + name, label: name, sub: zh ? "在室成员" : "In room", kind: "human" };
+      });
+    return [...agentItems, ...humanItems].slice(0, 8);
+  }, [data.room_members, mentionQuery, routeOptions, zh]);
 
   function handleBodyChange(val: string) {
     setBody(val);
-    const m = val.match(/(?:^|\s)@([a-zA-Z0-9_-]*)$/);
+    const m = val.match(/(?:^|\s)@([a-zA-Z0-9_\-\u4e00-\u9fa5]*)$/);
     setMentionQuery(m ? m[1] : null);
+    setMentionIdx(0);
   }
 
-  function applyMention(item: { value: string; agent: string }) {
-    setKind("dispatch");
-    setRouteKey(item.value);
-    setCcAgents(prev => prev.filter(a => a.toLowerCase() !== item.agent.toLowerCase()));
-    setNativeSessionId("");
-    setConfirmStale(false);
-    setBody(prev => prev.replace(/(?:^|\s)@([a-zA-Z0-9_-]*)$/, m => (m.startsWith(" ") ? " " : "")));
+  function applyMention(item: { value: string; label: string; kind: "agent" | "human"; agent?: string }) {
+    if (item.kind === "agent" && item.agent) {
+      setKind("dispatch");
+      setRouteKey(item.value);
+      setCcAgents(prev => prev.filter(a => a.toLowerCase() !== item.agent!.toLowerCase()));
+      setNativeSessionId("");
+      setConfirmStale(false);
+      setBody(prev => prev.replace(/(?:^|\s)@([a-zA-Z0-9_\-\u4e00-\u9fa5]*)$/, m => (m.startsWith(" ") ? " " : "")));
+    } else {
+      setBody(prev => prev.replace(/(?:^|\s)@([a-zA-Z0-9_\-\u4e00-\u9fa5]*)$/, m => `${m.startsWith(" ") ? " " : ""}@${item.label} `));
+    }
     setMentionQuery(null);
     textareaRef.current?.focus();
   }
@@ -269,22 +288,28 @@ function ComposerInner({
 
   return (
     <section className="rm-prompt-dock" aria-label={t("智能指令台", "Smart Command Console")}>
-      {mentionCandidates.length > 0 && (
-        <div className="rm-mention-float" role="listbox" aria-label={t("提及在线智能体", "Mention online agent")}>
-          {mentionCandidates.slice(0, 6).map(c => (
-            <button
-              key={c.value}
-              type="button"
-              role="option"
-              aria-selected={false}
-              className="rm-mention-chip"
-              onClick={() => applyMention(c)}
-            >
-              <AgentIcon name={c.agent} size={13} />
-              <strong>@{c.agent}</strong>
-              <span>{c.nodeId}</span>
-            </button>
-          ))}
+      {mentionQuery !== null && (
+        <div className="rm-mention-float" role="listbox" aria-label={t("仅列出本室成员与智能体", "In-room members and agents")}>
+          {mentionCandidates.length === 0 ? (
+            <span className="rm-meta-quiet" style={{ padding: "4px 8px" }}>
+              {t("本室无匹配成员（不在室不能 @）", "No matching member in this studio")}
+            </span>
+          ) : (
+            mentionCandidates.map((c, idx) => (
+              <button
+                key={c.value}
+                type="button"
+                role="option"
+                aria-selected={mentionIdx === idx}
+                className={`rm-mention-chip${mentionIdx === idx ? " is-active" : ""}`}
+                onClick={() => applyMention(c)}
+              >
+                {c.kind === "agent" && c.agent && <AgentIcon name={c.agent} size={13} />}
+                <strong>@{c.label}</strong>
+                <span>{c.sub}</span>
+              </button>
+            ))
+          )}
         </div>
       )}
 
@@ -295,6 +320,28 @@ function ComposerInner({
           void submit();
         }}
         onKeyDown={e => {
+          if (mentionQuery !== null && mentionCandidates.length > 0) {
+            if (e.key === "ArrowRight" || e.key === "ArrowDown") {
+              e.preventDefault();
+              setMentionIdx(i => (i + 1) % mentionCandidates.length);
+              return;
+            }
+            if (e.key === "ArrowLeft" || e.key === "ArrowUp") {
+              e.preventDefault();
+              setMentionIdx(i => (i - 1 + mentionCandidates.length) % mentionCandidates.length);
+              return;
+            }
+            if (e.key === "Enter" || e.key === "Tab") {
+              e.preventDefault();
+              applyMention(mentionCandidates[mentionIdx] ?? mentionCandidates[0]);
+              return;
+            }
+            if (e.key === "Escape") {
+              e.preventDefault();
+              setMentionQuery(null);
+              return;
+            }
+          }
           if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
             e.preventDefault();
             void submit();

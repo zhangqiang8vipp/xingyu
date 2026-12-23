@@ -17,6 +17,7 @@ type Props = {
   maxHeadByRoom: Record<string, number>;
   t: Translate;
   onSelectAgent: (agent: string, nodeId?: string) => void;
+  onSelectSession?: (agent: string, sessionId: string, nodeId?: string) => void;
   onSelectStage: (next: StageMode) => void;
   onToggleCollapse: () => void;
 };
@@ -32,6 +33,7 @@ export default function Topology({
   maxHeadByRoom,
   t,
   onSelectAgent,
+  onSelectSession,
   onSelectStage,
   onToggleCollapse,
 }: Props) {
@@ -47,6 +49,37 @@ export default function Topology({
     for (const p of fleet) map.set(p.agent, p);
     return map;
   }, [fleet]);
+
+  // Aggregate per-agent sessions & titles from relay metadata and room messages
+  const sessionsByAgent = useMemo(() => {
+    const map = new Map<string, Array<{ id: string; title: string; nodeId?: string }>>();
+    const add = (agRaw: string, idRaw: string, titleRaw: string, nodeId?: string) => {
+      const ag = agRaw.toLowerCase();
+      const id = (idRaw || "").trim();
+      const title = (titleRaw || id || "default").trim();
+      if (!ag || !id) return;
+      if (!map.has(ag)) map.set(ag, []);
+      const list = map.get(ag)!;
+      if (!list.some(s => s.id === id)) list.push({ id, title, nodeId });
+    };
+    for (const n of relays) {
+      for (const [rName, meta] of Object.entries(n.rooms_meta ?? {})) {
+        if (room && rName !== room) continue;
+        for (const s of meta.sessions ?? []) {
+          add(s.agent, s.id, s.title || s.id, n.node_id);
+        }
+      }
+    }
+    for (const m of data.messages) {
+      if (m.retracted || m.rewind_event || !m.session) continue;
+      if (room && m.room !== room) continue;
+      const from = (m.from_agent || "").toLowerCase();
+      if (from && from !== "human" && from !== "orchestrator") {
+        add(from, m.session, m.session_title || m.body.slice(0, 28) || m.session, m.claimed_by_node || m.target_node);
+      }
+    }
+    return map;
+  }, [data.messages, relays, room]);
 
   // Default: fold pure-idle endpoints (like cloud-devbox) so 4+ endpoints always fit cleanly on 1 screen
   const [foldedOverrides, setFoldedOverrides] = useState<Record<string, boolean>>({});
@@ -279,25 +312,43 @@ export default function Topology({
             {fleet.map(p => {
               const active = stage === "desk" && selectedAgent === p.agent;
               const primaryRuntime = p.devices.find(d => d.nodeId === p.primaryNode)?.runtime ?? p.devices[0]?.runtime;
+              const agSessions = sessionsByAgent.get(p.agent) ?? [];
               return (
-                <button
-                  key={p.agent}
-                  type="button"
-                  className={active ? "rm-side-item is-active" : "rm-side-item"}
-                  style={{ ["--agent-accent" as string]: brandOf(p.agent).color }}
-                  onClick={() => onSelectAgent(p.agent, p.primaryNode)}
-                >
-                  <div className="rm-side-row1">
-                    <span className={dotClass(p.state)} />
-                    <AgentIcon name={p.agent} size={14} />
-                    <strong>@{p.agent}</strong>
-                    {renderStatusBadge(p, true, primaryRuntime)}
-                  </div>
-                  <div className="rm-side-row2">
-                    {p.primaryNode ? `${p.primaryNode} · ` : ""}
-                    {p.currentHeadline}
-                  </div>
-                </button>
+                <div className="rm-side-ag-block" key={p.agent}>
+                  <button
+                    type="button"
+                    className={active ? "rm-side-item is-active" : "rm-side-item"}
+                    style={{ ["--agent-accent" as string]: brandOf(p.agent).color }}
+                    onClick={() => onSelectAgent(p.agent, p.primaryNode)}
+                  >
+                    <div className="rm-side-row1">
+                      <span className={dotClass(p.state)} />
+                      <AgentIcon name={p.agent} size={14} />
+                      <strong>@{p.agent}</strong>
+                      {renderStatusBadge(p, true, primaryRuntime)}
+                    </div>
+                    <div className="rm-side-row2">
+                      {p.primaryNode ? `${p.primaryNode} · ` : ""}
+                      {agSessions.length ? t(`${agSessions.length} 个会话 · `, `${agSessions.length} sessions · `) : ""}
+                      {p.currentHeadline}
+                    </div>
+                  </button>
+                  {agSessions.length > 0 && (
+                    <div className="rm-side-sessions">
+                      {agSessions.slice(0, 4).map(s => (
+                        <button
+                          key={s.id}
+                          type="button"
+                          className="rm-side-sess-btn"
+                          title={s.title}
+                          onClick={() => (onSelectSession ? onSelectSession(p.agent, s.id, s.nodeId) : onSelectAgent(p.agent, s.nodeId))}
+                        >
+                          <span>{s.title}</span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
               );
             })}
           </div>

@@ -1,0 +1,4540 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'" />
+<title>星屿 · 工作室与找人协作 v15（离线原型）</title>
+<style>
+/* =========================================================================
+   XINGYU v15 — Typography, Avatar & Hairline-List Benchmark from xingyu-people.html
+   Functional baseline: v14 War Room + Find-People + Runs/Logs/Diffs/Informed Approval
+   Strict per-conversation state isolation (zero cross-session leakage)
+   Font floor: >= 12px everywhere | Zero colored left borders | Zero transition:all
+========================================================================= */
+
+*, *::before, *::after { box-sizing: border-box; }
+
+:root {
+  color-scheme: light;
+  --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei UI", sans-serif;
+  --font-mono: "SF Mono", "JetBrains Mono", "Cascadia Mono", ui-monospace, Consolas, monospace;
+
+  /* Exact xingyu-people.html warm-paper + clean-white pairing */
+  --bg: #ffffff;
+  --paper: #f6f6f4;
+  --soft: #f8f9fa;
+  --ink: #20232a;
+  --sub: #616772; /* deepened 2% from #656c76 so contrast >= 5.1:1 on #f6f6f4 & #fff */
+  --line: #e6e6e4;
+  --blue: #1462d5;
+  --blue-hover: #104fad;
+  --wash: #e8f1ff;
+  --green: #167657;
+  --red: #be4136;
+  --gold: #9a5706;
+  --dot-online: #26ac7a;
+  --dot-idle: #9aa1ac;
+  --hover: rgba(32, 35, 42, 0.055);
+  --dim: color-mix(in srgb, var(--paper) 55%, var(--bg));
+  --shade: 0 3px 12px rgba(32, 50, 70, 0.03), 0 1px 2px rgba(20, 34, 66, 0.03);
+  --shadow-active: 0 1px 5px rgba(18, 33, 59, 0.07);
+  --shadow-composer: 0 2px 6px rgba(20, 35, 60, 0.035), 0 8px 30px rgba(22, 47, 82, 0.04);
+  --shadow-pop: 0 16px 42px rgba(18, 33, 59, 0.14), 0 2px 8px rgba(18, 33, 59, 0.06);
+  --scrim: rgba(20, 24, 32, 0.28);
+
+  /* Opaque composited sticky diff colors */
+  --diff-ctx-solid: #f8f9fa;
+  --diff-add-solid: #eaf6ef;
+  --diff-del-solid: #fdeceb;
+  --diff-gutter-text: #59606b;
+
+  /* Soft pastel human avatar tints (Light) */
+  --av-t0-bg: #e6efff; --av-t0-fg: #235fc1;
+  --av-t1-bg: #fae9dd; --av-t1-fg: #b55532;
+  --av-t2-bg: #ede8fd; --av-t2-fg: #7258bd;
+  --av-t3-bg: #ddf1ec; --av-t3-fg: #197761;
+  --av-t4-bg: #f6e7ee; --av-t4-fg: #a24b6a;
+  --av-t5-bg: #e6eaef; --av-t5-fg: #52637c;
+}
+
+html[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #1e2024;
+  --paper: #181a1e;
+  --soft: #26292f;
+  --ink: #f2f3f4;
+  --sub: #acb3be;
+  --line: #393c42;
+  --blue: #84b6ff;
+  --blue-hover: #a0c7ff;
+  --wash: #253650;
+  --green: #66cda4;
+  --red: #ff9086;
+  --gold: #ffc574;
+  --dot-online: #2eb884;
+  --dot-idle: #767f8e;
+  --hover: rgba(255, 255, 255, 0.065);
+  --dim: #22252b;
+  --shade: 0 3px 12px rgba(0, 0, 0, 0.28);
+  --shadow-active: 0 1px 6px rgba(0, 0, 0, 0.36);
+  --shadow-composer: 0 4px 18px rgba(0, 0, 0, 0.30);
+  --shadow-pop: 0 22px 58px rgba(0, 0, 0, 0.56);
+  --scrim: rgba(0, 0, 0, 0.52);
+
+  /* Opaque composited sticky diff colors (Dark) */
+  --diff-ctx-solid: #23262c;
+  --diff-add-solid: #1a2d24;
+  --diff-del-solid: #311f21;
+  --diff-gutter-text: #a2a9b5;
+
+  /* Dark-adapted soft pastel avatar tints */
+  --av-t0-bg: #233656; --av-t0-fg: #a2c6ff;
+  --av-t1-bg: #462b20; --av-t1-fg: #f7b89c;
+  --av-t2-bg: #332952; --av-t2-fg: #cab9ff;
+  --av-t3-bg: #1d3d35; --av-t3-fg: #8be0ca;
+  --av-t4-bg: #452534; --av-t4-fg: #f4acc6;
+  --av-t5-bg: #2b323d; --av-t5-fg: #c0cbd9;
+}
+
+html, body {
+  height: 100%;
+  margin: 0;
+  overflow: hidden;
+  background: var(--bg);
+  color: var(--ink);
+  font: 14px/1.55 var(--font-sans);
+  letter-spacing: 0.005em;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+button, input, textarea, select {
+  font: inherit;
+  color: inherit;
+  background: none;
+  border: 0;
+  min-width: 0;
+}
+
+button {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  border-radius: 9px;
+  padding: 6px 10px;
+  text-align: left;
+  transition: background-color 0.14s ease, color 0.14s ease, opacity 0.14s ease, border-color 0.14s ease;
+}
+button:hover, summary:hover { background: var(--hover); }
+button:active { opacity: 0.76; }
+button:disabled { opacity: 0.42; cursor: default; }
+
+:focus-visible {
+  outline: 2.5px solid var(--blue);
+  outline-offset: 2px;
+}
+
+h1, h2, h3, h4, p { margin: 0; }
+svg { width: 17px; height: 17px; flex: none; display: block; }
+svg.brand-ico { width: 14px; height: 14px; }
+
+.row { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.wrap { flex-wrap: wrap; }
+.g { flex: 1; min-width: 0; }
+.end { margin-left: auto; }
+.full { width: 100%; }
+.clip { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: block; }
+.sub { color: var(--sub); }
+.blue { color: var(--blue); }
+.ok { color: var(--green); }
+.fail { color: var(--red); }
+.wait { color: var(--gold); }
+.mono { font-family: var(--font-mono); }
+
+.scroll {
+  overflow: auto;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(128, 134, 146, 0.34) transparent;
+  min-height: 0;
+  min-width: 0;
+}
+.scroll::-webkit-scrollbar { width: 7px; height: 7px; }
+.scroll::-webkit-scrollbar-thumb { background: rgba(128, 134, 146, 0.28); border-radius: 99px; }
+.scroll::-webkit-scrollbar-track { background: transparent; }
+
+small, time {
+  font-size: 12px;
+  color: var(--sub);
+  font-weight: 400;
+  line-height: 1.45;
+}
+small { display: block; }
+
+/* Shell — matches xingyu-people.html proportions at 1440px (288px | 763px | 389px) */
+#shell {
+  display: grid;
+  grid-template-columns: clamp(256px, 20vw, 304px) minmax(0, 1fr) clamp(340px, 27vw, 404px);
+  height: 100dvh;
+  width: 100%;
+  overflow: hidden;
+  background: var(--bg);
+}
+#shell.nav-collapsed {
+  grid-template-columns: minmax(0, 1fr) clamp(340px, 27vw, 404px);
+}
+#shell.dock-collapsed {
+  grid-template-columns: clamp(256px, 20vw, 304px) minmax(0, 1fr);
+}
+#shell.nav-collapsed.dock-collapsed {
+  grid-template-columns: minmax(0, 1fr);
+}
+#shell.nav-collapsed #leftNav { display: none; }
+#shell.dock-collapsed #rightDock { display: none; }
+
+/* ======================== AVATARS (exact people system) ======================== */
+.av {
+  width: 36px;
+  height: 36px;
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  border-radius: 11px;
+  background: var(--av-t0-bg);
+  color: var(--av-t0-fg);
+  font-size: 13px;
+  font-weight: 600;
+  position: relative;
+  user-select: none;
+}
+.av svg { width: 19px; height: 19px; }
+.av.person {
+  border-radius: 50%;
+  font-weight: 550;
+}
+.av.t0 { background: var(--av-t0-bg); color: var(--av-t0-fg); }
+.av.t1 { background: var(--av-t1-bg); color: var(--av-t1-fg); }
+.av.t2 { background: var(--av-t2-bg); color: var(--av-t2-fg); }
+.av.t3 { background: var(--av-t3-bg); color: var(--av-t3-fg); }
+.av.t4 { background: var(--av-t4-bg); color: var(--av-t4-fg); }
+.av.t5 { background: var(--av-t5-bg); color: var(--av-t5-fg); }
+
+.av.sm { width: 28px; height: 28px; font-size: 12px; border-radius: 9px; }
+.av.sm.person { border-radius: 50%; }
+.av.sm svg { width: 15px; height: 15px; }
+
+.av.xs { width: 24px; height: 24px; font-size: 12px; border-radius: 50%; }
+.av.big { width: 49px; height: 49px; font-size: 17px; border-radius: 50%; font-weight: 600; }
+
+.av.person > i.dot {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  border: 2px solid var(--bg);
+  background: var(--dot-online);
+}
+.av.person > i.dot.idle { background: var(--dot-idle); }
+
+/* Overlapping circular human stack */
+.face {
+  display: inline-flex;
+  align-items: center;
+  padding-left: 7px;
+  flex: none;
+}
+.face .av {
+  border: 2px solid var(--bg);
+  margin-left: -7px;
+  width: 24px;
+  height: 24px;
+  font-size: 12px;
+  font-weight: 550;
+}
+.face .av > i.dot { display: none; }
+
+/* Composite Human (circle) + Agent (rounded-square brand badge) */
+.identity {
+  display: inline-grid;
+  position: relative;
+  flex: none;
+  margin-right: 3px;
+}
+.identity .av.person > i.dot { display: none; }
+.identity > i.badge {
+  position: absolute;
+  right: -5px;
+  bottom: -4px;
+  width: 18px;
+  height: 18px;
+  border-radius: 7px;
+  border: 2px solid var(--bg);
+  background: var(--bg);
+  display: grid;
+  place-items: center;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.12);
+}
+.identity > i.badge svg { width: 11px; height: 11px; }
+.identity.lg > i.badge { width: 20px; height: 20px; right: -4px; bottom: -3px; }
+.identity.lg > i.badge svg { width: 12px; height: 12px; }
+
+/* Shared buttons */
+.primary {
+  background: var(--blue);
+  color: #ffffff;
+  font-weight: 550;
+  font-size: 13px;
+  padding: 6px 12px;
+  justify-content: center;
+  white-space: nowrap;
+}
+.primary:hover { background: var(--blue-hover); }
+html[data-theme="dark"] .primary { color: #10141c; }
+
+.soft {
+  background: var(--soft);
+  border: 1px solid var(--line);
+  font-size: 13px;
+  padding: 6px 11px;
+  justify-content: center;
+  white-space: nowrap;
+}
+.soft:hover { background: var(--hover); }
+
+.wash-btn {
+  background: var(--wash);
+  color: var(--blue);
+  font-size: 12px;
+  font-weight: 500;
+  padding: 5px 10px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  white-space: nowrap;
+}
+.wash-btn:hover { border-color: var(--blue); background: var(--wash); }
+
+.icon-btn {
+  padding: 6px;
+  color: var(--sub);
+  border-radius: 8px;
+  justify-content: center;
+}
+.icon-btn:hover { color: var(--ink); }
+.icon-btn.on { background: var(--wash); color: var(--blue); }
+
+.pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  line-height: 1.3;
+  padding: 3px 8px;
+  border-radius: 7px;
+  background: var(--wash);
+  color: var(--blue);
+  white-space: nowrap;
+  font-weight: 500;
+}
+.pill.ok { background: color-mix(in srgb, var(--green) 11%, transparent); color: var(--green); }
+.pill.wait { background: color-mix(in srgb, var(--gold) 12%, transparent); color: var(--gold); }
+.pill.fail { background: color-mix(in srgb, var(--red) 11%, transparent); color: var(--red); }
+.pill.sub { background: var(--soft); color: var(--sub); border: 1px solid var(--line); }
+
+.count {
+  font-size: 12px;
+  line-height: 19px;
+  min-width: 20px;
+  padding: 0 6px;
+  border-radius: 9px;
+  text-align: center;
+  background: var(--wash);
+  color: var(--blue);
+  font-weight: 550;
+  flex: none;
+}
+.count.solid {
+  background: var(--blue);
+  color: #ffffff;
+}
+html[data-theme="dark"] .count.solid { color: #10141c; }
+
+/* ======================== LEFT NAV (#leftNav — warm paper) ======================== */
+#leftNav {
+  display: flex;
+  flex-direction: column;
+  background: var(--paper);
+  border-right: 1px solid color-mix(in srgb, var(--line) 85%, transparent);
+  padding: 0 13px 12px;
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.word {
+  height: 58px;
+  flex: none;
+  padding: 0 6px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.word svg.brand { width: 26px; height: 26px; color: var(--blue); }
+.word b { font-size: 18px; letter-spacing: -0.04em; font-weight: 650; }
+.word span { font-size: 12px; color: var(--sub); letter-spacing: 0.08em; font-weight: 500; }
+
+.spaceSel {
+  position: relative;
+  min-height: 42px;
+  flex: none;
+  padding: 8px 11px;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  box-shadow: var(--shade);
+  font-weight: 600;
+  font-size: 13.5px;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+.spaceSel select {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  cursor: pointer;
+}
+.spaceSel:focus-within { outline: 2px solid var(--blue); outline-offset: 1px; }
+.spaceSel > svg:first-child { color: var(--blue); }
+.spaceSel > svg:last-of-type { color: var(--sub); width: 14px; height: 14px; }
+
+.searchRow {
+  margin-top: 10px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+.field {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 0 10px;
+  min-height: 36px;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  color: var(--sub);
+}
+.field:focus-within { border-color: var(--blue); }
+.field input {
+  width: 100%;
+  outline: none;
+  font-size: 13px;
+  color: var(--ink);
+  padding: 6px 0;
+}
+.field input::placeholder { color: var(--sub); }
+
+.peopleLaunch {
+  width: 100%;
+  margin-top: 8px;
+  min-height: 41px;
+  padding: 7px 10px;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  box-shadow: var(--shade);
+  font-size: 13.5px;
+  font-weight: 550;
+  color: var(--ink);
+  flex: none;
+}
+.peopleLaunch:hover { background: var(--bg); color: var(--blue); border-color: color-mix(in srgb, var(--blue) 35%, var(--line)); }
+.peopleLaunch .face .av { border-color: var(--bg); }
+
+.inboxRow {
+  width: 100%;
+  margin-top: 6px;
+  min-height: 36px;
+  padding: 6px 10px;
+  border-radius: 9px;
+  font-size: 13px;
+  color: var(--ink);
+  flex: none;
+}
+.inboxRow svg { color: var(--sub); width: 16px; height: 16px; }
+
+.segTabs {
+  display: flex;
+  gap: 2px;
+  padding: 3px;
+  margin: 10px 0 6px;
+  background: var(--hover);
+  border-radius: 10px;
+  flex: none;
+}
+.segTabs button {
+  flex: 1;
+  justify-content: center;
+  min-height: 28px;
+  padding: 4px 6px;
+  font-size: 12.5px;
+  color: var(--sub);
+  border-radius: 7px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+.segTabs button.on {
+  background: var(--bg);
+  color: var(--ink);
+  font-weight: 600;
+  box-shadow: var(--shadow-active);
+}
+
+.scopes {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-bottom: 4px;
+  flex: none;
+}
+.scopes button {
+  padding: 3px 8px;
+  font-size: 12px;
+  color: var(--sub);
+  min-height: 26px;
+  gap: 5px;
+  border-radius: 7px;
+}
+.scopes button.on {
+  background: var(--wash);
+  color: var(--blue);
+  font-weight: 550;
+}
+.scopes i.pip {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--blue);
+}
+
+#railScroll {
+  flex: 1;
+  padding: 2px 2px 12px;
+  margin: 0 -2px;
+}
+
+.railGroup { margin-top: 6px; }
+.railGroup .label {
+  width: 100%;
+  padding: 7px 6px 4px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--sub);
+  gap: 5px;
+}
+.railGroup .label svg { width: 13px; height: 13px; }
+.railGroup .label small { margin-left: auto; }
+
+.nr {
+  width: 100%;
+  min-height: 52px;
+  padding: 8px 9px;
+  gap: 11px;
+  border-radius: 9px;
+  margin: 2px 0;
+  align-items: center;
+}
+.nr:hover { background: var(--hover); }
+.nr.current {
+  background: var(--bg);
+  box-shadow: var(--shadow-active);
+}
+.nr .title {
+  font-size: 13.5px;
+  font-weight: 550;
+  color: var(--ink);
+  line-height: 1.35;
+}
+.nr.current .title { font-weight: 600; }
+.nr small {
+  font-size: 12px;
+  margin-top: 2px;
+  line-height: 1.35;
+}
+.nr .tail {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex: none;
+}
+.nr .av.person > i.dot { border-color: var(--paper); }
+.nr.current .av.person > i.dot { border-color: var(--bg); }
+.nr .identity > i.badge { border-color: var(--paper); }
+.nr.current .identity > i.badge { border-color: var(--bg); }
+
+.navFriendRow {
+  width: 100%;
+  min-height: 50px;
+  padding: 7px 8px;
+  gap: 10px;
+  border-radius: 9px;
+}
+.navFriendRow .av.person > i.dot { border-color: var(--paper); }
+
+.quick {
+  border-top: 1px solid var(--line);
+  padding: 8px 2px 2px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex: none;
+}
+.account {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-top: 4px;
+  flex: none;
+}
+.account > button:first-child {
+  flex: 1;
+  padding: 5px 6px;
+  min-width: 0;
+}
+.account .av.person > i.dot { border-color: var(--paper); }
+
+/* ======================== CENTER STAGE (main) ======================== */
+#centerStage {
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
+  min-width: 0;
+  min-height: 0;
+  position: relative;
+}
+
+#top {
+  height: 54px;
+  flex: none;
+  padding: 0 22px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  background: var(--bg);
+}
+#top.with-border { border-bottom: 1px solid var(--line); }
+
+.reveal-nav { display: none; }
+#shell.nav-collapsed .reveal-nav { display: inline-flex; }
+
+.heading {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+}
+.heading .crumb-btn {
+  padding: 4px 4px;
+  font-size: 13px;
+  color: var(--sub);
+  white-space: nowrap;
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.heading > svg, .heading .h-sep { width: 14px; height: 14px; color: var(--sub); flex: none; display: inline-flex; }
+.heading h2 {
+  font-size: 15.5px;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  min-width: 0;
+  flex: 1 1 auto;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+.heading h2:hover { color: var(--blue); }
+
+.signal-group {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex: none;
+}
+.signal {
+  font-size: 12px;
+  font-weight: 500;
+  padding: 4px 8px;
+  border-radius: 8px;
+  background: var(--soft);
+  border: 1px solid var(--line);
+  white-space: nowrap;
+  gap: 4px;
+  flex: none;
+}
+.signal svg { width: 14px; height: 14px; }
+@media (max-width: 1560px) {
+  .heading .crumb-btn, .heading .h-sep { display: none; }
+}
+.signal.wait { background: color-mix(in srgb, var(--gold) 10%, var(--bg)); border-color: color-mix(in srgb, var(--gold) 26%, var(--line)); color: var(--gold); }
+.signal.fail { background: color-mix(in srgb, var(--red) 9%, var(--bg)); border-color: color-mix(in srgb, var(--red) 25%, var(--line)); color: var(--red); }
+
+.roster-btn {
+  font-size: 12px;
+  color: var(--sub);
+  gap: 7px;
+  padding: 4px 7px;
+  white-space: nowrap;
+  flex: none;
+}
+.roster-btn:hover { color: var(--ink); }
+
+.topicBar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 22px 9px;
+  border-bottom: 1px solid var(--line);
+  flex: none;
+}
+.topicTrail {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  flex: 1;
+  min-width: 0;
+}
+.topicBar button {
+  font-size: 13px;
+  padding: 5px 10px;
+  color: var(--sub);
+  flex: none;
+  gap: 4px;
+  white-space: nowrap;
+}
+.topicBar button.on {
+  background: var(--wash);
+  color: var(--blue);
+  font-weight: 550;
+}
+.topicBar button.fav svg { color: var(--gold); fill: var(--gold); }
+
+/* Flow & messages — unboxed airy rhythm matching xingyu-people.html */
+#flowWrap {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+#flow {
+  flex: 1;
+  min-height: 0;
+  scroll-behavior: smooth;
+  mask-image: linear-gradient(transparent 0px, transparent 2px, #000 14px, #000 calc(100% - 8px), transparent);
+}
+.feed, .foot {
+  width: min(100%, 862px);
+  margin: 0 auto;
+  padding-inline: clamp(20px, 3.2vw, 52px);
+}
+.feed {
+  padding-top: 14px;
+  padding-bottom: 24px;
+}
+
+.pinBanner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  margin-bottom: 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--soft);
+  font-size: 12.5px;
+  color: var(--sub);
+}
+.pinBanner strong { color: var(--ink); font-weight: 550; }
+
+.dayDivider {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin: 10px 0 14px;
+  font-size: 12px;
+  color: var(--sub);
+}
+.dayDivider::before, .dayDivider::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: var(--line);
+}
+.dayDivider span { padding: 0 12px; }
+
+.msg {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 11px 0;
+  overflow-wrap: anywhere;
+  border-radius: 12px;
+  transition: background-color 0.25s ease;
+}
+.msg.flash {
+  background: color-mix(in srgb, var(--wash) 75%, transparent);
+  box-shadow: 0 0 0 8px color-mix(in srgb, var(--wash) 75%, transparent);
+}
+.msg .portrait {
+  padding: 0;
+  margin-top: 1px;
+  border-radius: 50%;
+  flex: none;
+}
+.msg .portrait:hover {
+  background: none;
+  box-shadow: 0 0 0 3px var(--wash);
+}
+.msg .portrait .av.person > i.dot { border-color: var(--bg); }
+.msg .meta {
+  min-height: 28px;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  flex-wrap: wrap;
+}
+.msg button.author {
+  padding: 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ink);
+  border-radius: 5px;
+}
+.msg button.author:hover { background: none; color: var(--blue); }
+
+/* Plain unboxed metadata — NO grey pill boxes around model or node names */
+.msg .meta .meta-plain {
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--sub);
+  background: transparent;
+  padding: 0;
+}
+.msg .meta time {
+  font-size: 12px;
+  color: var(--sub);
+}
+.msg .meta .topicMark {
+  padding: 1px 6px;
+  font-size: 12px;
+  color: var(--blue);
+  font-weight: 500;
+  border-radius: 6px;
+}
+.msg .meta .topicMark:hover { background: var(--wash); }
+.msg .meta .msg-acts {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  opacity: 0;
+  transition: opacity 0.14s ease;
+}
+.msg:hover .meta .msg-acts,
+.msg:focus-within .meta .msg-acts { opacity: 1; }
+.msg .meta .msg-acts button {
+  font-size: 12px;
+  color: var(--sub);
+  padding: 3px 6px;
+}
+
+.msg p {
+  margin-top: 4px;
+  font-size: 15px;
+  line-height: 1.74;
+  color: var(--ink);
+  white-space: pre-wrap;
+}
+
+/* Self messages — soft warm paper pill bubble */
+.msg.mine { justify-content: flex-end; }
+.msg.mine .mine-box {
+  background: var(--paper);
+  border-radius: 20px;
+  padding: 10px 17px;
+  max-width: 84%;
+  position: relative;
+}
+.msg.mine p { margin-top: 0; }
+.msg.mine .mine-route {
+  font-size: 12px;
+  color: var(--blue);
+  margin-bottom: 4px;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-weight: 500;
+}
+.msg.mine .mine-time {
+  font-size: 12px;
+  color: var(--sub);
+  text-align: right;
+  margin-top: 3px;
+}
+
+.reply-quote {
+  font-size: 12px;
+  color: var(--sub);
+  margin-top: 2px;
+  padding: 3px 0 2px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.doclink {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  color: var(--sub);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 4px 10px;
+  margin-top: 8px;
+  background: var(--bg);
+}
+.doclink:hover { color: var(--blue); border-color: color-mix(in srgb, var(--blue) 40%, var(--line)); background: var(--wash); }
+.doclink svg { width: 14px; height: 14px; }
+
+/* Quiet collapsible tool steps */
+.steps {
+  margin: 4px 0 4px;
+  font-size: 13px;
+  color: var(--sub);
+}
+.steps summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 2px 4px;
+  margin-left: -4px;
+  border-radius: 7px;
+  cursor: pointer;
+  list-style: none;
+  font-weight: 400;
+}
+.steps summary::-webkit-details-marker { display: none; }
+.steps summary:hover { color: var(--ink); background: var(--hover); }
+.steps summary svg { width: 14px; height: 14px; transition: transform 0.16s ease; }
+.steps[open] summary svg.chev { transform: rotate(90deg); }
+.steps summary i.live-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--blue);
+  display: inline-block;
+  flex: none;
+}
+.steps .track {
+  border-left: 1px solid var(--line);
+  padding: 4px 0 4px 14px;
+  margin: 6px 0 4px 5px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.steps .step-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  font-size: 12.5px;
+  line-height: 1.55;
+}
+.steps .step-row code {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--ink);
+  word-break: break-word;
+}
+.steps .step-row svg { width: 14px; height: 14px; margin-top: 2px; }
+.steps .step-meta {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-top: 5px;
+  font-size: 12px;
+  color: var(--sub);
+}
+
+/* Hairline inline card (.changes — shared by Changes, Approval, Choice, Error, HumanTask) */
+.changes {
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--bg);
+  margin-top: 10px;
+  padding: 10px 14px 8px;
+  font-size: 13px;
+}
+.changes .ch-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-bottom: 9px;
+  border-bottom: 1px solid var(--line);
+  margin-bottom: 3px;
+  flex-wrap: wrap;
+}
+.changes .ch-head b {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--ink);
+}
+.changes .ch-file {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 4px;
+  border-radius: 7px;
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  color: var(--ink);
+}
+.changes .ch-file + .ch-file { border-top: 1px solid var(--line); border-radius: 0; }
+.changes .ch-file:hover { background: var(--hover); }
+.changes .ch-file svg { color: var(--sub); width: 14px; height: 14px; }
+.changes .ch-delta {
+  display: inline-flex;
+  gap: 6px;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  flex: none;
+}
+
+.spec-grid {
+  display: grid;
+  grid-template-columns: 48px minmax(0, 1fr);
+  gap: 5px 10px;
+  padding: 9px 2px 7px;
+  font-size: 12.5px;
+  line-height: 1.55;
+  border-top: 1px solid var(--line);
+  margin-top: 4px;
+}
+.spec-grid dt { color: var(--sub); font-weight: 500; }
+.spec-grid dd { margin: 0; color: var(--ink); }
+.spec-grid code {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: var(--soft);
+  border: 1px solid var(--line);
+}
+
+.ch-foot {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding-top: 8px;
+  margin-top: 4px;
+  border-top: 1px solid var(--line);
+  font-size: 12px;
+  color: var(--sub);
+}
+.ch-foot label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  color: var(--ink);
+  font-size: 12.5px;
+}
+.ch-foot input[type="checkbox"] {
+  width: 15px;
+  height: 15px;
+  accent-color: var(--blue);
+  margin: 0;
+}
+
+.choice-list {
+  display: flex;
+  flex-direction: column;
+  margin-top: 2px;
+}
+.choice-opt {
+  width: 100%;
+  padding: 9px 6px;
+  gap: 10px;
+  border-radius: 0;
+  align-items: flex-start;
+}
+.choice-opt + .choice-opt { border-top: 1px solid var(--line); }
+.choice-opt:hover { background: var(--dim); }
+.choice-opt.chosen { background: var(--wash); border-radius: 9px; border-top-color: transparent; }
+.choice-opt b { font-size: 13px; font-weight: 600; display: block; color: var(--ink); }
+.choice-opt small { margin-top: 2px; }
+.radio-ring {
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  border: 1.5px solid var(--sub);
+  margin-top: 2px;
+  flex: none;
+  display: grid;
+  place-items: center;
+}
+.choice-opt.chosen .radio-ring {
+  border-color: var(--blue);
+  background: var(--blue);
+}
+.choice-opt.chosen .radio-ring::after {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--bg);
+}
+
+/* Agent Q&A card (Choice / Multi-question wizard — hairline xingyu-people rhythm) */
+.qa-stepper {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 2px 8px;
+  border-bottom: 1px solid var(--line);
+}
+.qa-step-pills { display: flex; align-items: center; gap: 5px; }
+.qa-step-pill {
+  min-width: 26px;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 7px;
+  font-size: 12px;
+  font-weight: 550;
+  color: var(--sub);
+  background: var(--soft);
+  border: 1px solid var(--line);
+  justify-content: center;
+}
+.qa-step-pill.current {
+  background: var(--wash);
+  color: var(--blue);
+  border-color: color-mix(in srgb, var(--blue) 45%, var(--line));
+}
+.qa-step-pill.answered { color: var(--green); }
+.qa-q-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 2px 4px;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--ink);
+  line-height: 1.5;
+}
+.qa-key {
+  min-width: 20px;
+  height: 20px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--soft);
+  color: var(--sub);
+  font: 600 12px/18px var(--font-mono);
+  text-align: center;
+  flex: none;
+  margin-top: 1px;
+}
+.choice-opt.chosen .qa-key {
+  border-color: color-mix(in srgb, var(--blue) 40%, var(--line));
+  background: var(--bg);
+  color: var(--blue);
+}
+.check-box {
+  width: 16px;
+  height: 16px;
+  border-radius: 5px;
+  border: 1.5px solid var(--sub);
+  margin-top: 2px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  color: #ffffff;
+}
+.choice-opt.chosen .check-box {
+  border-color: var(--blue);
+  background: var(--blue);
+}
+.check-box svg { width: 11px; height: 11px; }
+.qa-input-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-top: 9px;
+  margin-top: 4px;
+  border-top: 1px solid var(--line);
+  flex-wrap: wrap;
+}
+.qa-input {
+  flex: 1 1 200px;
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--soft);
+  padding: 7px 10px;
+  font-size: 12.5px;
+  color: var(--ink);
+  outline: none;
+}
+.qa-input:focus { border-color: var(--blue); background: var(--bg); }
+.qa-nav-btns { display: flex; align-items: center; gap: 6px; flex: none; }
+.qa-resolved {
+  font-size: 12.5px;
+  color: var(--sub);
+  line-height: 1.55;
+  padding: 4px 2px 2px;
+  white-space: pre-wrap;
+}
+.qa-resolved strong { color: var(--ink); font-weight: 550; }
+.rewound-note {
+  font-size: 12px;
+  color: var(--gold);
+  margin-top: 4px;
+  padding: 5px 8px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--gold) 10%, var(--bg));
+}
+
+/* Floating jump-to-latest pill */
+#btnJumpLatest {
+  position: absolute;
+  right: 26px;
+  bottom: 10px;
+  background: var(--bg);
+  color: var(--ink);
+  border: 1px solid var(--line);
+  box-shadow: var(--shadow-pop);
+  border-radius: 99px;
+  padding: 6px 13px;
+  font-size: 12.5px;
+  font-weight: 550;
+  z-index: 4;
+  display: none;
+}
+#btnJumpLatest.show { display: inline-flex; }
+
+/* ======================== FIXED COMPOSER ======================== */
+.foot {
+  padding-top: 6px;
+  padding-bottom: 11px;
+  flex: none;
+  background: var(--bg);
+  position: relative;
+}
+.composer {
+  border: 1px solid var(--line);
+  border-radius: 20px;
+  padding: 13px 15px 11px;
+  background: var(--bg);
+  box-shadow: var(--shadow-composer);
+  position: relative;
+}
+.composer:focus-within { border-color: var(--blue); }
+
+.routeLine {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  padding: 0 3px 6px;
+  font-size: 12px;
+  color: var(--sub);
+}
+.routeLine svg { width: 13px; height: 13px; }
+.routeLine .dest { color: var(--blue); font-weight: 550; }
+.routeLine .warn-note { color: var(--gold); font-weight: 500; }
+
+.chips {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-bottom: 6px;
+}
+.chips:empty { display: none; }
+.pickedChip {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  background: var(--wash);
+  color: var(--blue);
+  border-radius: 10px;
+  padding: 2px 4px 2px 8px;
+  font-size: 12px;
+  font-weight: 500;
+}
+.pickedChip button {
+  padding: 2px 4px;
+  font-size: 12px;
+  color: var(--blue);
+  border-radius: 6px;
+}
+.pickedChip button svg { width: 13px; height: 13px; }
+.pickedChip.ref-chip { background: var(--soft); color: var(--ink); border: 1px solid var(--line); }
+.pickedChip.ref-chip button { color: var(--sub); }
+
+.replyStrip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 8px;
+  margin-bottom: 6px;
+  border-radius: 8px;
+  background: var(--soft);
+  font-size: 12px;
+  color: var(--sub);
+}
+
+#draft {
+  width: 100%;
+  resize: none;
+  outline: none;
+  padding: 2px 3px 6px;
+  font-size: 15px;
+  line-height: 1.55;
+  max-height: 132px;
+  min-height: 44px;
+  display: block;
+}
+#draft::placeholder { color: var(--sub); }
+
+.composeBar {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 2px;
+}
+.composeBar .peopleAction {
+  background: var(--wash);
+  color: var(--blue);
+  font-weight: 550;
+  font-size: 13px;
+  padding: 6px 10px;
+}
+.composeBar .peopleAction:hover { box-shadow: inset 0 0 0 1px var(--blue); }
+.composeBar .toolBtn {
+  font-size: 13px;
+  color: var(--sub);
+  padding: 6px 9px;
+}
+.composeBar .toolBtn:hover { color: var(--ink); }
+.composeBar .modelSelBtn {
+  font-size: 12.5px;
+  color: var(--sub);
+  padding: 6px 8px;
+  white-space: nowrap;
+}
+.sendCircle {
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  border-radius: 50%;
+  background: var(--ink);
+  color: var(--bg);
+  justify-content: center;
+  flex: none;
+}
+.sendCircle:hover { background: var(--ink); opacity: 0.84; }
+.sendCircle svg { width: 16px; height: 16px; }
+
+.env {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin: 7px 4px 0;
+  font-size: 12px;
+  color: var(--sub);
+}
+.env span.env-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.env svg { width: 13px; height: 13px; }
+
+/* Inline @ / / popover inside composer */
+#suggestPop {
+  border-bottom: 1px solid var(--line);
+  margin-bottom: 8px;
+  padding-bottom: 6px;
+}
+#suggestPop .sug-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 2px 6px;
+  font-size: 12px;
+  color: var(--sub);
+}
+#suggestPop .sug-list {
+  max-height: 224px;
+  overflow: auto;
+}
+#suggestPop button[role="option"] {
+  width: 100%;
+  min-height: 44px;
+  padding: 7px 9px;
+  gap: 10px;
+  border-radius: 9px;
+}
+#suggestPop button[role="option"][aria-selected="true"] {
+  background: var(--wash);
+  color: var(--blue);
+}
+#suggestPop button[role="option"] small { color: var(--sub); }
+
+/* ======================== RIGHT DOCK (#rightDock — clean white, hairline rows) ======================== */
+#rightDock {
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
+  border-left: 1px solid var(--line);
+  padding: 0 19px;
+  min-width: 0;
+  min-height: 0;
+  font-size: 13px;
+}
+#rightDock .dockHead {
+  height: 54px;
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+#rightDock .dockHead h2 {
+  font-size: 16px;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+}
+#rightDock .dockTabs {
+  display: flex;
+  gap: 3px;
+  padding: 0 0 10px;
+  border-bottom: 1px solid var(--line);
+  flex: none;
+}
+#rightDock .dockTabs button {
+  flex: 1;
+  justify-content: center;
+  padding: 6px 5px;
+  font-size: 12.5px;
+  color: var(--sub);
+  border-radius: 8px;
+  white-space: nowrap;
+  gap: 4px;
+}
+#rightDock .dockTabs button.on {
+  background: var(--wash);
+  color: var(--blue);
+  font-weight: 600;
+}
+#rightDock .dockBody {
+  flex: 1;
+  min-height: 0;
+  padding: 4px 2px 26px;
+}
+
+.groupTitle {
+  font-size: 12px;
+  font-weight: 550;
+  color: var(--sub);
+  margin: 18px 0 8px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.groupTitle:first-child { margin-top: 12px; }
+
+/* Flat hairline-divided rows (NO heavy box per person!) */
+.line {
+  width: 100%;
+  min-height: 52px;
+  padding: 10px 3px;
+  gap: 11px;
+  border-radius: 0;
+  display: flex;
+  align-items: center;
+  text-align: left;
+}
+.line + .line { border-top: 1px solid var(--line); }
+button.line:hover {
+  background: var(--dim);
+  border-radius: 8px;
+}
+button.line:hover + button.line { border-top-color: transparent; }
+.line b { font-size: 13.5px; font-weight: 550; color: var(--ink); display: block; }
+.line small { font-size: 12px; margin-top: 2px; }
+.line > svg.chev { width: 15px; height: 15px; color: var(--sub); }
+
+/* Roster flat row with inline model quick buttons */
+.rosterEntry {
+  padding: 11px 2px;
+  display: flex;
+  align-items: flex-start;
+  gap: 11px;
+}
+.rosterEntry + .rosterEntry { border-top: 1px solid var(--line); }
+.rosterEntry .re-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.rosterEntry .re-name {
+  padding: 0;
+  font-size: 13.5px;
+  font-weight: 550;
+  color: var(--ink);
+  border-radius: 4px;
+}
+.rosterEntry .re-name:hover { background: none; color: var(--blue); }
+.rosterEntry .re-nodes {
+  font-size: 12px;
+  color: var(--sub);
+  margin-top: 2px;
+  line-height: 1.45;
+}
+.rosterEntry .re-models {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 7px;
+}
+
+.regular {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+  padding-bottom: 4px;
+}
+.regular button {
+  flex-direction: column;
+  gap: 6px;
+  padding: 6px 10px;
+  font-size: 12px;
+  border-radius: 10px;
+  color: var(--ink);
+}
+
+/* Collaborator Profile Card (1:1 match to people-03-card-1440.png) */
+.whoTitle {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 1px 16px;
+}
+.whoTitle h2 { font-size: 21px; font-weight: 600; letter-spacing: -0.02em; }
+.whoTitle small { margin-top: 2px; font-size: 12px; }
+.starred svg { color: var(--gold); fill: var(--gold); }
+
+.orgList {
+  border: 1px solid var(--line);
+  border-radius: 13px;
+  overflow: hidden;
+  margin: 0 0 12px;
+}
+.orgList section + section { border-top: 1px solid var(--line); }
+.orgList .orgHead {
+  width: 100%;
+  padding: 10px 11px;
+  gap: 10px;
+  border-radius: 0;
+  text-align: left;
+}
+.orgList section.expanded .orgHead {
+  background: var(--wash);
+  color: var(--blue);
+}
+.orgList section.expanded .orgHead b { color: var(--blue); }
+.orgList section.expanded .orgHead small { color: color-mix(in srgb, var(--blue) 78%, var(--sub)); }
+.orgList .orgHead b { font-size: 13.5px; font-weight: 600; display: block; }
+.orgList .orgHead small { font-size: 12px; margin-top: 1px; }
+
+.deptPath {
+  font-size: 12px;
+  color: var(--sub);
+  line-height: 1.65;
+  padding: 0 2px;
+}
+.cardActions {
+  display: flex;
+  gap: 6px;
+  padding-top: 10px;
+  flex-wrap: wrap;
+}
+.cardActions button {
+  flex: 1;
+  font-size: 12.5px;
+  padding: 7px 8px;
+  justify-content: center;
+}
+.cardActions button.accent-act { color: var(--blue); }
+
+.agentEntry {
+  padding: 11px 0;
+  border-top: 1px solid var(--line);
+}
+.agentEntry b { font-size: 13.5px; font-weight: 600; }
+.modelButtons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+.modelButtons button {
+  font-size: 12px;
+  color: var(--blue);
+  background: var(--wash);
+  border: 1px solid transparent;
+  border-radius: 8px;
+  padding: 6px 10px;
+  font-weight: 500;
+}
+.modelButtons button:hover { border-color: var(--blue); }
+
+.shared details {
+  border-top: 1px solid var(--line);
+  padding: 2px 0;
+}
+.shared summary {
+  font-size: 12.5px;
+  font-weight: 500;
+  padding: 8px 2px;
+  cursor: pointer;
+  color: var(--ink);
+}
+.shared button {
+  width: 100%;
+  font-size: 12.5px;
+  padding: 6px 8px;
+}
+
+.crumb {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin: 10px 0 6px;
+  font-size: 12px;
+  color: var(--sub);
+}
+.crumb button { padding: 3px 4px; font-size: 12px; color: var(--sub); }
+.crumb button:hover { color: var(--blue); }
+
+/* Right Dock Runs & Logs */
+.runRow {
+  width: 100%;
+  display: flex;
+  align-items: flex-start;
+  gap: 11px;
+  padding: 11px 4px;
+  border-radius: 0;
+  text-align: left;
+}
+.runRow + .runRow { border-top: 1px solid var(--line); }
+.runRow:hover { background: var(--dim); border-radius: 8px; }
+.runRow.on { background: var(--wash); border-radius: 10px; border-top-color: transparent; }
+.runRow b { font-size: 13px; font-weight: 550; color: var(--ink); display: block; line-height: 1.4; }
+.runRow small { margin-top: 2px; }
+.runRow .run-sub-acts {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 5px;
+}
+
+.logView {
+  margin-top: 10px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--soft);
+  overflow: hidden;
+}
+.logView .log-head {
+  padding: 9px 12px;
+  border-bottom: 1px solid var(--line);
+  font-size: 12px;
+  color: var(--sub);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.logView pre {
+  margin: 0;
+  padding: 11px 12px;
+  font: 12px/1.75 var(--font-mono);
+  white-space: pre-wrap;
+  word-break: break-word;
+  color: var(--ink);
+  overflow: auto;
+  max-height: 440px;
+}
+
+/* Diff viewer — narrow non-wrapping horizontal scroll + opaque sticky line gutter */
+.fileRow {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 6px;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  border-radius: 0;
+  color: var(--ink);
+}
+.fileRow + .fileRow { border-top: 1px solid var(--line); }
+.fileRow.on { background: var(--wash); color: var(--blue); border-radius: 8px; border-top-color: transparent; font-weight: 550; }
+.fileRow svg { width: 14px; height: 14px; color: var(--sub); }
+
+.patchBox {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  overflow: hidden;
+  margin-top: 12px;
+  background: var(--diff-ctx-solid);
+}
+.patchBox .patch-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 8px 11px;
+  background: var(--soft);
+  border-bottom: 1px solid var(--line);
+  font-size: 12px;
+}
+.patchBox .patch-head code {
+  font-family: var(--font-mono);
+  font-weight: 600;
+  color: var(--ink);
+}
+.diff-scroll {
+  overflow-x: auto;
+  overflow-y: auto;
+  max-height: 430px;
+  background: var(--diff-ctx-solid);
+}
+.diff-table {
+  border-collapse: collapse;
+  width: max-content;
+  min-width: 100%;
+  font: 12px/1.75 var(--font-mono);
+}
+.diff-table td {
+  padding: 0 10px;
+  white-space: pre;
+  vertical-align: top;
+}
+.diff-table td.ln {
+  position: sticky;
+  left: 0;
+  z-index: 2;
+  min-width: 42px;
+  padding: 0 8px 0 10px;
+  text-align: right;
+  color: var(--diff-gutter-text);
+  border-right: 1px solid var(--line);
+  background: var(--diff-ctx-solid);
+  user-select: none;
+}
+.diff-table td.sig {
+  padding: 0 5px 0 8px;
+  user-select: none;
+}
+.diff-table tr.add td { background: var(--diff-add-solid); }
+.diff-table tr.add td.ln { background: var(--diff-add-solid); color: var(--green); }
+.diff-table tr.add td.sig { color: var(--green); }
+.diff-table tr.del td { background: var(--diff-del-solid); }
+.diff-table tr.del td.ln { background: var(--diff-del-solid); color: var(--red); }
+.diff-table tr.del td.sig { color: var(--red); }
+.diff-table tr.hunk td {
+  background: var(--soft);
+  color: var(--sub);
+  padding: 3px 10px;
+  font-size: 12px;
+}
+
+.split-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 0;
+}
+.split-pane {
+  min-width: 0;
+  overflow-x: auto;
+}
+.split-pane + .split-pane { border-left: 1px solid var(--line); }
+.split-pane-head {
+  padding: 5px 10px;
+  font-size: 12px;
+  color: var(--sub);
+  background: var(--soft);
+  border-bottom: 1px solid var(--line);
+  font-weight: 550;
+}
+
+.joinBox {
+  margin: 8px 0 4px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--soft);
+  font-size: 12px;
+}
+.joinBox code {
+  display: block;
+  margin-top: 6px;
+  padding: 6px 8px;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  overflow-x: auto;
+  white-space: pre;
+}
+
+.emptyState {
+  padding: 28px 14px;
+  text-align: center;
+  color: var(--sub);
+  font-size: 13px;
+  line-height: 1.65;
+}
+.emptyState b {
+  display: block;
+  color: var(--ink);
+  font-size: 14px;
+  font-weight: 600;
+  margin-bottom: 5px;
+}
+
+/* ======================== MODALS (2-col Invite, ⌘D Diff, ⌘K Search, ⌘, Prefs) ======================== */
+.modalBackdrop {
+  position: fixed;
+  inset: 0;
+  background: var(--scrim);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  z-index: 40;
+}
+.modalBackdrop[hidden] { display: none; }
+.modalCard {
+  width: min(860px, 100%);
+  max-height: min(86dvh, 720px);
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  box-shadow: var(--shadow-pop);
+  overflow: hidden;
+}
+.modalCard.wide { width: min(1160px, 100%); max-height: 88dvh; }
+.modalCard.narrow { width: min(560px, 100%); }
+.modalHead {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 13px 18px;
+  border-bottom: 1px solid var(--line);
+  flex: none;
+}
+.modalHead h3 { font-size: 15.5px; font-weight: 600; }
+.modalBody {
+  flex: 1;
+  min-height: 0;
+  padding: 16px 18px;
+  overflow: auto;
+}
+.modalFoot {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 18px;
+  border-top: 1px solid var(--line);
+  background: var(--soft);
+  flex: none;
+}
+
+.inviteTwins {
+  display: grid;
+  grid-template-columns: 1.08fr 1fr;
+  min-height: 360px;
+  gap: 0;
+}
+.inviteCol {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+}
+.inviteCol:first-child { padding-right: 18px; }
+.inviteCol:last-child { padding-left: 18px; border-left: 1px solid var(--line); }
+.inviteCol .field { flex: none; }
+.inviteCol .segTabs { flex: none; }
+
+.tickCircle {
+  width: 19px;
+  height: 19px;
+  border-radius: 50%;
+  border: 1.5px solid var(--line);
+  display: grid;
+  place-items: center;
+  flex: none;
+  color: #ffffff;
+}
+.tickCircle.yes {
+  background: var(--blue);
+  border-color: var(--blue);
+}
+.tickCircle svg { width: 12px; height: 12px; }
+
+.pickChip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px 4px 4px;
+  background: var(--soft);
+  border: 1px solid var(--line);
+  border-radius: 99px;
+  font-size: 12.5px;
+}
+
+/* Toast */
+#toast {
+  position: fixed;
+  right: 22px;
+  top: 64px;
+  z-index: 60;
+  background: var(--ink);
+  color: var(--bg);
+  padding: 9px 15px;
+  border-radius: 10px;
+  font-size: 13px;
+  font-weight: 500;
+  box-shadow: var(--shadow-pop);
+  opacity: 0;
+  transform: translateY(6px);
+  pointer-events: none;
+  transition: opacity 0.16s ease, transform 0.16s ease;
+}
+#toast.show { opacity: 1; transform: translateY(0); }
+
+/* Mobile/Narrow veil */
+#veil {
+  display: none;
+  position: fixed;
+  inset: 0;
+  background: var(--scrim);
+  z-index: 25;
+}
+
+/* Responsive — graceful narrow ~920px window! */
+@media (max-width: 1120px) {
+  #shell {
+    grid-template-columns: clamp(238px, 24vw, 272px) minmax(0, 1fr);
+  }
+  #shell.nav-collapsed {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  #rightDock {
+    display: none;
+  }
+  #shell.dock-overlay #rightDock {
+    display: flex;
+    position: fixed;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    width: min(392px, 92vw);
+    z-index: 30;
+    box-shadow: var(--shadow-pop);
+  }
+  #shell.dock-overlay #veil { display: block; }
+  .hide-narrow { display: none !important; }
+  .split-grid { grid-template-columns: minmax(0, 1fr); }
+  .split-pane + .split-pane { border-left: 0; border-top: 1px solid var(--line); }
+}
+
+@media (max-width: 780px) {
+  #shell { grid-template-columns: minmax(0, 1fr); }
+  #leftNav { display: none; }
+  .reveal-nav { display: inline-flex; }
+  #shell.nav-overlay #leftNav {
+    display: flex;
+    position: fixed;
+    top: 0;
+    left: 0;
+    bottom: 0;
+    width: min(296px, 88vw);
+    z-index: 30;
+    box-shadow: var(--shadow-pop);
+  }
+  #shell.nav-overlay #veil { display: block; }
+  .inviteTwins { grid-template-columns: minmax(0, 1fr); }
+  .inviteCol:first-child { padding-right: 0; padding-bottom: 14px; }
+  .inviteCol:last-child { padding-left: 0; padding-top: 14px; border-left: 0; border-top: 1px solid var(--line); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+</style>
+</head>
+<body>
+<div id="shell">
+  <nav id="leftNav" aria-label="组织与会话导航"></nav>
+  <main id="centerStage" aria-label="工作室会话区">
+    <header id="top"></header>
+    <div id="topicBar" class="topicBar" hidden></div>
+    <div id="flowWrap">
+      <div id="flow" class="scroll" tabindex="0" aria-label="消息记录"></div>
+      <button id="btnJumpLatest" type="button" data-action="jumpLatest"></button>
+    </div>
+    <footer class="foot" id="composerWrap"></footer>
+  </main>
+  <aside id="rightDock" aria-label="在室、找人协作与执行详情"></aside>
+  <div id="veil" data-action="closeOverlays"></div>
+</div>
+
+<!-- Modal Host -->
+<div id="modalRoot" class="modalBackdrop" hidden role="dialog" aria-modal="true"></div>
+<div id="toast" role="status" aria-live="polite"></div>
+
+<script>
+(() => {
+  'use strict';
+
+  /* ==================== 1. Official CLI Brand SVGs (reused from lobe-icons / v14) ==================== */
+  const BRANDS = {
+        claude:   { name: "Claude",      svg: '<svg class="brand-ico" viewBox="0 0 24 24"><path fill="#D97757" d="M4.709 15.955l4.72-2.647.08-.23-.08-.128H9.2l-.79-.048-2.698-.073-2.339-.097-2.266-.122-.571-.121L0 11.784l.055-.352.48-.321.686.06 1.52.103 2.278.158 1.652.097 2.449.255h.389l.055-.157-.134-.098-.103-.097-2.358-1.596-2.552-1.688-1.336-.972-.724-.491-.364-.462-.158-1.008.656-.722.881.06.225.061.893.686 1.908 1.476 2.491 1.833.365.304.145-.103.019-.073-.164-.274-1.355-2.446-1.446-2.49-.644-1.032-.17-.619a2.97 2.97 0 01-.104-.729L6.283.134 6.696 0l.996.134.42.364.62 1.414 1.002 2.229 1.555 3.03.456.898.243.832.091.255h.158V9.01l.128-1.706.237-2.095.23-2.695.08-.76.376-.91.747-.492.584.28.48.685-.067.444-.286 1.851-.559 2.903-.364 1.942h.212l.243-.242.985-1.306 1.652-2.064.73-.82.85-.904.547-.431h1.033l.76 1.129-.34 1.166-1.064 1.347-.881 1.142-1.264 1.7-.79 1.36.073.11.188-.02 2.856-.606 1.543-.28 1.841-.315.833.388.091.395-.328.807-1.969.486-2.309.462-3.439.813-.042.03.049.061 1.549.146.662.036h1.622l3.02.225.79.522.474.638-.079.485-1.215.62-1.64-.389-3.829-.91-1.312-.329h-.182v.11l1.093 1.068 2.006 1.81 2.509 2.33.127.578-.322.455-.34-.049-2.205-1.657-.851-.747-1.926-1.62h-.128v.17l.444.649 2.345 3.521.122 1.08-.17.353-.608.213-.668-.122-1.374-1.925-1.415-2.167-1.143-1.943-.14.08-.674 7.254-.316.37-.729.28-.607-.461-.322-.747.322-1.476.389-1.924.315-1.53.286-1.9.17-.632-.012-.042-.14.018-1.434 1.967-2.18 2.945-1.726 1.845-.414.164-.717-.37.067-.662.401-.589 2.388-3.036 1.44-1.882.93-1.086-.006-.158h-.055L4.132 18.56l-1.13.146-.487-.456.061-.746.231-.243 1.908-1.312-.006.006z"/></svg>' },
+        codex:    { name: "Codex",       svg: '<svg class="brand-ico" viewBox="0 0 24 24"><path fill="currentColor" d="M9.205 8.658v-2.26c0-.19.072-.333.238-.428l4.543-2.616c.619-.357 1.356-.523 2.117-.523 2.854 0 4.662 2.212 4.662 4.566 0 .167 0 .357-.024.547l-4.71-2.759a.797.797 0 00-.856 0l-5.97 3.473zm10.609 8.8V12.06c0-.333-.143-.57-.429-.737l-5.97-3.473 1.95-1.118a.433.433 0 01.476 0l4.543 2.617c1.309.76 2.189 2.378 2.189 3.948 0 1.808-1.07 3.473-2.76 4.163zM7.802 12.703l-1.95-1.142c-.167-.095-.239-.238-.239-.428V5.899c0-2.545 1.95-4.472 4.591-4.472 1 0 1.927.333 2.712.928L8.23 5.067c-.285.166-.428.404-.428.737v6.898zM12 15.128l-2.795-1.57v-3.33L12 8.658l2.795 1.57v3.33L12 15.128zm1.796 7.23c-1 0-1.927-.332-2.712-.927l4.686-2.712c.285-.166.428-.404.428-.737v-6.898l1.974 1.142c.167.095.238.238.238.428v5.233c0 2.545-1.974 4.472-4.614 4.472zm-5.637-5.303l-4.544-2.617c-1.308-.761-2.188-2.378-2.188-3.948A4.482 4.482 0 014.21 6.327v5.423c0 .333.143.571.428.738l5.947 3.449-1.95 1.118a.432.432 0 01-.476 0zm-.262 3.9c-2.688 0-4.662-2.021-4.662-4.519 0-.19.024-.38.047-.57l4.686 2.71c.286.167.571.167.856 0l5.97-3.448v2.26c0 .19-.07.333-.237.428l-4.543 2.616c-.619.357-1.356.523-2.117.523zm5.899 2.83a5.947 5.947 0 005.827-4.756C22.287 18.339 24 15.84 24 13.296c0-1.665-.713-3.282-1.998-4.448.119-.5.19-.999.19-1.498 0-3.401-2.759-5.947-5.946-5.947-.642 0-1.26.095-1.88.31A5.962 5.962 0 0010.205 0a5.947 5.947 0 00-5.827 4.757C1.713 5.447 0 7.945 0 10.49c0 1.666.713 3.283 1.998 4.448-.119.5-.19 1-.19 1.499 0 3.401 2.759 5.946 5.946 5.946.642 0 1.26-.095 1.88-.309a5.96 5.96 0 004.162 1.713z"/></svg>' },
+        gemini:   { name: "Gemini",      svg: '<svg class="brand-ico" viewBox="0 0 24 24"><path fill="#3186FF" d="M20.616 10.835a14.147 14.147 0 01-4.45-3.001 14.111 14.111 0 01-3.678-6.452.503.503 0 00-.975 0 14.134 14.134 0 01-3.679 6.452 14.155 14.155 0 01-4.45 3.001c-.65.28-1.318.505-2.002.678a.502.502 0 000 .975c.684.172 1.35.397 2.002.677a14.147 14.147 0 014.45 3.001 14.112 14.112 0 013.679 6.453.502.502 0 00.975 0c.172-.685.397-1.351.677-2.003a14.145 14.145 0 013.001-4.45 14.113 14.113 0 016.453-3.678.503.503 0 000-.975 13.245 13.245 0 01-2.003-.678z"/></svg>' },
+        grok:     { name: "Grok",        svg: '<svg class="brand-ico" viewBox="0 0 24 24"><path fill="currentColor" d="M9.27 15.29l7.978-5.897c.391-.29.95-.177 1.137.272.98 2.369.542 5.215-1.41 7.169-1.951 1.954-4.667 2.382-7.149 1.406l-2.711 1.257c3.889 2.661 8.611 2.003 11.562-.953 2.341-2.344 3.066-5.539 2.388-8.42l.006.007c-.983-4.232.242-5.924 2.75-9.383.06-.082.12-.164.179-.248l-3.301 3.305v-.01L9.267 15.292M7.623 16.723c-2.792-2.67-2.31-6.801.071-9.184 1.761-1.763 4.647-2.483 7.166-1.425l2.705-1.25a7.808 7.808 0 00-1.829-1A8.975 8.975 0 005.984 5.83c-2.533 2.536-3.33 6.436-1.962 9.764 1.022 2.487-.653 4.246-2.34 6.022-.599.63-1.199 1.259-1.682 1.925l7.62-6.815"/></svg>' },
+        qwen:     { name: "Qwen",        svg: '<svg class="brand-ico" viewBox="0 0 24 24"><path fill="#4F46E5" d="M19.713 2.825h-5.907c0-.251-.066-.503-.196-.728L12.819.728A1.46 1.46 0 0 0 11.559 0h-1.58c-.52 0-1 .275-1.26.728l-2.42 4.19a1.45 1.45 0 0 0 0 1.453l.791 1.37c.26.448.74.727 1.26.727h11.36c.52 0 1-.275 1.26-.728l.79-1.37a1.45 1.45 0 0 0 0-1.451l-.79-1.37a1.46 1.46 0 0 0-1.26-.728zM.195 9.905l2.951 5.115a1.46 1.46 0 0 0-.531.531l-.791 1.37a1.45 1.45 0 0 0 0 1.452l.79 1.37c.26.448.74.727 1.26.727h4.84c.52 0 1-.275 1.26-.728l.79-1.37a1.45 1.45 0 0 0 0-1.451L5.086 7.083a1.46 1.46 0 0 0-1.26-.728h-1.58c-.52 0-1 .276-1.26.728l-.79 1.37a1.45 1.45 0 0 0 0 1.452m15.888 13.367 2.951-5.115c.217.125.469.196.728.196h1.582c.52 0 1-.275 1.26-.728l.79-1.37a1.45 1.45 0 0 0 0-1.451l-2.42-4.191a1.46 1.46 0 0 0-1.259-.728h-1.582c-.52 0-1 .276-1.259.728l-5.678 9.838a1.45 1.45 0 0 0 0 1.452l.79 1.37c.26.448.74.727 1.26.727h1.582c.52 0 1-.275 1.26-.728z"/></svg>' },
+        kimi:     { name: "Kimi",        svg: '<svg class="brand-ico" viewBox="0 0 24 24"><path fill="#1783FF" d="M21.846 0a1.923 1.923 0 110 3.846H20.15a.226.226 0 01-.227-.226V1.923C19.923.861 20.784 0 21.846 0z"/><path fill="currentColor" d="M11.065 11.199l7.257-7.2c.137-.136.06-.41-.116-.41H14.3a.164.164 0 00-.117.051l-7.82 7.756c-.122.12-.302.013-.302-.179V3.82c0-.127-.083-.23-.185-.23H3.186c-.103 0-.186.103-.186.23V19.77c0 .128.083.23.186.23h2.69c.103 0 .186-.102.186-.23v-3.25c0-.069.025-.135.069-.178l2.424-2.406a.158.158 0 01.205-.023l6.484 4.772a7.677 7.677 0 003.453 1.283c.108.012.2-.095.2-.23v-3.06c0-.117-.07-.212-.164-.227a5.028 5.028 0 01-2.027-.807l-5.613-4.064c-.117-.078-.132-.279-.028-.381z"/></svg>' },
+        agy:      { name: "Antigravity", svg: '<svg class="brand-ico" viewBox="0 0 24 24"><path fill="#3186FF" d="M21.751 22.607c1.34 1.005 3.35.335 1.508-1.508C17.73 15.74 18.904 1 12.037 1 5.17 1 6.342 15.74.815 21.1c-2.01 2.009.167 2.511 1.507 1.506 5.192-3.517 4.857-9.714 9.715-9.714 4.857 0 4.522 6.197 9.714 9.715z"/></svg>' },
+        dsh:      { name: "DeepSeek",    svg: '<svg class="brand-ico" viewBox="0 0 24 24"><path fill="#4D6BFE" d="M23.748 4.482c-.254-.124-.364.113-.512.234-.051.039-.094.09-.137.136-.372.397-.806.657-1.373.626-.829-.046-1.537.214-2.163.848-.133-.782-.575-1.248-1.247-1.548-.352-.156-.708-.311-.955-.65-.172-.241-.219-.51-.305-.774-.055-.16-.11-.323-.293-.35-.2-.031-.278.136-.356.276-.313.572-.434 1.202-.422 1.84.027 1.436.633 2.58 1.838 3.393.137.093.172.187.129.323-.082.28-.18.552-.266.833-.055.179-.137.217-.329.14a5.526 5.526 0 01-1.736-1.18c-.857-.828-1.631-1.742-2.597-2.458a11.365 11.365 0 00-.689-.471c-.985-.957.13-1.743.388-1.836.27-.098.093-.432-.779-.428-.872.004-1.67.295-2.687.684a3.055 3.055 0 01-.465.137 9.597 9.597 0 00-2.883-.102c-1.885.21-3.39 1.102-4.497 2.623C.082 8.606-.231 10.684.152 12.85c.403 2.284 1.569 4.175 3.36 5.653 1.858 1.533 3.997 2.284 6.438 2.14 1.482-.085 3.133-.284 4.994-1.86.47.234.962.327 1.78.397.63.059 1.236-.03 1.705-.128.735-.156.684-.837.419-.961-2.155-1.004-1.682-.595-2.113-.926 1.096-1.296 2.746-2.642 3.392-7.003.05-.347.007-.565 0-.845-.004-.17.035-.237.23-.256a4.173 4.173 0 001.545-.475c1.396-.763 1.96-2.015 2.093-3.517.02-.23-.004-.467-.247-.588zM11.581 18c-2.089-1.642-3.102-2.183-3.52-2.16-.392.024-.321.471-.235.763.09.288.207.486.371.739.114.167.192.416-.113.603-.673.416-1.842-.14-1.897-.167-1.361-.802-2.5-1.86-3.301-3.307-.774-1.393-1.224-2.887-1.298-4.482-.02-.386.093-.522.477-.592a4.696 4.696 0 011.529-.039c2.132.312 3.946 1.265 5.468 2.774.868.86 1.525 1.887 2.202 2.891.72 1.066 1.494 2.082 2.48 2.914.348.292.625.514.891.677-.802.09-2.14.11-3.054-.614zm1-6.44a.306.306 0 01.415-.287.302.302 0 01.2.288.306.306 0 01-.31.307.303.303 0 01-.304-.308zm3.11 1.596c-.2.081-.399.151-.59.16a1.245 1.245 0 01-.798-.254c-.274-.23-.47-.358-.552-.758a1.73 1.73 0 01.016-.588c.07-.327-.008-.537-.239-.727-.187-.156-.426-.199-.688-.199a.559.559 0 01-.254-.078c-.11-.054-.2-.19-.114-.358.028-.054.16-.186.192-.21.356-.202.767-.136 1.146.016.352.144.618.408 1.001.782.391.451.462.576.685.914.176.265.336.537.445.848.067.195-.019.354-.25.452z"/></svg>' },
+        opencode: { name: "OpenCode",    svg: '<svg class="brand-ico" viewBox="0 0 24 24"><path fill="currentColor" fill-rule="evenodd" d="M16 6H8v12h8V6zm4 16H4V2h16v20z"/></svg>' },
+        hermes:   { name: "Hermes",      svg: '<svg class="brand-ico" viewBox="0 0 24 24"><path fill="none" stroke="#10B981" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" d="M4 12h4l3-7 4 14 2-7h3"/></svg>' },
+        openclaw: { name: "OpenClaw",    svg: '<svg class="brand-ico" viewBox="0 0 24 24"><path d="M12 2.568c-6.33 0-9.495 5.275-9.495 9.495 0 4.22 3.165 8.44 6.33 9.494v2.11h2.11v-2.11s1.055.422 2.11 0v2.11h2.11v-2.11c3.165-1.055 6.33-5.274 6.33-9.494S18.33 2.568 12 2.568z" fill="#EF4444"/><circle cx="8.9" cy="7.9" r="1.15" fill="#050810"/><circle cx="15.1" cy="7.9" r="1.15" fill="#050810"/></svg>' },
+        agent:    { name: "Custom Agent",svg: '<svg class="brand-ico" viewBox="0 0 24 24"><rect x="4.2" y="7.2" width="15.6" height="12.2" rx="4.2" fill="none" stroke="currentColor" stroke-width="1.9"/><path d="M12 3.2v4" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/><circle cx="9" cy="13.1" r="1.25" fill="currentColor"/><circle cx="15" cy="13.1" r="1.25" fill="currentColor"/></svg>' },
+      };
+
+  const XINGYU_LOGO = '<svg class="brand" viewBox="0 0 32 32" fill="currentColor" aria-hidden="true"><path d="M16 0Q17 14 31 16Q17 17 16 32Q14 18 1 16Q14 14 16 0"/><ellipse cx="16" cy="16" rx="17" ry="6" transform="rotate(-36 16 16)" stroke="currentColor" stroke-width="1.6" fill="none"/></svg>';
+
+  const ICO = {
+    search: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg>',
+    plus: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>',
+    right: '<svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"/></svg>',
+    left: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M15 6l-6 6 6 6"/></svg>',
+    down: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>',
+    close: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>',
+    check: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12l4.5 4.5L19 7"/></svg>',
+    people: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><circle cx="9" cy="8" r="3.5"/><path d="M3 19c.6-3.3 3-5 6-5s5.4 1.7 6 5"/><path d="M15.5 6.5a3 3 0 010 5.5M18 14.5c1.7.7 2.8 2.2 3 4.5"/></svg>',
+    chat: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="M4 6a2 2 0 012-2h12a2 2 0 012 2v9a2 2 0 01-2 2H9l-5 4V6z"/></svg>',
+    bell: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M6 16v-5a6 6 0 1112 0v5l2 2H4l2-2z"/><path d="M10 20a2 2 0 004 0"/></svg>',
+    panel: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M15 4v16"/></svg>',
+    sidebar: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16"/></svg>',
+    file: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="M6 3h8l4 4v14H6V3z"/><path d="M14 3v4h4M9 12h6M9 16h4"/></svg>',
+    branch: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><circle cx="7" cy="6" r="2.2"/><circle cx="7" cy="18" r="2.2"/><circle cx="17" cy="8" r="2.2"/><path d="M7 8.2v7.6M17 10.2C17 14 7 12.5 7 15.8"/></svg>',
+    folder: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="M3 6a2 2 0 012-2h4l2 2h8a2 2 0 012 2v10a2 2 0 01-2 2H5a2 2 0 01-2-2V6z"/></svg>',
+    star: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="M12 3l2.7 5.5L21 9.4l-4.5 4.4 1.1 6.2L12 17l-5.6 3 1.1-6.2L3 9.4l6.3-.9L12 3z"/></svg>',
+    sun: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>',
+    moon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="M20 14.5A8.5 8.5 0 019.5 4a8 8 0 1010.5 10.5z"/></svg>',
+    gear: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 00.33 1.82l.06.06a2 2 0 11-2.83 2.83l-.06-.06a1.65 1.65 0 00-1.82-.33 1.65 1.65 0 00-1 1.51V21a2 2 0 11-4 0v-.09A1.65 1.65 0 009 19.4a1.65 1.65 0 00-1.82.33l-.06.06a2 2 0 11-2.83-2.83l.06-.06a1.65 1.65 0 00.33-1.82 1.65 1.65 0 00-1.51-1H3a2 2 0 110-4h.09A1.65 1.65 0 004.6 9a1.65 1.65 0 00-.33-1.82l-.06-.06a2 2 0 112.83-2.83l.06.06a1.65 1.65 0 001.82.33H9a1.65 1.65 0 001-1.51V3a2 2 0 114 0v.09a1.65 1.65 0 001 1.51 1.65 1.65 0 001.82-.33l.06-.06a2 2 0 112.83 2.83l-.06.06a1.65 1.65 0 00-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 110 4h-.09a1.65 1.65 0 00-1.51 1z"/></svg>',
+    node: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg>',
+    lock: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 018 0v3"/></svg>',
+    up: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M6 11l6-6 6 6"/></svg>',
+    arrowDown: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M6 13l6 6 6-6"/></svg>',
+    at: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M16 12v1a2.5 2.5 0 005 0v-1a9 9 0 10-4 7.5"/></svg>',
+    term: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M7.5 9.5l3 2.5-3 2.5M12.5 14.5h4"/></svg>',
+    org: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><rect x="4" y="4" width="7" height="7" rx="1.8"/><rect x="13" y="4" width="7" height="7" rx="1.8"/><rect x="4" y="13" width="7" height="7" rx="1.8"/><path d="M16.5 13v7M13 16.5h7"/></svg>',
+    pin: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="M9 4h6l-1 6 3 3H7l3-3-1-6zM12 13v7"/></svg>',
+    reply: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M9 8L4 12l5 4M4 12h9a6 6 0 016 6"/></svg>',
+    userPlus: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><circle cx="9.5" cy="8" r="3.5"/><path d="M3 19c.6-3.3 3.2-5 6.5-5s5.9 1.7 6.5 5M19 8v6M16 11h6"/></svg>',
+    expand: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M14 4h6v6M20 4l-6 6M10 20H4v-6M4 20l6-6"/></svg>',
+    // Non-color geometric status glyphs
+    stOk: '<svg viewBox="0 0 16 16" fill="none"><circle cx="8" cy="8" r="6" stroke="currentColor" stroke-width="1.5"/><path d="M5.2 8.2l1.9 1.9 3.7-4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+    stWait: '<svg viewBox="0 0 16 16" fill="none"><path d="M8 2.2L13.8 8 8 13.8 2.2 8 8 2.2z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/><circle cx="8" cy="8" r="1.4" fill="currentColor"/></svg>',
+    stFail: '<svg viewBox="0 0 16 16" fill="none"><path d="M8 2.3l6 11H2l6-11z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/><path d="M8 6.4v3.1" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><circle cx="8" cy="11.4" r=".9" fill="currentColor"/></svg>',
+    stRun: '<svg viewBox="0 0 16 16" fill="none"><circle cx="8" cy="8" r="5.8" stroke="currentColor" stroke-width="1.5" stroke-dasharray="9 4"/><circle cx="8" cy="8" r="2" fill="currentColor"/></svg>',
+    stChoice: '<svg viewBox="0 0 16 16" fill="none"><rect x="2.5" y="2.5" width="11" height="11" rx="2.6" stroke="currentColor" stroke-width="1.5"/><path d="M5.5 6h5M5.5 10h3.2" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>',
+  };
+
+  /* ==================== 2. Data Model (Strictly scoped per conversation!) ==================== */
+  const ORGS = [
+    { id: 'xingyu', name: '星屿工作室', short: '星屿', tint: 't0', depts: [
+      { id: 'arch', parent: '产品研发中心', name: '引擎架构部', team: '核心网关与同步组' },
+      { id: 'client', parent: '产品研发中心', name: '客户端部', team: '桌面体验组' },
+      { id: 'rag', parent: '人工智能组', name: '检索与评测部', team: '混合检索小组' },
+      { id: 'qa', parent: '质量保障中心', name: '发布与回归部', team: '桌面端验收组' },
+    ]},
+    { id: 'wjw', name: '卫健委交付专班', short: '卫健委', tint: 't3', depts: [
+      { id: 'field', parent: '政企交付中心', name: '现场实施部', team: '安全网关升级组' },
+      { id: 'sec', parent: '政企交付中心', name: '密码合规部', team: 'SM2 审计组' },
+    ]},
+    { id: 'oss', name: '开源社区协作', short: '开源', tint: 't2', depts: [
+      { id: 'core', parent: '核心维护组', name: '协议与文档部', team: 'MCP 规范组' },
+    ]},
+  ];
+
+  // Humans (0 = current user 陈默). Single-character surname + soft pastel tint.
+  const USERS = [
+    {
+      id: 'chen', name: '陈默', glyph: '陈', tint: 't0', online: true, friend: false, me: true,
+      memberships: [
+        { org: 'xingyu', dept: 'arch', role: '项目负责人' },
+        { org: 'wjw', dept: 'field', role: '架构协同' },
+        { org: 'oss', dept: 'core', role: 'Maintainer' },
+      ],
+      nodes: [
+        { id: 'win-dev-01', label: 'win-dev-01', os: 'Windows 11', status: 'online', version: 'relay v1.8.4' },
+        { id: 'mac-air-m3', label: 'mac-air-m3', os: 'macOS 15', status: 'online', version: 'relay v1.8.4' },
+      ],
+    },
+    {
+      id: 'zhou', name: '周远', glyph: '周', tint: 't1', online: true, friend: true,
+      memberships: [
+        { org: 'xingyu', dept: 'client', role: '客户端架构师' },
+        { org: 'wjw', dept: 'sec', role: '加密联调顾问' },
+        { org: 'oss', dept: 'core', role: 'Contributor' },
+      ],
+      nodes: [
+        { id: 'linux-gpu-home', label: 'linux-gpu-home', os: 'Ubuntu 24.04', status: 'online', version: 'relay v1.8.4' },
+        { id: 'macbook-pro-zy', label: 'macbook-pro-zy', os: 'macOS 15', status: 'stale', version: 'relay v1.7.9（版本滞后）' },
+      ],
+    },
+    {
+      id: 'lin', name: '林川', glyph: '林', tint: 't3', online: true, friend: true,
+      memberships: [
+        { org: 'xingyu', dept: 'rag', role: '检索算法工程师' },
+        { org: 'oss', dept: 'core', role: 'Reviewer' },
+      ],
+      nodes: [
+        { id: 'ubuntu-rag-02', label: 'ubuntu-rag-02', os: 'Ubuntu 24.04', status: 'online', version: 'relay v1.8.4' },
+      ],
+    },
+    {
+      id: 'su', name: '苏蔓', glyph: '苏', tint: 't2', online: true, friend: true,
+      memberships: [
+        { org: 'xingyu', dept: 'client', role: '交互与设计工程' },
+      ],
+      nodes: [
+        { id: 'mbp-design-sm', label: 'mbp-design-sm', os: 'macOS 15', status: 'online', version: 'relay v1.8.4' },
+      ],
+    },
+    {
+      id: 'han', name: '韩磊', glyph: '韩', tint: 't4', online: true, friend: true,
+      memberships: [
+        { org: 'xingyu', dept: 'qa', role: '质量保障负责人' },
+        { org: 'wjw', dept: 'field', role: '现场交付经理' },
+      ],
+      nodes: [
+        { id: 'wjw-bastion-01', label: 'wjw-bastion-01', os: 'CentOS 7', status: 'online', version: 'relay v1.8.2' },
+      ],
+    },
+    {
+      id: 'zhao', name: '赵婷', glyph: '赵', tint: 't5', online: true, friend: false,
+      memberships: [
+        { org: 'xingyu', dept: 'qa', role: '回归测试工程师' },
+        { org: 'wjw', dept: 'sec', role: '安全验证' },
+      ],
+      nodes: [
+        { id: 'win-qa-04', label: 'win-qa-04', os: 'Windows 11', status: 'online', version: 'relay v1.8.4' },
+      ],
+    },
+    {
+      id: 'taozhou', name: '周涛', glyph: '涛', tint: 't0', online: false, friend: true,
+      memberships: [
+        { org: 'xingyu', dept: 'arch', role: '后端同步工程师' },
+        { org: 'wjw', dept: 'field', role: '数据库迁移' },
+      ],
+      nodes: [
+        { id: 'linux-sync-03', label: 'linux-sync-03', os: 'Debian 12', status: 'idle', version: 'relay v1.8.1（离线 14m）' },
+      ],
+    },
+  ];
+
+  // CLI Agents bound to specific owners & workstation relay nodes
+  const AGENTS = [
+    { id: 'ag-chen-claude', owner: 'chen', brand: 'claude', name: 'Claude Code', node: 'win-dev-01', orgs: ['xingyu', 'wjw', 'oss'], models: ['claude-sonnet-4.6', 'claude-opus-4.6'] },
+    { id: 'ag-chen-codex',  owner: 'chen', brand: 'codex',  name: 'Codex CLI',   node: 'win-dev-01', orgs: ['xingyu', 'oss'],        models: ['gpt-5.3-codex', 'gpt-5.2-mini'] },
+    { id: 'ag-zhou-gemini', owner: 'zhou', brand: 'gemini', name: 'Gemini CLI',  node: 'linux-gpu-home', orgs: ['xingyu', 'wjw'],    models: ['gemini-2.5-pro', 'gemini-2.5-flash'] },
+    { id: 'ag-zhou-codex',  owner: 'zhou', brand: 'codex',  name: 'Codex CLI',   node: 'macbook-pro-zy', orgs: ['xingyu', 'oss'],    models: ['gpt-5.3-codex'] },
+    { id: 'ag-lin-qwen',    owner: 'lin',  brand: 'qwen',   name: 'Qwen Code',   node: 'ubuntu-rag-02',  orgs: ['xingyu', 'oss'],    models: ['qwen3-coder-plus', 'qwen3-max'] },
+    { id: 'ag-su-agy',      owner: 'su',   brand: 'agy',    name: 'Antigravity', node: 'mbp-design-sm',  orgs: ['xingyu'],           models: ['gemini-neon-high', 'gemini-carbon-medium'] },
+    { id: 'ag-han-kimi',    owner: 'han',  brand: 'kimi',   name: 'Kimi CLI',    node: 'wjw-bastion-01', orgs: ['xingyu', 'wjw'],    models: ['kimi-k2.5'] },
+    { id: 'ag-han-dsh',     owner: 'han',  brand: 'dsh',    name: 'DeepSeek CLI', node: 'wjw-bastion-01', orgs: ['wjw'],             models: ['deepseek-r1', 'deepseek-v3.2'] },
+    { id: 'ag-zhao-open',   owner: 'zhao', brand: 'opencode', name: 'OpenCode',  node: 'win-qa-04',      orgs: ['xingyu', 'wjw'],    models: ['claude-haiku-4.5', 'o4-mini'] },
+    { id: 'ag-tao-hermes',  owner: 'taozhou', brand: 'hermes', name: 'Hermes',   node: 'linux-sync-03',  orgs: ['xingyu', 'wjw'],    models: ['hermes-3-70b'] },
+  ];
+
+  const DOCS = [
+    { id: 'doc-adr', title: 'ADR-042 · 幂等键与租约隔离规范', org: 'xingyu', project: '星屿主工程' },
+    { id: 'doc-pkce', title: 'OAuth 2.1 PKCE 桌面回环安全清单', org: 'xingyu', project: '星屿主工程' },
+    { id: 'doc-hnsw', title: 'pgvector HNSW ef_search 压测基线', org: 'xingyu', project: '混合检索评测' },
+    { id: 'doc-sm2', title: '卫健委网关 V6.4.2.91 SM2 覆盖升级手册', org: 'wjw', project: '现场网关升级' },
+  ];
+
+  // Conversations — each owns its own roster, topics, draft map, messages, runs, diffs, leases, join requests, human tasks!
+  const CONVS = [
+    {
+      id: 'wr-xingyu',
+      kind: 'warroom',
+      org: 'xingyu',
+      project: '星屿主工程',
+      title: '#xingyu · OAuth 与幂等加固',
+      shortTitle: '#xingyu',
+      tint: 't0',
+      repoPath: 'E:/ProjectMyNew/xingyu',
+      branch: 'wt/oauth-pkce → main',
+      members: ['chen', 'zhou', 'lin', 'su', 'han'],
+      favorite: true,
+      unread: 0,
+      time: '10:32',
+      preview: '周远 · Gemini 已修改 3 个文件，1 个问题待回答',
+      topics: [
+        { id: 'all', label: '全部消息' },
+        { id: 'oauth', label: 'oauth-pkce' },
+        { id: 'adr', label: 'adr-idempotency' },
+      ],
+      pinned: 'OAuth 回环校验与 listenPort 迁移必须在同一发布窗口验收；Agent 直接落地可回退变更，有歧义时以问答确认。',
+    },
+    {
+      id: 'wr-eval',
+      kind: 'warroom',
+      org: 'xingyu',
+      project: '混合检索评测',
+      title: '#search-eval · 混合检索评测',
+      shortTitle: '#search-eval',
+      tint: 't3',
+      repoPath: 'E:/ProjectMyNew/xingyu/engine/internal/rag',
+      branch: 'wt/hnsw-ef96 → main',
+      members: ['chen', 'lin', 'su'],
+      favorite: false,
+      unread: 2,
+      time: '09:48',
+      preview: '林川 · Qwen Code：ef_search=96 召回率 98.4%',
+      topics: [
+        { id: 'all', label: '全部消息' },
+        { id: 'recall', label: 'hnsw-recall' },
+        { id: 'cost', label: 'rerank-cost' },
+      ],
+      pinned: '',
+    },
+    {
+      id: 'wr-wjw',
+      kind: 'warroom',
+      org: 'wjw',
+      project: '现场网关升级',
+      title: '#wjw-gateway · 现场网关升级',
+      shortTitle: '#wjw-gateway',
+      tint: 't1',
+      repoPath: 'TrustMore/src/cn/com/tsg',
+      branch: 'release/v6.4.2.91',
+      members: ['chen', 'han', 'zhou'],
+      favorite: false,
+      unread: 1,
+      time: '昨天',
+      preview: '韩磊 · Kimi CLI 正在校验 SM2 证书握手',
+      topics: [
+        { id: 'all', label: '全部消息' },
+        { id: 'sm2', label: 'sm2-cert' },
+        { id: 'ddl', label: 'v64-ddl' },
+      ],
+      pinned: '',
+    },
+    {
+      id: 'dm-lin',
+      kind: 'dm',
+      org: 'xingyu',
+      project: '私聊',
+      peerId: 'lin',
+      title: '林川',
+      shortTitle: '林川',
+      tint: 't3',
+      repoPath: '直连私聊 · 仅本人与林川可见',
+      branch: '',
+      members: ['chen', 'lin'],
+      favorite: false,
+      unread: 1,
+      time: '10:12',
+      preview: '下午一起过一下 rerank 延迟阈值？',
+      topics: [],
+      pinned: '',
+    },
+    {
+      id: 'dm-zhou',
+      kind: 'dm',
+      org: 'xingyu',
+      project: 'Agent 直连',
+      peerId: 'zhou',
+      agentId: 'ag-zhou-codex',
+      title: '周远 · Codex CLI',
+      shortTitle: '周远 · Codex',
+      tint: 't1',
+      repoPath: '直连节点 · macbook-pro-zy（版本滞后）',
+      branch: '',
+      members: ['chen', 'zhou'],
+      favorite: false,
+      unread: 0,
+      time: '昨天',
+      preview: '已就绪，可随时指定模型派单',
+      topics: [],
+      pinned: '',
+    },
+  ];
+
+  // Runs strictly keyed by convId!
+  const RUNS = [
+    // wr-xingyu (5 runs)
+    {
+      id: 'run-qa-claude',
+      convId: 'wr-xingyu',
+      msgId: 'm-xy-2',
+      agentId: 'ag-chen-claude',
+      model: 'claude-sonnet-4.6',
+      node: 'win-dev-01',
+      topic: 'adr',
+      title: '幂等策略与回环来源 · 2 个问题待回答',
+      status: 'question',
+      statusLabel: '待回答',
+      duration: '12s',
+      time: '10:19',
+      summary: '扫描完代码发现 2 处业务语义需你确认，回答后我将直接继续写入（不再等待合入审批）：',
+      stepIdx: 0,
+      answered: false,
+      resolvedSummary: '',
+      questions: [
+        {
+          id: 'q-idem',
+          prompt: '幂等键冲突但请求体摘要不同时，默认返回什么？',
+          multiSelect: false,
+          options: [
+            { id: '409', title: '严格拒绝并返回 409 Conflict', rec: true, desc: '符合 ADR-042 契约，避免静默覆盖旧请求结果。' },
+            { id: 'replay', title: '返回首次成功响应并记录审计告警', rec: false, desc: '兼容弱网重发客户端，但需保存 24h 审计标记。' },
+          ],
+        },
+        {
+          id: 'q-origin',
+          prompt: '本次 OAuth 回环校验需要同时放行哪些回调来源？',
+          multiSelect: true,
+          options: [
+            { id: 'loopback', title: '桌面端 Tauri 本地回环 127.0.0.1', rec: true, desc: '主桌面登录回调必需。' },
+            { id: 'relay', title: '跨节点 CLI 隧道回调', rec: true, desc: '允许受控内网工作站完成授权回传。' },
+          ],
+        },
+      ],
+      answers: {
+        'q-idem': { selected: ['409'], note: '' },
+        'q-origin': { selected: ['loopback', 'relay'], note: '' },
+      },
+      logs: [
+        '$ rg -n "Idempotency-Key" engine/internal/httpapi/',
+        'engine/internal/httpapi/contacts.go:84: key := r.Header.Get("Idempotency-Key")',
+        'engine/internal/httpapi/conversations.go:212: // TODO: compare request digest',
+        'Paused: awaiting user answers (2 questions).',
+      ],
+      diffFiles: [],
+    },
+    {
+      id: 'run-gemini',
+      convId: 'wr-xingyu',
+      msgId: 'm-xy-4',
+      agentId: 'ag-zhou-gemini',
+      model: 'gemini-2.5-pro',
+      node: 'linux-gpu-home',
+      topic: 'oauth',
+      title: 'OAuth PKCE 补丁已写入 · 1 个追问待回答',
+      status: 'question',
+      statusLabel: '待回答',
+      duration: '1m 24s',
+      time: '10:25',
+      summary: '已直接写入回环 state/verifier 常量时间校验、刷新令牌并发锁及 0064_listen_port.sql（可随时查看 Diff 或回退），另有一个默认值细节想跟你确认：',
+      worktree: 'wt/oauth-pkce',
+      rewound: false,
+      stepIdx: 0,
+      answered: false,
+      resolvedSummary: '',
+      questions: [
+        {
+          id: 'q-port',
+          prompt: '旧库覆盖升级若已存在自定义端口项，0064 迁移如何回填默认值？',
+          multiSelect: false,
+          options: [
+            { id: 'keep', title: '仅对 NULL/缺省行回填 9010，保留自定义端口', rec: true, desc: '避免覆盖现场已修改过的服务端口配置。' },
+            { id: 'force', title: '统一重置为 9010 并在升级日志提示', rec: false, desc: '适合全新的标准化测试环境。' },
+          ],
+        },
+      ],
+      answers: {
+        'q-port': { selected: ['keep'], note: '' },
+      },
+      logs: [
+        '$ git worktree add ../wt-oauth-pkce -b wt/oauth-pkce',
+        'Edit engine/internal/auth/pkce.go (+10 -2)',
+        'Edit engine/internal/auth/token_refresh.go (+12 -2)',
+        'Create migrations/0064_listen_port.sql (+4 -0)',
+        '$ go test ./internal/auth/... -count=1',
+        'ok  xingyu/engine/internal/auth  0.842s',
+        'Follow-up question posted for legacy port default.',
+      ],
+      diffFiles: ['pkce', 'refresh', 'mig0064'],
+    },
+    {
+      id: 'run-qwen',
+      convId: 'wr-xingyu',
+      msgId: 'm-xy-5',
+      agentId: 'ag-lin-qwen',
+      model: 'qwen3-coder-plus',
+      node: 'ubuntu-rag-02',
+      topic: 'oauth',
+      title: '回放旧库升级用例失败',
+      status: 'failed',
+      statusLabel: '失败',
+      duration: '28s',
+      time: '10:28',
+      summary: '执行重复覆盖升级测试用例时数据库报错 Unknown column \'listenPort\'，9010 端口未开始监听；需先应用 0064_listen_port.sql 后重试。',
+      exitCode: 1,
+      retried: false,
+      logs: [
+        '$ go test ./internal/httpapi -run TestLegacyUpgradeListenPort',
+        '--- FAIL: TestLegacyUpgradeListenPort (1.24s)',
+        '    db_error: Error 1054 (42S22): Unknown column \'listenPort\' in \'field list\'',
+        '    port 9010 listener check: connection refused',
+        'exit status 1',
+      ],
+      diffFiles: [],
+    },
+    {
+      id: 'run-codex',
+      convId: 'wr-xingyu',
+      msgId: 'm-xy-6',
+      agentId: 'ag-chen-codex',
+      model: 'gpt-5.3-codex',
+      node: 'win-dev-01',
+      topic: 'oauth',
+      title: '并发刷新令牌竞态单测通过',
+      status: 'done',
+      statusLabel: '已完成',
+      duration: '19s',
+      time: '10:30',
+      summary: '16 协程并发触发 TokenRefresh 未出现重复换票或状态覆盖，race detector 零告警。',
+      logs: [
+        '$ go test -race ./internal/auth -run TestRefreshSingleflight',
+        'PASS ok  xingyu/engine/internal/auth  1.106s (16 goroutines)',
+      ],
+      diffFiles: [],
+    },
+    {
+      id: 'run-claude-scan',
+      convId: 'wr-xingyu',
+      msgId: 'm-xy-7',
+      agentId: 'ag-chen-claude',
+      model: 'claude-opus-4.6',
+      node: 'win-dev-01',
+      topic: 'adr',
+      title: '全量回归扫描与租约过期校验',
+      status: 'running',
+      statusLabel: '正在执行',
+      duration: '进行中',
+      time: '10:32',
+      summary: '正在核对 12 条跨节点文件锁续期与超时释放路径，已完成 8 / 12 条。',
+      logs: [
+        '$ go test ./internal/mcp -run TestWarRoomLease',
+        'ok  [1/12..8/12] lease renewal verified',
+        'running [9/12] stale-relay fencing token check...',
+      ],
+      diffFiles: [],
+    },
+
+    // wr-eval (1 completed run, ZERO pending/failed!)
+    {
+      id: 'run-eval-qwen',
+      convId: 'wr-eval',
+      msgId: 'm-ev-2',
+      agentId: 'ag-lin-qwen',
+      model: 'qwen3-coder-plus',
+      node: 'ubuntu-rag-02',
+      topic: 'recall',
+      title: 'pgvector HNSW 参数调优基准测试',
+      status: 'done',
+      statusLabel: '已完成',
+      duration: '46s',
+      time: '09:48',
+      summary: '将 hnsw.ef_search 由 40 调整为 96 后，Top-10 召回率由 91.2% 提升至 98.4%，P95 延迟仅增加 4.1ms。',
+      logs: [
+        '$ go run ./cmd/rag-bench --ef-search=96 --dataset=internal-2k',
+        'recall@10: 0.984 (+7.2pp vs baseline 0.912)',
+        'p95 latency: 21.3ms (+4.1ms)',
+        'exit status 0',
+      ],
+      diffFiles: ['ragPipe'],
+    },
+
+    // wr-wjw (1 running task, ZERO diffs, ZERO approvals/failures!)
+    {
+      id: 'run-wjw-kimi',
+      convId: 'wr-wjw',
+      msgId: 'm-wj-2',
+      agentId: 'ag-han-kimi',
+      model: 'kimi-k2.5',
+      node: 'wjw-bastion-01',
+      topic: 'sm2',
+      title: '校验现场 V6.4.2.91 SM2 证书握手',
+      status: 'running',
+      statusLabel: '正在执行',
+      duration: '进行中',
+      time: '昨天 17:42',
+      summary: '已通过 SM2 测试证书请求随机数与签名校验，auth.do 返回 100 认证成功，正在复核登出会话清理。',
+      logs: [
+        '$ curl-sm2 -s gateway.local/auth.do?step=challenge',
+        '{"code":100,"msg":"sm2 signature ok"}',
+        'checking logout session invalidation...',
+      ],
+      diffFiles: [],
+    },
+  ];
+
+  // Diff files strictly keyed by convId!
+  const DIFF_FILES = {
+    pkce: {
+      id: 'pkce', convId: 'wr-xingyu', runId: 'run-gemini',
+      path: 'engine/internal/auth/pkce.go', add: 10, del: 2,
+      hunk: '@@ -41,8 +41,16 @@ func VerifyLoopback(expected, got, verifier, challenge string) error',
+      rows: [
+        { old: 41, new: 41, type: 'ctx', text: 'func VerifyLoopback(expected, got, verifier, challenge string) error {' },
+        { old: 42, new: '', type: 'del', text: '    if expected != got {' },
+        { old: '', new: 42, type: 'add', text: '    if len(expected) == 0 || subtle.ConstantTimeCompare([]byte(expected), []byte(got)) != 1 {' },
+        { old: 43, new: 43, type: 'ctx', text: '        return ErrInvalidOAuthState' },
+        { old: 44, new: 44, type: 'ctx', text: '    }' },
+        { old: '', new: 45, type: 'add', text: '    if len(verifier) < 43 || len(verifier) > 128 {' },
+        { old: '', new: 46, type: 'add', text: '        return ErrInvalidPKCEVerifier' },
+        { old: '', new: 47, type: 'add', text: '    }' },
+        { old: '', new: 48, type: 'add', text: '    sum := sha256.Sum256([]byte(verifier))' },
+        { old: '', new: 49, type: 'add', text: '    computed := base64.RawURLEncoding.EncodeToString(sum[:])' },
+        { old: 45, new: '', type: 'del', text: '    if computeS256(verifier) != challenge {' },
+        { old: '', new: 50, type: 'add', text: '    if subtle.ConstantTimeCompare([]byte(computed), []byte(challenge)) != 1 {' },
+        { old: '', new: 51, type: 'add', text: '        return ErrPKCEMismatch' },
+        { old: '', new: 52, type: 'add', text: '    }' },
+        { old: '', new: 53, type: 'add', text: '    return nil // loopback state + S256 verified in constant time' },
+        { old: '', new: 54, type: 'add', text: '}' },
+      ],
+    },
+    refresh: {
+      id: 'refresh', convId: 'wr-xingyu', runId: 'run-gemini',
+      path: 'engine/internal/auth/token_refresh.go', add: 12, del: 2,
+      hunk: '@@ -18,9 +18,19 @@ func (s *Session) Refresh(ctx context.Context) (TokenPair, error)',
+      rows: [
+        { old: 18, new: 18, type: 'ctx', text: 'func (s *Session) Refresh(ctx context.Context) (TokenPair, error) {' },
+        { old: 19, new: '', type: 'del', text: '    return s.provider.ExchangeRefresh(ctx, s.refreshToken)' },
+        { old: 20, new: '', type: 'del', text: '    // TODO: coalesce concurrent refreshes across panes' },
+        { old: '', new: 19, type: 'add', text: '    key := s.accountID + ":" + s.relayNodeID' },
+        { old: '', new: 20, type: 'add', text: '    v, err, _ := s.group.Do(key, func() (any, error) {' },
+        { old: '', new: 21, type: 'add', text: '        pair, exErr := s.provider.ExchangeRefresh(ctx, s.refreshToken)' },
+        { old: '', new: 22, type: 'add', text: '        if exErr != nil { return TokenPair{}, exErr }' },
+        { old: '', new: 23, type: 'add', text: '        s.mu.Lock()' },
+        { old: '', new: 24, type: 'add', text: '        s.refreshToken = pair.RefreshToken' },
+        { old: '', new: 25, type: 'add', text: '        s.expiresAt = pair.ExpiresAt' },
+        { old: '', new: 26, type: 'add', text: '        s.mu.Unlock()' },
+        { old: '', new: 27, type: 'add', text: '        return pair, nil' },
+        { old: '', new: 28, type: 'add', text: '    })' },
+        { old: '', new: 29, type: 'add', text: '    if err != nil { return TokenPair{}, err }' },
+        { old: '', new: 30, type: 'add', text: '    return v.(TokenPair), nil' },
+        { old: 21, new: 31, type: 'ctx', text: '}' },
+      ],
+    },
+    mig0064: {
+      id: 'mig0064', convId: 'wr-xingyu', runId: 'run-gemini',
+      path: 'migrations/0064_listen_port.sql', add: 4, del: 0,
+      hunk: '@@ -0,0 +1,4 @@',
+      rows: [
+        { old: '', new: 1, type: 'add', text: '-- Ensure legacy upgrades carry listenPort before 9010 listener starts' },
+        { old: '', new: 2, type: 'add', text: 'ALTER TABLE gateway_service' },
+        { old: '', new: 3, type: 'add', text: '  ADD COLUMN IF NOT EXISTS listenPort INT NOT NULL DEFAULT 9010;' },
+        { old: '', new: 4, type: 'add', text: 'CREATE INDEX IF NOT EXISTS idx_gw_listen_port ON gateway_service(listenPort);' },
+      ],
+    },
+    ragPipe: {
+      id: 'ragPipe', convId: 'wr-eval', runId: 'run-eval-qwen',
+      path: 'engine/internal/rag/search_pipeline.go', add: 14, del: 3,
+      hunk: '@@ -62,8 +62,19 @@ func (p *Pipeline) SearchHNSW(ctx context.Context, q Vector, limit int)',
+      rows: [
+        { old: 62, new: 62, type: 'ctx', text: 'func (p *Pipeline) SearchHNSW(ctx context.Context, q Vector, limit int) ([]Hit, error) {' },
+        { old: 63, new: '', type: 'del', text: '    const efSearch = 40' },
+        { old: 64, new: '', type: 'del', text: '    return p.store.QueryTopK(ctx, q, limit, efSearch)' },
+        { old: 65, new: '', type: 'del', text: '}' },
+        { old: '', new: 63, type: 'add', text: '    efSearch := p.cfg.EfSearch' },
+        { old: '', new: 64, type: 'add', text: '    if efSearch < 96 {' },
+        { old: '', new: 65, type: 'add', text: '        efSearch = 96 // verified recall@10 = 98.4% on internal-2k' },
+        { old: '', new: 66, type: 'add', text: '    }' },
+        { old: '', new: 67, type: 'add', text: '    tx, err := p.store.BeginReadOnly(ctx)' },
+        { old: '', new: 68, type: 'add', text: '    if err != nil { return nil, err }' },
+        { old: '', new: 69, type: 'add', text: '    defer tx.Rollback()' },
+        { old: '', new: 70, type: 'add', text: '    if _, err := tx.ExecContext(ctx, "SET LOCAL hnsw.ef_search = $1", efSearch); err != nil {' },
+        { old: '', new: 71, type: 'add', text: '        return nil, err' },
+        { old: '', new: 72, type: 'add', text: '    }' },
+        { old: '', new: 73, type: 'add', text: '    hits, err := p.store.QueryTopKTx(ctx, tx, q, limit)' },
+        { old: '', new: 74, type: 'add', text: '    if err != nil { return nil, err }' },
+        { old: '', new: 75, type: 'add', text: '    return hits, nil' },
+        { old: '', new: 76, type: 'add', text: '}' },
+      ],
+    },
+  };
+
+  // File locks strictly keyed by convId!
+  const LEASES = [
+    { convId: 'wr-xingyu', path: 'engine/internal/auth/pkce.go', owner: 'zhou', agent: 'Gemini CLI', node: 'linux-gpu-home', ttl: '剩余 11m' },
+    { convId: 'wr-xingyu', path: 'migrations/0064_listen_port.sql', owner: 'zhou', agent: 'Gemini CLI', node: 'linux-gpu-home', ttl: '剩余 11m' },
+    { convId: 'wr-wjw',    path: 'TrustMore/conf/Version.conf', owner: 'han', agent: 'Kimi CLI', node: 'wjw-bastion-01', ttl: '剩余 18m' },
+  ];
+
+  // Join requests strictly keyed by convId!
+  const JOIN_REQUESTS = [
+    { id: 'jr-zhao', convId: 'wr-xingyu', userId: 'zhao', note: '申请接入 win-qa-04 与 OpenCode 协助回归验收。', status: 'pending' },
+  ];
+
+  // Human tasks strictly keyed by convId!
+  const HUMAN_TASKS = [
+    { id: 'ht-1', convId: 'wr-xingyu', msgId: 'm-xy-3', title: '核对桌面回环回调白名单端口（macOS / Windows）', assignee: '', createdBy: 'su', due: '今日 16:00' },
+  ];
+
+  // Messages strictly keyed by convId!
+  const MESSAGES = {
+    'wr-xingyu': [
+      { id: 'm-xy-1', author: 'chen', mine: true, topic: 'oauth', time: '10:15', route: '周远 / Gemini CLI / gemini-2.5-pro', text: '把 OAuth 回环校验和 listenPort 增量迁移一起加固下，记得把补丁放独立 worktree，合入前我看 diff。' },
+      { id: 'm-xy-2', author: 'chen', agentId: 'ag-chen-claude', runId: 'run-qa-claude', topic: 'adr', time: '10:19', docId: 'doc-adr', text: '幂等键校验和回环来源有 2 个细节想向你确认。' },
+      { id: 'm-xy-3', author: 'su', topic: 'oauth', time: '10:21', humanTaskId: 'ht-1', text: '设计这边确认了重登弹窗文案，桌面回环白名单端口还需要一位同事核对下。' },
+      { id: 'm-xy-4', author: 'zhou', agentId: 'ag-zhou-gemini', runId: 'run-gemini', topic: 'oauth', time: '10:25', docId: 'doc-pkce', text: '已补齐回环 state/verifier 常量时间校验、并发刷新 singleflight 锁和 0064 迁移脚本。' },
+      { id: 'm-xy-5', author: 'lin', agentId: 'ag-lin-qwen', runId: 'run-qwen', topic: 'oauth', time: '10:28', text: '旧库覆盖升级用例挂了，报错缺 listenPort 列。' },
+      { id: 'm-xy-6', author: 'chen', agentId: 'ag-chen-codex', runId: 'run-codex', topic: 'oauth', time: '10:30', text: '16 协程并发刷新 Token 单测通过，race detector 零告警。' },
+      { id: 'm-xy-7', author: 'chen', agentId: 'ag-chen-claude', runId: 'run-claude-scan', topic: 'adr', time: '10:32', text: '正在全量扫描跨节点文件锁续期逻辑，已完成 8 / 12 条。' },
+    ],
+    'wr-eval': [
+      { id: 'm-ev-1', author: 'chen', mine: true, topic: 'recall', time: '09:35', text: '帮我测一下 ef_search 调到 96 后 Top-10 召回率和 P95 延迟变化。' },
+      { id: 'm-ev-2', author: 'lin', agentId: 'ag-lin-qwen', runId: 'run-eval-qwen', topic: 'recall', time: '09:48', docId: 'doc-hnsw', text: '压测跑完了，Top-10 召回率从 91.2% 提到 98.4%，P95 延迟只增加 4.1ms，补丁已整理好供查阅。' },
+      { id: 'm-ev-3', author: 'su', topic: 'cost', time: '09:52', text: '这个延迟增量完全可接受，我们可以先把 rerank 超时阈值维持在 280ms。' },
+    ],
+    'wr-wjw': [
+      { id: 'm-wj-1', author: 'han', topic: 'sm2', time: '昨天 17:38', docId: 'doc-sm2', text: 'V6.4.2.91 覆盖升级已完成，我让 Kimi CLI 在现场堡垒机复核 SM2 证书握手和登出清理。' },
+      { id: 'm-wj-2', author: 'han', agentId: 'ag-han-kimi', runId: 'run-wjw-kimi', topic: 'sm2', time: '昨天 17:42', text: 'auth.do 已返回 100 认证成功，正在复核会话登出失效路径。' },
+    ],
+    'dm-lin': [
+      { id: 'm-dl-1', author: 'lin', time: '10:10', text: '你那边方便的话，下午一起过一下 rerank 延迟阈值？' },
+      { id: 'm-dl-2', author: 'chen', mine: true, time: '10:12', text: '好，我先把手头 OAuth 补丁审完，两点找你。' },
+    ],
+    'dm-zhou': [
+      { id: 'm-dz-1', author: 'zhou', agentId: 'ag-zhou-codex', time: '昨天 19:20', text: '已接入 macbook-pro-zy（提示：relay 版本 v1.7.9 低于建议版本 v1.8.2，但仍可发送只读分析任务）。' },
+    ],
+  };
+
+  /* ==================== 3. Application State ==================== */
+  const state = {
+    theme: 'light',
+    orgFilter: 'all',        // 'all' | orgId
+    leftMode: 'warroom',     // 'warroom' | 'dm' | 'friends'
+    leftScope: 'all',        // 'all' | 'unread' | 'alert'
+    railQuery: '',
+    activeConvId: 'wr-xingyu',
+    activeTopic: 'all',
+    navCollapsed: false,
+    dockCollapsed: false,
+    dockTab: 'roster',       // 'roster' | 'people' | 'runs' | 'changes'
+    dockSubView: null,       // null | { type: 'person', userId, orgId, backTab } | { type: 'log', runId, backTab }
+    peopleTab: 'common',     // 'common' | 'friends' | 'org' | 'groups'
+    peopleQuery: '',
+    peoplePath: [],          // org drill-down path
+    favorites: new Set(['zhou', 'lin', 'su']),
+    selectedRunId: 'run-gemini',
+    activeDiffId: 'pkce',
+    diffMode: 'unified',     // 'unified' | 'split' (for ⌘D modal)
+    showJoinCmd: false,
+    drafts: {},              // keyed by convId + ':' + topicId
+    pickedRoutes: [],        // [{ userId, agentId, model, label, broadcast }]
+    pickedRefs: [],          // [docId]
+    replyTo: null,           // { msgId, authorName, snippet }
+    defaultModel: '自动匹配',
+    suggestMode: null,       // null | '@' | '/'
+    suggestCursor: 0,
+    suggestDrillUser: null,
+    suggestQuery: '',
+    suggestStart: 0,
+    modal: null,             // null | { type: 'invite' | 'diff' | 'search' | 'prefs' | 'model', ... }
+    inviteState: { orgId: 'xingyu', query: '', picked: new Set(), mutedAgents: new Set() },
+    searchQuery: '',
+    toastTimer: null,
+  };
+
+  /* ==================== 4. Strict Per-Conversation Selectors ==================== */
+  const $ = (s, root = document) => root.querySelector(s);
+  const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const getUser = id => USERS.find(u => u.id === id);
+  const getOrg = id => ORGS.find(o => o.id === id);
+  const getAgent = id => AGENTS.find(a => a.id === id);
+  const getConv = id => CONVS.find(c => c.id === id);
+  const getRun = id => RUNS.find(r => r.id === id);
+  const getDoc = id => DOCS.find(d => d.id === id);
+  const getDept = (orgId, deptId) => getOrg(orgId)?.depts.find(d => d.id === deptId);
+
+  const getConvRuns = convId => RUNS.filter(r => r.convId === convId);
+  const getConvDiffs = convId => Object.values(DIFF_FILES).filter(f => f.convId === convId);
+  const getConvLeases = convId => LEASES.filter(l => l.convId === convId);
+  const getConvJoinRequests = convId => JOIN_REQUESTS.filter(j => j.convId === convId && j.status === 'pending');
+  const getConvHumanTasks = convId => HUMAN_TASKS.filter(t => t.convId === convId);
+  const getConvAttention = convId => getConvRuns(convId).filter(r =>
+    (r.status === 'question' && !r.answered) ||
+    (r.status === 'failed' && !r.retried)
+  );
+
+  const draftKey = () => state.activeConvId + ':' + (getConv(state.activeConvId)?.kind === 'warroom' ? state.activeTopic : 'dm');
+  const getDraft = () => state.drafts[draftKey()] || '';
+  const setDraft = v => { state.drafts[draftKey()] = v; };
+
+  function brandSvg(brand) {
+    return (BRANDS[brand] || BRANDS.agent).svg;
+  }
+
+  function avatarPerson(user, size = '') {
+    const cls = ['av', 'person', user.tint, size].filter(Boolean).join(' ');
+    const dot = '<i class="dot' + (user.online ? '' : ' idle') + '" aria-hidden="true"></i>';
+    return '<span class="' + cls + '" aria-hidden="true">' + esc(user.glyph) + dot + '</span>';
+  }
+
+  function avatarComposite(user, agent, size = 'sm') {
+    const base = avatarPerson(user, size === 'lg' ? '' : 'sm');
+    const wrapCls = 'identity' + (size === 'lg' ? ' lg' : '');
+    return '<span class="' + wrapCls + '" aria-hidden="true">' + base + '<i class="badge">' + brandSvg(agent.brand) + '</i></span>';
+  }
+
+  function avatarRoom(conv) {
+    const ic = conv.kind === 'dm'
+      ? (conv.agentId ? avatarComposite(getUser(conv.peerId), getAgent(conv.agentId), 'lg') : avatarPerson(getUser(conv.peerId)))
+      : '<span class="av ' + conv.tint + '" aria-hidden="true">' + ICO.people + '</span>';
+    return ic;
+  }
+
+  function avatarOrg(org, size = '') {
+    return '<span class="av ' + org.tint + (size ? ' ' + size : '') + '" aria-hidden="true">' + ICO.org + '</span>';
+  }
+
+  function facesStack(userIds) {
+    return '<span class="face">' + userIds.slice(0, 3).map(id => {
+      const u = getUser(id);
+      return '<span class="av person ' + u.tint + '" aria-hidden="true">' + esc(u.glyph) + '</span>';
+    }).join('') + '</span>';
+  }
+
+  function statusGlyph(status) {
+    if (status === 'question') return '<span class="blue">' + ICO.stChoice + '</span>';
+    if (status === 'failed') return '<span class="fail">' + ICO.stFail + '</span>';
+    if (status === 'running') return '<span class="blue">' + ICO.stRun + '</span>';
+    return '<span class="ok">' + ICO.stOk + '</span>';
+  }
+
+  function statusText(r) {
+    if (r.status === 'question') return r.answered ? '已回答' : '待回答';
+    if (r.status === 'failed') return r.retried ? '已模拟重试' : '失败';
+    if (r.status === 'running') return '正在执行';
+    return '已完成';
+  }
+
+  function statusTone(r) {
+    if (r.status === 'question') return r.answered ? 'ok' : 'blue';
+    if (r.status === 'failed') return r.retried ? 'ok' : 'fail';
+    if (r.status === 'running') return 'blue';
+    return 'ok';
+  }
+
+  function showToast(msg) {
+    const el = $('#toast');
+    el.textContent = msg;
+    el.classList.add('show');
+    clearTimeout(state.toastTimer);
+    state.toastTimer = setTimeout(() => el.classList.remove('show'), 2400);
+  }
+
+  function nodeHasStale(userId) {
+    const u = getUser(userId);
+    return !!u?.nodes.some(n => n.status === 'stale');
+  }
+
+  function countOnlineNodes(conv) {
+    let n = 0;
+    conv.members.forEach(uid => {
+      const u = getUser(uid);
+      if (u) n += u.nodes.filter(nd => nd.status !== 'idle').length;
+    });
+    return n;
+  }
+
+  /* ==================== 5. Render Left Nav ==================== */
+  function renderLeftNav() {
+    const nav = $('#leftNav');
+    const totalPending = RUNS.filter(r =>
+      (r.status === 'question' && !r.answered) || (r.status === 'failed' && !r.retried)
+    ).length;
+
+    const orgOptions = '<option value="all">全部组织 (3)</option>' + ORGS.map(o =>
+      '<option value="' + o.id + '"' + (state.orgFilter === o.id ? ' selected' : '') + '>' + esc(o.name) + '</option>'
+    ).join('');
+    const currentOrgLabel = state.orgFilter === 'all' ? '全部组织' : getOrg(state.orgFilter).name;
+
+    let listHtml = '';
+    const q = state.railQuery.trim().toLowerCase();
+
+    if (state.leftMode === 'friends') {
+      const friends = USERS.filter(u => !u.me && (state.orgFilter === 'all' || u.memberships.some(m => m.org === state.orgFilter)) &&
+        (!q || (u.name + ' ' + u.nodes.map(n => n.label).join(' ')).toLowerCase().includes(q)));
+      listHtml = '<div class="railGroup"><div class="label row"><span>好友与组织成员</span><small>' + friends.length + '</small></div>' +
+        friends.map(u => {
+          const m = u.memberships.find(x => state.orgFilter === 'all' || x.org === state.orgFilter) || u.memberships[0];
+          const org = getOrg(m.org);
+          const agCount = AGENTS.filter(a => a.owner === u.id).length;
+          return '<button type="button" class="navFriendRow" data-action="openPerson:' + u.id + '">' +
+            avatarPerson(u) +
+            '<span class="g"><b class="clip" style="font-size:13.5px;font-weight:550">' + esc(u.name) + '</b>' +
+            '<small class="clip">' + esc(org.short) + ' · ' + esc(m.role) + '</small></span>' +
+            '<span class="sub" style="font-size:12px;white-space:nowrap">' + agCount + ' Agent</span></button>';
+        }).join('') + '</div>';
+    } else {
+      const matchKind = c => state.leftMode === 'dm' ? c.kind === 'dm' : c.kind === 'warroom';
+      const filtered = CONVS.filter(c => {
+        if (!matchKind(c)) return false;
+        if (state.orgFilter !== 'all' && c.org !== state.orgFilter) return false;
+        if (state.leftScope === 'unread' && c.unread === 0) return false;
+        if (state.leftScope === 'alert' && getConvAttention(c.id).length === 0) return false;
+        if (q && !(c.title + ' ' + c.preview + ' ' + c.project).toLowerCase().includes(q)) return false;
+        return true;
+      });
+
+      const favs = filtered.filter(c => c.favorite);
+      const rest = filtered.filter(c => !c.favorite);
+      const renderItem = c => {
+        const cur = c.id === state.activeConvId;
+        const att = getConvAttention(c.id);
+        let tail = '';
+        if (att.length) {
+          const hasFail = att.some(r => r.status === 'failed');
+          tail = '<span class="pill ' + (hasFail ? 'fail' : 'wait') + '">' + att.length + '</span>';
+        } else if (c.unread > 0) {
+          tail = '<span class="count solid">' + c.unread + '</span>';
+        } else {
+          tail = '<time>' + esc(c.time) + '</time>';
+        }
+        return '<button type="button" class="nr' + (cur ? ' current' : '') + '" data-action="switchConv:' + c.id + '">' +
+          avatarRoom(c) +
+          '<span class="g"><span class="title clip">' + esc(c.title) + '</span>' +
+          '<small class="clip">' + esc(getOrg(c.org).short) + ' · ' + esc(c.preview) + '</small></span>' +
+          '<span class="tail">' + tail + '</span></button>';
+      };
+
+      if (favs.length) {
+        listHtml += '<div class="railGroup"><div class="label row"><span>已收藏</span><small>' + favs.length + '</small></div>' + favs.map(renderItem).join('') + '</div>';
+      }
+      listHtml += '<div class="railGroup"><div class="label row"><span>' + (state.leftMode === 'dm' ? '私聊与直连' : '工作室') + '</span><small>' + rest.length + '</small></div>' +
+        (rest.length ? rest.map(renderItem).join('') : '<p class="emptyState" style="padding:18px 8px">当前筛选下暂无会话</p>') + '</div>';
+    }
+
+    const me = getUser('chen');
+    nav.innerHTML =
+      '<div class="word">' + XINGYU_LOGO + '<b>星屿</b><span>XINGYU</span>' +
+        '<button type="button" class="icon-btn end" data-action="toggleNav" title="收起侧栏" aria-label="收起侧栏">' + ICO.sidebar + '</button></div>' +
+      '<div class="spaceSel">' + ICO.org + '<span class="g clip">' + esc(currentOrgLabel) + '</span>' + ICO.down +
+        '<select id="orgSelect" aria-label="切换组织">' + orgOptions + '</select></div>' +
+      '<div class="searchRow">' +
+        '<div class="field">' + ICO.search + '<input id="railQuery" type="search" value="' + esc(state.railQuery) + '" placeholder="筛选会话或人 (⌘K)" aria-label="筛选会话" /></div>' +
+        '<button type="button" class="icon-btn" data-action="openInvite" title="拉人入室" aria-label="拉人入室">' + ICO.userPlus + '</button>' +
+      '</div>' +
+      '<button type="button" class="peopleLaunch" data-action="openPeopleTab">' + ICO.people + '<span class="g">找人协作</span>' + facesStack(['zhou', 'su', 'lin']) + '</button>' +
+      '<button type="button" class="inboxRow" data-action="jumpFirstPending">' + ICO.bell + '<span class="g">待回答与异常</span>' +
+        (totalPending ? '<span class="count">' + totalPending + '</span>' : '<span class="sub" style="font-size:12px">0</span>') + '</button>' +
+      '<div class="segTabs" role="tablist" aria-label="会话分类">' +
+        [['warroom', '工作室'], ['dm', '私聊'], ['friends', '好友']].map(([k, l]) =>
+          '<button type="button" role="tab" aria-selected="' + (state.leftMode === k) + '" class="' + (state.leftMode === k ? 'on' : '') + '" data-action="leftMode:' + k + '">' + l + '</button>'
+        ).join('') +
+      '</div>' +
+      (state.leftMode !== 'friends'
+        ? '<div class="scopes">' +
+            [['all', '全部'], ['unread', '未读'], ['alert', '待回答']].map(([k, l]) =>
+              '<button type="button" class="' + (state.leftScope === k ? 'on' : '') + '" data-action="leftScope:' + k + '">' +
+                (k === 'unread' ? '<i class="pip"></i>' : '') + l + '</button>'
+            ).join('') +
+          '</div>'
+        : '') +
+      '<div id="railScroll" class="scroll">' + listHtml + '</div>' +
+      '<div class="quick">' +
+        '<button type="button" class="icon-btn" data-action="openSearch" title="全局搜索 (⌘K)" aria-label="全局搜索">' + ICO.search + '</button>' +
+        '<button type="button" class="icon-btn" data-action="openDiffModal" title="代码对比 (⌘D)" aria-label="代码对比">' + ICO.branch + '</button>' +
+        '<button type="button" class="icon-btn" data-action="toggleTheme" title="切换浅色/深色" aria-label="切换主题">' + (state.theme === 'dark' ? ICO.sun : ICO.moon) + '</button>' +
+        '<button type="button" class="icon-btn" data-action="openPrefs" title="偏好设置 (⌘,)" aria-label="偏好设置">' + ICO.gear + '</button>' +
+      '</div>' +
+      '<div class="account">' +
+        '<button type="button" data-action="openPerson:chen">' + avatarPerson(me, 'sm') +
+          '<span class="g clip"><strong style="font-weight:550">陈默</strong> <span class="sub">· win-dev-01</span></span></button>' +
+      '</div>';
+  }
+
+  /* ==================== 6. Render Header & Topic Bar ==================== */
+  function renderHeader() {
+    const conv = getConv(state.activeConvId);
+    const org = getOrg(conv.org);
+    const att = getConvAttention(conv.id);
+    const top = $('#top');
+    const topicBar = $('#topicBar');
+    const hasTopics = conv.kind === 'warroom' && conv.topics.length > 0;
+    top.classList.toggle('with-border', !hasTopics);
+
+    // Contextual attention signals strictly for CURRENT conversation!
+    const signalsHtml = att.length ? '<div class="signal-group">' +
+      (() => {
+        const qa = att.filter(r => r.status === 'question');
+        const fail = att.filter(r => r.status === 'failed');
+        const out = [];
+        if (qa.length) out.push('<button type="button" class="signal" style="background:var(--wash);border-color:color-mix(in srgb,var(--blue) 28%,var(--line));color:var(--blue)" data-action="locateRun:' + qa[0].id + '" title="点击定位待回答的 Agent 提问">' + ICO.stChoice + '<span>待回答 ' + qa.length + '</span></button>');
+        if (fail.length) out.push('<button type="button" class="signal fail" data-action="locateRun:' + fail[0].id + '" title="点击定位失败运行">' + ICO.stFail + '<span>失败 ' + fail.length + '</span></button>');
+        return out.join('');
+      })() +
+      '</div>' : '';
+
+    const nodesCount = countOnlineNodes(conv);
+    top.innerHTML =
+      '<button type="button" class="icon-btn reveal-nav" data-action="toggleNav" title="显示侧栏" aria-label="显示侧栏">' + ICO.sidebar + '</button>' +
+      '<div class="heading">' +
+        '<button type="button" class="crumb-btn" data-action="openPeopleTab">' + esc(org.short) + ' / ' + esc(conv.project) + '</button>' +
+        '<span class="h-sep">' + ICO.right + '</span>' +
+        '<h2 class="clip" data-action="openRosterTab" title="' + esc(org.name + ' / ' + conv.project + ' — ' + conv.title) + '">' + esc(conv.shortTitle) + '</h2>' +
+      '</div>' +
+      signalsHtml +
+      '<button type="button" class="roster-btn hide-narrow" data-action="openRosterTab" title="在室成员 ' + conv.members.length + ' 人 · ' + nodesCount + ' 节点在线">' +
+        facesStack(conv.members) + '<span>' + conv.members.length + ' 人</span></button>' +
+      (conv.kind === 'warroom'
+        ? '<button type="button" class="icon-btn hide-narrow" data-action="openInvite" title="拉人入室" aria-label="拉人入室">' + ICO.userPlus + '</button>'
+        : '') +
+      '<button type="button" class="icon-btn" data-action="openSearch" title="搜索 (⌘K)" aria-label="搜索">' + ICO.search + '</button>' +
+      '<button type="button" class="icon-btn' + (!state.dockCollapsed ? ' on' : '') + '" data-action="toggleDock" title="切换右栏" aria-label="切换右栏">' + ICO.panel + '</button>';
+
+    if (hasTopics) {
+      topicBar.hidden = false;
+      topicBar.innerHTML =
+        '<div class="topicTrail" role="tablist" aria-label="工作室话题">' +
+          conv.topics.map(t =>
+            '<button type="button" role="tab" aria-selected="' + (state.activeTopic === t.id) + '" class="' + (state.activeTopic === t.id ? 'on' : '') + '" data-action="switchTopic:' + t.id + '">' +
+              (t.id === 'all' ? '' : '<span style="opacity:.65">#</span> ') + esc(t.label) + '</button>'
+          ).join('') +
+        '</div>' +
+        '<button type="button" class="icon-btn" data-action="addTopic" title="新建话题" aria-label="新建话题">' + ICO.plus + '</button>' +
+        '<button type="button" class="icon-btn' + (conv.favorite ? ' fav' : '') + '" data-action="toggleFav" title="收藏工作室" aria-label="收藏工作室">' + ICO.star + '</button>';
+    } else {
+      topicBar.hidden = true;
+      topicBar.innerHTML = '';
+    }
+  }
+
+  /* ==================== 7. Render Message Stream ==================== */
+  function renderQaCard(run) {
+    const qs = run.questions || [];
+    if (!qs.length) return '';
+    const multi = qs.length > 1;
+    const step = Math.min(run.stepIdx || 0, qs.length - 1);
+    const q = qs[step];
+    const ans = (run.answers && run.answers[q.id]) || { selected: [], note: '' };
+    const isCustom = ans.selected.includes('custom');
+    const agent = getAgent(run.agentId);
+
+    const isQDone = item => {
+      const a = run.answers?.[item.id];
+      if (!a) return false;
+      if (a.selected.includes('custom')) return !!a.note.trim();
+      return a.selected.length > 0;
+    };
+    const doneCount = qs.filter(isQDone).length;
+    const allDone = doneCount === qs.length;
+
+    if (run.answered) {
+      return '<div class="changes qa-card">' +
+        '<div class="ch-head">' +
+          statusGlyph('done') +
+          '<b class="g">已回答 @' + esc(agent.name) + ' · ' + qs.length + ' 题</b>' +
+          '<button type="button" class="soft" data-action="reopenQa:' + run.id + '">修改回答</button>' +
+        '</div>' +
+        '<div class="qa-resolved">' + esc(run.resolvedSummary) + '</div>' +
+      '</div>';
+    }
+
+    const stepperHtml = multi
+      ? '<div class="qa-stepper">' +
+          '<div class="qa-step-pills" role="tablist" aria-label="问题进度">' +
+            qs.map((item, idx) =>
+              '<button type="button" role="tab" aria-selected="' + (idx === step) + '" class="qa-step-pill' +
+                (idx === step ? ' current' : '') + (isQDone(item) ? ' answered' : '') +
+                '" data-action="qaStep:' + run.id + ':' + idx + '">Q' + (idx + 1) + (isQDone(item) ? ' · 已选' : '') + '</button>'
+            ).join('') +
+          '</div>' +
+          '<span class="sub end" style="font-size:12px">第 ' + (step + 1) + '/' + qs.length + ' 题 · 已填 ' + doneCount + '/' + qs.length + '</span>' +
+        '</div>'
+      : '';
+
+    const optsHtml = q.options.map((opt, idx) => {
+      const chosen = ans.selected.includes(opt.id);
+      return '<button type="button" class="choice-opt' + (chosen ? ' chosen' : '') + '" data-action="qaPick:' + run.id + ':' + q.id + ':' + opt.id + '">' +
+        '<span class="qa-key">' + (idx + 1) + '</span>' +
+        '<span class="g"><b>' + esc(opt.title) + (opt.rec ? ' <span class="pill" style="margin-left:4px;font-size:12px">推荐</span>' : '') + '</b>' +
+        '<small>' + esc(opt.desc) + '</small></span>' +
+        (q.multiSelect
+          ? '<span class="check-box" aria-hidden="true">' + (chosen ? ICO.check : '') + '</span>'
+          : '<span class="radio-ring" aria-hidden="true"></span>') +
+      '</button>';
+    }).join('') +
+    '<button type="button" class="choice-opt' + (isCustom ? ' chosen' : '') + '" data-action="qaPick:' + run.id + ':' + q.id + ':custom">' +
+      '<span class="qa-key">' + (q.options.length + 1) + '</span>' +
+      '<span class="g"><b>自定义回答</b><small>不选预设项，按下方输入的具体说明回复 Agent</small></span>' +
+      (q.multiSelect
+        ? '<span class="check-box" aria-hidden="true">' + (isCustom ? ICO.check : '') + '</span>'
+        : '<span class="radio-ring" aria-hidden="true"></span>') +
+    '</button>';
+
+    const isLast = step >= qs.length - 1;
+    return '<div class="changes qa-card" data-qa-run="' + run.id + '">' +
+      '<div class="ch-head">' +
+        statusGlyph('question') +
+        '<b class="g">问答 · @' + esc(agent.name) + (multi ? ' 提问 ' + qs.length + ' 题' : ' 有 1 个问题待回答') + '</b>' +
+        '<span class="sub" style="font-size:12px">回答后唤醒 ' + esc(run.node) + '</span>' +
+      '</div>' +
+      stepperHtml +
+      '<div class="qa-q-title"><span>' + (multi ? (step + 1) + '. ' : '') + esc(q.prompt) + '</span>' +
+        (q.multiSelect ? '<span class="pill sub">可多选</span>' : '') + '</div>' +
+      '<div class="choice-list">' + optsHtml + '</div>' +
+      '<div class="qa-input-row">' +
+        '<input class="qa-input" type="text" data-qa-note="' + run.id + ':' + q.id + '" value="' + esc(ans.note || '') + '"' +
+          ' placeholder="' + (isCustom ? '输入本题的自定义回答…' : '补充说明（可选），回车直接提交…') + '" aria-label="回答补充说明" />' +
+        '<div class="qa-nav-btns">' +
+          (multi && step > 0 ? '<button type="button" class="soft" data-action="qaStep:' + run.id + ':' + (step - 1) + '">上一题</button>' : '') +
+          (multi && !isLast
+            ? '<button type="button" class="primary" data-action="qaStep:' + run.id + ':' + (step + 1) + '">下一题</button>'
+            : '<button type="button" class="primary" ' + (allDone ? '' : 'disabled ') + 'data-action="qaSubmit:' + run.id + '">' +
+                (multi ? '发送回答并继续' : '发送回答') + '</button>') +
+        '</div>' +
+      '</div>' +
+      '<div class="ch-foot" style="border-top:0;padding-top:4px;margin-top:0"><span>本地模拟：提交后将在消息流生成你的回答气泡并唤醒示例节点，可随时修改</span></div>' +
+    '</div>';
+  }
+
+  function renderRunCard(run) {
+    const conv = getConv(run.convId);
+    const agent = getAgent(run.agentId);
+    const owner = getUser(agent.owner);
+    const files = run.diffFiles.map(id => DIFF_FILES[id]).filter(Boolean);
+
+    // Collapsible tool steps line (quiet single line like xingyu-people.html)
+    const stepsHtml =
+      '<details class="steps" data-run-steps="' + run.id + '">' +
+        '<summary>' + (run.status === 'running' ? '<i class="live-dot"></i>' : '') +
+          '<span>' + statusText(run) + ' · ' + esc(run.duration) + ' · ' + esc(run.node) + '</span>' + ICO.right + '</summary>' +
+        '<div class="track">' +
+          run.logs.map((line, idx) =>
+            '<div class="step-row">' +
+              '<span class="' + (idx === run.logs.length - 1 && run.status === 'failed' ? 'fail' : 'sub') + '">' + ICO.term + '</span>' +
+              '<code>' + esc(line) + '</code></div>'
+          ).join('') +
+        '</div>' +
+        '<div class="step-meta">' +
+          '<span>' + esc(owner.name) + ' · ' + esc(agent.name) + '</span>' +
+          '<span>' + esc(run.model) + '</span>' +
+          '<button type="button" class="wash-btn" data-action="openLogView:' + run.id + '">在右栏查看完整日志</button>' +
+        '</div>' +
+      '</details>';
+
+    let bodyCard = '';
+
+    // Directly applied changes card (NO approval gate — reversible via post-hoc rewind!)
+    if (files.length) {
+      const totalAdd = files.reduce((s, f) => s + f.add, 0);
+      const totalDel = files.reduce((s, f) => s + f.del, 0);
+      bodyCard +=
+        '<div class="changes">' +
+          '<div class="ch-head">' +
+            statusGlyph(run.rewound ? 'failed' : 'done') +
+            '<b class="g">已更改 ' + files.length + ' 个文件（<span class="ok">+' + totalAdd + '</span> <span class="fail">−' + totalDel + '</span>）' +
+              (run.rewound ? ' · 已模拟回退' : ' · 可随时回退') + '</b>' +
+            '<button type="button" class="wash-btn" data-action="openDiffFile:' + files[0].id + '">查看对比</button>' +
+            (run.rewound
+              ? '<button type="button" class="soft" data-action="undoRewind:' + run.id + '">撤销回退</button>'
+              : '<button type="button" class="soft" data-action="rewindRun:' + run.id + '">回退此变更</button>') +
+          '</div>' +
+          files.map(f =>
+            '<button type="button" class="ch-file" data-action="openDiffFile:' + f.id + '">' +
+              ICO.file + '<span class="g clip">' + esc(f.path) + '</span>' +
+              '<span class="ch-delta"><span class="ok">+' + f.add + '</span><span class="fail">−' + f.del + '</span></span>' +
+              ICO.right + '</button>'
+          ).join('') +
+          (run.rewound ? '<div class="rewound-note">已模拟回退本批变更至上一检查点，不执行真实文件写盘，可点击「撤销回退」恢复。</div>' : '') +
+        '</div>';
+    }
+
+    // Inline Agent Q&A card
+    if (run.status === 'question') {
+      bodyCard += renderQaCard(run);
+    }
+    // Failed error card
+    else if (run.status === 'failed') {
+      bodyCard +=
+        '<div class="changes">' +
+          '<div class="ch-head">' +
+            statusGlyph(run.retried ? 'done' : 'failed') +
+            '<b class="g">' + (run.retried ? '已提交模拟重试（依赖 0064 迁移）' : '执行中断 · 退出码 ' + run.exitCode) + '</b>' +
+            (run.retried
+              ? '<button type="button" class="soft" data-action="undoRetry:' + run.id + '">撤销重试</button>'
+              : '<button type="button" class="soft fail" data-action="retryRun:' + run.id + '">模拟重试</button>') +
+          '</div>' +
+          '<dl class="spec-grid">' +
+            '<dt>节点</dt><dd><code>' + esc(run.node) + '</code> · ' + esc(agent.name) + ' / ' + esc(run.model) + '</dd>' +
+            '<dt>原因</dt><dd><code>Unknown column \'listenPort\'</code>，9010 端口未启动监听</dd>' +
+            '<dt>建议</dt><dd>先查看 <code>0064_listen_port.sql</code>，再点击重试验证</dd>' +
+          '</dl>' +
+          '<div class="ch-foot"><button type="button" class="wash-btn" data-action="openLogView:' + run.id + '">展开完整错误日志</button><span class="end">本地模拟，不会启动真实命令</span></div>' +
+        '</div>';
+    }
+
+    return stepsHtml + '<p>' + esc(run.summary) + '</p>' + bodyCard;
+  }
+
+  function renderHumanTaskCard(ht) {
+    const mine = ht.assignee === 'chen';
+    const assigneeUser = ht.assignee ? getUser(ht.assignee) : null;
+    return '<div class="changes">' +
+      '<div class="ch-head">' +
+        '<span class="blue">' + ICO.people + '</span>' +
+        '<b class="g">待同事接手 · ' + esc(ht.due) + '</b>' +
+        (mine
+          ? '<button type="button" class="soft" data-action="unclaimTask:' + ht.id + '">取消认领</button>'
+          : '<button type="button" class="wash-btn" data-action="claimTask:' + ht.id + '">我来接手</button>') +
+      '</div>' +
+      '<div style="padding:7px 2px 3px;font-size:13px">' + esc(ht.title) +
+        (assigneeUser ? '<div class="sub" style="margin-top:4px;font-size:12px">当前负责人：' + esc(assigneeUser.name) + '（本地模拟）</div>' : '') +
+      '</div>' +
+    '</div>';
+  }
+
+  function renderFlow() {
+    const conv = getConv(state.activeConvId);
+    const flow = $('#flow');
+    const allMsgs = MESSAGES[conv.id] || [];
+    const msgs = (conv.kind === 'warroom' && state.activeTopic !== 'all')
+      ? allMsgs.filter(m => m.topic === state.activeTopic)
+      : allMsgs;
+
+    const pinHtml = conv.pinned
+      ? '<div class="pinBanner">' + ICO.pin + '<span class="g"><strong>置顶：</strong>' + esc(conv.pinned) + '</span>' +
+          '<button type="button" class="icon-btn" data-action="unpinConv" title="取消置顶" aria-label="取消置顶">' + ICO.close + '</button></div>'
+      : '';
+
+    const html = msgs.map(m => {
+      const user = getUser(m.author);
+      const run = m.runId ? getRun(m.runId) : null;
+      const agent = m.agentId ? getAgent(m.agentId) : null;
+      const doc = m.docId ? getDoc(m.docId) : null;
+      const ht = m.humanTaskId ? HUMAN_TASKS.find(x => x.id === m.humanTaskId) : null;
+      const topicObj = (conv.kind === 'warroom' && m.topic && state.activeTopic === 'all')
+        ? conv.topics.find(t => t.id === m.topic) : null;
+
+      if (m.mine && !agent) {
+        return '<div id="msg-' + m.id + '" class="msg mine">' +
+          '<div class="mine-box">' +
+            (m.route ? '<div class="mine-route">' + ICO.at + '<span>' + esc(m.route) + '</span></div>' : '') +
+            '<p>' + esc(m.text) + '</p>' +
+            '<div class="mine-time">' + esc(m.time) + '</div>' +
+          '</div></div>';
+      }
+
+      const portrait = agent ? avatarComposite(user, agent, 'sm') : avatarPerson(user, 'sm');
+      const authorLabel = agent ? user.name + ' · ' + agent.name : user.name;
+      // Plain unboxed metadata — NO pill clutter!
+      const plainMeta = agent
+        ? '<span class="meta-plain">' + esc(agent.node) + ' · ' + esc(run ? run.model : agent.models[0]) + '</span>'
+        : '';
+
+      return '<div id="msg-' + m.id + '" class="msg">' +
+        '<button type="button" class="portrait" data-action="openPerson:' + user.id + '" title="查看' + esc(user.name) + '的协作名片">' + portrait + '</button>' +
+        '<div class="g">' +
+          '<div class="meta">' +
+            '<button type="button" class="author" data-action="openPerson:' + user.id + '">' + esc(authorLabel) + '</button>' +
+            plainMeta +
+            '<time>' + esc(m.time) + '</time>' +
+            (topicObj ? '<button type="button" class="topicMark" data-action="switchTopic:' + topicObj.id + '"># ' + esc(topicObj.label) + '</button>' : '') +
+            '<span class="msg-acts">' +
+              '<button type="button" data-action="replyMsg:' + m.id + '" title="引用回复">' + ICO.reply + '</button>' +
+              '<button type="button" data-action="pinMsg:' + m.id + '" title="置顶">' + ICO.pin + '</button>' +
+            '</span>' +
+          '</div>' +
+          (m.replySnippet ? '<div class="reply-quote">' + ICO.reply + '<span class="clip">' + esc(m.replySnippet) + '</span></div>' : '') +
+          (run ? renderRunCard(run) : '<p>' + esc(m.text) + '</p>') +
+          (ht ? renderHumanTaskCard(ht) : '') +
+          (doc ? '<button type="button" class="doclink" data-action="citeDoc:' + doc.id + '">' + ICO.file + '<span>' + esc(doc.title) + '</span></button>' : '') +
+        '</div></div>';
+    }).join('');
+
+    flow.innerHTML = '<div class="feed">' + pinHtml +
+      '<div class="dayDivider"><span>' + esc(conv.kind === 'dm' ? '直连协作记录' : conv.project) + ' · 本地离线示例</span></div>' +
+      (html || '<div class="emptyState"><b>此话题暂无消息</b>输入内容或点击下方「找人」派发协作任务。</div>') +
+      '</div>';
+    updateJumpLatest();
+  }
+
+  function updateJumpLatest() {
+    const flow = $('#flow');
+    const btn = $('#btnJumpLatest');
+    if (!flow || !btn) return;
+    const dist = flow.scrollHeight - flow.scrollTop - flow.clientHeight;
+    if (dist > 200) {
+      btn.innerHTML = ICO.arrowDown + '<span>回到最新消息</span>';
+      btn.classList.add('show');
+    } else {
+      btn.classList.remove('show');
+    }
+  }
+
+  /* ==================== 8. Render Composer & Inline @ / / Popover ==================== */
+  function buildSuggestOptions() {
+    const conv = getConv(state.activeConvId);
+    const q = state.suggestQuery.trim().toLowerCase();
+    if (state.suggestMode === '/') {
+      return DOCS.filter(d => !q || (d.title + ' ' + d.project).toLowerCase().includes(q)).map(d => ({
+        kind: 'doc', id: d.id, title: d.title, sub: getOrg(d.org).short + ' · ' + d.project,
+        icon: '<span class="av sm t5">' + ICO.file + '</span>',
+      }));
+    }
+    if (state.suggestDrillUser) {
+      const u = getUser(state.suggestDrillUser);
+      const ags = AGENTS.filter(a => a.owner === u.id && a.orgs.includes(conv.org));
+      const opts = [{ kind: 'human', userId: u.id, title: '@' + u.name + '（交给本人）', sub: '人类协作者', icon: avatarPerson(u, 'sm') }];
+      ags.forEach(a => {
+        a.models.forEach(m => {
+          opts.push({
+            kind: 'route', userId: u.id, agentId: a.id, model: m,
+            title: a.name + ' · ' + m,
+            sub: a.node + (nodeHasStale(u.id) && a.node.includes('macbook') ? '（滞后）' : ''),
+            icon: avatarComposite(u, a, 'sm'),
+          });
+        });
+      });
+      return opts;
+    }
+    const base = [
+      { kind: 'broadcast', title: '全部可用 Agent', sub: '广播给当前工作室在线节点', icon: '<span class="av sm t0">' + ICO.people + '</span>' },
+    ];
+    USERS.filter(u => !u.me && (!q || (u.name + ' ' + u.nodes.map(n => n.label).join(' ')).toLowerCase().includes(q))).forEach(u => {
+      const agCount = AGENTS.filter(a => a.owner === u.id && a.orgs.includes(conv.org)).length;
+      const inRoom = conv.members.includes(u.id);
+      base.push({
+        kind: 'person', userId: u.id,
+        title: u.name + (inRoom ? '' : '（未在室）'),
+        sub: agCount + ' 个 Agent · 按 → 选模型',
+        icon: avatarPerson(u, 'sm'),
+      });
+    });
+    return base;
+  }
+
+  function renderComposer() {
+    const conv = getConv(state.activeConvId);
+    const org = getOrg(conv.org);
+    const topicLabel = conv.kind === 'warroom' && state.activeTopic !== 'all'
+      ? conv.topics.find(t => t.id === state.activeTopic)?.label
+      : null;
+    const convRuns = getConvRuns(conv.id);
+    const convLeases = getConvLeases(conv.id);
+    const hasStale = state.pickedRoutes.some(p => p.node && p.node.includes('macbook-pro-zy'));
+
+    const chipsHtml = state.pickedRoutes.map((r, i) =>
+      '<span class="pickedChip"><span>' + esc(r.label) + '</span>' +
+      '<button type="button" data-action="removeRoute:' + i + '" aria-label="移除派单对象">' + ICO.close + '</button></span>'
+    ).join('') + state.pickedRefs.map(id => {
+      const d = getDoc(id);
+      return '<span class="pickedChip ref-chip"><span>' + esc(d.title) + '</span>' +
+        '<button type="button" data-action="removeRef:' + id + '" aria-label="移除引用">' + ICO.close + '</button></span>';
+    }).join('');
+
+    let suggestHtml = '';
+    if (state.suggestMode) {
+      const opts = buildSuggestOptions();
+      state.suggestCursor = Math.max(0, Math.min(opts.length - 1, state.suggestCursor));
+      suggestHtml = '<div id="suggestPop" role="listbox" aria-label="派单与引用建议">' +
+        '<div class="sug-head">' +
+          (state.suggestDrillUser
+            ? '<button type="button" class="wash-btn" data-action="suggestBack">‹ 返回成员</button><span>选择 ' + esc(getUser(state.suggestDrillUser).name) + ' 的 Agent 与模型</span>'
+            : '<span>' + (state.suggestMode === '@' ? '选择成员或广播（↑↓ 移动 · → 选模型 · Esc 关闭）' : '引用知识文档（↑↓ 移动 · Enter 确认）') + '</span>') +
+          '<button type="button" class="icon-btn end" data-action="closeSuggest" aria-label="关闭建议">' + ICO.close + '</button>' +
+        '</div>' +
+        '<div class="sug-list">' +
+          (opts.length ? opts.map((o, i) =>
+            '<button type="button" role="option" aria-selected="' + (i === state.suggestCursor) + '" data-action="pickSuggest:' + i + '">' +
+              o.icon + '<span class="g clip"><strong style="font-weight:550;font-size:13px">' + esc(o.title) + '</strong></span>' +
+              '<small>' + esc(o.sub) + '</small></button>'
+          ).join('') : '<div class="emptyState" style="padding:12px">无匹配结果</div>') +
+        '</div></div>';
+    }
+
+    const replyHtml = state.replyTo
+      ? '<div class="replyStrip">' + ICO.reply + '<span class="g clip">回复 ' + esc(state.replyTo.authorName) + '：' + esc(state.replyTo.snippet) + '</span>' +
+          '<button type="button" class="icon-btn" data-action="clearReply" aria-label="取消回复">' + ICO.close + '</button></div>'
+      : '';
+
+    const nodesCount = countOnlineNodes(conv);
+    $('#composerWrap').innerHTML =
+      '<div class="composer">' +
+        suggestHtml +
+        '<div class="routeLine">' +
+          (conv.kind === 'warroom' ? ICO.chat : ICO.people) +
+          '<span>' + esc(org.name) + ' / ' + esc(conv.shortTitle) + '</span>' +
+          (topicLabel ? '<span class="dest">/ # ' + esc(topicLabel) + '</span>' : '') +
+          (hasStale ? '<span class="warn-note">· 节点 macbook-pro-zy 版本滞后（建议只读分析）</span>' : '') +
+        '</div>' +
+        '<div class="chips">' + chipsHtml + '</div>' +
+        replyHtml +
+        '<textarea id="draft" rows="2" placeholder="发消息，输入 @ 指派成员/Agent/模型，或 / 引用知识…" aria-label="输入消息">' + esc(getDraft()) + '</textarea>' +
+        '<div class="composeBar">' +
+          '<button type="button" class="peopleAction" data-action="openPeopleTab">' + ICO.people + '<span>找人</span></button>' +
+          '<button type="button" class="toolBtn" data-action="triggerAt">' + ICO.at + '<span class="hide-narrow">指派</span></button>' +
+          '<button type="button" class="toolBtn" data-action="triggerSlash">' + ICO.file + '<span class="hide-narrow">引用</span></button>' +
+          '<button type="button" class="modelSelBtn end" data-action="openModelModal">' + esc(state.defaultModel) + ' ' + ICO.down + '</button>' +
+          '<button type="button" class="sendCircle" data-action="sendMsg" title="发送 (Enter)" aria-label="发送消息">' + ICO.up + '</button>' +
+        '</div>' +
+      '</div>' +
+      '<div class="env">' +
+        '<span class="env-item">' + ICO.folder + '<span>' + esc(conv.repoPath) + '</span></span>' +
+        '<span class="env-item">' + ICO.node + '<span>' + nodesCount + ' 节点在线</span></span>' +
+        (convLeases.length ? '<span class="env-item">' + ICO.lock + '<span>' + convLeases.length + ' 文件锁</span></span>' : '') +
+        '<span class="env-item">' + ICO.term + '<span>运行 ' + convRuns.length + '</span></span>' +
+        '<span class="env-item end">示例原型 · 本地模拟</span>' +
+      '</div>';
+  }
+
+  /* ==================== 9. Render Right Dock (flat white canvas, hairline rows!) ==================== */
+  function renderRosterTab(conv) {
+    const reqs = getConvJoinRequests(conv.id);
+    const hts = getConvHumanTasks(conv.id);
+    let html = '';
+
+    // Room summary + invite + join command
+    html += '<div class="row" style="padding:10px 0 6px">' +
+      '<div class="g"><b style="font-size:13.5px;font-weight:600">' + esc(conv.shortTitle) + ' · ' + conv.members.length + ' 人在室</b>' +
+        '<small>' + countOnlineNodes(conv) + ' 台工作站节点在线</small></div>' +
+      (conv.kind === 'warroom'
+        ? '<button type="button" class="wash-btn" data-action="openInvite">+ 拉人入室</button>'
+        : '') +
+    '</div>';
+
+    if (conv.kind === 'warroom') {
+      html += '<button type="button" class="soft full" style="justify-content:flex-start;font-size:12px;margin:4px 0 6px" data-action="toggleJoinCmd">' +
+        ICO.node + '<span class="g">接入新电脑到本工作室</span>' + ICO.down + '</button>';
+      if (state.showJoinCmd) {
+        html += '<div class="joinBox"><div>在本机终端运行以下示例命令（仅演示，无真实服务）：</div>' +
+          '<code>xingyu join --room ' + esc(conv.id) + ' --relay auto</code></div>';
+      }
+    }
+
+    // Pending join requests (scoped to current room!)
+    if (reqs.length) {
+      html += '<div class="groupTitle">待审入室申请 · ' + reqs.length + '</div>' +
+        reqs.map(jr => {
+          const u = getUser(jr.userId);
+          return '<div class="rosterEntry">' + avatarPerson(u) +
+            '<div class="g"><div class="re-top"><b style="font-size:13.5px;font-weight:550">' + esc(u.name) + '</b><span class="pill wait">申请加入</span></div>' +
+            '<div class="re-nodes">' + esc(jr.note) + '</div>' +
+            '<div class="re-models">' +
+              '<button type="button" class="primary" style="padding:4px 10px;font-size:12px" data-action="approveJoin:' + jr.id + '">同意加入</button>' +
+              '<button type="button" class="soft" style="padding:4px 10px;font-size:12px" data-action="dismissJoin:' + jr.id + '">忽略</button>' +
+            '</div></div></div>';
+        }).join('');
+    }
+
+    // Human tasks (scoped to current room!)
+    if (hts.length) {
+      html += '<div class="groupTitle">人工待认领分工 · ' + hts.length + '</div>' +
+        hts.map(ht =>
+          '<button type="button" class="line" data-action="locateMsg:' + ht.msgId + '">' +
+            '<span class="av sm t0">' + ICO.people + '</span>' +
+            '<span class="g"><b class="clip">' + esc(ht.title) + '</b><small>' + (ht.assignee ? '负责人：' + esc(getUser(ht.assignee).name) : '无人认领 · 截止 ' + esc(ht.due)) + '</small></span>' +
+            ICO.right + '</button>'
+        ).join('');
+    }
+
+    // Flat hairline-divided member rows — ZERO outer bordered cards!
+    html += '<div class="groupTitle">在室成员 · ' + conv.members.length + '</div>' +
+      conv.members.map(uid => {
+        const u = getUser(uid);
+        const mem = u.memberships.find(m => m.org === conv.org) || u.memberships[0];
+        const dept = getDept(mem.org, mem.dept);
+        const ags = AGENTS.filter(a => a.owner === u.id && a.orgs.includes(conv.org));
+        const nodeText = u.nodes.map(n => n.label + (n.status === 'stale' ? ' [滞后]' : n.status === 'idle' ? ' [离线]' : '')).join('，');
+        return '<div class="rosterEntry">' +
+          '<button type="button" style="padding:0;border-radius:50%" data-action="openPerson:' + u.id + '">' + avatarPerson(u) + '</button>' +
+          '<div class="g">' +
+            '<div class="re-top">' +
+              '<button type="button" class="re-name" data-action="openPerson:' + u.id + '">' + esc(u.name) + '</button>' +
+              '<span class="sub" style="font-size:12px">' + esc(dept ? dept.name : '') + ' · ' + esc(mem.role) + (u.me ? '（我）' : '') + '</span>' +
+            '</div>' +
+            '<div class="re-nodes">' + esc(nodeText) + '</div>' +
+            (ags.length
+              ? '<div class="re-models">' +
+                  ags.slice(0, 2).map(a =>
+                    '<button type="button" class="wash-btn" data-action="quickRoute:' + u.id + ':' + a.id + ':' + a.models[0] + '">' +
+                      esc(a.name.replace(' CLI', '')) + ' · ' + esc(a.models[0]) + '</button>'
+                  ).join('') +
+                  (ags.length > 2 ? '<button type="button" class="sub" style="font-size:12px;padding:4px 6px" data-action="openPerson:' + u.id + '">全部 ›</button>' : '') +
+                '</div>'
+              : '') +
+          '</div></div>';
+      }).join('');
+
+    return html;
+  }
+
+  function renderPeopleTab(conv) {
+    const q = state.peopleQuery.trim().toLowerCase();
+    let html =
+      '<div class="field" style="margin-top:10px">' + ICO.search +
+        '<input id="peopleSearch" type="search" value="' + esc(state.peopleQuery) + '" placeholder="姓名、部门、节点或模型" aria-label="搜索协作者" /></div>' +
+      '<div class="segTabs" style="margin:10px 0 4px">' +
+        [['common', '常用'], ['friends', '好友'], ['org', '组织架构'], ['groups', '项目群']].map(([k, l]) =>
+          '<button type="button" class="' + (state.peopleTab === k ? 'on' : '') + '" data-action="peopleTab:' + k + '">' + l + '</button>'
+        ).join('') +
+      '</div>';
+
+    const contactRow = (u, orgId = conv.org) => {
+      const m = u.memberships.find(x => x.org === orgId) || u.memberships[0];
+      const dept = getDept(m.org, m.dept);
+      const agCount = AGENTS.filter(a => a.owner === u.id).length;
+      const inRoom = conv.members.includes(u.id);
+      return '<button type="button" class="line" data-action="openPerson:' + u.id + ':' + m.org + '">' +
+        avatarPerson(u) +
+        '<span class="g"><b class="clip">' + esc(u.name) + '</b>' +
+        '<small class="clip">' + esc(dept ? dept.name : '') + ' · ' + esc(m.role) + '</small></span>' +
+        '<span class="sub" style="font-size:12px;white-space:nowrap">' + (inRoom ? '已在室' : agCount + ' Agent') + '</span>' + ICO.right + '</button>';
+    };
+
+    if (q) {
+      const hits = USERS.filter(u => !u.me && (
+        u.name + ' ' + u.nodes.map(n => n.label).join(' ') + ' ' +
+        AGENTS.filter(a => a.owner === u.id).map(a => a.name + ' ' + a.models.join(' ')).join(' ') + ' ' +
+        u.memberships.map(m => getOrg(m.org).name + ' ' + m.role).join(' ')
+      ).toLowerCase().includes(q));
+      html += '<div class="groupTitle">匹配成员 · ' + hits.length + '</div>' +
+        (hits.length ? hits.map(u => contactRow(u)).join('') : '<div class="emptyState">未找到匹配项，试试姓名或切换到组织架构。</div>');
+      return html;
+    }
+
+    if (state.peopleTab === 'common') {
+      const favList = [...state.favorites].map(getUser).filter(Boolean);
+      const others = conv.members.filter(id => id !== 'chen').map(getUser);
+      const recent = USERS.filter(u => !u.me && !conv.members.includes(u.id));
+      html += '<div class="groupTitle">常用联系人</div>' +
+        '<div class="regular">' + favList.map(u =>
+          '<button type="button" data-action="openPerson:' + u.id + '">' + avatarPerson(u) + '<span>' + esc(u.name) + '</span></button>'
+        ).join('') + '</div>' +
+        '<div class="groupTitle">本会话 · ' + others.length + ' 位其他成员</div>' +
+        others.map(u => contactRow(u)).join('') +
+        '<div class="groupTitle">其他可拉入协作者</div>' +
+        recent.map(u => contactRow(u, u.memberships[0].org)).join('');
+    } else if (state.peopleTab === 'friends') {
+      const favList = [...state.favorites].map(getUser).filter(Boolean);
+      const fr = USERS.filter(u => u.friend);
+      html += '<div class="groupTitle">已收藏 · ' + favList.length + '</div>' + favList.map(u => contactRow(u)).join('') +
+        '<div class="groupTitle">全部好友 · ' + fr.length + '</div>' + fr.map(u => contactRow(u)).join('');
+    } else if (state.peopleTab === 'org') {
+      const [oId, dId] = state.peoplePath;
+      html += '<div class="crumb"><button type="button" data-action="peopleCrumb:0">全部组织</button>' +
+        (oId ? ' / <button type="button" data-action="peopleCrumb:1">' + esc(getOrg(oId).name) + '</button>' : '') +
+        (dId ? ' / <span>' + esc(getDept(oId, dId).name) + '</span>' : '') + '</div>';
+      if (!oId) {
+        html += ORGS.map(o => {
+          const count = USERS.filter(u => u.memberships.some(m => m.org === o.id)).length;
+          return '<button type="button" class="line" data-action="peopleWalk:' + o.id + '">' +
+            avatarOrg(o) + '<span class="g"><b>' + esc(o.name) + '</b><small>' + count + ' 位成员 · ' + o.depts.length + ' 个部门</small></span>' + ICO.right + '</button>';
+        }).join('');
+      } else if (!dId) {
+        const o = getOrg(oId);
+        html += o.depts.map(d => {
+          const count = USERS.filter(u => u.memberships.some(m => m.org === oId && m.dept === d.id)).length;
+          return '<button type="button" class="line" data-action="peopleWalk:' + d.id + '">' +
+            '<span class="av sm t5">' + ICO.folder + '</span><span class="g"><b>' + esc(d.name) + '</b><small>' + esc(d.team) + ' · ' + count + ' 人</small></span>' + ICO.right + '</button>';
+        }).join('');
+      } else {
+        const members = USERS.filter(u => u.memberships.some(m => m.org === oId && m.dept === dId));
+        html += '<div class="groupTitle">' + esc(getDept(oId, dId).team) + ' · ' + members.length + ' 人</div>' +
+          members.map(u => contactRow(u, oId)).join('');
+      }
+    } else {
+      html += '<div class="groupTitle">全部工作室 · ' + CONVS.filter(c => c.kind === 'warroom').length + '</div>' +
+        CONVS.filter(c => c.kind === 'warroom').map(c =>
+          '<button type="button" class="line" data-action="switchConv:' + c.id + '">' +
+            avatarRoom(c) + '<span class="g"><b class="clip">' + esc(c.title) + '</b><small>' + esc(getOrg(c.org).name) + ' · ' + c.members.length + ' 人在室</small></span>' + ICO.right + '</button>'
+        ).join('');
+    }
+    return html;
+  }
+
+  function renderPersonDetail(subView, conv) {
+    const u = getUser(subView.userId);
+    const activeOrgId = subView.orgId && u.memberships.some(m => m.org === subView.orgId)
+      ? subView.orgId
+      : (u.memberships.some(m => m.org === conv.org) ? conv.org : u.memberships[0].org);
+    const activeMem = u.memberships.find(m => m.org === activeOrgId);
+    const activeDept = getDept(activeOrgId, activeMem.dept);
+    const orgAgents = AGENTS.filter(a => a.owner === u.id && a.orgs.includes(activeOrgId));
+    const totalAgents = AGENTS.filter(a => a.owner === u.id).length;
+    const isFav = state.favorites.has(u.id);
+    const inRoom = conv.members.includes(u.id);
+    const sharedRooms = CONVS.filter(c => c.kind === 'warroom' && c.org === activeOrgId && c.members.includes(u.id));
+
+    return '<div class="whoTitle">' +
+        avatarPerson(u, 'big') +
+        '<div class="g"><h2>' + esc(u.name) + '</h2><small>' + u.memberships.length + ' 个共同组织 · ' + totalAgents + ' 个 Agent</small></div>' +
+        (u.me ? '' : '<button type="button" class="icon-btn' + (isFav ? ' starred' : '') + '" data-action="toggleFavUser:' + u.id + '" title="收藏联系人" aria-label="收藏联系人">' + ICO.star + '</button>') +
+      '</div>' +
+      '<div class="orgList">' +
+        u.memberships.map(m => {
+          const o = getOrg(m.org);
+          const d = getDept(m.org, m.dept);
+          const exp = m.org === activeOrgId;
+          return '<section class="' + (exp ? 'expanded' : '') + '">' +
+            '<button type="button" class="orgHead" data-action="switchPersonOrg:' + m.org + '">' +
+              avatarOrg(o, 'sm') +
+              '<span class="g"><b>' + esc(o.name) + '</b><small>' + esc(d ? d.name : '') + ' · ' + esc(m.role) + '</small></span>' +
+              (m.org === conv.org ? '<span class="pill">当前</span>' : '') + ICO.right + '</button></section>';
+        }).join('') +
+      '</div>' +
+      '<div class="deptPath">' + esc(activeDept ? activeDept.parent + ' › ' + activeDept.name + ' › ' + activeDept.team : '') + '</div>' +
+      '<div class="cardActions">' +
+        '<button type="button" class="soft" data-action="mentionPerson:' + u.id + '">@ 提及</button>' +
+        (!inRoom && conv.kind === 'warroom'
+          ? '<button type="button" class="soft accent-act" data-action="inviteSingle:' + u.id + '">+ 拉入本室</button>'
+          : '<button type="button" class="soft" data-action="delegatePerson:' + u.id + '">交给本人</button>') +
+        (u.me ? '' : '<button type="button" class="soft accent-act" data-action="openDirectWith:' + u.id + '">' + ICO.chat + '<span>私聊</span></button>') +
+      '</div>' +
+      '<div class="groupTitle">选择模型 · ' + esc(getOrg(activeOrgId).name) + '</div>' +
+      (orgAgents.length ? orgAgents.map(a => {
+        const nd = u.nodes.find(n => n.label === a.node);
+        const isStale = nd && nd.status === 'stale';
+        const isIdle = nd && nd.status === 'idle';
+        return '<div class="agentEntry">' +
+          '<div class="row">' +
+            avatarComposite(u, a, 'sm') +
+            '<div class="g"><b class="clip">' + esc(a.name) + '</b><small class="clip">' + esc(a.node) + (isStale ? ' · 版本滞后' : isIdle ? ' · 离线' : ' · 在线') + '</small></div>' +
+            '<span class="sub" style="font-size:12px;white-space:nowrap">' + (inRoom ? '本会话' : '跨室直派') + '</span>' +
+          '</div>' +
+          '<div class="modelButtons">' +
+            a.models.map(m =>
+              '<button type="button" data-action="quickRoute:' + u.id + ':' + a.id + ':' + m + '">' + esc(m) + (inRoom ? '' : ' · 跨室') + '</button>'
+            ).join('') +
+          '</div></div>';
+      }).join('') : '<small style="padding:8px 0">此组织暂未共享 Agent</small>') +
+      '<div class="groupTitle">共同工作室与群聊 · ' + sharedRooms.length + '</div>' +
+      '<div class="shared">' +
+        (sharedRooms.length ? '<details open><summary>' + esc(getOrg(activeOrgId).name) + ' · ' + sharedRooms.length + '</summary>' +
+          sharedRooms.map(r => '<button type="button" data-action="switchConv:' + r.id + '">' + ICO.chat + '<span class="g clip">' + esc(r.title) + '</span>' +
+            '<small>' + (r.id === conv.id ? '当前' : '前往') + '</small></button>').join('') +
+          '</details>' : '<small>暂无共同工作室</small>') +
+      '</div>';
+  }
+
+  function renderRunsTab(conv) {
+    const runs = getConvRuns(conv.id);
+    const leases = getConvLeases(conv.id);
+    if (!runs.length && !leases.length) {
+      return '<div class="emptyState"><b>当前会话暂无运行记录</b>' +
+        esc(conv.kind === 'dm' ? '此私聊尚未向任何 Agent 派发任务。在下方输入框输入 @ 选择模型即可发起协作。' : '在输入框使用 @ 指派 Agent 后，任务状态与日志将实时汇总于此。') + '</div>';
+    }
+    const attention = getConvAttention(conv.id);
+    const others = runs.filter(r => !attention.includes(r));
+
+    const runItem = r => {
+      const ag = getAgent(r.agentId);
+      const ow = getUser(ag.owner);
+      const on = state.selectedRunId === r.id;
+      return '<button type="button" class="runRow' + (on ? ' on' : '') + '" data-action="locateRun:' + r.id + '">' +
+        avatarComposite(ow, ag, 'lg') +
+        '<span class="g">' +
+          '<b>' + esc(r.title) + '</b>' +
+          '<small>' + esc(ow.name) + ' · ' + esc(ag.name) + ' · ' + esc(r.node) + '</small>' +
+          '<span class="run-sub-acts">' +
+            '<span class="pill ' + statusTone(r) + '">' + statusGlyph(r.status) + '<span>' + statusText(r) + '</span></span>' +
+            '<span class="sub" style="font-size:12px">' + esc(r.duration) + '</span>' +
+          '</span>' +
+        '</span>' + ICO.right + '</button>';
+    };
+
+    let html = '';
+    if (attention.length) {
+      html += '<div class="groupTitle">需人处理 · ' + attention.length + '</div>' + attention.map(runItem).join('');
+    }
+    if (others.length) {
+      html += '<div class="groupTitle">进行中与已完成 · ' + others.length + '</div>' + others.map(runItem).join('');
+    }
+    if (leases.length) {
+      html += '<div class="groupTitle">生效文件锁 · ' + leases.length + '</div>' +
+        leases.map(l =>
+          '<div class="line">' +
+            '<span class="av sm t5">' + ICO.lock + '</span>' +
+            '<span class="g"><b class="mono clip" style="font-size:12.5px">' + esc(l.path) + '</b>' +
+            '<small>' + esc(getUser(l.owner).name) + ' · ' + esc(l.agent) + ' · ' + esc(l.ttl) + '</small></span>' +
+          '</div>'
+        ).join('');
+    }
+    return html;
+  }
+
+  function renderLogDetail(runId) {
+    const r = getRun(runId);
+    if (!r || r.convId !== state.activeConvId) {
+      return '<div class="emptyState">该运行记录不属于当前会话</div>';
+    }
+    const ag = getAgent(r.agentId);
+    const ow = getUser(ag.owner);
+    return '<div class="row" style="padding:10px 0 6px">' +
+        avatarComposite(ow, ag, 'lg') +
+        '<div class="g"><b style="font-size:14px;font-weight:600">' + esc(r.title) + '</b>' +
+        '<small>' + esc(ow.name) + ' · ' + esc(ag.name) + ' / ' + esc(r.model) + '</small></div>' +
+      '</div>' +
+      '<div class="row wrap" style="margin:6px 0 10px">' +
+        '<span class="pill ' + statusTone(r) + '">' + statusGlyph(r.status) + '<span>' + statusText(r) + '</span></span>' +
+        '<span class="sub" style="font-size:12px">' + esc(r.node) + ' · ' + esc(r.duration) + '</span>' +
+        '<button type="button" class="wash-btn end" data-action="locateMsg:' + r.msgId + '">定位到消息</button>' +
+      '</div>' +
+      '<div class="logView">' +
+        '<div class="log-head">' + ICO.term + '<span class="g">终端输出（本地示例日志）</span></div>' +
+        '<pre>' + esc(r.logs.join('\n')) + '</pre>' +
+      '</div>' +
+      (r.diffFiles.length
+        ? '<div class="groupTitle">关联变更文件 · ' + r.diffFiles.length + '</div>' +
+          r.diffFiles.map(id => {
+            const f = DIFF_FILES[id];
+            return '<button type="button" class="fileRow" data-action="openDiffFile:' + f.id + '">' +
+              ICO.file + '<span class="g clip">' + esc(f.path) + '</span>' +
+              '<span class="ok">+' + f.add + '</span><span class="fail">−' + f.del + '</span></button>';
+          }).join('')
+        : '');
+  }
+
+  function renderUnifiedTable(f) {
+    return '<table class="diff-table">' +
+      '<tr class="hunk"><td colspan="3">' + esc(f.hunk) + '</td></tr>' +
+      f.rows.map(row => {
+        const cls = row.type === 'add' ? 'add' : row.type === 'del' ? 'del' : '';
+        const sig = row.type === 'add' ? '+' : row.type === 'del' ? '−' : ' ';
+        const ln = row.type === 'del' ? row.old : (row.new || row.old);
+        return '<tr class="' + cls + '"><td class="ln">' + esc(ln) + '</td><td class="sig">' + sig + '</td><td>' + esc(row.text) + '</td></tr>';
+      }).join('') + '</table>';
+  }
+
+  function renderSplitView(f) {
+    const leftRows = f.rows.filter(r => r.type !== 'add');
+    const rightRows = f.rows.filter(r => r.type !== 'del');
+    return '<div class="split-grid">' +
+      '<div class="split-pane"><div class="split-pane-head">变更前（基准）</div>' +
+        '<table class="diff-table">' + leftRows.map(row =>
+          '<tr class="' + (row.type === 'del' ? 'del' : '') + '"><td class="ln">' + esc(row.old) + '</td><td class="sig">' + (row.type === 'del' ? '−' : ' ') + '</td><td>' + esc(row.text) + '</td></tr>'
+        ).join('') + '</table></div>' +
+      '<div class="split-pane"><div class="split-pane-head">变更后（工作树）</div>' +
+        '<table class="diff-table">' + rightRows.map(row =>
+          '<tr class="' + (row.type === 'add' ? 'add' : '') + '"><td class="ln">' + esc(row.new) + '</td><td class="sig">' + (row.type === 'add' ? '+' : ' ') + '</td><td>' + esc(row.text) + '</td></tr>'
+        ).join('') + '</table></div>' +
+    '</div>';
+  }
+
+  function renderChangesTab(conv) {
+    const files = getConvDiffs(conv.id);
+    if (!files.length) {
+      return '<div class="emptyState"><b>此会话暂无文件变更</b>切换到包含代码补丁的工作室（如 #xingyu 或 #search-eval），或待 Agent 回传补丁后在此审阅差异。</div>';
+    }
+    const active = files.find(f => f.id === state.activeDiffId) || files[0];
+    state.activeDiffId = active.id;
+    const totalAdd = files.reduce((s, f) => s + f.add, 0);
+    const totalDel = files.reduce((s, f) => s + f.del, 0);
+    const run = getRun(active.runId);
+
+    return '<div class="row" style="padding:10px 0 8px">' +
+        '<div class="g"><b style="font-size:13.5px;font-weight:600">' + files.length + ' 个变更文件（<span class="ok">+' + totalAdd + '</span> <span class="fail">−' + totalDel + '</span>）</b>' +
+        '<small class="mono clip">' + esc(conv.branch || '会话补丁') + '</small></div>' +
+        '<button type="button" class="wash-btn" data-action="openDiffModal">' + ICO.expand + '<span>全屏对比</span></button>' +
+      '</div>' +
+      files.map(f =>
+        '<button type="button" class="fileRow' + (f.id === active.id ? ' on' : '') + '" data-action="selectDiff:' + f.id + '">' +
+          ICO.file + '<span class="g clip">' + esc(f.path.split('/').pop()) + '</span>' +
+          '<span class="ok">+' + f.add + '</span><span class="fail">−' + f.del + '</span></button>'
+      ).join('') +
+      '<div class="patchBox">' +
+        '<div class="patch-head">' + ICO.file + '<code class="g clip">' + esc(active.path) + '</code><span class="sub" style="white-space:nowrap">统一 · 横滚</span></div>' +
+        '<div class="diff-scroll">' + renderUnifiedTable(active) + '</div>' +
+      '</div>' +
+      (run
+        ? '<div class="row" style="margin-top:12px">' +
+            '<span class="sub g" style="font-size:12px">' + (run.rewound ? '已模拟回退本批变更，可撤销恢复' : '变更已写入示例工作树，有误可随时回退') + '</span>' +
+            (run.rewound
+              ? '<button type="button" class="soft" data-action="undoRewind:' + run.id + '">撤销回退</button>'
+              : '<button type="button" class="soft" data-action="rewindRun:' + run.id + '">回退此变更</button>') +
+          '</div>'
+        : '');
+  }
+
+  function renderRightDock() {
+    const conv = getConv(state.activeConvId);
+    const dock = $('#rightDock');
+    const runsCount = getConvRuns(conv.id).length;
+    const filesCount = getConvDiffs(conv.id).length;
+
+    let headTitle = '在室协作';
+    let backBtn = '';
+    let bodyHtml = '';
+
+    if (state.dockSubView?.type === 'person') {
+      headTitle = '协作者';
+      backBtn = '<button type="button" class="icon-btn" data-action="dockBack" aria-label="返回">' + ICO.left + '</button>';
+      bodyHtml = renderPersonDetail(state.dockSubView, conv);
+    } else if (state.dockSubView?.type === 'log') {
+      headTitle = '运行日志';
+      backBtn = '<button type="button" class="icon-btn" data-action="dockBack" aria-label="返回">' + ICO.left + '</button>';
+      bodyHtml = renderLogDetail(state.dockSubView.runId);
+    } else {
+      headTitle = { roster: '在室协作', people: '找人协作', runs: '运行与日志', changes: '文件变更' }[state.dockTab];
+      if (state.dockTab === 'roster') bodyHtml = renderRosterTab(conv);
+      else if (state.dockTab === 'people') bodyHtml = renderPeopleTab(conv);
+      else if (state.dockTab === 'runs') bodyHtml = renderRunsTab(conv);
+      else bodyHtml = renderChangesTab(conv);
+    }
+
+    const tabsHtml = state.dockSubView ? '' :
+      '<div class="dockTabs" role="tablist" aria-label="右侧详情页签">' +
+        [['roster', '在室 ' + conv.members.length], ['people', '找人'], ['runs', '运行 ' + runsCount], ['changes', '变更 ' + filesCount]].map(([k, l]) =>
+          '<button type="button" role="tab" aria-selected="' + (state.dockTab === k) + '" class="' + (state.dockTab === k ? 'on' : '') + '" data-action="dockTab:' + k + '">' + l + '</button>'
+        ).join('') +
+      '</div>';
+
+    dock.innerHTML =
+      '<div class="dockHead">' + backBtn + '<h2 class="g">' + esc(headTitle) + '</h2>' +
+        '<button type="button" class="icon-btn" data-action="toggleDock" title="关闭右栏" aria-label="关闭右栏">' + ICO.close + '</button></div>' +
+      tabsHtml +
+      '<div class="dockBody scroll">' + bodyHtml + '</div>';
+  }
+
+  /* ==================== 10. Render Modals ==================== */
+  function renderModal() {
+    const root = $('#modalRoot');
+    if (!state.modal) {
+      root.hidden = true;
+      root.innerHTML = '';
+      return;
+    }
+    root.hidden = false;
+    const conv = getConv(state.activeConvId);
+
+    if (state.modal.type === 'invite') {
+      const iv = state.inviteState;
+      const q = iv.query.trim().toLowerCase();
+      const candidates = USERS.filter(u => !u.me &&
+        (iv.orgId === 'all' || u.memberships.some(m => m.org === iv.orgId)) &&
+        (!q || (u.name + ' ' + u.nodes.map(n => n.label).join(' ')).toLowerCase().includes(q)));
+      const previewAgents = [...iv.picked].flatMap(uid => AGENTS.filter(a => a.owner === uid));
+
+      root.innerHTML =
+        '<div class="modalCard" role="document">' +
+          '<div class="modalHead">' + ICO.userPlus + '<h3 class="g">拉人加入 ' + esc(conv.shortTitle) + '</h3>' +
+            '<button type="button" class="icon-btn" data-action="closeModal" aria-label="关闭">' + ICO.close + '</button></div>' +
+          '<div class="modalBody">' +
+            '<div class="inviteTwins">' +
+              '<div class="inviteCol">' +
+                '<div class="field">' + ICO.search + '<input id="inviteSearch" type="search" value="' + esc(iv.query) + '" placeholder="按姓名或电脑节点筛选" /></div>' +
+                '<div class="segTabs" style="margin:10px 0 6px">' +
+                  [['all', '全部'], ...ORGS.map(o => [o.id, o.short])].map(([id, l]) =>
+                    '<button type="button" class="' + (iv.orgId === id ? 'on' : '') + '" data-action="inviteOrg:' + id + '">' + esc(l) + '</button>'
+                  ).join('') +
+                '</div>' +
+                '<div class="scroll" style="flex:1;max-height:300px">' +
+                  candidates.map(u => {
+                    const already = conv.members.includes(u.id);
+                    const picked = iv.picked.has(u.id);
+                    return '<button type="button" class="line" ' + (already ? 'disabled ' : '') + 'data-action="toggleInvite:' + u.id + '">' +
+                      '<span class="tickCircle' + (already || picked ? ' yes' : '') + '">' + (already || picked ? ICO.check : '') + '</span>' +
+                      avatarPerson(u) +
+                      '<span class="g"><b>' + esc(u.name) + '</b><small>' + esc(u.nodes.map(n => n.label).join(', ')) + '</small></span>' +
+                      '<span class="sub" style="font-size:12px">' + (already ? '已在室' : AGENTS.filter(a => a.owner === u.id).length + ' Agent') + '</span></button>';
+                  }).join('') +
+                '</div>' +
+              '</div>' +
+              '<div class="inviteCol">' +
+                '<div class="groupTitle" style="margin-top:0">已选新成员 · ' + iv.picked.size + '</div>' +
+                '<div class="row wrap" style="gap:6px;margin-bottom:10px">' +
+                  (iv.picked.size
+                    ? [...iv.picked].map(uid => {
+                        const u = getUser(uid);
+                        return '<button type="button" class="pickChip" data-action="toggleInvite:' + uid + '">' + avatarPerson(u, 'xs') + '<span>' + esc(u.name) + '</span>' + ICO.close + '</button>';
+                      }).join('')
+                    : '<span class="sub" style="font-size:12.5px">在左侧勾选成员，右侧将自动预览会随人接入的工作站与 CLI Agent。</span>') +
+                '</div>' +
+                '<div class="groupTitle">自动带入的节点 Agent · ' + previewAgents.length + '</div>' +
+                '<div class="scroll" style="flex:1;max-height:220px">' +
+                  (previewAgents.length ? previewAgents.map(a => {
+                    const ow = getUser(a.owner);
+                    const checked = !iv.mutedAgents.has(a.id);
+                    return '<label class="line" style="cursor:pointer">' +
+                      '<input type="checkbox" style="width:16px;height:16px;accent-color:var(--blue)" data-invite-agent="' + a.id + '"' + (checked ? ' checked' : '') + ' />' +
+                      avatarComposite(ow, a, 'sm') +
+                      '<span class="g"><b>' + esc(ow.name) + ' · ' + esc(a.name) + '</b><small>' + esc(a.node) + ' · ' + esc(a.models.join(', ')) + '</small></span></label>';
+                  }).join('') : '<small>选择成员后在此确认允许接入本室的 Agent。</small>') +
+                '</div>' +
+              '</div>' +
+            '</div>' +
+          '</div>' +
+          '<div class="modalFoot">' +
+            '<span class="sub g" style="font-size:12px">本地模拟：不会向真实成员发送邀请通知</span>' +
+            '<button type="button" class="soft" data-action="closeModal">取消</button>' +
+            '<button type="button" class="primary" ' + (iv.picked.size ? '' : 'disabled ') + 'data-action="confirmInvite">确认拉入 ' + (iv.picked.size || '') + '</button>' +
+          '</div>' +
+        '</div>';
+    }
+    else if (state.modal.type === 'diff') {
+      const files = getConvDiffs(conv.id);
+      const active = files.find(f => f.id === state.activeDiffId) || files[0];
+      const narrow = window.innerWidth <= 960;
+      const effectiveMode = narrow ? 'unified' : state.diffMode;
+      root.innerHTML =
+        '<div class="modalCard wide" role="document">' +
+          '<div class="modalHead">' + ICO.branch + '<h3 class="g">全屏代码对比 · ' + esc(conv.shortTitle) + '</h3>' +
+            '<div class="segTabs" style="margin:0;width:152px">' +
+              '<button type="button" class="' + (effectiveMode === 'unified' ? 'on' : '') + '" data-action="setDiffMode:unified">统一</button>' +
+              '<button type="button" class="' + (effectiveMode === 'split' ? 'on' : '') + '" ' + (narrow ? 'disabled title="窄窗自动切换为统一视图" ' : '') + 'data-action="setDiffMode:split">并排</button>' +
+            '</div>' +
+            '<button type="button" class="icon-btn" data-action="closeModal" aria-label="关闭">' + ICO.close + '</button></div>' +
+          '<div class="modalBody">' +
+            (active
+              ? '<div class="row wrap" style="margin-bottom:10px;gap:6px">' +
+                  files.map(f =>
+                    '<button type="button" class="' + (f.id === active.id ? 'wash-btn' : 'soft') + '" style="font-family:var(--font-mono);font-size:12px" data-action="selectDiff:' + f.id + '">' +
+                      esc(f.path.split('/').pop()) + ' <span class="ok">+' + f.add + '</span> <span class="fail">−' + f.del + '</span></button>'
+                  ).join('') +
+                  (narrow ? '<span class="pill wait end">窄窗已自动切为统一视图</span>' : '') +
+                '</div>' +
+                '<div class="patchBox">' +
+                  '<div class="patch-head">' + ICO.file + '<code class="g">' + esc(active.path) + '</code><span class="sub">' + (effectiveMode === 'split' ? '并排对比' : '统一视图（粘性行号）') + '</span></div>' +
+                  '<div class="diff-scroll" style="max-height:58dvh">' + (effectiveMode === 'split' ? renderSplitView(active) : renderUnifiedTable(active)) + '</div>' +
+                '</div>'
+              : '<div class="emptyState"><b>当前会话暂无变更文件</b>请先切换到 #xingyu 或 #search-eval 工作室查看补丁。</div>') +
+          '</div>' +
+          '<div class="modalFoot"><span class="sub g" style="font-size:12px">快捷键：⌘D / Ctrl+D 打开对比，Esc 关闭</span>' +
+            '<button type="button" class="soft" data-action="closeModal">关闭</button></div>' +
+        '</div>';
+    }
+    else if (state.modal.type === 'search') {
+      const q = state.searchQuery.trim().toLowerCase();
+      const kw = q.split(/\s+/).filter(Boolean);
+      const match = s => kw.every(w => s.toLowerCase().includes(w));
+      const convHits = CONVS.filter(c => !kw.length || match(c.title + ' ' + c.preview + ' ' + getOrg(c.org).name));
+      const userHits = USERS.filter(u => !kw.length || match(u.name + ' ' + u.nodes.map(n => n.label).join(' ') + ' ' + u.memberships.map(m => getOrg(m.org).name + ' ' + m.role).join(' ')));
+      const runHits = RUNS.filter(r => !kw.length || match(r.title + ' ' + r.summary + ' ' + r.node + ' ' + r.model));
+
+      root.innerHTML =
+        '<div class="modalCard narrow" role="document">' +
+          '<div class="modalHead">' + ICO.search +
+            '<input id="globalSearchInput" type="search" value="' + esc(state.searchQuery) + '" placeholder="多关键词搜索会话、成员、节点、模型…" style="flex:1;font-size:14.5px;outline:none" />' +
+            '<button type="button" class="icon-btn" data-action="closeModal" aria-label="关闭">' + ICO.close + '</button></div>' +
+          '<div class="modalBody" style="max-height:420px">' +
+            '<div class="groupTitle" style="margin-top:0">工作室与私聊 · ' + convHits.length + '</div>' +
+            convHits.slice(0, 5).map(c =>
+              '<button type="button" class="line" data-action="searchJumpConv:' + c.id + '">' + avatarRoom(c) +
+              '<span class="g"><b>' + esc(c.title) + '</b><small>' + esc(getOrg(c.org).name) + ' · ' + esc(c.preview) + '</small></span>' + ICO.right + '</button>'
+            ).join('') +
+            '<div class="groupTitle">成员与工作站 · ' + userHits.length + '</div>' +
+            userHits.slice(0, 4).map(u =>
+              '<button type="button" class="line" data-action="searchJumpPerson:' + u.id + '">' + avatarPerson(u) +
+              '<span class="g"><b>' + esc(u.name) + '</b><small>' + esc(u.nodes.map(n => n.label).join(', ')) + '</small></span>' + ICO.right + '</button>'
+            ).join('') +
+            '<div class="groupTitle">跨会话运行记录 · ' + runHits.length + '</div>' +
+            runHits.slice(0, 4).map(r =>
+              '<button type="button" class="line" data-action="searchJumpRun:' + r.id + '">' +
+                '<span class="av sm t0">' + ICO.term + '</span>' +
+                '<span class="g"><b>' + esc(r.title) + '</b><small>' + esc(getConv(r.convId).shortTitle) + ' · ' + esc(r.node) + ' · ' + esc(r.model) + '</small></span>' + ICO.right + '</button>'
+            ).join('') +
+          '</div>' +
+        '</div>';
+    }
+    else if (state.modal.type === 'prefs') {
+      root.innerHTML =
+        '<div class="modalCard narrow" role="document">' +
+          '<div class="modalHead">' + ICO.gear + '<h3 class="g">偏好与示例说明</h3>' +
+            '<button type="button" class="icon-btn" data-action="closeModal" aria-label="关闭">' + ICO.close + '</button></div>' +
+          '<div class="modalBody">' +
+            '<div class="line"><span class="g"><b>外观主题</b><small>基于 xingyu-people.html 暖纸 + 干净白底色板适配</small></span>' +
+              '<button type="button" class="soft" data-action="toggleTheme">' + (state.theme === 'dark' ? '切换浅色' : '切换深色') + '</button></div>' +
+            '<div class="line"><span class="g"><b>宽屏全屏对比默认视图</b><small>窄窗（≤960px）自动切换为统一视图防碎行</small></span>' +
+              '<button type="button" class="soft" data-action="setDiffMode:' + (state.diffMode === 'split' ? 'unified' : 'split') + '">' + (state.diffMode === 'split' ? '并排 Split' : '统一 Unified') + '</button></div>' +
+            '<div class="line"><span class="g"><b>原型数据边界说明</b><small>当前为单文件离线交互原型，无网络请求、无真实后端连接、无真实 Git 合并或写盘操作；所有问答提交、回退、重试与拉人均为内存模拟并支持撤销。</small></span></div>' +
+          '</div>' +
+          '<div class="modalFoot"><button type="button" class="primary end" data-action="closeModal">完成</button></div>' +
+        '</div>';
+    }
+    else if (state.modal.type === 'model') {
+      const models = ['自动匹配', 'claude-sonnet-4.6', 'claude-opus-4.6', 'gemini-2.5-pro', 'gpt-5.3-codex', 'qwen3-coder-plus', 'kimi-k2.5'];
+      root.innerHTML =
+        '<div class="modalCard narrow" role="document">' +
+          '<div class="modalHead">' + ICO.term + '<h3 class="g">默认模型（未指定 @ 时使用）</h3>' +
+            '<button type="button" class="icon-btn" data-action="closeModal" aria-label="关闭">' + ICO.close + '</button></div>' +
+          '<div class="modalBody">' +
+            models.map(m =>
+              '<button type="button" class="line" data-action="setDefaultModel:' + m + '">' +
+                '<span class="g"><b>' + esc(m) + '</b></span>' +
+                (state.defaultModel === m ? '<span class="pill">当前</span>' : '') + '</button>'
+            ).join('') +
+          '</div>' +
+        '</div>';
+    }
+  }
+
+  /* ==================== 11. Core Actions & State Synchronization ==================== */
+  function syncShellClasses() {
+    const shell = $('#shell');
+    shell.classList.toggle('nav-collapsed', state.navCollapsed);
+    shell.classList.toggle('dock-collapsed', state.dockCollapsed);
+  }
+
+  function renderAll() {
+    document.documentElement.dataset.theme = state.theme;
+    syncShellClasses();
+    renderLeftNav();
+    renderHeader();
+    renderFlow();
+    renderComposer();
+    renderRightDock();
+    renderModal();
+  }
+
+  function switchConversation(convId) {
+    const conv = getConv(convId);
+    if (!conv) return;
+    state.activeConvId = convId;
+    state.activeTopic = 'all';
+    conv.unread = 0;
+    // STRICT STATE SCOPING: reset run / diff / subview / suggest / reply to the target conversation!
+    const convRuns = getConvRuns(convId);
+    const convDiffs = getConvDiffs(convId);
+    state.selectedRunId = convRuns[0]?.id || null;
+    state.activeDiffId = convDiffs[0]?.id || null;
+    if (state.dockSubView) state.dockSubView = null;
+    state.suggestMode = null;
+    state.suggestDrillUser = null;
+    state.replyTo = null;
+    state.pickedRoutes = [];
+    state.pickedRefs = [];
+    state.showJoinCmd = false;
+    $('#shell').classList.remove('nav-overlay');
+    renderAll();
+    const flow = $('#flow');
+    if (flow) flow.scrollTop = flow.scrollHeight;
+  }
+
+  function locateMsg(msgId) {
+    const conv = getConv(state.activeConvId);
+    const msg = (MESSAGES[conv.id] || []).find(m => m.id === msgId);
+    if (!msg) return;
+    if (conv.kind === 'warroom' && state.activeTopic !== 'all' && msg.topic && msg.topic !== state.activeTopic) {
+      state.activeTopic = 'all';
+      renderHeader();
+      renderFlow();
+    }
+    requestAnimationFrame(() => {
+      const el = $('#msg-' + msgId);
+      if (!el) return;
+      el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      el.classList.remove('flash');
+      void el.offsetWidth;
+      el.classList.add('flash');
+      setTimeout(() => el.classList.remove('flash'), 1600);
+    });
+  }
+
+  function locateRun(runId) {
+    const r = getRun(runId);
+    if (!r) return;
+    if (r.convId !== state.activeConvId) switchConversation(r.convId);
+    state.selectedRunId = r.id;
+    renderRightDock();
+    locateMsg(r.msgId);
+    const stepsEl = $('[data-run-steps="' + r.id + '"]');
+    if (stepsEl && r.status === 'failed') stepsEl.open = true;
+  }
+
+  function openDockEnsuringVisible(tab, subView = null) {
+    state.dockCollapsed = false;
+    state.dockTab = tab;
+    state.dockSubView = subView;
+    if (window.innerWidth <= 1120) {
+      $('#shell').classList.add('dock-overlay');
+    }
+    syncShellClasses();
+    renderHeader();
+    renderRightDock();
+  }
+
+  function addRouteChip(userId, agentId, model) {
+    const u = getUser(userId);
+    const a = getAgent(agentId);
+    const label = u.name + ' / ' + a.name.replace(' CLI', '') + ' / ' + model;
+    if (!state.pickedRoutes.some(x => x.agentId === agentId && x.model === model)) {
+      state.pickedRoutes.push({ userId, agentId, model, node: a.node, label });
+    }
+    state.suggestMode = null;
+    state.suggestDrillUser = null;
+    renderComposer();
+    $('#draft')?.focus();
+    showToast('已加入派单路由：' + label);
+  }
+
+  function sendMessage() {
+    const text = getDraft().trim();
+    if (!text && !state.pickedRoutes.length && !state.pickedRefs.length) {
+      showToast('请输入消息内容或先选择派单对象');
+      return;
+    }
+    const conv = getConv(state.activeConvId);
+    const list = MESSAGES[conv.id] || (MESSAGES[conv.id] = []);
+    const now = new Date();
+    const tStr = String(now.getHours()).padStart(2, '0') + ':' + String(now.getMinutes()).padStart(2, '0');
+    const routeText = state.pickedRoutes.map(r => r.label).join('、');
+    const msg = {
+      id: 'm-new-' + Date.now(),
+      author: 'chen',
+      mine: true,
+      topic: conv.kind === 'warroom' ? (state.activeTopic === 'all' ? (conv.topics[1]?.id || 'all') : state.activeTopic) : undefined,
+      time: tStr,
+      route: routeText || '',
+      text: text || '请按上方指派路由开始处理（示例模拟）。',
+    };
+    list.push(msg);
+    conv.preview = (routeText ? '@' + routeText + ' ' : '') + msg.text;
+    conv.time = '刚刚';
+    setDraft('');
+    state.pickedRoutes = [];
+    state.pickedRefs = [];
+    state.replyTo = null;
+    state.suggestMode = null;
+    renderLeftNav();
+    renderFlow();
+    renderComposer();
+    const flow = $('#flow');
+    if (flow) flow.scrollTop = flow.scrollHeight;
+    showToast(routeText ? '已模拟派发至：' + routeText : '已发送示例消息');
+  }
+
+  /* ==================== 12. Delegated Events ==================== */
+  document.addEventListener('click', e => {
+    const btn = e.target.closest('[data-action]');
+    if (!btn) {
+      if (e.target.id === 'modalRoot') { state.modal = null; renderModal(); }
+      return;
+    }
+    const [act, p1, p2, p3] = btn.dataset.action.split(':');
+
+    switch (act) {
+      case 'toggleNav':
+        if (window.innerWidth <= 780) $('#shell').classList.toggle('nav-overlay');
+        else { state.navCollapsed = !state.navCollapsed; syncShellClasses(); }
+        break;
+      case 'toggleDock':
+        if (window.innerWidth <= 1120) $('#shell').classList.toggle('dock-overlay');
+        else { state.dockCollapsed = !state.dockCollapsed; syncShellClasses(); renderHeader(); }
+        break;
+      case 'closeOverlays':
+        $('#shell').classList.remove('nav-overlay', 'dock-overlay');
+        break;
+      case 'leftMode': state.leftMode = p1; renderLeftNav(); break;
+      case 'leftScope': state.leftScope = p1; renderLeftNav(); break;
+      case 'switchConv': switchConversation(p1); break;
+      case 'switchTopic': state.activeTopic = p1; renderHeader(); renderFlow(); renderComposer(); break;
+      case 'addTopic': {
+        const conv = getConv(state.activeConvId);
+        const name = 'topic-' + (conv.topics.length);
+        conv.topics.push({ id: name, label: name });
+        state.activeTopic = name;
+        renderHeader(); renderFlow(); renderComposer();
+        showToast('已新建示例话题 # ' + name);
+        break;
+      }
+      case 'toggleFav': {
+        const conv = getConv(state.activeConvId);
+        conv.favorite = !conv.favorite;
+        renderLeftNav(); renderHeader();
+        break;
+      }
+      case 'unpinConv': getConv(state.activeConvId).pinned = ''; renderFlow(); break;
+      case 'jumpLatest': { const f = $('#flow'); if (f) f.scrollTop = f.scrollHeight; break; }
+      case 'jumpFirstPending': {
+        const first = RUNS.find(r => (r.status === 'question' && !r.answered) || (r.status === 'failed' && !r.retried));
+        if (first) locateRun(first.id);
+        else showToast('当前无待处理事项');
+        break;
+      }
+      case 'openRosterTab': openDockEnsuringVisible('roster', null); break;
+      case 'openPeopleTab': openDockEnsuringVisible('people', null); break;
+      case 'dockTab': state.dockTab = p1; state.dockSubView = null; renderRightDock(); break;
+      case 'dockBack': state.dockSubView = null; renderRightDock(); break;
+      case 'openPerson': {
+        const backTab = state.dockSubView ? state.dockSubView.backTab : state.dockTab;
+        openDockEnsuringVisible(backTab, { type: 'person', userId: p1, orgId: p2 || null, backTab });
+        break;
+      }
+      case 'switchPersonOrg':
+        if (state.dockSubView?.type === 'person') { state.dockSubView.orgId = p1; renderRightDock(); }
+        break;
+      case 'toggleFavUser':
+        state.favorites.has(p1) ? state.favorites.delete(p1) : state.favorites.add(p1);
+        renderRightDock();
+        break;
+      case 'openLogView': {
+        const backTab = state.dockTab;
+        openDockEnsuringVisible('runs', { type: 'log', runId: p1, backTab });
+        break;
+      }
+      case 'peopleTab': state.peopleTab = p1; state.peoplePath = []; renderRightDock(); break;
+      case 'peopleWalk': state.peoplePath.push(p1); renderRightDock(); break;
+      case 'peopleCrumb': state.peoplePath.length = Number(p1); renderRightDock(); break;
+      case 'toggleJoinCmd': state.showJoinCmd = !state.showJoinCmd; renderRightDock(); break;
+      case 'locateRun': locateRun(p1); break;
+      case 'locateMsg': locateMsg(p1); break;
+      case 'openDiffFile': {
+        const f = DIFF_FILES[p1];
+        if (!f) break;
+        if (f.convId !== state.activeConvId) switchConversation(f.convId);
+        state.activeDiffId = p1;
+        openDockEnsuringVisible('changes', null);
+        break;
+      }
+      case 'selectDiff':
+        state.activeDiffId = p1;
+        if (state.modal?.type === 'diff') renderModal();
+        renderRightDock();
+        break;
+      case 'rewindRun': {
+        const r = getRun(p1);
+        if (r) { r.rewound = true; renderAll(); showToast('已模拟回退变更（本地模拟，可撤销回退）'); }
+        break;
+      }
+      case 'undoRewind': {
+        const r = getRun(p1);
+        if (r) { r.rewound = false; renderAll(); showToast('已撤销回退，恢复变更预览'); }
+        break;
+      }
+      case 'qaStep': {
+        const r = getRun(p1);
+        if (r) { r.stepIdx = Number(p2); renderFlow(); }
+        break;
+      }
+      case 'qaPick': {
+        const r = getRun(p1);
+        if (!r) break;
+        const q = r.questions.find(x => x.id === p2);
+        if (!q) break;
+        const ans = r.answers[p2] || (r.answers[p2] = { selected: [], note: '' });
+        if (q.multiSelect) {
+          if (p3 === 'custom') {
+            ans.selected = ans.selected.includes('custom') ? ans.selected.filter(x => x !== 'custom') : [...ans.selected, 'custom'];
+          } else {
+            ans.selected = ans.selected.includes(p3) ? ans.selected.filter(x => x !== p3) : [...ans.selected, p3];
+          }
+        } else {
+          ans.selected = [p3];
+        }
+        renderFlow();
+        break;
+      }
+      case 'qaSubmit': {
+        const r = getRun(p1);
+        if (!r) break;
+        const ag = getAgent(r.agentId);
+        const ow = getUser(ag.owner);
+        const lines = r.questions.map((q, qi) => {
+          const a = r.answers[q.id] || { selected: [], note: '' };
+          const picked = a.selected
+            .filter(id => id !== 'custom')
+            .map(id => q.options.find(o => o.id === id)?.title)
+            .filter(Boolean);
+          if (a.selected.includes('custom') && a.note.trim()) picked.push('自定义：' + a.note.trim());
+          const extra = (!a.selected.includes('custom') && a.note.trim()) ? '（备注：' + a.note.trim() + '）' : '';
+          return (r.questions.length > 1 ? (qi + 1) + '. ' + q.prompt + ' → ' : '') + picked.join(' + ') + extra;
+        });
+        r.answered = true;
+        r.resolvedSummary = lines.join('\n');
+        const now = new Date();
+        const tStr = String(now.getHours()).padStart(2, '0') + ':' + String(now.getMinutes()).padStart(2, '0');
+        (MESSAGES[r.convId] || (MESSAGES[r.convId] = [])).push({
+          id: 'm-qa-' + Date.now(),
+          author: 'chen',
+          mine: true,
+          topic: r.topic,
+          time: tStr,
+          route: ow.name + ' / ' + ag.name + ' / ' + r.model,
+          text: (r.questions.length > 1 ? '已回答全部问题：\n' : '回答如下：') + r.resolvedSummary,
+        });
+        renderAll();
+        showToast('已发送回答并唤醒 @' + ag.name + '（本地模拟）');
+        break;
+      }
+      case 'reopenQa': {
+        const r = getRun(p1);
+        if (r) { r.answered = false; renderAll(); }
+        break;
+      }
+      case 'retryRun': {
+        const r = getRun(p1);
+        if (r) { r.retried = true; renderAll(); showToast('已模拟重试（依赖 0064 迁移）'); }
+        break;
+      }
+      case 'undoRetry': {
+        const r = getRun(p1);
+        if (r) { r.retried = false; renderAll(); }
+        break;
+      }
+      case 'claimTask': {
+        const ht = HUMAN_TASKS.find(x => x.id === p1);
+        if (ht) { ht.assignee = 'chen'; renderFlow(); renderRightDock(); showToast('已认领人工任务（本地模拟）'); }
+        break;
+      }
+      case 'unclaimTask': {
+        const ht = HUMAN_TASKS.find(x => x.id === p1);
+        if (ht) { ht.assignee = ''; renderFlow(); renderRightDock(); }
+        break;
+      }
+      case 'approveJoin': {
+        const jr = JOIN_REQUESTS.find(x => x.id === p1);
+        const conv = getConv(jr.convId);
+        if (jr && conv) {
+          jr.status = 'approved';
+          if (!conv.members.includes(jr.userId)) conv.members.push(jr.userId);
+          renderAll();
+          showToast('已同意 ' + getUser(jr.userId).name + ' 加入 ' + conv.shortTitle);
+        }
+        break;
+      }
+      case 'dismissJoin': {
+        const jr = JOIN_REQUESTS.find(x => x.id === p1);
+        if (jr) { jr.status = 'dismissed'; renderRightDock(); }
+        break;
+      }
+      case 'quickRoute': addRouteChip(p1, p2, p3); break;
+      case 'mentionPerson': {
+        const u = getUser(p1);
+        setDraft((getDraft() ? getDraft() + ' ' : '') + '@' + u.name + ' ');
+        renderComposer();
+        $('#draft')?.focus();
+        break;
+      }
+      case 'delegatePerson': {
+        const u = getUser(p1);
+        setDraft((getDraft() ? getDraft() + ' ' : '') + '请 @' + u.name + ' 接手处理：');
+        renderComposer();
+        $('#draft')?.focus();
+        break;
+      }
+      case 'openDirectWith': {
+        let dm = CONVS.find(c => c.kind === 'dm' && c.peerId === p1 && !c.agentId);
+        if (!dm) {
+          const u = getUser(p1);
+          dm = {
+            id: 'dm-' + p1, kind: 'dm', org: u.memberships[0].org, project: '私聊', peerId: p1,
+            title: u.name, shortTitle: u.name, tint: u.tint, repoPath: '直连私聊 · 仅本人与' + u.name + '可见',
+            branch: '', members: ['chen', p1], favorite: false, unread: 0, time: '刚刚', preview: '新开启私聊会话', topics: [], pinned: '',
+          };
+          CONVS.push(dm);
+          MESSAGES[dm.id] = [];
+        }
+        state.leftMode = 'dm';
+        switchConversation(dm.id);
+        break;
+      }
+      case 'inviteSingle': {
+        const conv = getConv(state.activeConvId);
+        if (!conv.members.includes(p1)) {
+          conv.members.push(p1);
+          renderAll();
+          showToast('已拉入 ' + getUser(p1).name + '（本地模拟）');
+        }
+        break;
+      }
+      case 'removeRoute': state.pickedRoutes.splice(Number(p1), 1); renderComposer(); break;
+      case 'removeRef': state.pickedRefs = state.pickedRefs.filter(x => x !== p1); renderComposer(); break;
+      case 'replyMsg': {
+        const m = (MESSAGES[state.activeConvId] || []).find(x => x.id === p1);
+        if (m) {
+          const r = m.runId ? getRun(m.runId) : null;
+          state.replyTo = { msgId: m.id, authorName: getUser(m.author).name, snippet: (r ? r.summary : m.text).slice(0, 46) };
+          renderComposer(); $('#draft')?.focus();
+        }
+        break;
+      }
+      case 'clearReply': state.replyTo = null; renderComposer(); break;
+      case 'pinMsg': {
+        const m = (MESSAGES[state.activeConvId] || []).find(x => x.id === p1);
+        if (m) { getConv(state.activeConvId).pinned = m.runId ? getRun(m.runId).summary : m.text; renderFlow(); showToast('已置顶到会话顶部'); }
+        break;
+      }
+      case 'citeDoc': {
+        if (!state.pickedRefs.includes(p1)) state.pickedRefs.push(p1);
+        renderComposer();
+        showToast('已引用知识文档：' + getDoc(p1).title);
+        break;
+      }
+      case 'triggerAt': state.suggestMode = '@'; state.suggestDrillUser = null; state.suggestQuery = ''; state.suggestCursor = 0; renderComposer(); $('#draft')?.focus(); break;
+      case 'triggerSlash': state.suggestMode = '/'; state.suggestDrillUser = null; state.suggestQuery = ''; state.suggestCursor = 0; renderComposer(); $('#draft')?.focus(); break;
+      case 'closeSuggest': state.suggestMode = null; state.suggestDrillUser = null; renderComposer(); break;
+      case 'suggestBack': state.suggestDrillUser = null; state.suggestCursor = 0; renderComposer(); break;
+      case 'pickSuggest': {
+        const opts = buildSuggestOptions();
+        const o = opts[Number(p1)];
+        if (!o) break;
+        if (o.kind === 'person') { state.suggestDrillUser = o.userId; state.suggestCursor = 0; renderComposer(); }
+        else if (o.kind === 'route') addRouteChip(o.userId, o.agentId, o.model);
+        else if (o.kind === 'human') {
+          setDraft((getDraft() ? getDraft() + ' ' : '') + '@' + getUser(o.userId).name + ' ');
+          state.suggestMode = null; state.suggestDrillUser = null; renderComposer(); $('#draft')?.focus();
+        } else if (o.kind === 'broadcast') {
+          state.pickedRoutes.push({ userId: null, agentId: 'broadcast', model: 'all', label: '全部可用 Agent' });
+          state.suggestMode = null; renderComposer(); $('#draft')?.focus();
+        } else if (o.kind === 'doc') {
+          if (!state.pickedRefs.includes(o.id)) state.pickedRefs.push(o.id);
+          state.suggestMode = null; renderComposer(); $('#draft')?.focus();
+        }
+        break;
+      }
+      case 'sendMsg': sendMessage(); break;
+      case 'openInvite':
+        state.inviteState = { orgId: getConv(state.activeConvId).org, query: '', picked: new Set(), mutedAgents: new Set() };
+        state.modal = { type: 'invite' };
+        renderModal();
+        $('#inviteSearch')?.focus();
+        break;
+      case 'inviteOrg': state.inviteState.orgId = p1; renderModal(); break;
+      case 'toggleInvite':
+        state.inviteState.picked.has(p1) ? state.inviteState.picked.delete(p1) : state.inviteState.picked.add(p1);
+        renderModal();
+        break;
+      case 'confirmInvite': {
+        const conv = getConv(state.activeConvId);
+        let added = 0;
+        state.inviteState.picked.forEach(uid => {
+          if (!conv.members.includes(uid)) { conv.members.push(uid); added++; }
+        });
+        state.modal = null;
+        renderAll();
+        showToast('已拉入 ' + added + ' 位新成员及所选 Agent（本地模拟）');
+        break;
+      }
+      case 'openDiffModal': state.modal = { type: 'diff' }; renderModal(); break;
+      case 'setDiffMode': state.diffMode = p1; renderModal(); break;
+      case 'openSearch': state.modal = { type: 'search' }; renderModal(); $('#globalSearchInput')?.focus(); break;
+      case 'searchJumpConv': state.modal = null; renderModal(); switchConversation(p1); break;
+      case 'searchJumpPerson': state.modal = null; renderModal(); openDockEnsuringVisible('people', { type: 'person', userId: p1, orgId: null, backTab: 'people' }); break;
+      case 'searchJumpRun': state.modal = null; renderModal(); locateRun(p1); break;
+      case 'openPrefs': state.modal = { type: 'prefs' }; renderModal(); break;
+      case 'openModelModal': state.modal = { type: 'model' }; renderModal(); break;
+      case 'setDefaultModel': state.defaultModel = p1; state.modal = null; renderModal(); renderComposer(); break;
+      case 'toggleTheme': state.theme = state.theme === 'dark' ? 'light' : 'dark'; renderAll(); break;
+      case 'closeModal': state.modal = null; renderModal(); break;
+    }
+  });
+
+  document.addEventListener('change', e => {
+    if (e.target.id === 'orgSelect') {
+      state.orgFilter = e.target.value;
+      renderLeftNav();
+    } else if (e.target.dataset.toggleCleanup) {
+      const r = getRun(e.target.dataset.toggleCleanup);
+      if (r) { r.cleanupWorktree = e.target.checked; renderFlow(); }
+    } else if (e.target.dataset.inviteAgent) {
+      const id = e.target.dataset.inviteAgent;
+      e.target.checked ? state.inviteState.mutedAgents.delete(id) : state.inviteState.mutedAgents.add(id);
+    }
+  });
+
+  document.addEventListener('input', e => {
+    if (e.target.id === 'railQuery') {
+      state.railQuery = e.target.value;
+      const pos = e.target.selectionStart;
+      renderLeftNav();
+      const inp = $('#railQuery');
+      if (inp) { inp.focus(); inp.setSelectionRange(pos, pos); }
+    } else if (e.target.id === 'peopleSearch') {
+      state.peopleQuery = e.target.value;
+      const pos = e.target.selectionStart;
+      renderRightDock();
+      const inp = $('#peopleSearch');
+      if (inp) { inp.focus(); inp.setSelectionRange(pos, pos); }
+    } else if (e.target.id === 'inviteSearch') {
+      state.inviteState.query = e.target.value;
+      const pos = e.target.selectionStart;
+      renderModal();
+      const inp = $('#inviteSearch');
+      if (inp) { inp.focus(); inp.setSelectionRange(pos, pos); }
+    } else if (e.target.id === 'globalSearchInput') {
+      state.searchQuery = e.target.value;
+      const pos = e.target.selectionStart;
+      renderModal();
+      const inp = $('#globalSearchInput');
+      if (inp) { inp.focus(); inp.setSelectionRange(pos, pos); }
+    } else if (e.target.dataset.qaNote) {
+      const [runId, qId] = e.target.dataset.qaNote.split(':');
+      const r = getRun(runId);
+      if (r) {
+        const ans = r.answers[qId] || (r.answers[qId] = { selected: [], note: '' });
+        ans.note = e.target.value;
+        const card = e.target.closest('[data-qa-run="' + runId + '"]');
+        const submitBtn = card?.querySelector('[data-action="qaSubmit:' + runId + '"]');
+        if (submitBtn) {
+          const allDone = r.questions.every(item => {
+            const a = r.answers[item.id];
+            return a && (a.selected.includes('custom') ? !!a.note.trim() : a.selected.length > 0);
+          });
+          submitBtn.disabled = !allDone;
+        }
+      }
+    } else if (e.target.id === 'draft') {
+      setDraft(e.target.value);
+      const val = e.target.value;
+      const cur = e.target.selectionStart;
+      const before = val.slice(0, cur);
+      const atM = before.match(/(?:^|\s)@([^\s]*)$/);
+      const slM = before.match(/(?:^|\s)\/([^\s]*)$/);
+      if (atM && state.suggestMode !== '/') {
+        state.suggestMode = '@';
+        state.suggestQuery = atM[1];
+        state.suggestCursor = 0;
+        const pos = cur;
+        renderComposer();
+        const ta = $('#draft');
+        if (ta) { ta.focus(); ta.setSelectionRange(pos, pos); }
+      } else if (slM) {
+        state.suggestMode = '/';
+        state.suggestQuery = slM[1];
+        state.suggestCursor = 0;
+        const pos = cur;
+        renderComposer();
+        const ta = $('#draft');
+        if (ta) { ta.focus(); ta.setSelectionRange(pos, pos); }
+      } else if (state.suggestMode) {
+        state.suggestMode = null;
+        state.suggestDrillUser = null;
+        const pos = cur;
+        renderComposer();
+        const ta = $('#draft');
+        if (ta) { ta.focus(); ta.setSelectionRange(pos, pos); }
+      }
+    }
+  });
+
+  document.addEventListener('keydown', e => {
+    const mod = e.metaKey || e.ctrlKey;
+    if (mod && e.key.toLowerCase() === 'k') {
+      e.preventDefault();
+      state.modal = { type: 'search' };
+      renderModal();
+      $('#globalSearchInput')?.focus();
+      return;
+    }
+    if (mod && e.key.toLowerCase() === 'd') {
+      e.preventDefault();
+      state.modal = { type: 'diff' };
+      renderModal();
+      return;
+    }
+    if (mod && e.key === ',') {
+      e.preventDefault();
+      state.modal = { type: 'prefs' };
+      renderModal();
+      return;
+    }
+    if (e.key === 'Escape') {
+      if (state.modal) { state.modal = null; renderModal(); return; }
+      if (state.suggestMode) { state.suggestMode = null; state.suggestDrillUser = null; renderComposer(); return; }
+      $('#shell').classList.remove('nav-overlay', 'dock-overlay');
+      return;
+    }
+    if (state.suggestMode && e.target.id === 'draft') {
+      const opts = buildSuggestOptions();
+      if (e.key === 'ArrowDown') { e.preventDefault(); state.suggestCursor = (state.suggestCursor + 1) % Math.max(1, opts.length); renderComposer(); $('#draft')?.focus(); return; }
+      if (e.key === 'ArrowUp') { e.preventDefault(); state.suggestCursor = (state.suggestCursor - 1 + Math.max(1, opts.length)) % Math.max(1, opts.length); renderComposer(); $('#draft')?.focus(); return; }
+      if (e.key === 'ArrowRight' && opts[state.suggestCursor]?.kind === 'person') { e.preventDefault(); state.suggestDrillUser = opts[state.suggestCursor].userId; state.suggestCursor = 0; renderComposer(); $('#draft')?.focus(); return; }
+      if (e.key === 'ArrowLeft' && state.suggestDrillUser) { e.preventDefault(); state.suggestDrillUser = null; state.suggestCursor = 0; renderComposer(); $('#draft')?.focus(); return; }
+      if (e.key === 'Enter' && opts[state.suggestCursor]) {
+        e.preventDefault();
+        $('[data-action="pickSuggest:' + state.suggestCursor + '"]')?.click();
+        return;
+      }
+    }
+    if (e.target.dataset.qaNote && e.key === 'Enter') {
+      e.preventDefault();
+      const [runId] = e.target.dataset.qaNote.split(':');
+      const r = getRun(runId);
+      if (r && r.questions.length > 1 && (r.stepIdx || 0) < r.questions.length - 1) {
+        r.stepIdx = (r.stepIdx || 0) + 1;
+        renderFlow();
+      } else {
+        $('[data-action="qaSubmit:' + runId + '"]')?.click();
+      }
+      return;
+    }
+    if (e.target.id === 'draft' && e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault();
+      sendMessage();
+    }
+  });
+
+  $('#flow').addEventListener('scroll', updateJumpLatest, { passive: true });
+  window.addEventListener('resize', () => {
+    if (window.innerWidth > 1120) $('#shell').classList.remove('dock-overlay');
+    if (window.innerWidth > 780) $('#shell').classList.remove('nav-overlay');
+    if (state.modal?.type === 'diff') renderModal();
+  });
+
+  renderAll();
+  // Position initial view cleanly on the active Q&A + reversible change cards
+  requestAnimationFrame(() => {
+    const target = $('#msg-m-xy-2');
+    if (target) target.scrollIntoView({ block: 'start' });
+    updateJumpLatest();
+  });
+})();
+</script>
+</body>
+</html>

@@ -1,13 +1,13 @@
 # 星屿 Agent / Plugin 接入规范 v1（V5）
 
-任何第三方 Agent、CLI 或插件只要实现本规范，就能作为正式成员加入星屿 Agent 台/作战室，
+任何第三方 Agent、CLI 或插件只要实现本规范，就能作为正式成员加入星屿 Agent 台/工作室，
 共享上下文与知识，而不需要改星屿源码。
 
 ## 1. 身份与传输
 
 - 协议：MCP 2026-07-28，Streamable HTTP（`POST https://mcp.zhangwansen.click/mcp`），或本地 `stdio`（`xingyu-engine mcp`）。
 - 认证：个人访问令牌 `Authorization: Bearer <PAT>`；令牌遵循最小 scope（`knowledge:read` / `knowledge:write` / `rooms:read` / `rooms:write`）。
-- 工具档案：`?toolset=core,knowledge,rooms,publish` 按需开启，默认 core 已含会话/作战室/知识核心工具。
+- 工具档案：`?toolset=core,knowledge,rooms,publish` 按需开启，默认 core 已含会话/工作室/知识核心工具（兼容旧参数 `?toolset=war-room`）。
 - 发现能力：`initialize` → `tools/list`；资源 `xingyu://skill/xingyu-knowledge/SKILL.md` 提供路由规则。
 
 ## 2. 成员声明
