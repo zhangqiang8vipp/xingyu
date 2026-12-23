@@ -142,17 +142,14 @@ func TestAgentBootstrapToolAndResourcesAreAdvertised(t *testing.T) {
 
 	rl := srv.Dispatch(bg, pc, RPCRequest{JSONRPC: "2.0", ID: []byte("2"), Method: "resources/list"})
 	resources := rl.Result.(map[string]any)["resources"].([]map[string]any)
-	foundBootstrap, foundCatalog := false, false
+	foundBootstrap := false
 	for _, r := range resources {
-		switch r["uri"] {
-		case "xingyu://bootstrap/current":
+		if r["uri"] == "xingyu://bootstrap/current" {
 			foundBootstrap = true
-		case "xingyu://skills/catalog":
-			foundCatalog = true
 		}
 	}
-	if !foundBootstrap || !foundCatalog {
-		t.Fatalf("resources/list missing bootstrap resources: %+v", resources)
+	if !foundBootstrap {
+		t.Fatalf("resources/list missing bootstrap resource: %+v", resources)
 	}
 	templates := rl.Result.(map[string]any)["resourceTemplates"].([]map[string]any)
 	foundSkillTemplate := false

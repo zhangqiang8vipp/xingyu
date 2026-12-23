@@ -444,100 +444,25 @@ func (s *Server) loadBootstrapLayers(ctx context.Context, pc *domain.PrincipalCo
 
 func (s *Server) bootstrapBundle(ctx context.Context, pc *domain.PrincipalContext, room, agent, projectSpaceID string, includeLayers bool) (map[string]any, error) {
 	started := time.Now()
-	layers, sources, documents, warnings, err := s.loadBootstrapLayers(ctx, pc, room, agent, projectSpaceID)
+	layers, sources, _, warnings, err := s.loadBootstrapLayers(ctx, pc, room, agent, projectSpaceID)
 	if err != nil {
 		return nil, err
 	}
 	_, effective := mergeBootstrapLayers(layers)
-	counts := map[string]int{}
-	for _, k := range bootstrapKinds {
-		if m, ok := effective[k].(map[string]any); ok {
-			counts[k] = len(m)
-		}
-	}
 	res := map[string]any{
 		"ok":         true,
 		"precedence": []string{"personal", "project", "org", "xingyu"},
 		"room":       strings.TrimSpace(room),
 		"agent":      strings.TrimSpace(agent),
 		"effective":  effective,
-		"counts":     counts,
 		"sources":    sources,
 		"warnings":   warnings,
 		"elapsed_ms": time.Since(started).Milliseconds(),
-		"hint":       "Install `effective` into the project agent directory. Precedence is personal > project > org > XINGYU global; higher layers override by kind+key and enabled:false masks lower layers. Per-skill resources: xingyu://skill/<key>/SKILL.md?room=<room>&agent=<agent>.",
-	}
-	if len(documents) > 0 {
-		res["documents"] = documents
 	}
 	if includeLayers {
 		res["layers"] = layers
 	}
 	return res, nil
-}
-
-func (s *Server) bootstrapCatalog(ctx context.Context, pc *domain.PrincipalContext, room, agent, projectSpaceID string) (map[string]any, error) {
-	res, err := s.bootstrapBundle(ctx, pc, room, agent, projectSpaceID, false)
-	if err != nil {
-		return nil, err
-	}
-	eff, _ := res["effective"].(map[string]any)
-	q := url.Values{}
-	if strings.TrimSpace(room) != "" {
-		q.Set("room", strings.TrimSpace(room))
-	}
-	if strings.TrimSpace(agent) != "" {
-		q.Set("agent", strings.TrimSpace(agent))
-	}
-	suffix := ""
-	if enc := q.Encode(); enc != "" {
-		suffix = "?" + enc
-	}
-	items := func(kind string) []map[string]any {
-		out := make([]map[string]any, 0)
-		m, _ := eff[kind].(map[string]any)
-		keys := make([]string, 0, len(m))
-		for k := range m {
-			keys = append(keys, k)
-		}
-		sort.Strings(keys)
-		for _, k := range keys {
-			spec, _ := m[k].(map[string]any)
-			it := map[string]any{"key": k, "source": spec["source"], "version": spec["version"], "description": spec["description"]}
-			if kind == "skills" {
-				it["uri"] = "xingyu://skill/" + url.PathEscape(k) + "/SKILL.md" + suffix
-			}
-			out = append(out, it)
-		}
-		return out
-	}
-	skills := items("skills")
-	hasBuiltinSkill := false
-	for _, it := range skills {
-		if it["key"] == "xingyu-knowledge" {
-			hasBuiltinSkill = true
-			break
-		}
-	}
-	if !hasBuiltinSkill {
-		skills = append(skills, map[string]any{
-			"key": "xingyu-knowledge", "source": "builtin", "version": "1.0.0",
-			"description": "Built-in search-first routing skill for XINGYU MCP",
-			"uri":         "xingyu://skill/xingyu-knowledge/SKILL.md" + suffix,
-		})
-	}
-	return map[string]any{
-		"ok":         true,
-		"room":       res["room"],
-		"agent":      res["agent"],
-		"precedence": res["precedence"],
-		"skills":     skills,
-		"rules":      items("rules"),
-		"mcp":        items("mcp"),
-		"counts":     res["counts"],
-		"warnings":   res["warnings"],
-		"elapsed_ms": res["elapsed_ms"],
-	}, nil
 }
 
 func (s *Server) bootstrapSkillResource(ctx context.Context, pc *domain.PrincipalContext, key, room, agent string) (string, map[string]any, bool, error) {
@@ -599,16 +524,6 @@ func (s *Server) readBootstrapResource(ctx context.Context, pc *domain.Principal
 	switch {
 	case path == "/bootstrap/current":
 		res, err := s.bootstrapBundle(ctx, pc, room, agent, projectSpaceID, true)
-		if err != nil {
-			return RPCResponse{JSONRPC: "2.0", ID: id, Error: &RPCError{Code: -32000, Message: err.Error()}}, true
-		}
-		b, _ := json.Marshal(res)
-		return RPCResponse{JSONRPC: "2.0", ID: id, Result: map[string]any{
-			"contents": []map[string]any{{"uri": uri, "mimeType": "application/json", "text": string(b)}},
-		}}, true
-
-	case path == "/skills/catalog":
-		res, err := s.bootstrapCatalog(ctx, pc, room, agent, projectSpaceID)
 		if err != nil {
 			return RPCResponse{JSONRPC: "2.0", ID: id, Error: &RPCError{Code: -32000, Message: err.Error()}}, true
 		}
