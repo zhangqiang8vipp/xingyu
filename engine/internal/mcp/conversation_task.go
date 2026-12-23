@@ -86,7 +86,7 @@ func (s *Server) handleConversationTask(ctx context.Context, pc *domain.Principa
 		Status         string `json:"status"`
 		ForAgent       string `json:"for_agent"`
 		Before         string `json:"before"`
-		Limit          int    `json:"limit"`
+		Limit          *int   `json:"limit"`
 	}
 	if err := json.Unmarshal(raw, &in); err != nil {
 		return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid arguments", nil)
@@ -125,12 +125,12 @@ func (s *Server) handleConversationTask(ctx context.Context, pc *domain.Principa
 		}
 		msgID = id
 	}
-	limit := in.Limit
-	if limit <= 0 {
-		limit = 50
-	}
-	if limit > 200 {
-		limit = 200
+	limit := 50
+	if in.Limit != nil {
+		if *in.Limit < 1 || *in.Limit > 200 {
+			return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "limit must be between 1 and 200", nil)
+		}
+		limit = *in.Limit
 	}
 	beforeID := uuid.Nil
 	if action == "list" {

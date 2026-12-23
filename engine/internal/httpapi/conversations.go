@@ -2726,21 +2726,18 @@ func (r *Router) unpinConversationMessage(w http.ResponseWriter, req *http.Reque
 // conversationTaskKinds are the message kinds that participate in the claim → done → retry lifecycle.
 var conversationTaskKinds = map[string]bool{"dispatch": true, "handoff": true, "question": true}
 
-// parseConversationTaskLimit parses the optional limit of the task card list: default 50 and
-// capped at 200 (same bounds as MCP conversation_task list). Non-positive or malformed input
-// falls back to the default.
-func parseConversationTaskLimit(raw string) int {
-	limit := 50
-	if raw != "" {
-		var n int
-		if _, err := fmt.Sscanf(raw, "%d", &n); err == nil && n > 0 {
-			if n > 200 {
-				n = 200
-			}
-			limit = n
-		}
+// parseConversationTaskLimit mirrors MCP conversation_task list: absent defaults to 50; an
+// explicit value must be an integer in [1, 200] (same strict rule as list_events).
+func parseConversationTaskLimit(raw string) (int, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return 50, nil
 	}
-	return limit
+	n, err := strconv.Atoi(raw)
+	if err != nil || n < 1 || n > 200 {
+		return 0, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "limit must be between 1 and 200", nil)
+	}
+	return n, nil
 }
 
 // parseConversationTaskBefore parses the optional keyset cursor of the task card list: a
@@ -2761,7 +2758,7 @@ func parseConversationTaskBefore(raw string) (uuid.UUID, error) {
 // Optional ?status=open|claimed|done filters by task state; ?for_agent restricts to cards
 // addressed to or mentioning that agent (broadcast cards included, same semantics as MCP
 // conversation_task for_agent); ?before=<message_id> pages older cards (keyset on
-// (created_at, id)); ?limit= defaults to 50 (max 200). Newest first; response echoes
+// (created_at, id)); ?limit= defaults to 50 (must be 1..200). Newest first; response echoes
 // limit/has_more/next_cursor so clients can page without re-reading all tasks.
 func (r *Router) listConversationTasks(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
 	w.Header().Set("Cache-Control", "no-store")
@@ -2777,7 +2774,11 @@ func (r *Router) listConversationTasks(w http.ResponseWriter, req *http.Request,
 		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid status (open|claimed|done)", nil))
 		return
 	}
-	limit := parseConversationTaskLimit(strings.TrimSpace(q.Get("limit")))
+	limit, limErr := parseConversationTaskLimit(q.Get("limit"))
+	if limErr != nil {
+		domain.WriteError(w, pc.RequestID, limErr)
+		return
+	}
 	beforeID, berr := parseConversationTaskBefore(q.Get("before"))
 	if berr != nil {
 		domain.WriteError(w, pc.RequestID, berr)

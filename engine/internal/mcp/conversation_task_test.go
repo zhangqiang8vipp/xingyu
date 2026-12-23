@@ -78,6 +78,9 @@ func TestConversationTaskValidationWithoutDB(t *testing.T) {
 		{"retry nil message", `{"conversation_id":"` + uuid.NewString() + `","action":"retry","message_id":"00000000-0000-0000-0000-000000000000"}`, "message_id must be a uuid"},
 		{"bad before", `{"room":"r1","before":"nope"}`, "before must be a uuid"},
 		{"nil before", `{"room":"r1","before":"00000000-0000-0000-0000-000000000000"}`, "before must be a uuid"},
+		{"zero limit", `{"room":"r1","limit":0}`, "limit must be between 1 and 200"},
+		{"negative limit", `{"room":"r1","limit":-1}`, "limit must be between 1 and 200"},
+		{"over limit", `{"room":"r1","limit":201}`, "limit must be between 1 and 200"},
 	} {
 		r := call(tc.args)
 		if r.Error == nil || !strings.Contains(r.Error.Message, tc.want) {
@@ -150,7 +153,7 @@ func TestConversationTaskToolAdvertisesRoomMembershipGate(t *testing.T) {
 			t.Errorf("conversation_task schema missing %s", key)
 		}
 	}
-	for _, want := range []string{"conversation_id or room", "active member", "conversation not found", "before=", "has_more", "next_cursor"} {
+	for _, want := range []string{"conversation_id or room", "active member", "conversation not found", "before=", "has_more", "next_cursor", "1..200, default 50"} {
 		if !strings.Contains(task.Description, want) {
 			t.Errorf("conversation_task description missing %q: %s", want, task.Description)
 		}

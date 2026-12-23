@@ -11,7 +11,7 @@ import (
 )
 
 func TestParseConversationTaskLimit(t *testing.T) {
-	cases := []struct {
+	for _, tc := range []struct {
 		raw  string
 		want int
 	}{
@@ -20,20 +20,24 @@ func TestParseConversationTaskLimit(t *testing.T) {
 		{"1", 1},
 		{" 25 ", 25},
 		{"200", 200},
-		{"201", 200},
-		{"500", 200},
-		{"0", 50},
-		{"-3", 50},
-		{"abc", 50},
-		{"12abc", 12},
+		{"+5", 5},
+	} {
+		got, err := parseConversationTaskLimit(tc.raw)
+		if err != nil || got != tc.want {
+			t.Fatalf("parseConversationTaskLimit(%q) = %d err=%v, want %d", tc.raw, got, err, tc.want)
+		}
 	}
-	for _, tc := range cases {
-		if got := parseConversationTaskLimit(tc.raw); got != tc.want {
-			t.Fatalf("parseConversationTaskLimit(%q) = %d, want %d", tc.raw, got, tc.want)
+	for _, bad := range []string{"0", "-3", "201", "500", "abc", "12abc", "1.5"} {
+		got, err := parseConversationTaskLimit(bad)
+		if got != 0 || err == nil {
+			t.Fatalf("parseConversationTaskLimit(%q) = %d err=%v, want 400 error", bad, got, err)
+		}
+		appErr, ok := err.(*domain.AppError)
+		if !ok || appErr.HTTPStatus != http.StatusBadRequest || appErr.Message != "limit must be between 1 and 200" {
+			t.Fatalf("parseConversationTaskLimit(%q) err = %#v, want 400 limit must be between 1 and 200", bad, err)
 		}
 	}
 }
-
 func TestParseConversationTaskBefore(t *testing.T) {
 	id := uuid.New()
 	for _, raw := range []string{id.String(), " " + strings.ToUpper(id.String()) + " "} {
