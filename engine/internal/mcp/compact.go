@@ -19,6 +19,9 @@ func (s *Server) resolveDocByAnyID(ctx context.Context, pc *domain.PrincipalCont
 	if ref == "" {
 		return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "document_id is required", nil)
 	}
+	if s.docSvc == nil {
+		return nil, domain.NewError(http.StatusServiceUnavailable, domain.ErrInternal, "document service unavailable", nil)
+	}
 	if id, err := uuid.Parse(ref); err == nil {
 		return s.docSvc.Get(ctx, pc, id)
 	}

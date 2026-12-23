@@ -1234,3 +1234,77 @@ func TestConversationQueryMaxRunesValidation(t *testing.T) {
 		}
 	}
 }
+
+// document_get only accepts private_key/reveal_vaults for modes that read document content
+// (hit/section/outline/full); history and relations silently ignored them before. Non-history
+// modes now also report "document service unavailable" instead of panicking on a nil doc service.
+func TestDocumentGetKeyArgumentScopingAndNilServiceGuard(t *testing.T) {
+	srv := NewServer(nil, nil, nil, nil, nil, nil, nil, nil)
+	pc := &domain.PrincipalContext{
+		TenantID:     uuid.New(),
+		ActorID:      uuid.New(),
+		ToolProfiles: []string{"reader", "writer"},
+		Scopes:       map[string]bool{"knowledge:read": true},
+	}
+	call := func(args string) RPCResponse {
+		return srv.Dispatch(context.Background(), pc, RPCRequest{
+			JSONRPC: "2.0", ID: []byte("1"), Method: "tools/call",
+			Params: []byte(`{"name":"document_get","arguments":` + args + `}`),
+		})
+	}
+	docID := uuid.NewString()
+
+	for _, args := range []string{
+		`{"mode":"history","document_id":"` + docID + `","private_key":"00aa"}`,
+		`{"mode":"history","document_id":"` + docID + `","reveal_vaults":true}`,
+		`{"mode":"history","document_id":"` + docID + `","reveal_vaults":false}`,
+		`{"mode":"relations","document_id":"` + docID + `","private_key":"00aa"}`,
+		`{"mode":"relations","document_id":"` + docID + `","reveal_vaults":true}`,
+		`{"mode":"relations","private_key":"00aa"}`,
+	} {
+		r := call(args)
+		if r.Error == nil || !strings.Contains(r.Error.Message, "private_key and reveal_vaults are only valid with mode=hit, mode=section, mode=outline, or mode=full") {
+			t.Errorf("document_get %s: got %+v, want key arg scoping error", args, r.Error)
+		}
+	}
+
+	// Blank private_key is treated as absent; content-reading modes accept the key arguments and
+	// reach document resolution (which now guards a nil doc service).
+	for _, args := range []string{
+		`{"mode":"history","document_id":"` + docID + `","private_key":"   "}`,
+		`{"mode":"relations","document_id":"` + docID + `"}`,
+	} {
+		r := call(args)
+		if r.Error == nil || !strings.Contains(r.Error.Message, "document service unavailable") {
+			t.Errorf("document_get %s: got %+v, want document service unavailable", args, r.Error)
+		}
+	}
+	for _, args := range []string{
+		`{"mode":"outline","document_id":"` + docID + `","private_key":"00aa"}`,
+		`{"mode":"section","document_id":"` + docID + `","reveal_vaults":true}`,
+		`{"mode":"full","document_id":"` + docID + `","private_key":"00aa","reveal_vaults":false}`,
+		`{"mode":"outline","document_id":"` + docID + `"}`,
+		`{"mode":"full","document_id":"` + docID + `"}`,
+	} {
+		r := call(args)
+		if r.Error == nil || !strings.Contains(r.Error.Message, "document service unavailable") {
+			t.Errorf("document_get %s: got %+v, want document service unavailable", args, r.Error)
+		}
+	}
+	// Missing document_id is still reported before the service check.
+	for _, args := range []string{`{"mode":"outline","private_key":"00aa"}`, `{"mode":"full","reveal_vaults":true}`} {
+		r := call(args)
+		if r.Error == nil || !strings.Contains(r.Error.Message, "document_id is required") {
+			t.Errorf("document_get %s: got %+v, want document_id is required", args, r.Error)
+		}
+	}
+
+	for _, td := range srv.tools {
+		if td.Name == "document_get" && !strings.Contains(td.Description, "private_key/reveal_vaults only with hit, section, outline, or full (otherwise 400)") {
+			t.Errorf("document_get description missing key arg scoping contract: %s", td.Description)
+		}
+	}
+	if !strings.Contains(productManualMarkdown, "private_key/reveal_vaults only with hit, section, outline, or full (otherwise 400)") {
+		t.Errorf("product manual missing document_get key arg scoping contract")
+	}
+}
