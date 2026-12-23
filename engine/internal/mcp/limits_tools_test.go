@@ -846,3 +846,139 @@ func TestDocumentGetSectionLineValidation(t *testing.T) {
 		}
 	}
 }
+
+// document_get rejects unknown modes instead of falling through to the full-document
+// default, and rejects optional arguments that the selected mode does not use.
+func TestDocumentGetModeAndArgumentScoping(t *testing.T) {
+	srv := NewServer(nil, nil, nil, nil, nil, nil, nil, nil)
+	pc := &domain.PrincipalContext{
+		TenantID:     uuid.New(),
+		ActorID:      uuid.New(),
+		ToolProfiles: []string{"reader", "writer"},
+		Scopes:       map[string]bool{"knowledge:read": true},
+	}
+	call := func(args string) RPCResponse {
+		return srv.Dispatch(context.Background(), pc, RPCRequest{
+			JSONRPC: "2.0", ID: []byte("1"), Method: "tools/call",
+			Params: []byte(`{"name":"document_get","arguments":` + args + `}`),
+		})
+	}
+	chunk := uuid.NewString()
+
+	for _, args := range []string{
+		`{"mode":"bogus"}`,
+		`{"mode":"sec"}`,
+		`{"mode":"bogus","document_id":"` + uuid.NewString() + `"}`,
+		`{"mode":"bogus","chunk_id":"` + chunk + `"}`,
+	} {
+		r := call(args)
+		if r.Error == nil || !strings.Contains(r.Error.Message, "mode must be one of hit, section, outline, history, relations, full") {
+			t.Errorf("document_get %s: got %+v, want mode enum error", args, r.Error)
+		}
+	}
+	for _, args := range []string{
+		`{"mode":"outline","chunk_id":"` + chunk + `"}`,
+		`{"mode":"section","chunk_ids":["` + chunk + `"]}`,
+		`{"mode":"history","chunk_id":"` + chunk + `"}`,
+		`{"mode":"full","chunk_ids":["` + chunk + `"]}`,
+	} {
+		r := call(args)
+		if r.Error == nil || !strings.Contains(r.Error.Message, "chunk_id and chunk_ids are only valid with mode=hit") {
+			t.Errorf("document_get %s: got %+v, want chunk arg scoping error", args, r.Error)
+		}
+	}
+	for _, args := range []string{
+		`{"mode":"outline","before":1}`,
+		`{"mode":"full","after":2}`,
+		`{"mode":"section","before":1}`,
+		`{"mode":"history","after":1}`,
+		`{"mode":"relations","before":0}`,
+	} {
+		r := call(args)
+		if r.Error == nil || !strings.Contains(r.Error.Message, "before and after are only valid with mode=hit") {
+			t.Errorf("document_get %s: got %+v, want before/after scoping error", args, r.Error)
+		}
+	}
+	for _, args := range []string{
+		`{"mode":"outline","max_chars":100}`,
+		`{"mode":"full","max_chars":100}`,
+		`{"mode":"history","max_chars":100}`,
+		`{"mode":"relations","max_chars":100}`,
+	} {
+		r := call(args)
+		if r.Error == nil || !strings.Contains(r.Error.Message, "max_chars is only valid with mode=hit or mode=section") {
+			t.Errorf("document_get %s: got %+v, want max_chars scoping error", args, r.Error)
+		}
+	}
+	for _, args := range []string{
+		`{"mode":"outline","limit":10}`,
+		`{"mode":"hit","chunk_id":"` + chunk + `","limit":10}`,
+		`{"mode":"section","limit":10}`,
+		`{"mode":"full","limit":10}`,
+	} {
+		r := call(args)
+		if r.Error == nil || !strings.Contains(r.Error.Message, "limit is only valid with mode=history") {
+			t.Errorf("document_get %s: got %+v, want limit scoping error", args, r.Error)
+		}
+	}
+	for _, args := range []string{
+		`{"mode":"section","include_related":true}`,
+		`{"mode":"hit","chunk_id":"` + chunk + `","include_related":true}`,
+		`{"mode":"history","include_related":true}`,
+		`{"mode":"full","include_related":false}`,
+	} {
+		r := call(args)
+		if r.Error == nil || !strings.Contains(r.Error.Message, "include_related is only valid with mode=outline") {
+			t.Errorf("document_get %s: got %+v, want include_related scoping error", args, r.Error)
+		}
+	}
+
+	// Earlier validations keep their priority.
+	if r := call(`{"mode":"outline","start_line":1,"chunk_id":"` + chunk + `"}`); r.Error == nil || !strings.Contains(r.Error.Message, "start_line and end_line are only valid with mode=section") {
+		t.Errorf("line-arg error should precede chunk error: got %+v", r.Error)
+	}
+	if r := call(`{"mode":"section","chunk_id":"` + chunk + `","max_chars":0}`); r.Error == nil || !strings.Contains(r.Error.Message, "chunk_id and chunk_ids are only valid with mode=hit") {
+		t.Errorf("chunk error should precede max_chars error: got %+v", r.Error)
+	}
+	if r := call(`{"mode":"bogus","chunk_id":"` + chunk + `"}`); r.Error == nil || !strings.Contains(r.Error.Message, "mode must be one of") {
+		t.Errorf("mode error should precede chunk error: got %+v", r.Error)
+	}
+
+	// Valid modes/arguments reach document resolution (no DB in unit tests).
+	for _, args := range []string{
+		`{"mode":"outline","include_related":true}`,
+		`{"mode":" FULL "}`,
+		`{"mode":"relations"}`,
+		`{"mode":"section","start_line":1,"end_line":1,"max_chars":100}`,
+		`{"mode":"outline"}`,
+	} {
+		r := call(args)
+		if r.Error == nil || !strings.Contains(r.Error.Message, "document_id is required") {
+			t.Errorf("document_get %s: got %+v, want document_id is required after validation", args, r.Error)
+		}
+	}
+	for _, args := range []string{
+		`{"mode":"history","limit":5}`,
+		`{"mode":"history","document_id":"` + uuid.NewString() + `","limit":50}`,
+	} {
+		r := call(args)
+		if r.Error == nil || !strings.Contains(r.Error.Message, "document service unavailable") {
+			t.Errorf("document_get %s: got %+v, want document service unavailable", args, r.Error)
+		}
+	}
+
+	for _, td := range srv.tools {
+		if td.Name == "document_get" {
+			for _, phrase := range []string{"mode must be one of hit, section, outline, history, relations, full", "limit only with history, include_related only with outline"} {
+				if !strings.Contains(td.Description, phrase) {
+					t.Errorf("document_get description missing %q", phrase)
+				}
+			}
+		}
+	}
+	for _, phrase := range []string{"document_get mode must be one of hit, section, outline, history, relations, full", "limit only with history, include_related only with outline"} {
+		if !strings.Contains(productManualMarkdown, phrase) {
+			t.Errorf("product manual missing %q", phrase)
+		}
+	}
+}

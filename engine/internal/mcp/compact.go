@@ -223,6 +223,16 @@ const (
 
 const maxHitBatchChunks = 10
 
+// validDocumentGetMode reports whether mode (already trimmed/lowercased) is a supported
+// document_get mode.
+func validDocumentGetMode(mode string) bool {
+	switch mode {
+	case "hit", "section", "outline", "history", "relations", "full":
+		return true
+	}
+	return false
+}
+
 // maxDocSectionLine bounds start_line/end_line for document_get(mode="section"); values above
 // this are rejected with 400 before the document is loaded.
 const maxDocSectionLine = 100000
