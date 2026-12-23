@@ -551,6 +551,7 @@ type conversationRow struct {
 	LastAt       string                  `json:"last_at,omitempty"`
 	Unread       int                     `json:"unread"`
 	AutoDigest   bool                    `json:"auto_digest"`
+	Announcement string                  `json:"announcement,omitempty"`
 }
 
 type conversationMessage struct {
@@ -649,7 +650,8 @@ const conversationSelectCols = `
 		  AND COALESCE((msg.metadata->>'retracted')::boolean, FALSE) = FALSE
 		  AND (rs.last_read_at IS NULL OR (msg.created_at, msg.id) > (rs.last_read_at, rs.last_read_id))
 	), 0),
-	COALESCE((c.metadata->>'auto_digest')::boolean, FALSE)`
+	COALESCE((c.metadata->>'auto_digest')::boolean, FALSE),
+	COALESCE(c.metadata->>'announcement', '')`
 
 func (r *Router) loadConversations(req *http.Request, tx pgx.Tx, tenantID uuid.UUID, userID, extraWhere string, args ...any) ([]conversationRow, error) {
 	allArgs := append([]any{tenantID, userID}, args...)
@@ -678,7 +680,7 @@ func (r *Router) loadConversations(req *http.Request, tx pgx.Tx, tenantID uuid.U
 		var c conversationRow
 		var createdAt, updatedAt time.Time
 		if err := rows.Scan(&c.ID, &c.Kind, &c.Room, &c.ProjectID, &c.Title, &createdAt, &updatedAt,
-			&c.LastBody, &c.LastFrom, &c.LastAt, &c.Unread, &c.AutoDigest); err != nil {
+			&c.LastBody, &c.LastFrom, &c.LastAt, &c.Unread, &c.AutoDigest, &c.Announcement); err != nil {
 			return nil, err
 		}
 		c.CreatedAt = createdAt.UTC().Format(time.RFC3339)
@@ -958,11 +960,12 @@ func (r *Router) createConversation(w http.ResponseWriter, req *http.Request, pc
 }
 
 type conversationScope struct {
-	ID         uuid.UUID
-	Kind       string
-	Room       string
-	Title      string
-	AutoDigest bool
+	ID           uuid.UUID
+	Kind         string
+	Room         string
+	Title        string
+	AutoDigest   bool
+	Announcement string
 }
 
 func (r *Router) requireConversationMember(req *http.Request, tx pgx.Tx, pc *domain.PrincipalContext, rawID string) (*conversationScope, error) {
@@ -977,13 +980,14 @@ func (r *Router) requireConversationMemberByID(ctx context.Context, tx pgx.Tx, p
 	var c conversationScope
 	err := tx.QueryRow(ctx, `
 		SELECT c.id, c.kind, COALESCE(NULLIF(c.room, ''), c.id::text), c.title,
-		       COALESCE((c.metadata->>'auto_digest')::boolean, FALSE)
+		       COALESCE((c.metadata->>'auto_digest')::boolean, FALSE),
+		       COALESCE(c.metadata->>'announcement', '')
 		FROM agent_conversations c
 		JOIN agent_conversation_members m
 		  ON m.conversation_id = c.id AND m.tenant_id = c.tenant_id
 		 AND m.member_type = 'human' AND m.member_id = $3 AND m.left_at IS NULL
 		WHERE c.tenant_id = $1 AND c.id = $2 AND c.deleted_at IS NULL
-	`, pc.TenantID, id, pc.EffectiveUserID().String()).Scan(&c.ID, &c.Kind, &c.Room, &c.Title, &c.AutoDigest)
+	`, pc.TenantID, id, pc.EffectiveUserID().String()).Scan(&c.ID, &c.Kind, &c.Room, &c.Title, &c.AutoDigest, &c.Announcement)
 	if err == pgx.ErrNoRows {
 		return nil, domain.NewError(http.StatusNotFound, domain.ErrNotFound, "conversation not found", nil)
 	}
@@ -2111,15 +2115,16 @@ func (r *Router) renameConversation(w http.ResponseWriter, req *http.Request, pc
 		return
 	}
 	var in struct {
-		Title      *string `json:"title"`
-		AutoDigest *bool   `json:"auto_digest"`
+		Title        *string `json:"title"`
+		AutoDigest   *bool   `json:"auto_digest"`
+		Announcement *string `json:"announcement"`
 	}
 	if err := json.NewDecoder(io.LimitReader(req.Body, 16*1024)).Decode(&in); err != nil {
 		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid JSON", nil))
 		return
 	}
-	if in.Title == nil && in.AutoDigest == nil {
-		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "title or auto_digest is required", nil))
+	if in.Title == nil && in.AutoDigest == nil && in.Announcement == nil {
+		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "title, auto_digest, or announcement is required", nil))
 		return
 	}
 	var title string
@@ -2131,6 +2136,14 @@ func (r *Router) renameConversation(w http.ResponseWriter, req *http.Request, pc
 		}
 		if utf8.RuneCountInString(title) > 80 {
 			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "title too long", nil))
+			return
+		}
+	}
+	var announcement string
+	if in.Announcement != nil {
+		announcement = strings.TrimSpace(*in.Announcement)
+		if utf8.RuneCountInString(announcement) > 1000 {
+			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "announcement too long", nil))
 			return
 		}
 	}
@@ -2158,6 +2171,15 @@ func (r *Router) renameConversation(w http.ResponseWriter, req *http.Request, pc
 				return err
 			}
 		}
+		if in.Announcement != nil {
+			if _, err := tx.Exec(req.Context(), `
+				UPDATE agent_conversations
+				SET metadata = COALESCE(metadata, '{}'::jsonb) || jsonb_build_object('announcement', $3::text)
+				WHERE tenant_id = $1 AND id = $2
+			`, pc.TenantID, c.ID, announcement); err != nil {
+				return err
+			}
+		}
 		return nil
 	})
 	if err != nil {
@@ -2171,6 +2193,9 @@ func (r *Router) renameConversation(w http.ResponseWriter, req *http.Request, pc
 	if in.AutoDigest != nil {
 		data["auto_digest"] = *in.AutoDigest
 	}
+	if in.Announcement != nil {
+		data["announcement"] = announcement
+	}
 	if r.svc.SSE != nil {
 		payload := map[string]any{"conversation_id": convID.String()}
 		if in.Title != nil {
@@ -2178,6 +2203,9 @@ func (r *Router) renameConversation(w http.ResponseWriter, req *http.Request, pc
 		}
 		if in.AutoDigest != nil {
 			payload["auto_digest"] = *in.AutoDigest
+		}
+		if in.Announcement != nil {
+			payload["announcement"] = announcement
 		}
 		r.svc.SSE.Broadcast(pc.TenantID, "conversation.updated", payload)
 	}

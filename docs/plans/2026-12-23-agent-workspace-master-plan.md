@@ -802,3 +802,11 @@
 - 桌面端 Agent 台新增 `chatMembersPane`：群聊显示「群聊管理」，包含群名称编辑（复用 `conv_rename` 门禁与 PATCH 接口）、成员列表（归属范围、在线状态、群主标记）以及添加入口（组织内可发现的 Agent，显示「我的 / 组织 · 归属人 / 组织共享」）与移出入口（带头像、在线状态与确认提示）；单聊显示「单聊成员」并说明成员固定。
 - 成员添加/移出复用 `POST /conversations/{id}/members` 与 `DELETE /conversations/{id}/members/{handle}?type=agent`，操作后重新拉取会话详情并同步侧栏与头部；群聊管理、任务面板、消息搜索三者互斥切换。
 - 验证：`node --check desktop/ui/app.js`、`cargo build --release --offline` 通过并重启桌面端。
+
+### 2026-12-23 群公告（元数据 + 双端展示与编辑）
+
+- 引擎：`PATCH /api/v1/conversations/{id}` 在 `title`、`auto_digest` 之外新增 `announcement`（trim 后 ≤1000 rune，空字符串清空），写入 `agent_conversations.metadata.announcement`；会话列表/详情响应新增 `announcement` 字段，SSE `conversation.updated` 同步广播。无需新迁移。
+- 测试：`TestConversationLoopLive` 覆盖设置公告、GET 回读、超长 400、清空返回空串；live 与 `go test ./...` 全绿。
+- 桌面端：群聊顶部新增公告条（含「编辑」入口），群聊管理面板新增「群公告」多行编辑与保存/清空；`conversation.updated` SSE 实时刷新标题与公告。
+- Web 端：群聊头部新增「群公告」按钮与内联编辑区，消息区顶部展示公告条，`api.ts` 新增 `setConversationAnnouncement`。
+- 部署验证：arm64 引擎重建部署（备份 `.bak-announce`），容器 healthy；桌面 release 重建并重启；Web 部署 Version ID `78c5fa60-1fe2-4994-9e87-d7dcc0a63e6d`，`/studio?view=chat` 返回 200。

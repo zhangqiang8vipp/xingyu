@@ -16,6 +16,7 @@ export type Conversation = {
   last_at?: string;
   unread: number;
   auto_digest?: boolean;
+  announcement?: string;
 };
 
 export type AgentProfile = {
@@ -116,6 +117,14 @@ export async function setConversationAutoDigest(id: string, enabled: boolean): P
   const res = await request<{ data: { id: string; auto_digest: boolean } }>(
     "/api/v1/conversations/" + encodeURIComponent(id),
     { method: "PATCH", body: JSON.stringify({ auto_digest: enabled }) },
+  );
+  return res.data;
+}
+
+export async function setConversationAnnouncement(id: string, announcement: string): Promise<{ id: string; announcement: string }> {
+  const res = await request<{ data: { id: string; announcement: string } }>(
+    "/api/v1/conversations/" + encodeURIComponent(id),
+    { method: "PATCH", body: JSON.stringify({ announcement }) },
   );
   return res.data;
 }

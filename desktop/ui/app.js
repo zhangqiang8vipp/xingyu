@@ -1925,6 +1925,7 @@
     btnChatSend: $("btnChatSend"),
     chatMentionPop: $("chatMentionPop"),
     chatDigestNote: $("chatDigestNote"),
+    chatAnnounce: $("chatAnnounce"),
     btnDigest: $("btnDigest"),
     btnAutoDigest: $("btnAutoDigest"),
     btnChatMembers: $("btnChatMembers"),
@@ -2073,9 +2074,11 @@
             void loadConversations(true);
             return;
           }
-          if (name === "conversation.updated" && ws.activeConv && d.conversation_id === ws.activeConv.id && d.title) {
-            ws.activeConv.title = d.title;
+          if (name === "conversation.updated" && ws.activeConv && d.conversation_id === ws.activeConv.id) {
+            if (d.title) ws.activeConv.title = d.title;
+            if (typeof d.announcement === "string") ws.activeConv.announcement = d.announcement;
             renderChatHeader();
+            if (ws.members.open) renderMembersPane();
           }
           void loadConversations(true);
           if (ws.activeConv && d.conversation_id === ws.activeConv.id) {
@@ -2452,6 +2455,28 @@
       const on = c.auto_digest === true;
       W.btnAutoDigest.textContent = "自动沉淀：" + (on ? "开" : "关");
       W.btnAutoDigest.classList.toggle("strong", on);
+    }
+    if (W.chatAnnounce) {
+      const note = String(c.announcement || "").trim();
+      W.chatAnnounce.innerHTML = "";
+      W.chatAnnounce.hidden = !note;
+      if (note) {
+        const tag = document.createElement("b");
+        tag.textContent = "群公告";
+        const body = document.createElement("span");
+        body.className = "chat-announce-body";
+        body.textContent = note;
+        W.chatAnnounce.appendChild(tag);
+        W.chatAnnounce.appendChild(body);
+        if (c.kind === "group" && featureOn("conv_rename")) {
+          const edit = document.createElement("button");
+          edit.type = "button";
+          edit.className = "mini";
+          edit.textContent = "编辑";
+          edit.addEventListener("click", () => { openChatMembers(); });
+          W.chatAnnounce.appendChild(edit);
+        }
+      }
     }
   }
   async function toggleAutoDigest() {
@@ -2843,6 +2868,44 @@
       sec.appendChild(label);
       sec.appendChild(row);
       pane.appendChild(sec);
+
+      const annSec = document.createElement("div");
+      annSec.className = "cm-section";
+      const annLabel = document.createElement("label");
+      annLabel.className = "cm-label";
+      annLabel.textContent = "群公告";
+      const annArea = document.createElement("textarea");
+      annArea.className = "cm-input cm-textarea";
+      annArea.rows = 3;
+      annArea.maxLength = 1000;
+      annArea.placeholder = "填写群公告，展示在本群聊天顶部（留空保存可清空）";
+      annArea.value = c.announcement || "";
+      const annRow = document.createElement("div");
+      annRow.className = "cm-row";
+      const annSave = document.createElement("button");
+      annSave.type = "button";
+      annSave.className = "mini strong";
+      annSave.textContent = "保存公告";
+      annSave.addEventListener("click", async () => {
+        const next = annArea.value.trim();
+        if (next === String(c.announcement || "").trim()) return;
+        if (!next && String(c.announcement || "").trim() && !confirm("清空群公告？")) return;
+        annSave.disabled = true;
+        try {
+          const res = await studio("PATCH", "/conversations/" + encodeURIComponent(c.id), { announcement: next });
+          const val = res && res.data && typeof res.data.announcement === "string" ? res.data.announcement : next;
+          c.announcement = val;
+          ws.convs.forEach((x) => { if (x.id === c.id) x.announcement = val; });
+          renderChatHeader();
+          showWsToast(val ? "群公告已更新" : "群公告已清空");
+        } catch (e) { showWsToast(wsErr(e)); }
+        finally { annSave.disabled = false; }
+      });
+      annRow.appendChild(annSave);
+      annSec.appendChild(annLabel);
+      annSec.appendChild(annArea);
+      annSec.appendChild(annRow);
+      pane.appendChild(annSec);
     }
 
     const members = Array.isArray(c.members) ? c.members.slice() : [];
@@ -2949,11 +3012,15 @@
       const fresh = res && (res.data || res);
       if (fresh && ws.activeConv && ws.activeConv.id === c.id) {
         if (Array.isArray(fresh.members)) ws.activeConv.members = fresh.members;
+        if (fresh.title !== undefined) ws.activeConv.title = fresh.title;
+        if (fresh.auto_digest !== undefined) ws.activeConv.auto_digest = fresh.auto_digest;
+        if (fresh.announcement !== undefined) ws.activeConv.announcement = fresh.announcement;
         ws.convs.forEach((x) => {
           if (x.id === c.id) {
             if (Array.isArray(fresh.members)) x.members = fresh.members;
             if (fresh.title !== undefined) x.title = fresh.title;
             if (fresh.auto_digest !== undefined) x.auto_digest = fresh.auto_digest;
+            if (fresh.announcement !== undefined) x.announcement = fresh.announcement;
           }
         });
         renderChatHeader();

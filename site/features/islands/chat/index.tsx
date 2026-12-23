@@ -22,6 +22,7 @@ import {
   renameConversation,
   searchAllMessages,
   searchConversationMessages,
+  setConversationAnnouncement,
   setConversationAutoDigest,
   taskAction,
   type AgentProfile,
@@ -157,6 +158,9 @@ export default function AgentChat({ demo, locale }: StudioProps) {
   const [renameDraft, setRenameDraft] = useState("");
   const [digesting, setDigesting] = useState(false);
   const [autoDigestBusy, setAutoDigestBusy] = useState(false);
+  const [announceOpen, setAnnounceOpen] = useState(false);
+  const [announceDraft, setAnnounceDraft] = useState("");
+  const [announceBusy, setAnnounceBusy] = useState(false);
   const [digestNote, setDigestNote] = useState("");
   const [error, setError] = useState("");
   const [mentionOpen, setMentionOpen] = useState(false);
@@ -212,6 +216,7 @@ export default function AgentChat({ demo, locale }: StudioProps) {
   }, [activeId, messages, msgCursor, msgHasMore, putMsgCache]);
 
   const active = useMemo(() => conversations.find(c => c.id === activeId), [conversations, activeId]);
+  useEffect(() => { setAnnounceOpen(false); setAnnounceDraft(""); }, [activeId]);
   const activeAgents = useMemo(() => agentMembers(active), [active]);
   const agentByHandle = useMemo(() => {
     const map = new Map<string, AgentProfile>();
@@ -819,6 +824,25 @@ export default function AgentChat({ demo, locale }: StudioProps) {
     }
   }
 
+  async function saveAnnouncement() {
+    if (!active || announceBusy) return;
+    const next = announceDraft.trim();
+    if (next === String(active.announcement || "").trim()) { setAnnounceOpen(false); return; }
+    setAnnounceBusy(true);
+    setError("");
+    try {
+      const res = await setConversationAnnouncement(active.id, next);
+      const val = typeof res.announcement === "string" ? res.announcement : next;
+      setConversations(prev => prev.map(c => (c.id === active.id ? { ...c, announcement: val } : c)));
+      setAnnounceOpen(false);
+      setDigestNote(val ? t("群公告已更新。", "Announcement updated.") : t("群公告已清空。", "Announcement cleared."));
+    } catch (e) {
+      setError(errText(e));
+    } finally {
+      setAnnounceBusy(false);
+    }
+  }
+
   return <div className={"xm-chat" + (mobileThread ? " is-mobile-thread" : "")} data-view="chat">
     <aside className="xm-side">
       <div className="xm-side-head">
@@ -882,6 +906,12 @@ export default function AgentChat({ demo, locale }: StudioProps) {
             <span className="xm-kind-pill">{kindLabel(active.kind, t)}</span>
           </div>
           <div className="xm-main-actions">
+            {active.kind === "group" && features.conv_rename && <button
+              className={"xm-digest-btn" + (announceOpen ? " is-on" : "")}
+              disabled={demo}
+              title={t("编辑群公告，展示在群聊顶部", "Edit the announcement shown at the top of this group")}
+              onClick={() => { setAnnounceDraft(active.announcement || ""); setAnnounceOpen(v => !v); }}
+            >{announceOpen ? t("关闭公告", "Close notice") : t("群公告", "Announcement")}</button>}
             {features.conv_tasks && <button
               className={"xm-digest-btn" + (tasksOpen ? " is-on" : "")}
               disabled={demo}
@@ -925,6 +955,23 @@ export default function AgentChat({ demo, locale }: StudioProps) {
             </span>}
           </div>
         </header>
+        {active.kind === "group" && announceOpen && <div className="xm-announce-edit">
+          <textarea
+            value={announceDraft}
+            maxLength={1000}
+            rows={3}
+            placeholder={t("填写群公告，展示在本群聊天顶部（留空保存可清空）", "Write a group announcement shown at the top of this chat (save empty to clear)")}
+            onChange={e => setAnnounceDraft(e.target.value)}
+          />
+          <div className="xm-announce-actions">
+            <button type="button" className="xm-digest-btn is-on" disabled={announceBusy || demo} onClick={() => void saveAnnouncement()}>{announceBusy ? t("保存中…", "Saving…") : t("保存公告", "Save announcement")}</button>
+            <button type="button" className="xm-digest-btn" onClick={() => setAnnounceOpen(false)}>{t("取消", "Cancel")}</button>
+          </div>
+        </div>}
+        {active.kind === "group" && !announceOpen && active.announcement && <div className="xm-announce-banner" role="note">
+          <b>{t("群公告", "Announcement")}</b>
+          <span>{active.announcement}</span>
+        </div>}
         {digestNote && <div className="xm-digest-note" role="status">
           <Icon name="check" size={14} />
           <span>{digestNote}</span>

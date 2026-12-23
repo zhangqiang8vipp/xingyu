@@ -664,6 +664,29 @@ func TestConversationLoopLive(t *testing.T) {
 	if code != 404 {
 		t.Fatalf("cross-tenant rename should be 404, got %d", code)
 	}
+	// Announcement shares the PATCH endpoint and metadata; clearing uses an empty string.
+	code, announced := liveJSON(t, srv, "PATCH", "/api/v1/conversations/"+groupID, token, map[string]any{"announcement": "  群公告：周五发版  "})
+	if code != 200 {
+		t.Fatalf("set announcement = %d %v", code, announced)
+	}
+	if d, _ := announced["data"].(map[string]any); d == nil || d["announcement"] != "群公告：周五发版" {
+		t.Fatalf("announcement patch response mismatch: %v", announced)
+	}
+	code, conv = liveJSON(t, srv, "GET", "/api/v1/conversations/"+groupID, token, nil)
+	if cd, _ := conv["data"].(map[string]any); code != 200 || cd == nil || cd["announcement"] != "群公告：周五发版" {
+		t.Fatalf("announcement GET mismatch: %d %v", code, conv)
+	}
+	code, _ = liveJSON(t, srv, "PATCH", "/api/v1/conversations/"+groupID, token, map[string]any{"announcement": strings.Repeat("长", 1001)})
+	if code != 400 {
+		t.Fatalf("long announcement should be 400, got %d", code)
+	}
+	code, cleared := liveJSON(t, srv, "PATCH", "/api/v1/conversations/"+groupID, token, map[string]any{"announcement": ""})
+	if code != 200 {
+		t.Fatalf("clear announcement = %d %v", code, cleared)
+	}
+	if d, _ := cleared["data"].(map[string]any); d == nil || d["announcement"] != "" {
+		t.Fatalf("clear announcement response mismatch: %v", cleared)
+	}
 
 	// 12. Post rate limit returns 429 once budget is exhausted.
 	router.convPostLimiter = security.NewRateLimiter(2)
