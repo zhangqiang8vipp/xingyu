@@ -236,6 +236,7 @@ func (s *Server) handleRoomPost(ctx context.Context, pc *domain.PrincipalContext
 	var storedMentions []string
 	var mentionUsersOut []string
 	var notifyTargets []uuid.UUID
+	var notifyMentionAll bool
 	var notifyConvTitle, notifyConvKind string
 	var existingPost *roomPostExisting
 	err := s.appPool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
@@ -318,6 +319,17 @@ func (s *Server) handleRoomPost(ctx context.Context, pc *domain.PrincipalContext
 			}
 			if len(mentionUsersOut) > 0 {
 				meta["mention_users"] = mentionUsersOut
+			}
+			// broadcast=true addresses every member: notify every active human member (minus
+			// the sender and muted members) with an @all-style conversation.mention, and mark
+			// the stored metadata mention_all so REST ?mentions=me includes the message just
+			// like a REST @全体成员.
+			if in.Broadcast {
+				notifyTargets = mres.broadcastNotifyTargets
+				notifyMentionAll = len(notifyTargets) > 0
+				meta["mention_all"] = true
+			}
+			if len(mentionUsersOut) > 0 || in.Broadcast {
 				metaJSON, _ = json.Marshal(meta)
 			}
 		}
@@ -577,7 +589,7 @@ func (s *Server) handleRoomPost(ctx context.Context, pc *domain.PrincipalContext
 			"broadcast":       toAgent == "" && len(toAgents) == 0,
 			"at":              createdAt,
 		})
-		s.notifyConversationMentions(ctx, pc.TenantID, convID, notifyTargets, fromAgent, notifyConvTitle, notifyConvKind, body)
+		s.notifyConversationMentions(ctx, pc.TenantID, convID, notifyTargets, notifyMentionAll, fromAgent, notifyConvTitle, notifyConvKind, body)
 		s.emitConversationMessageWebhook(ctx, pc.TenantID, convID, conversationWebhookMessage{
 			Room:         room,
 			ConvTitle:    notifyConvTitle,

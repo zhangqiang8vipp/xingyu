@@ -26,8 +26,12 @@ type conversationMentionResolution struct {
 	agentMentions []string
 	mentionUsers  []string
 	notifyTargets []uuid.UUID
-	convTitle     string
-	convKind      string
+	// broadcastNotifyTargets lists every active human member (minus the sender and muted
+	// members) for broadcast=true messages: broadcast addresses everyone, so every human
+	// member is notified as an @all-style conversation.mention.
+	broadcastNotifyTargets []uuid.UUID
+	convTitle              string
+	convKind               string
 }
 
 func mcpNormalizeMentions(in []string) []string {
@@ -149,7 +153,7 @@ func conversationMentionSnippet(body string) string {
 	return string(runes[:conversationMentionSnippetMax]) + "…"
 }
 
-func conversationMentionNotification(senderName, convTitle, convKind, body string) (string, string) {
+func conversationMentionNotification(senderName, convTitle, convKind, body string, mentionAll bool) (string, string) {
 	senderName = strings.TrimSpace(senderName)
 	if senderName == "" {
 		senderName = "成员"
@@ -162,7 +166,11 @@ func conversationMentionNotification(senderName, convTitle, convKind, body strin
 			convTitle = "群聊"
 		}
 	}
-	return fmt.Sprintf("%s 在「%s」@ 了你", senderName, convTitle), conversationMentionSnippet(body)
+	action := "@ 了你"
+	if mentionAll {
+		action = "@ 了所有人"
+	}
+	return fmt.Sprintf("%s 在「%s」%s", senderName, convTitle, action), conversationMentionSnippet(body)
 }
 
 // conversationMentionTargets turns resolved human mention ids into notification
@@ -175,6 +183,25 @@ func conversationMentionTargets(sender uuid.UUID, mentionUsers []string) []uuid.
 	for _, raw := range mentionUsers {
 		uid, err := uuid.Parse(strings.TrimSpace(raw))
 		if err != nil || uid == uuid.Nil || uid == sender || seen[uid] {
+			continue
+		}
+		seen[uid] = true
+		out = append(out, uid)
+		if len(out) >= conversationMentionNotifyMax {
+			break
+		}
+	}
+	return out
+}
+
+// conversationBroadcastTargets turns the conversation's active human member ids into
+// broadcast notification recipients: excludes the sender, de-duplicates and caps the
+// fan-out like conversationMentionTargets. Mute filtering is applied by the caller.
+func conversationBroadcastTargets(sender uuid.UUID, humanIDs []uuid.UUID) []uuid.UUID {
+	out := make([]uuid.UUID, 0, len(humanIDs))
+	seen := map[uuid.UUID]bool{}
+	for _, uid := range humanIDs {
+		if uid == uuid.Nil || uid == sender || seen[uid] {
 			continue
 		}
 		seen[uid] = true
@@ -351,18 +378,28 @@ func (s *Server) resolveConversationMentions(ctx context.Context, tx pgx.Tx, ten
 			addUser(id)
 		}
 		res.notifyTargets = excludeMutedNotifyTargets(conversationMentionTargets(sender, res.mentionUsers), mutedHumans)
+		// broadcast=true targets every active human member of the conversation (not just
+		// mentioned ones), so precompute that recipient list with the same mute filter.
+		activeHumanIDs := make([]uuid.UUID, 0, len(humanIDs))
+		for _, id := range humanIDs {
+			if humanIDSet[id.String()] {
+				activeHumanIDs = append(activeHumanIDs, id)
+			}
+		}
+		res.broadcastNotifyTargets = excludeMutedNotifyTargets(conversationBroadcastTargets(sender, activeHumanIDs), mutedHumans)
 	}
 	return res, nil
 }
 
 // notifyConversationMentions writes one conversation.mention row per recipient after
-// the message transaction commits. Best effort: failures are logged, never surfaced to
+// the message transaction commits. mentionAll switches the wording to "@ 了所有人" (used
+// for broadcast=true messages). Best effort: failures are logged, never surfaced to
 // the caller, matching REST behaviour.
-func (s *Server) notifyConversationMentions(ctx context.Context, tenantID, convID uuid.UUID, targets []uuid.UUID, senderName, convTitle, convKind, body string) {
+func (s *Server) notifyConversationMentions(ctx context.Context, tenantID, convID uuid.UUID, targets []uuid.UUID, mentionAll bool, senderName, convTitle, convKind, body string) {
 	if s.appPool == nil || convID == uuid.Nil || len(targets) == 0 {
 		return
 	}
-	title, text := conversationMentionNotification(senderName, convTitle, convKind, body)
+	title, text := conversationMentionNotification(senderName, convTitle, convKind, body, mentionAll)
 	err := s.appPool.WithTenantTx(ctx, tenantID, func(tx pgx.Tx) error {
 		for _, uid := range targets {
 			if _, err := tx.Exec(ctx, `

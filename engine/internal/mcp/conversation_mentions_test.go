@@ -58,17 +58,21 @@ func TestConversationMentionSnippet(t *testing.T) {
 }
 
 func TestConversationMentionNotification(t *testing.T) {
-	title, body := conversationMentionNotification("claude", "研发群", "group", "@张鑫淼 看这个 PR\n第二行")
+	title, body := conversationMentionNotification("claude", "研发群", "group", "@张鑫淼 看这个 PR\n第二行", false)
 	if title != "claude 在「研发群」@ 了你" || body != "@张鑫淼 看这个 PR 第二行" {
 		t.Fatalf("title=%q body=%q", title, body)
 	}
-	title, _ = conversationMentionNotification("", "", "dm", "hi")
+	title, _ = conversationMentionNotification("", "", "dm", "hi", false)
 	if title != "成员 在「单聊」@ 了你" {
 		t.Fatalf("dm fallback title=%q", title)
 	}
-	title, _ = conversationMentionNotification("agy-app", " ", "group", "hi")
+	title, _ = conversationMentionNotification("agy-app", " ", "group", "hi", false)
 	if title != "agy-app 在「群聊」@ 了你" {
 		t.Fatalf("group fallback title=%q", title)
+	}
+	title, body = conversationMentionNotification("claude", "研发群", "group", "全员注意", true)
+	if title != "claude 在「研发群」@ 了所有人" || body != "全员注意" {
+		t.Fatalf("mentionAll title=%q body=%q", title, body)
 	}
 }
 
@@ -89,12 +93,32 @@ func TestConversationMentionTargets(t *testing.T) {
 	}
 }
 
+func TestConversationBroadcastTargets(t *testing.T) {
+	sender, a, b := uuid.New(), uuid.New(), uuid.New()
+	got := conversationBroadcastTargets(sender, []uuid.UUID{sender, a, uuid.Nil, a, b})
+	if len(got) != 2 || got[0] != a || got[1] != b {
+		t.Fatalf("broadcast targets = %v, want [%v %v]", got, a, b)
+	}
+	// Mute filtering composes with broadcast targets.
+	if filtered := excludeMutedNotifyTargets(got, map[uuid.UUID]bool{a: true}); len(filtered) != 1 || filtered[0] != b {
+		t.Fatalf("muted broadcast targets = %v", filtered)
+	}
+	// Cap at conversationMentionNotifyMax.
+	many := make([]uuid.UUID, 0, conversationMentionNotifyMax+10)
+	for i := 0; i < conversationMentionNotifyMax+10; i++ {
+		many = append(many, uuid.New())
+	}
+	if capped := conversationBroadcastTargets(sender, many); len(capped) != conversationMentionNotifyMax {
+		t.Fatalf("broadcast cap len = %d, want %d", len(capped), conversationMentionNotifyMax)
+	}
+}
+
 func TestNotifyConversationMentionsNoop(t *testing.T) {
 	s := &Server{}
 	// No pool, nil conversation, or no targets must never panic.
-	s.notifyConversationMentions(context.Background(), uuid.New(), uuid.New(), []uuid.UUID{uuid.New()}, "a", "t", "group", "body")
-	s.notifyConversationMentions(context.Background(), uuid.New(), uuid.Nil, []uuid.UUID{uuid.New()}, "a", "t", "group", "body")
-	s.notifyConversationMentions(context.Background(), uuid.New(), uuid.New(), nil, "a", "t", "group", "body")
+	s.notifyConversationMentions(context.Background(), uuid.New(), uuid.New(), []uuid.UUID{uuid.New()}, false, "a", "t", "group", "body")
+	s.notifyConversationMentions(context.Background(), uuid.New(), uuid.Nil, []uuid.UUID{uuid.New()}, true, "a", "t", "group", "body")
+	s.notifyConversationMentions(context.Background(), uuid.New(), uuid.New(), nil, true, "a", "t", "group", "body")
 }
 
 func TestExcludeMutedNotifyTargets(t *testing.T) {
