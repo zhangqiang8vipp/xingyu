@@ -184,6 +184,30 @@ func (r *Router) retryWebhookDelivery(w http.ResponseWriter, req *http.Request, 
 	domain.WriteJSON(w, http.StatusAccepted, res)
 }
 
+// testWebhook handles POST /api/v1/webhooks/{id}/test. It sends a synchronous signed
+// "webhook.ping" event to the webhook's target URL so an admin can verify connectivity and
+// signature handling; no outbox event or delivery-history row is written and the webhook's
+// enabled/consecutive_failures state is left untouched. 200 is returned even when the target
+// rejects or misses the ping: the outcome lives in delivered / http_status / response_excerpt /
+// error of the response body.
+func (r *Router) testWebhook(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
+	w.Header().Set("Cache-Control", "no-store")
+	if !requireWebhookAdmin(w, pc) {
+		return
+	}
+	id, err := uuid.Parse(req.PathValue("id"))
+	if err != nil {
+		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid webhook id", nil))
+		return
+	}
+	res, err := r.svc.Webhooks.PingWebhook(req.Context(), pc, id)
+	if err != nil {
+		domain.WriteError(w, pc.RequestID, err)
+		return
+	}
+	domain.WriteJSON(w, http.StatusOK, res)
+}
+
 // listWebhooks handles GET /api/v1/webhooks.
 func (r *Router) listWebhooks(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
 	w.Header().Set("Cache-Control", "no-store")

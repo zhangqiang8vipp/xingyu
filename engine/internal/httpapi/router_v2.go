@@ -650,6 +650,7 @@ func (r *Router) registerExtendedRoutes() {
 		r.mux.HandleFunc("GET /api/v1/webhooks/{id}", r.withAuth(r.getWebhook))
 		r.mux.HandleFunc("GET /api/v1/webhooks/{id}/deliveries", r.withAuth(r.listWebhookDeliveries))
 		r.mux.HandleFunc("POST /api/v1/webhooks/{id}/deliveries/{deliveryID}/retry", r.withAuth(r.retryWebhookDelivery))
+		r.mux.HandleFunc("POST /api/v1/webhooks/{id}/test", r.withAuth(r.testWebhook))
 		r.mux.HandleFunc("PATCH /api/v1/webhooks/{id}", r.withAuth(r.updateWebhook))
 		r.mux.HandleFunc("DELETE /api/v1/webhooks/{id}", r.withAuth(r.deleteWebhook))
 		r.mux.HandleFunc("GET /api/v1/notifications", r.withAuth(r.listNotifications))

@@ -56,6 +56,7 @@ func TestWebhookManagementRequiresAdmin(t *testing.T) {
 		"delete":     r.deleteWebhook,
 		"deliveries": r.listWebhookDeliveries,
 		"retry":      r.retryWebhookDelivery,
+		"test":       r.testWebhook,
 	} {
 		rec := httptest.NewRecorder()
 		h(rec, req, &domain.PrincipalContext{Scopes: map[string]bool{"knowledge.read": true}, TenantRole: "readonly"})
@@ -104,12 +105,42 @@ func TestWebhookHandlersRejectInvalidID(t *testing.T) {
 		"delete":     r.deleteWebhook,
 		"deliveries": r.listWebhookDeliveries,
 		"retry":      r.retryWebhookDelivery,
+		"test":       r.testWebhook,
 	} {
 		rec := httptest.NewRecorder()
 		h(rec, req, admin)
 		if rec.Code != http.StatusBadRequest {
 			t.Fatalf("%s invalid id = %d, want 400 (body %s)", name, rec.Code, rec.Body.String())
 		}
+	}
+}
+
+func TestTestWebhookHandlerWithoutDB(t *testing.T) {
+	admin := &domain.PrincipalContext{TenantRole: "owner", Scopes: map[string]bool{"admin": true}}
+	id := "01a2a2c2-472e-7936-84c6-ec2b90b7c75e"
+	r := &Router{svc: Services{Webhooks: events.NewWebhookService(nil, nil)}}
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/webhooks/"+id+"/test", nil)
+	req.SetPathValue("id", id)
+	r.testWebhook(rec, req, admin)
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("status = %d, want 503 (body %s)", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "db unavailable") {
+		t.Fatalf("body = %s, want db unavailable", rec.Body.String())
+	}
+	if got := rec.Header().Get("Cache-Control"); got != "no-store" {
+		t.Fatalf("Cache-Control = %q, want no-store", got)
+	}
+
+	// Nil *events.WebhookService must degrade to 503 instead of panicking.
+	r = &Router{}
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/webhooks/"+id+"/test", nil)
+	req.SetPathValue("id", id)
+	r.testWebhook(rec, req, admin)
+	if rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), "db unavailable") {
+		t.Fatalf("nil service = %d body %s, want 503 db unavailable", rec.Code, rec.Body.String())
 	}
 }
 
