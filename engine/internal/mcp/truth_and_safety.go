@@ -282,12 +282,12 @@ func (s *Server) dispatchPublic(ctx context.Context, siteHandle string, req RPCR
 	publicTools := []ToolDef{
 		{
 			Name:        "public_list",
-			Description: "List published public articles on this XINGYU site (read-only, no login required)",
+			Description: "List published public articles on this XINGYU site (read-only, no login required; limit is 1..50, default 20)",
 			InputSchema: map[string]any{"type": "object", "properties": map[string]any{"limit": num}},
 		},
 		{
 			Name:        "public_search",
-			Description: "Search published public articles by keyword across titles, summaries, and content",
+			Description: "Search published public articles by keyword across titles, summaries, and content (limit is 1..20, default 10)",
 			InputSchema: map[string]any{"type": "object", "properties": map[string]any{"query": str, "limit": num}, "required": []string{"query"}},
 		},
 		{
@@ -299,7 +299,9 @@ func (s *Server) dispatchPublic(ctx context.Context, siteHandle string, req RPCR
 
 	switch req.Method {
 	case "initialize":
-		var p struct{ ProtocolVersion string `json:"protocolVersion"` }
+		var p struct {
+			ProtocolVersion string `json:"protocolVersion"`
+		}
 		_ = json.Unmarshal(req.Params, &p)
 		pv := strings.TrimSpace(p.ProtocolVersion)
 		if pv == "" {
@@ -343,17 +345,23 @@ func (s *Server) dispatchPublic(ctx context.Context, siteHandle string, req RPCR
 }
 
 func (s *Server) callPublicTool(ctx context.Context, siteHandle, name string, raw json.RawMessage) (any, error) {
-	if s.pubSvc == nil {
-		return nil, domain.NewError(http.StatusServiceUnavailable, domain.ErrInternal, "public service unavailable", nil)
+	unavailable := func() error {
+		return domain.NewError(http.StatusServiceUnavailable, domain.ErrInternal, "public service unavailable", nil)
 	}
 	switch name {
 	case "public_list":
-		var in struct{ Limit int `json:"limit"` }
-		_ = json.Unmarshal(raw, &in)
-		if in.Limit <= 0 || in.Limit > 50 {
-			in.Limit = 20
+		var in struct {
+			Limit *int `json:"limit"`
 		}
-		_, posts, err := s.pubSvc.ListPublicPosts(ctx, siteHandle, in.Limit)
+		_ = json.Unmarshal(raw, &in)
+		limit, err := parseMCPLimit(in.Limit, 20, 50)
+		if err != nil {
+			return nil, err
+		}
+		if s.pubSvc == nil {
+			return nil, unavailable()
+		}
+		_, posts, err := s.pubSvc.ListPublicPosts(ctx, siteHandle, limit)
 		if err != nil {
 			return nil, err
 		}
@@ -372,15 +380,19 @@ func (s *Server) callPublicTool(ctx context.Context, siteHandle, name string, ra
 	case "public_search":
 		var in struct {
 			Query string `json:"query"`
-			Limit int    `json:"limit"`
+			Limit *int   `json:"limit"`
 		}
 		_ = json.Unmarshal(raw, &in)
 		q := strings.ToLower(strings.TrimSpace(in.Query))
 		if q == "" {
 			return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "query is required", nil)
 		}
-		if in.Limit <= 0 || in.Limit > 20 {
-			in.Limit = 10
+		limit, err := parseMCPLimit(in.Limit, 10, 20)
+		if err != nil {
+			return nil, err
+		}
+		if s.pubSvc == nil {
+			return nil, unavailable()
 		}
 		_, posts, err := s.pubSvc.ListPublicPosts(ctx, siteHandle, 100)
 		if err != nil {
@@ -396,7 +408,7 @@ func (s *Server) callPublicTool(ctx context.Context, siteHandle, name string, ra
 					"summary":      truncateRunes(p.Summary, 160),
 					"published_at": p.PublishedAt.Format("2006-01-02"),
 				})
-				if len(hits) >= in.Limit {
+				if len(hits) >= limit {
 					break
 				}
 			}
@@ -404,6 +416,9 @@ func (s *Server) callPublicTool(ctx context.Context, siteHandle, name string, ra
 		return map[string]any{"site": siteHandle, "query": in.Query, "total": len(hits), "hits": hits}, nil
 
 	case "public_get":
+		if s.pubSvc == nil {
+			return nil, unavailable()
+		}
 		var in struct {
 			Slug      string `json:"slug"`
 			Mode      string `json:"mode"`
@@ -450,6 +465,9 @@ func (s *Server) callPublicTool(ctx context.Context, siteHandle, name string, ra
 			}, nil
 		}
 	default:
+		if s.pubSvc == nil {
+			return nil, unavailable()
+		}
 		return nil, fmt.Errorf("unknown public tool: %s", name)
 	}
 }

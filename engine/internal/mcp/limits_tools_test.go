@@ -117,3 +117,66 @@ func TestMCPToolLimitDescriptions(t *testing.T) {
 		t.Error("product manual missing knowledge_health limit range")
 	}
 }
+
+// public_list and public_search validate an explicit limit strictly instead of silently
+// clamping / falling back to the default, and document the range in their tool descriptions.
+func TestPublicToolLimitValidation(t *testing.T) {
+	srv := NewServer(nil, nil, nil, nil, nil, nil, nil, nil)
+	call := func(tool, args string) RPCResponse {
+		return srv.dispatchPublic(context.Background(), "xingyu", RPCRequest{
+			JSONRPC: "2.0", ID: []byte("1"), Method: "tools/call",
+			Params: []byte(`{"name":"` + tool + `","arguments":` + args + `}`),
+		})
+	}
+
+	bad := []struct{ tool, args, want string }{
+		{"public_list", `{"limit":0}`, "limit must be between 1 and 50"},
+		{"public_list", `{"limit":-3}`, "limit must be between 1 and 50"},
+		{"public_list", `{"limit":51}`, "limit must be between 1 and 50"},
+		{"public_search", `{"query":"xingyu","limit":0}`, "limit must be between 1 and 20"},
+		{"public_search", `{"query":"xingyu","limit":-1}`, "limit must be between 1 and 20"},
+		{"public_search", `{"query":"xingyu","limit":21}`, "limit must be between 1 and 20"},
+		{"public_search", `{"limit":0}`, "query is required"},
+	}
+	for _, tc := range bad {
+		r := call(tc.tool, tc.args)
+		if r.Error == nil || !strings.Contains(r.Error.Message, tc.want) {
+			t.Errorf("%s %s: got %+v, want %q", tc.tool, tc.args, r.Error, tc.want)
+		}
+	}
+
+	// Valid limits pass validation and reach the service layer (unavailable without a DB).
+	ok := []struct{ tool, args, want string }{
+		{"public_list", `{}`, "public service unavailable"},
+		{"public_list", `{"limit":1}`, "public service unavailable"},
+		{"public_list", `{"limit":50}`, "public service unavailable"},
+		{"public_search", `{"query":"xingyu"}`, "public service unavailable"},
+		{"public_search", `{"query":"xingyu","limit":1}`, "public service unavailable"},
+		{"public_search", `{"query":"xingyu","limit":20}`, "public service unavailable"},
+	}
+	for _, tc := range ok {
+		r := call(tc.tool, tc.args)
+		if r.Error == nil || !strings.Contains(r.Error.Message, tc.want) {
+			t.Errorf("%s %s: got %+v, want %q", tc.tool, tc.args, r.Error, tc.want)
+		}
+	}
+
+	list := srv.dispatchPublic(context.Background(), "xingyu", RPCRequest{JSONRPC: "2.0", ID: []byte("2"), Method: "tools/list"})
+	res, _ := list.Result.(map[string]any)
+	tools, _ := res["tools"].([]ToolDef)
+	want := map[string]string{
+		"public_list":   "limit is 1..50, default 20",
+		"public_search": "limit is 1..20, default 10",
+	}
+	for _, td := range tools {
+		if phrase, has := want[td.Name]; has {
+			if !strings.Contains(td.Description, phrase) {
+				t.Errorf("%s description missing %q", td.Name, phrase)
+			}
+			delete(want, td.Name)
+		}
+	}
+	for name := range want {
+		t.Errorf("public tool %s not listed", name)
+	}
+}
