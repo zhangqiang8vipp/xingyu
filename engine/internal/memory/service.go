@@ -69,8 +69,11 @@ type RememberResult struct {
 	ConflictWithMemoryID *uuid.UUID `json:"conflict_with_memory_id,omitempty"`
 }
 
-// Remember writes a structured memory candidate (ALWAYS 'inferred' by default; NEVER auto-overwrites 'confirmed' facts).
-func (s *Service) Remember(ctx context.Context, pc *domain.PrincipalContext, in RememberInput) (*RememberResult, error) {
+// ValidateRememberInput fills defaults and validates the closed-enum fields of RememberInput
+// (memory_type, scope_type, source_type) against the agent_memories CHECK constraints, so a bad
+// value fails with a clear 400 instead of surfacing as a database constraint error. It is
+// exported so the MCP handler can reject bad input before touching the service.
+func ValidateRememberInput(in *RememberInput) error {
 	if in.MemoryType == "" {
 		in.MemoryType = "semantic"
 	}
@@ -79,6 +82,32 @@ func (s *Service) Remember(ctx context.Context, pc *domain.PrincipalContext, in 
 	}
 	if in.SourceType == "" {
 		in.SourceType = "agent_inferred"
+	}
+	in.MemoryType = strings.TrimSpace(in.MemoryType)
+	in.ScopeType = strings.TrimSpace(in.ScopeType)
+	in.SourceType = strings.TrimSpace(in.SourceType)
+	switch in.MemoryType {
+	case "episodic", "semantic", "procedural", "contextual":
+	default:
+		return domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "memory_type must be one of episodic, semantic, procedural, contextual", nil)
+	}
+	switch in.ScopeType {
+	case "user", "workspace", "space", "task":
+	default:
+		return domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "scope_type must be one of user, workspace, space, task", nil)
+	}
+	switch in.SourceType {
+	case "user_explicit", "agent_inferred", "document_extract", "task_event":
+	default:
+		return domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "source_type must be one of user_explicit, agent_inferred, document_extract, task_event", nil)
+	}
+	return nil
+}
+
+// Remember writes a structured memory candidate (ALWAYS 'inferred' by default; NEVER auto-overwrites 'confirmed' facts).
+func (s *Service) Remember(ctx context.Context, pc *domain.PrincipalContext, in RememberInput) (*RememberResult, error) {
+	if err := ValidateRememberInput(&in); err != nil {
+		return nil, err
 	}
 	in.CanonicalKey = strings.TrimSpace(in.CanonicalKey)
 	if in.CanonicalKey == "" || len(in.Content) == 0 {

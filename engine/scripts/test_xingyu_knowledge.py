@@ -388,5 +388,56 @@ class TestTwoTierKnowledgeFlywheel(unittest.TestCase):
         self.assertEqual(rels[0]["relation_type"], "derived")
 
 
+class TestDailyEntryMemoryRememberPayload(unittest.TestCase):
+    """record_daily_entry must send memory_remember arguments that pass the engine's closed-enum
+    validation (memory_type / scope_type / source_type) instead of silently degrading on a
+    database CHECK violation."""
+
+    def _run(self, section_key: str) -> dict:
+        remembered: list[dict] = []
+
+        def fake_call(url: str, pat: str, tool: str, args: dict) -> dict:
+            if tool == "document_list":
+                return {"documents": []}
+            if tool == "document_create":
+                return {"document_id": "doc-daily-1"}
+            if tool == "document_get":
+                return {"head_version": 2, "content_markdown": "# 2026-12-16\n"}
+            if tool == "knowledge_check_contradictions":
+                return {"consistent": True, "contradictions": []}
+            if tool == "document_patch":
+                return {"head_version": 3}
+            if tool == "memory_remember":
+                remembered.append(args)
+                return {"ok": True}
+            raise AssertionError(f"unexpected tool: {tool}")
+
+        res = xy_kb.record_daily_entry(
+            "http://x", "pat",
+            room="xingyu", project_space_id="sp-tier1", log_space_id="sp-tier2",
+            section_key=section_key, entry_title="新方案", summary="改为直接修改生成产物文件",
+            ref="sha-new", day=_dt.date(2026, 12, 16), remember_key="xingyu:rule-1", call_fn=fake_call,
+        )
+        self.assertTrue(res["ok"])
+        self.assertTrue(res["memory_recorded"])
+        self.assertEqual(len(remembered), 1)
+        return remembered[0]
+
+    def test_adr_payload_uses_valid_enums(self) -> None:
+        args = self._run("adr")
+        self.assertEqual(args["memory_type"], "semantic")
+        self.assertEqual(args["scope_type"], "space")
+        self.assertEqual(args["scope_id"], "sp-tier2")
+        self.assertEqual(args["source_type"], "document_extract")
+        self.assertEqual(args["canonical_key"], "xingyu:rule-1")
+
+    def test_rule_payload_uses_valid_enums(self) -> None:
+        args = self._run("rule")
+        self.assertEqual(args["memory_type"], "procedural")
+        self.assertEqual(args["scope_type"], "space")
+        self.assertEqual(args["scope_id"], "sp-tier2")
+        self.assertEqual(args["source_type"], "document_extract")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1470,3 +1470,114 @@ func TestMemoryRecallEnumValidation(t *testing.T) {
 		}
 	}
 }
+
+// memory_remember validates memory_type, scope_type and source_type as closed enums (matching
+// the agent_memories CHECK constraints): bad or non-string values are rejected with 400 before
+// the service check, while omitted/blank fields take their defaults and reach the nil memory
+// service guard instead of panicking on it.
+func TestMemoryRememberEnumValidation(t *testing.T) {
+	srv := NewServer(nil, nil, nil, nil, nil, nil, nil, nil)
+	pc := &domain.PrincipalContext{
+		TenantID:     uuid.New(),
+		ActorID:      uuid.New(),
+		ToolProfiles: []string{"reader", "writer"},
+		Scopes:       map[string]bool{"knowledge:read": true, "knowledge:write": true},
+	}
+	call := func(args string) RPCResponse {
+		return srv.Dispatch(context.Background(), pc, RPCRequest{
+			JSONRPC: "2.0", ID: []byte("1"), Method: "tools/call",
+			Params: []byte(`{"name":"memory_remember","arguments":` + args + `}`),
+		})
+	}
+	base := `"canonical_key":"k","content":{"v":"x"}`
+	wantMemoryType := "memory_type must be one of episodic, semantic, procedural, contextual"
+	wantScopeType := "scope_type must be one of user, workspace, space, task"
+	wantSourceType := "source_type must be one of user_explicit, agent_inferred, document_extract, task_event"
+
+	for _, args := range []string{
+		`{"memory_type":"decision",` + base + `}`,
+		`{"memory_type":"rule",` + base + `}`,
+		`{"memory_type":"SEMANTIC",` + base + `}`,
+		`{"memory_type":"   ",` + base + `}`,
+	} {
+		if r := call(args); r.Error == nil || !strings.Contains(r.Error.Message, wantMemoryType) {
+			t.Errorf("memory_remember %s: got %+v, want %s", args, r.Error, wantMemoryType)
+		}
+	}
+	for _, args := range []string{
+		`{"scope_type":"project",` + base + `}`,
+		`{"scope_type":"org",` + base + `}`,
+		`{"scope_type":"USER",` + base + `}`,
+	} {
+		if r := call(args); r.Error == nil || !strings.Contains(r.Error.Message, wantScopeType) {
+			t.Errorf("memory_remember %s: got %+v, want %s", args, r.Error, wantScopeType)
+		}
+	}
+	for _, args := range []string{
+		`{"source_type":"agent",` + base + `}`,
+		`{"source_type":"user",` + base + `}`,
+		`{"source_type":"AGENT_INFERRED",` + base + `}`,
+	} {
+		if r := call(args); r.Error == nil || !strings.Contains(r.Error.Message, wantSourceType) {
+			t.Errorf("memory_remember %s: got %+v, want %s", args, r.Error, wantSourceType)
+		}
+	}
+
+	// Precedence: memory_type > scope_type > source_type.
+	if r := call(`{"memory_type":"bad","scope_type":"bad","source_type":"bad",` + base + `}`); r.Error == nil || !strings.Contains(r.Error.Message, wantMemoryType) {
+		t.Errorf("memory_remember memory_type precedence: got %+v", r.Error)
+	}
+	if r := call(`{"scope_type":"bad","source_type":"bad",` + base + `}`); r.Error == nil || !strings.Contains(r.Error.Message, wantScopeType) {
+		t.Errorf("memory_remember scope_type precedence: got %+v", r.Error)
+	}
+	// Enum validation runs after the writer profile gate and JSON decoding, and reports before
+	// the service guard: a valid payload with the nil service yields 503 instead of a panic.
+	if r := call(`{"memory_type":"bad"}`); r.Error == nil || !strings.Contains(r.Error.Message, wantMemoryType) {
+		t.Errorf("memory_remember missing canonical_key with bad enum: got %+v, want %s", r.Error, wantMemoryType)
+	}
+	if r := call(`{"memory_type":123,` + base + `}`); r.Error == nil {
+		t.Errorf("memory_remember non-string memory_type: expected error")
+	}
+	for _, args := range []string{
+		`{` + base + `}`,
+		`{"memory_type":"episodic",` + base + `}`,
+		`{"memory_type":"semantic",` + base + `}`,
+		`{"memory_type":"procedural",` + base + `}`,
+		`{"memory_type":"contextual",` + base + `}`,
+		`{"scope_type":"user",` + base + `}`,
+		`{"scope_type":"workspace",` + base + `}`,
+		`{"scope_type":"space","scope_id":"` + uuid.NewString() + `",` + base + `}`,
+		`{"scope_type":"task",` + base + `}`,
+		`{"source_type":"user_explicit",` + base + `}`,
+		`{"source_type":"agent_inferred",` + base + `}`,
+		`{"source_type":"document_extract",` + base + `}`,
+		`{"source_type":"task_event",` + base + `}`,
+		`{"memory_type":" semantic ","scope_type":" workspace ","source_type":" document_extract ",` + base + `}`,
+	} {
+		if r := call(args); r.Error == nil || !strings.Contains(r.Error.Message, "memory service unavailable") {
+			t.Errorf("memory_remember %s: got %+v, want memory service unavailable", args, r.Error)
+		}
+	}
+
+	for _, td := range srv.tools {
+		if td.Name != "memory_remember" {
+			continue
+		}
+		for _, want := range []string{
+			"memory_type is one of episodic, semantic, procedural, contextual (default semantic)",
+			"scope_type is one of user, workspace, space, task (default user)",
+			"source_type is one of user_explicit, agent_inferred, document_extract, task_event (default agent_inferred)",
+			"any other enum value is rejected with 400",
+		} {
+			if !strings.Contains(td.Description, want) {
+				t.Errorf("memory_remember description missing %q: %s", want, td.Description)
+			}
+		}
+		props, _ := td.InputSchema["properties"].(map[string]any)
+		for _, prop := range []string{"memory_type", "scope_type", "scope_id", "source_type"} {
+			if _, ok := props[prop]; !ok {
+				t.Errorf("memory_remember input schema missing %s property: %+v", prop, td.InputSchema)
+			}
+		}
+	}
+}

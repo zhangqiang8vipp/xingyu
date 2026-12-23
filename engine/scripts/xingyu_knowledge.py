@@ -643,8 +643,10 @@ def record_daily_entry(
         try:
             call_fn(url, pat, "memory_remember", {
                 "canonical_key": remember_key.strip(),
-                "scope_type": "project",
-                "memory_type": "decision" if section_key == "adr" else "rule",
+                "scope_type": "space",
+                "scope_id": log_space_id,
+                "memory_type": "semantic" if section_key == "adr" else "procedural",
+                "source_type": "document_extract",
                 "source_ref": f"{daily['slug']}:{ref or doc_id}",
                 "idempotency_key": f"xy-mem:{remember_key.strip()}:{sanitize_single_line(ref or entry_title, 40)}",
                 "content": {

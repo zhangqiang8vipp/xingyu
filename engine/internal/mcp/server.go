@@ -276,7 +276,7 @@ func registerCoreTools() []ToolDef {
 
 		// Memory (2)
 		{Name: "memory_recall", Profile: "reader", Toolset: "memory", Description: "Recall scoped long-term agent memories. Use before planning to load user/tenant preferences and rules. Returns matched memories; optional scope_type/scope_id/epistemic_filter; scope_type must be one of user, workspace, space, task (anything else is rejected with 400), scope_id must be a uuid (non-string or malformed is rejected with 400), epistemic_filter must be one of confirmed_only, all (anything else is rejected with 400); limit is 1..30 (default 20).", InputSchema: obj(map[string]any{"query": str, "scope_type": str, "scope_id": str, "epistemic_filter": str, "limit": num})},
-		{Name: "memory_remember", Profile: "writer", Toolset: "memory", Description: "Store a durable agent memory candidate. Use for reusable preferences/rules, not transient chat; requires canonical_key and content. Returns stored memory.", InputSchema: obj(map[string]any{"memory_type": str, "scope_type": str, "canonical_key": str, "content": map[string]any{"type": "object"}, "source_ref": str, "idempotency_key": str}, "canonical_key", "content")},
+		{Name: "memory_remember", Profile: "writer", Toolset: "memory", Description: "Store a durable agent memory candidate. Use for reusable preferences/rules, not transient chat; requires canonical_key and content. memory_type is one of episodic, semantic, procedural, contextual (default semantic), scope_type is one of user, workspace, space, task (default user), source_type is one of user_explicit, agent_inferred, document_extract, task_event (default agent_inferred); any other enum value is rejected with 400. Returns stored memory.", InputSchema: obj(map[string]any{"memory_type": str, "scope_type": str, "scope_id": str, "source_type": str, "canonical_key": str, "content": map[string]any{"type": "object"}, "source_ref": str, "idempotency_key": str}, "canonical_key", "content")},
 
 		// Docs advanced (6)
 		{Name: "document_update", Profile: "writer", Toolset: "docs", Description: "Advanced whole-document overwrite; use only when document_patch cannot express the edit. encrypt=true/false toggles E2EE (existing E2EE preserved by default). Returns update result.", InputSchema: obj(map[string]any{"document_id": str, "base_version": num, "title": str, "content_markdown": str, "encrypt": boolT, "mask_title": str, "public_key": str, "private_key": str, "change_summary": str, "idempotency_key": str}, "document_id")},
@@ -1229,6 +1229,12 @@ func (s *Server) callTool(ctx context.Context, pc *domain.PrincipalContext, name
 		var in memory.RememberInput
 		if err := json.Unmarshal(raw, &in); err != nil {
 			return nil, err
+		}
+		if err := memory.ValidateRememberInput(&in); err != nil {
+			return nil, err
+		}
+		if s.memSvc == nil {
+			return nil, domain.NewError(http.StatusServiceUnavailable, domain.ErrInternal, "memory service unavailable", nil)
 		}
 		return s.memSvc.Remember(ctx, pc, in)
 
