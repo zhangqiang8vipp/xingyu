@@ -1033,6 +1033,8 @@ body { font-size: 13px; }
 .chat-msg-meta { font-size:10.5px; color:var(--ink3); padding:0 2px; }
 .chat-bubble { padding:9px 12px; border-radius:12px; background:var(--chip); color:var(--ink); font-size:13px; line-height:1.62; white-space:pre-wrap; word-break:break-word; user-select:text; }
 .chat-msg.is-mine .chat-bubble { background:var(--ink); color:var(--paper); }
+.chat-mention-text { color:var(--sea, #2563eb); font-weight:650; }
+.chat-msg.is-mine .chat-mention-text { color:#fde68a; }
 .chat-bubble.is-retracted { background:transparent; border:1px dashed var(--line); color:var(--ink3); font-style:italic; }
 .chat-msg.is-mine .chat-bubble.is-retracted { background:transparent; color:var(--ink3); }
 .chat-msg.is-retracted { opacity:.72; }

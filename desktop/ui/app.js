@@ -2854,6 +2854,35 @@
     target.classList.add("is-quote-hit");
     setTimeout(() => target.classList.remove("is-quote-hit"), 1800);
   }
+  function escapeChatMentionPattern(value) {
+    return String(value).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  }
+  function appendChatBody(bubble, body) {
+    const members = ws.activeConv && Array.isArray(ws.activeConv.members) ? ws.activeConv.members : [];
+    const names = [...new Set(members
+      .filter((m) => m.member_type === "human")
+      .map((m) => String(m.display_name || "").trim())
+      .filter(Boolean))]
+      .sort((a, b) => b.length - a.length)
+      .map(escapeChatMentionPattern);
+    const nameAlternatives = names.length ? "|" + names.join("|") : "";
+    const regex = new RegExp(
+      "(?<![\\p{L}\\p{N}])@(?:[A-Za-z0-9_.-]+|全体成员|所有人|all" + nameAlternatives + ")(?![\\p{L}\\p{N}])",
+      "giu",
+    );
+    let last = 0;
+    let match;
+    while ((match = regex.exec(body)) !== null) {
+      if (match.index > last) bubble.appendChild(document.createTextNode(body.slice(last, match.index)));
+      const mention = document.createElement("span");
+      mention.className = "chat-mention-text";
+      mention.textContent = match[0];
+      bubble.appendChild(mention);
+      last = match.index + match[0].length;
+      if (match[0].length === 0) regex.lastIndex += 1;
+    }
+    if (last < body.length) bubble.appendChild(document.createTextNode(body.slice(last)));
+  }
   function renderMessages() {
     W.chatMessages.innerHTML = "";
     W.chatMessages.removeAttribute("aria-busy");
@@ -2914,7 +2943,11 @@
       const bubble = document.createElement("div");
       const isTask = !retracted && (m.kind === "dispatch" || m.kind === "handoff" || m.kind === "question" || m.kind === "result");
       bubble.className = "chat-bubble" + (isTask ? " is-task" : "") + (retracted ? " is-retracted" : "");
-      bubble.textContent = retracted ? "此消息已撤回" : (m.body || "");
+      if (retracted) {
+        bubble.textContent = "此消息已撤回";
+      } else {
+        appendChatBody(bubble, String(m.body || ""));
+      }
       const wrap = document.createElement("div");
       wrap.className = "bubble-wrap";
       wrap.appendChild(meta);

@@ -979,3 +979,10 @@
 - Web：@ 弹层合并会话内人类成员与 Agent，支持按 handle、显示名和中文名过滤，展示「人类成员 · 姓名」/在线状态；输入识别从 ASCII handle 扩展为非空白 token，回车选择首个候选。
 - 桌面端：@ 弹层改为会话成员候选（人类 + Agent），同样支持中文显示名过滤、副文案与回车选择；补充候选文本省略样式。
 - 验证与部署：Web `npm run typecheck`、`npm run build` 通过并发布 Version ID `795071a0-dd4d-4551-9e44-0a73bbc6aa2c`，`/studio?view=chat` 200；桌面 `node --check app.js`、`cargo build --release --offline` 通过并重启 PID 263468（exe 13:38:21）；arm64 引擎已部署，旧二进制备份 `xingyu-engine.bak-mentionpick`，`/readyz` healthy（迁移仍为 0001–0026），生产 OpenAPI 含人类显示名说明。
+
+### 2026-12-23 消息内中文 @ 高亮（Web + 桌面端）
+
+- Web：消息正文高亮从 ASCII handle 扩展到当前会话人类成员 `display_name`、`@全体成员`/`@所有人`/`@all` 与 Agent handle；按姓名长度优先匹配，并加 Unicode 字词边界，避免 `x@中文名` 邮箱前缀和短姓名前缀误高亮。
+- 桌面端：消息气泡从纯 `textContent` 改为安全 DOM 文本分段渲染（不拼 HTML），新增同款 mention 高亮；自己消息使用暗色可读强调色。
+- 验证：`npm run typecheck`、`npm run build`、`node --check app.js`、`cargo build --release --offline` 均通过；Node 正则样例覆盖中文姓名、带连字符 handle、邮箱前缀与短姓名前缀。桌面已重启 PID 525724（exe 13:45:14）。
+- 部署阻塞：Web 构建成功，但 `wrangler deploy` 连续 3 次在 Cloudflare API 请求阶段 `fetch failed`；本机代理 `127.0.0.1:7897` 访问 `https://api.cloudflare.com/client/v4/` 报 SSL 连接失败，清空代理环境变量直连仍失败，生产站点本身返回 200。代码先提交，待 Cloudflare API 网络恢复后补发 Web 版本。

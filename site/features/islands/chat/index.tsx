@@ -120,13 +120,31 @@ function Avatar({ name, size = 32, online }: { name: string; size?: number; onli
   );
 }
 
-function renderBody(body: string) {
-  const parts = body.split(/(@(?:全体成员|所有人)|@[A-Za-z0-9_.-]+)/g);
-  return parts.map((part, i) =>
-    part.startsWith("@") && part.length > 1
-      ? <span key={i} className="xm-mention">{part}</span>
-      : <span key={i}>{part}</span>,
+function escapeMentionPattern(value: string) {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function buildBodyMentionRegex(humanNames: string[] = []) {
+  const names = [...new Set(humanNames.map(n => n.trim()).filter(Boolean))]
+    .sort((a, b) => b.length - a.length)
+    .map(escapeMentionPattern);
+  const nameAlternatives = names.length ? "|" + names.join("|") : "";
+  return new RegExp(
+    "(?<![\\p{L}\\p{N}])@(?:[A-Za-z0-9_.-]+|全体成员|所有人|all" + nameAlternatives + ")(?![\\p{L}\\p{N}])",
+    "giu",
   );
+}
+
+function renderBody(body: string, mentionRegex: RegExp = buildBodyMentionRegex()) {
+  const parts = body.split(mentionRegex);
+  const mentions = body.match(mentionRegex) ?? [];
+  return parts.flatMap((part, i) => {
+    const nodes = [<span key={"t" + i}>{part}</span>];
+    if (i < mentions.length) {
+      nodes.push(<span key={"m" + i} className="xm-mention">{mentions[i]}</span>);
+    }
+    return nodes;
+  });
 }
 
 function Snippet({ text, q }: { text: string; q: string }) {
@@ -345,6 +363,10 @@ export default function AgentChat({ demo, locale }: StudioProps) {
   const activeAgents = useMemo(() => agentMembers(active), [active]);
   const activeMembers = active?.members ?? [];
   const activeHumans = activeMembers.filter(m => m.member_type === "human");
+  const bodyMentionRegex = useMemo(
+    () => buildBodyMentionRegex(activeHumans.map(m => m.display_name || "")),
+    [activeHumans],
+  );
   const isGroupOwner = active?.kind === "group" && active?.my_role === "owner";
   const canManageGroup = active?.kind === "group" && (active?.my_role === "owner" || active?.my_role === "admin");
   const canEditMembers = active?.kind === "dm" || canManageGroup;
@@ -2037,7 +2059,7 @@ export default function AgentChat({ demo, locale }: StudioProps) {
                         </div>;
                   })() : null}
                   <div className={"xm-bubble" + (isTaskCard ? " is-task" : "") + (retracted ? " is-retracted" : "")}>
-                    {retracted ? t("此消息已撤回", "This message was retracted") : renderBody(m.body)}
+                    {retracted ? t("此消息已撤回", "This message was retracted") : renderBody(m.body, bodyMentionRegex)}
                   </div>
                   {!retracted && (m.references?.length || m.sources?.length) ? <div className="xm-cites">
                     {m.references?.length ? <div className="xm-cite-row">
