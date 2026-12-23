@@ -1,0 +1,112 @@
+package events
+
+import (
+	"context"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/xingyu/engine/internal/domain"
+)
+
+const (
+	// NotificationListDefaultLimit is the page size used when the caller does not pass limit.
+	NotificationListDefaultLimit = 50
+	// NotificationListMaxLimit caps the page size accepted from callers.
+	NotificationListMaxLimit = 200
+)
+
+// NotificationListOptions controls keyset pagination of the in-app notification centre.
+// BeforeAt/BeforeID form an exclusive (created_at, id) keyset cursor; both must be set to take effect.
+type NotificationListOptions struct {
+	UnreadOnly bool
+	Limit      int
+	BeforeAt   *time.Time
+	BeforeID   *uuid.UUID
+}
+
+// NotificationPage is one newest-first page of notifications plus the recipient's unread badge count.
+// UnreadCount always reflects every unread notification of the recipient, independent of the
+// unread_only filter and cursor of this page.
+type NotificationPage struct {
+	Notifications []Notification
+	UnreadCount   int64
+	HasMore       bool
+}
+
+// normalizeNotificationLimit clamps a caller supplied page size into [1, NotificationListMaxLimit],
+// falling back to NotificationListDefaultLimit for non-positive values.
+func normalizeNotificationLimit(limit int) int {
+	if limit <= 0 {
+		return NotificationListDefaultLimit
+	}
+	if limit > NotificationListMaxLimit {
+		return NotificationListMaxLimit
+	}
+	return limit
+}
+
+// ListNotificationsPage returns a newest-first (created_at DESC, id DESC) page of the caller's
+// in-app notifications together with the caller's total unread count.
+func (w *WebhookService) ListNotificationsPage(ctx context.Context, pc *domain.PrincipalContext, opts NotificationListOptions) (*NotificationPage, error) {
+	limit := normalizeNotificationLimit(opts.Limit)
+	var beforeAt any
+	var beforeID any
+	if opts.BeforeAt != nil && opts.BeforeID != nil {
+		beforeAt = *opts.BeforeAt
+		beforeID = *opts.BeforeID
+	}
+	page := &NotificationPage{Notifications: []Notification{}}
+	err := w.appPool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `
+			SELECT id, event_type, title, body, resource_type, resource_id, is_read, created_at
+			FROM notifications
+			WHERE recipient_id = $1
+			  AND ($2 = FALSE OR is_read = FALSE)
+			  AND ($3::timestamptz IS NULL OR (created_at, id) < ($3::timestamptz, $4::uuid))
+			ORDER BY created_at DESC, id DESC
+			LIMIT $5
+		`, pc.EffectiveUserID(), opts.UnreadOnly, beforeAt, beforeID, limit+1)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var n Notification
+			if err := rows.Scan(&n.ID, &n.EventType, &n.Title, &n.Body, &n.ResourceType, &n.ResourceID, &n.IsRead, &n.CreatedAt); err != nil {
+				return err
+			}
+			page.Notifications = append(page.Notifications, n)
+		}
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		if len(page.Notifications) > limit {
+			page.HasMore = true
+			page.Notifications = page.Notifications[:limit]
+		}
+		return tx.QueryRow(ctx, `
+			SELECT COUNT(*) FROM notifications WHERE recipient_id = $1 AND is_read = FALSE
+		`, pc.EffectiveUserID()).Scan(&page.UnreadCount)
+	})
+	if err != nil {
+		return nil, err
+	}
+	return page, nil
+}
+
+// MarkAllRead marks every unread notification of the caller as read and returns how many rows changed.
+func (w *WebhookService) MarkAllRead(ctx context.Context, pc *domain.PrincipalContext) (int64, error) {
+	var marked int64
+	err := w.appPool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, `
+			UPDATE notifications SET is_read = TRUE WHERE recipient_id = $1 AND is_read = FALSE
+		`, pc.EffectiveUserID())
+		if err != nil {
+			return err
+		}
+		marked = tag.RowsAffected()
+		return nil
+	})
+	return marked, err
+}

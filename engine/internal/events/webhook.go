@@ -170,28 +170,14 @@ type Notification struct {
 	CreatedAt    time.Time  `json:"created_at"`
 }
 
+// ListNotifications returns up to the latest 50 notifications of the caller (legacy helper;
+// new callers that need pagination or the unread count should use ListNotificationsPage).
 func (w *WebhookService) ListNotifications(ctx context.Context, pc *domain.PrincipalContext, unreadOnly bool) ([]Notification, error) {
-	var out []Notification
-	err := w.appPool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
-		rows, err := tx.Query(ctx, `
-			SELECT id, event_type, title, body, resource_type, resource_id, is_read, created_at
-			FROM notifications
-			WHERE recipient_id = $1 AND ($2 = FALSE OR is_read = FALSE)
-			ORDER BY created_at DESC LIMIT 50
-		`, pc.EffectiveUserID(), unreadOnly)
-		if err != nil {
-			return err
-		}
-		defer rows.Close()
-		for rows.Next() {
-			var n Notification
-			if rows.Scan(&n.ID, &n.EventType, &n.Title, &n.Body, &n.ResourceType, &n.ResourceID, &n.IsRead, &n.CreatedAt) == nil {
-				out = append(out, n)
-			}
-		}
-		return rows.Err()
-	})
-	return out, err
+	page, err := w.ListNotificationsPage(ctx, pc, NotificationListOptions{UnreadOnly: unreadOnly, Limit: NotificationListDefaultLimit})
+	if err != nil {
+		return nil, err
+	}
+	return page.Notifications, nil
 }
 
 func (w *WebhookService) MarkRead(ctx context.Context, pc *domain.PrincipalContext, id uuid.UUID) error {

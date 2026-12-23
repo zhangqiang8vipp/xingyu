@@ -662,15 +662,8 @@ func (r *Router) registerExtendedRoutes() {
 			}
 			domain.WriteJSON(w, http.StatusCreated, map[string]any{"id": id, "signing_secret": secret})
 		}))
-		r.mux.HandleFunc("GET /api/v1/notifications", r.withAuth(func(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
-			unreadOnly := req.URL.Query().Get("unread_only") == "true"
-			list, err := r.svc.Webhooks.ListNotifications(req.Context(), pc, unreadOnly)
-			if err != nil {
-				domain.WriteError(w, pc.RequestID, err)
-				return
-			}
-			domain.WriteJSON(w, http.StatusOK, map[string]any{"notifications": list})
-		}))
+		r.mux.HandleFunc("GET /api/v1/notifications", r.withAuth(r.listNotifications))
+		r.mux.HandleFunc("POST /api/v1/notifications/read-all", r.withAuth(r.markAllNotificationsRead))
 		r.mux.HandleFunc("POST /api/v1/notifications/{id}/read", r.withAuth(func(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
 			id, err := uuid.Parse(req.PathValue("id"))
 			if err != nil {
