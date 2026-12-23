@@ -47,7 +47,7 @@ func TestConversationManageToolAdvertisedInRoomsToolset(t *testing.T) {
 	props, _ := manage.InputSchema["properties"].(map[string]any)
 	actionProp, _ := props["action"].(map[string]any)
 	enumVals, _ := actionProp["enum"].([]string)
-	if strings.Join(enumVals, ",") != "create,add_members,remove_member,rename,update_member,update_settings,leave,transfer_owner,dissolve,set_preferences,edit_message,retract_message,create_invite,list_invites,revoke_invite,list_join_requests,approve_join_request,reject_join_request,pin_message,unpin_message,list_events" {
+	if strings.Join(enumVals, ",") != "create,add_members,remove_member,rename,update_member,update_settings,leave,transfer_owner,dissolve,set_preferences,edit_message,retract_message,create_invite,list_invites,revoke_invite,list_join_requests,approve_join_request,reject_join_request,pin_message,unpin_message,list_events,get" {
 		t.Fatalf("conversation_manage action enum = %v", actionProp["enum"])
 	}
 	for _, prop := range []string{"message_id", "body", "reason", "announcement", "description", "avatar_url", "model", "auto_digest", "muted_all", "muted_all_until", "slow_mode_seconds", "archived", "invite_id", "request_id", "requires_approval", "expires_in_seconds", "max_uses", "status", "before", "limit"} {
@@ -84,7 +84,7 @@ func TestConversationManageValidationWithoutDB(t *testing.T) {
 			Params: []byte(`{"name":"conversation_manage","arguments":` + args + `}`),
 		})
 	}
-	if r := call(`{}`); r.Error == nil || !strings.Contains(r.Error.Message, "action must be create, add_members, remove_member, rename, update_member, update_settings, leave, transfer_owner, dissolve, set_preferences, edit_message, retract_message, create_invite, list_invites, revoke_invite, list_join_requests, approve_join_request, reject_join_request, pin_message, unpin_message or list_events") {
+	if r := call(`{}`); r.Error == nil || !strings.Contains(r.Error.Message, "action must be create, add_members, remove_member, rename, update_member, update_settings, leave, transfer_owner, dissolve, set_preferences, edit_message, retract_message, create_invite, list_invites, revoke_invite, list_join_requests, approve_join_request, reject_join_request, pin_message, unpin_message, list_events or get") {
 		t.Fatalf("expected action validation error, got %+v", r.Error)
 	}
 	if r := call(`{"action":"explode"}`); r.Error == nil || !strings.Contains(r.Error.Message, "action must be") {
