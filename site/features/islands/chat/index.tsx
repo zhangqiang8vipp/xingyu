@@ -26,6 +26,7 @@ import {
   setConversationAnnouncement,
   setConversationAutoDigest,
   taskAction,
+  updateMember,
   type AgentProfile,
   type ChatMessage,
   type Conversation,
@@ -103,6 +104,13 @@ function Snippet({ text, q }: { text: string; q: string }) {
 
 function agentMembers(c: Conversation | undefined) {
   return (c?.members ?? []).filter(m => m.member_type === "agent").map(m => m.member_id);
+}
+
+function roleLabel(role: string, t: (zh: string, en: string) => string): string {
+  if (role === "owner") return t("群主", "Owner");
+  if (role === "admin") return t("管理员", "Admin");
+  if (role === "readonly") return t("只读", "Read-only");
+  return t("成员", "Member");
 }
 
 function kindLabel(kind: string, t: (zh: string, en: string) => string): string {
@@ -219,6 +227,11 @@ export default function AgentChat({ demo, locale }: StudioProps) {
   const active = useMemo(() => conversations.find(c => c.id === activeId), [conversations, activeId]);
   useEffect(() => { setAnnounceOpen(false); setAnnounceDraft(""); }, [activeId]);
   const activeAgents = useMemo(() => agentMembers(active), [active]);
+  const activeMembers = active?.members ?? [];
+  const activeHumans = activeMembers.filter(m => m.member_type === "human");
+  const isGroupOwner = active?.kind === "group" && active?.my_role === "owner";
+  const canManageGroup = active?.kind === "group" && (active?.my_role === "owner" || active?.my_role === "admin");
+  const canEditMembers = active?.kind === "dm" || canManageGroup;
   const agentByHandle = useMemo(() => {
     const map = new Map<string, AgentProfile>();
     for (const a of agents) map.set(a.handle.toLowerCase(), a);
@@ -704,10 +717,24 @@ export default function AgentChat({ demo, locale }: StudioProps) {
     }
   }
 
-  async function onRemoveMember(handle: string) {
+  async function onRemoveMember(handle: string, memberType: "agent" | "human" = "agent", label?: string) {
     if (!activeId) return;
+    if (demo) return;
+    if (typeof window !== "undefined" && !window.confirm(t("将 ", "Remove ") + (label || "@" + handle) + t(" 移出群聊？历史消息会保留。", " from this group? Messages are kept."))) return;
     try {
-      await removeMember(activeId, handle, "agent");
+      await removeMember(activeId, handle, memberType);
+      await reloadActiveConversation(activeId);
+    } catch (e) {
+      setError(errText(e));
+    }
+  }
+
+  async function onUpdateMember(memberId: string, patch: { role?: string; muted?: boolean }, label?: string) {
+    if (!activeId || demo) return;
+    if (patch.role === "readonly" && typeof window !== "undefined" && !window.confirm(t("将 ", "Set ") + (label || memberId.slice(0, 8)) + t(" 设为只读成员？只读成员不能发言。", " as read-only? They cannot send messages."))) return;
+    if (patch.muted && typeof window !== "undefined" && !window.confirm(t("禁言 ", "Mute ") + (label || memberId.slice(0, 8)) + t("？禁言期间不能在本群发言，可随时解除。", " in this group? They cannot post until unmuted."))) return;
+    try {
+      await updateMember(activeId, memberId, patch);
       await reloadActiveConversation(activeId);
     } catch (e) {
       setError(errText(e));
@@ -952,21 +979,52 @@ export default function AgentChat({ demo, locale }: StudioProps) {
             >{digesting ? t("沉淀中…", "Digesting…") : t("沉淀为知识", "Save as knowledge")}</button>
           </div>
           <div className="xm-members">
+            {activeHumans.map(m => {
+              const isSelf = !!active?.my_member_id && m.member_id.toLowerCase() === active.my_member_id.toLowerCase();
+              const label = (m.display_name || "").trim() || (isSelf ? t("我", "Me") : m.member_id.slice(0, 8));
+              const mRole = m.role || "member";
+              const manageable = canManageGroup && !isSelf && mRole !== "owner" && !(active?.my_role === "admin" && mRole === "admin");
+              let roleOptions: string[] = [];
+              if (manageable) roleOptions = isGroupOwner ? ["admin", "member", "readonly"] : mRole === "admin" ? [] : ["member", "readonly"];
+              return <span key={"h-" + m.member_id} className={"xm-chip xm-chip-human" + (m.muted ? " is-muted" : "")}>
+                {label}{isSelf ? t("（我）", " (me)") : ""}
+                <em className="xm-chip-role">{roleLabel(mRole, t)}</em>
+                {m.muted && <em className="xm-chip-muted">{t("已禁言", "Muted")}</em>}
+                {manageable && roleOptions.length > 0 && <select
+                  className="xm-chip-select"
+                  value={mRole}
+                  disabled={demo}
+                  title={t("调整角色", "Change role")}
+                  onChange={e => void onUpdateMember(m.member_id, { role: e.target.value }, label)}
+                >
+                  {roleOptions.map(r => <option key={r} value={r}>{roleLabel(r, t)}</option>)}
+                </select>}
+                {manageable && <button
+                  type="button"
+                  className="xm-chip-textbtn"
+                  disabled={demo}
+                  title={m.muted ? t("解除禁言", "Unmute") : t("禁言", "Mute")}
+                  onClick={() => void onUpdateMember(m.member_id, { muted: !m.muted }, label)}
+                >{m.muted ? t("解禁", "Unmute") : t("禁言", "Mute")}</button>}
+                {manageable && <button type="button" disabled={demo} onClick={() => void onRemoveMember(m.member_id, "human", label)} title={t("移出群聊", "Remove from group")} aria-label={t("移出群聊", "Remove")}><Icon name="close" size={11} /></button>}
+              </span>;
+            })}
             {activeAgents.map(h => {
               const a = agentByHandle.get(h.toLowerCase());
               return <span key={h} className="xm-chip">
                 <i className={"xm-chip-dot" + (a?.online ? " is-on" : "")} title={a?.online ? t("在线", "Online") : t("离线", "Offline")} />
                 @{h}
-                {active.kind === "group" && activeAgents.length > 1 && <button onClick={() => void onRemoveMember(h)} title={t("移出会话", "Remove from conversation")} aria-label={t("移出会话", "Remove")}><Icon name="close" size={11} /></button>}
+                {active.kind === "group" && canManageGroup && <button type="button" disabled={demo} onClick={() => void onRemoveMember(h, "agent", "@" + h)} title={t("移出会话", "Remove from conversation")} aria-label={t("移出会话", "Remove")}><Icon name="close" size={11} /></button>}
               </span>;
             })}
-            {active.kind !== "dm" && addableAgents.length > 0 && <span className="xm-add-member">
+            {active.kind !== "dm" && canEditMembers && addableAgents.length > 0 && <span className="xm-add-member">
               <select value={memberPick} onChange={e => setMemberPick(e.target.value)} aria-label={t("添加 Agent", "Add agent")}>
                 <option value="">{t("＋ 添加 Agent", "+ Add agent")}</option>
                 {addableAgents.map(a => <option key={a.handle} value={a.handle}>{a.handle} · {scopeLabel(a)}{a.online ? " · " + t("在线", "online") : ""}</option>)}
               </select>
-              {memberPick && <button onClick={() => void onAddMember()}>{t("加入", "Add")}</button>}
+              {memberPick && <button type="button" onClick={() => void onAddMember()}>{t("加入", "Add")}</button>}
             </span>}
+            {active.kind === "group" && activeHumans.length > 1 && !canManageGroup && <span className="xm-chip-hint">{t("仅群主和管理员可以管理成员角色与禁言。", "Only the group owner and admins can manage roles and mute.")}</span>}
           </div>
         </header>
         {active.kind === "group" && announceOpen && <div className="xm-announce-edit">

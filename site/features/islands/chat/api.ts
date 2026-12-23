@@ -1,6 +1,13 @@
 import { request } from "../studio-kit";
 
-export type ChatMember = { member_type: "human" | "agent"; member_id: string; role: string };
+export type ChatMember = {
+  member_type: "human" | "agent";
+  member_id: string;
+  role: string;
+  display_name?: string;
+  muted?: boolean;
+  muted_until?: string;
+};
 
 export type Conversation = {
   id: string;
@@ -17,6 +24,8 @@ export type Conversation = {
   unread: number;
   auto_digest?: boolean;
   announcement?: string;
+  my_role?: string;
+  my_member_id?: string;
 };
 
 export type AgentProfile = {
@@ -190,6 +199,18 @@ export async function addMember(id: string, memberType: "agent" | "human", membe
     method: "POST",
     body: JSON.stringify({ member_type: memberType, member_id: memberId }),
   });
+}
+
+export async function updateMember(
+  id: string,
+  memberId: string,
+  patch: { role?: string; muted?: boolean; muted_until?: string },
+): Promise<ChatMember> {
+  const res = await request<{ ok: boolean; member: ChatMember }>(
+    "/api/v1/conversations/" + encodeURIComponent(id) + "/members/" + encodeURIComponent(memberId) + "?type=human",
+    { method: "PATCH", body: JSON.stringify(patch) },
+  );
+  return res.member;
 }
 
 export async function removeMember(id: string, memberId: string, memberType: "agent" | "human" = "agent"): Promise<void> {

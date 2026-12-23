@@ -840,3 +840,9 @@
 - live 测试新增禁言段：无限期禁言发言 403、不能禁言自己、过去时间 400、限时禁言返回 `muted_until` 且发言 403、解除禁言后发言恢复 201。
 - 桌面端群聊管理面板：人类成员显示“已禁言”，群主/管理员可对非群主成员点击“禁言/解除禁言”（带确认），操作后刷新成员并 toast 提示。
 - 验证与部署：`go test ./...`、live 会话测试、`node --check` 通过；桌面 release 重建重启；arm64 引擎与 migrator 重建部署（备份 `.bak-mute` / `.bak-0024`），生产已应用 0024。
+
+### 2026-12-23 Web 端群成员角色 / 禁言管理
+
+- Web `api.ts`：`ChatMember` 增加 `display_name` / `muted` / `muted_until`，会话增加 `my_role` / `my_member_id`；新增 `updateMember(id, memberId, {role, muted, muted_until})` 调用 `PATCH /api/v1/conversations/{id}/members/{memberID}?type=human`。
+- Web Agent 台群聊头部成员区：展示人类成员显示名与角色标签（群主/管理员/成员/只读）、当前账号“（我）”、已禁言标签；群主/管理员可调整人类成员角色（群主可任免管理员，管理员仅可切换成员/只读）、禁言/解禁、移出成员；Agent 移出与添加仅对有管理权限者展示；普通成员看到权限说明提示。
+- 校验与部署：`npm run typecheck`、`npm run build` 通过；wrangler 部署成功，最新 Version ID `2830e9e9-0629-4ec0-a480-1a4ea069eccd`；`/studio?view=chat` 返回 200。
