@@ -42,6 +42,12 @@ func (w *WebhookService) CreateWebhook(ctx context.Context, pc *domain.Principal
 	}
 	if len(subscribed) == 0 {
 		subscribed = []string{"document.updated", "publication.published"}
+	} else {
+		normalized, err := NormalizeWebhookEvents(subscribed)
+		if err != nil {
+			return uuid.Nil, "", err
+		}
+		subscribed = normalized
 	}
 	id := domain.NewID()
 	secret := "whsec_" + domain.RandomHex(24)
