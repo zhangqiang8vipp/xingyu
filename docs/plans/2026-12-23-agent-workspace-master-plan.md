@@ -782,3 +782,11 @@
 - `/metrics` 新增 `xingyu_http_route_requests_total{method,route,class}` 与 `xingyu_http_route_duration_ms_{bucket,sum,count}{method,route}`，沿用 10/50/250/1000/+Inf 毫秒分桶；`Router.ServeHTTP` 在既有全局指标之外同步记录路由级指标。
 - 测试：新增 `middleware_metrics_test.go` 覆盖分桶累计、状态分类、`unmatched` 归并，以及经 `http.ServeMux` 匹配后真实路径被归一化为 `/api/v1/conversations/{id}/messages`；`go test ./...` 全绿。
 - 部署与验证：arm64 引擎重建部署（备份 `.bak-route`），容器 healthy；生产通过容器内 `127.0.0.1:8080/metrics` 校验（外部经代理仍返回 404 防止枚举），带 PAT 请求生产会话列表后 `GET /api/v1/conversations` 的 2xx 计数递增到 2。
+
+### 2026-12-23 组织内其他成员 Agent 名册与双端范围视图（用户反馈：不只自己的智能体）
+
+- 引擎 `GET /api/v1/agents`：新增归属字段 `owner_principal_id`、`owner_name` 与范围字段 `scope=mine|org`；合并本租户内 `agent_profiles`、共享 relay 节点与历史发送者。工作区可见（`visibility=workspace`）的同组织其他成员 Agent 全部返回，`private` 仅归属人自己可见；新增 `?scope=all|mine|org` 过滤与响应 `counts {mine,org}`，非法 scope 返回 400，租户隔离保持不变。
+- 单测/live 测试：`conversations_live_test.go` 覆盖本组织同事的 workspace/private 档案、无归属共享档案与 relay 节点，验证同事 Agent 出现在 `scope=org` 且带 `owner_name`、私有 Agent 不泄漏、`scope=mine` 仅返回本人、非法 scope 400、其他租户不可见。`go test ./...` 全绿。
+- 桌面端：Agent 台空态新增「全部 / 我的 Agent / 组织内其他 Agent」范围标签与分组计数，卡片展示「我的 / 组织 · 归属人 / 组织共享」；新对话选择器同步展示 Agent 归属范围。
+- Web 端：新建会话弹窗新增范围筛选（全部 / 我的 / 组织内其他）与归属说明，添加成员下拉同步标注归属；`api.ts` 扩展 `AgentProfile` 字段。
+- 部署验证：arm64 引擎重建部署（备份 `.bak-orgagents`），容器 healthy；生产 `GET /api/v1/agents` 返回 16 个组织共享 Agent（`counts.mine=0, counts.org=16`），`?scope=org` 同样 16 个。桌面 release 重建并重启；Web 已部署，Version ID `434470a9-a19c-41e4-9793-210415f4f0c1`。

@@ -1938,6 +1938,7 @@
     btnChatSearchClose: $("btnChatSearchClose"),
     chatSearchPane: $("chatSearchPane"),
     agentCards: $("agentCards"),
+    agentScopeTabs: $("agentScopeTabs"),
     sideConversations: $("sideConversations"),
     btnRefreshConvs: $("btnRefreshConvs"),
     btnNewChat: $("btnNewChat"),
@@ -1967,6 +1968,7 @@
     convHasMore: false,
     convMoreLoading: false,
     convSeq: 0,
+    agentScope: "all",
     agents: [],
     activeConv: null,
     messages: [],
@@ -2128,24 +2130,71 @@
       W.agentCards.innerHTML = '<div class="ws-error">' + escHtml(wsErr(e)) + "</div>";
     }
   }
-  function renderAgentCards() {
-    W.agentCards.innerHTML = "";
-    const list = ws.agents.filter((a) => a && a.handle);
-    if (!list.length) {
-      W.agentCards.innerHTML = '<div class="ws-loading">还没有接入 Agent。启动本机节点后，CLI 会作为成员出现在这里。</div>';
-      return;
-    }
-    list.forEach((a) => {
+  function agentScopeText(a) {
+    if (a && a.scope === "mine") return "我的";
+    if (a && a.owner_name) return "组织 · " + a.owner_name;
+    return "组织共享";
+  }
+  function renderAgentScopeTabs(all, mine, org) {
+    if (!W.agentScopeTabs) return;
+    W.agentScopeTabs.innerHTML = "";
+    const defs = [["all", "全部", all.length], ["mine", "我的 Agent", mine.length], ["org", "组织内其他 Agent", org.length]];
+    defs.forEach(([key, label, n]) => {
       const b = document.createElement("button");
       b.type = "button";
-      b.className = "agent-card";
-      b.innerHTML =
-        '<span class="agent-avatar">' + escHtml(String(a.handle).slice(0, 2)) + "</span>" +
-        '<span class="agent-card-info"><b>' + escHtml(a.display_name || a.handle) + "</b>" +
-        '<span><i class="agent-dot' + (a.online ? " on" : "") + '"></i>' + escHtml(a.runtime_kind || "agent") + (a.online ? " · 在线" : " · 离线") + "</span></span>";
-      b.addEventListener("click", () => { void startDm(a.handle); });
-      W.agentCards.appendChild(b);
+      b.role = "tab";
+      b.className = "agent-scope-tab" + (ws.agentScope === key ? " is-on" : "");
+      b.setAttribute("aria-selected", ws.agentScope === key ? "true" : "false");
+      b.textContent = label + " · " + n;
+      b.addEventListener("click", () => {
+        ws.agentScope = key;
+        renderAgentCards();
+      });
+      W.agentScopeTabs.appendChild(b);
     });
+  }
+  function renderAgentCards() {
+    W.agentCards.innerHTML = "";
+    const all = ws.agents.filter((a) => a && a.handle);
+    const mine = all.filter((a) => a.scope === "mine");
+    const org = all.filter((a) => a.scope !== "mine");
+    if (!["all", "mine", "org"].includes(ws.agentScope)) ws.agentScope = "all";
+    renderAgentScopeTabs(all, mine, org);
+    if (!all.length) {
+      W.agentCards.innerHTML = '<div class="ws-loading">还没有接入 Agent。启动桌面端 Relay 后，自己与组织成员的 Agent 会出现在这里。</div>';
+      return;
+    }
+    const groups = [];
+    if (ws.agentScope !== "org") groups.push(["我的 Agent", mine]);
+    if (ws.agentScope !== "mine") groups.push(["组织内其他 Agent", org]);
+    let shown = 0;
+    groups.forEach(([label, items]) => {
+      if (!items.length) return;
+      const h = document.createElement("div");
+      h.className = "agent-group-label";
+      h.textContent = label + " · " + items.length;
+      W.agentCards.appendChild(h);
+      items.forEach((a) => {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.className = "agent-card";
+        b.dataset.scope = a.scope || "org";
+        const status = (a.runtime_kind || "agent") + (a.online ? " · 在线" : " · 离线");
+        b.innerHTML =
+          '<span class="agent-avatar">' + escHtml(String(a.handle).slice(0, 2)) + "</span>" +
+          '<span class="agent-card-info"><b>' + escHtml(a.display_name || a.handle) + "</b>" +
+          '<span><i class="agent-dot' + (a.online ? " on" : "") + '"></i>' + escHtml(status) + "</span>" +
+          '<em class="agent-scope-tag">' + escHtml(agentScopeText(a)) + "</em></span>";
+        b.addEventListener("click", () => { void startDm(a.handle); });
+        W.agentCards.appendChild(b);
+        shown++;
+      });
+    });
+    if (!shown) {
+      W.agentCards.innerHTML = '<div class="ws-loading">' +
+        (ws.agentScope === "mine" ? "你还没有登记自己的 Agent；切换到「组织内其他 Agent」看看同事的智能体。" : "组织内暂时没有其他成员的 Agent。") +
+        "</div>";
+    }
   }
   async function startDm(handle) {
     try {
@@ -2955,7 +3004,8 @@
       const b = document.createElement("button");
       b.type = "button";
       b.className = "nc-agent" + (ws.picked.has(a.handle) ? " is-picked" : "");
-      b.innerHTML = '<span class="agent-avatar">' + escHtml(String(a.handle).slice(0, 2)) + "</span><span>" + escHtml(a.display_name || a.handle) + "</span>";
+      b.title = agentScopeText(a);
+      b.innerHTML = '<span class="agent-avatar">' + escHtml(String(a.handle).slice(0, 2)) + '</span><span class="nc-agent-info"><b>' + escHtml(a.display_name || a.handle) + '</b><small>' + escHtml(agentScopeText(a)) + '</small></span>';
       b.addEventListener("click", () => {
         if (ws.picked.has(a.handle)) ws.picked.delete(a.handle); else ws.picked.add(a.handle);
         renderNewChatAgents();

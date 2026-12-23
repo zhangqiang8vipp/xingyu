@@ -78,6 +78,7 @@ func TestConversationLoopLive(t *testing.T) {
 	otherTenantID := domain.NewID()
 	userID := domain.NewID()
 	otherUserID := domain.NewID()
+	colleagueID := domain.NewID()
 	suffix := domain.RandomHex(5)
 	email := "conv-" + suffix + "@xingyu.local"
 	if _, err := adminPool.Exec(ctx, `INSERT INTO tenants (id, slug, name, tenant_type) VALUES ($1, $2, $3, 'personal')`, tenantID, "conv-"+suffix, "Conv Test"); err != nil {
@@ -92,6 +93,9 @@ func TestConversationLoopLive(t *testing.T) {
 	if _, err := adminPool.Exec(ctx, `INSERT INTO principals (id, principal_type, handle, display_name, email) VALUES ($1, 'user', $2, $3, $4)`, otherUserID, "conv-other-"+suffix, "Other", "other-"+email); err != nil {
 		t.Fatalf("insert other principal: %v", err)
 	}
+	if _, err := adminPool.Exec(ctx, `INSERT INTO principals (id, principal_type, handle, display_name, email) VALUES ($1, 'user', $2, $3, $4)`, colleagueID, "colleague-"+suffix, "Colleague", "colleague-"+email); err != nil {
+		t.Fatalf("insert colleague principal: %v", err)
+	}
 	defer func() {
 		for _, tid := range []uuid.UUID{tenantID, otherTenantID} {
 			_ = adminPool.WithTenantTx(ctx, tid, func(tx pgx.Tx) error {
@@ -101,7 +105,7 @@ func TestConversationLoopLive(t *testing.T) {
 				return nil
 			})
 		}
-		_, _ = adminPool.Exec(ctx, `DELETE FROM principals WHERE id = ANY($1)`, []uuid.UUID{userID, otherUserID})
+		_, _ = adminPool.Exec(ctx, `DELETE FROM principals WHERE id = ANY($1)`, []uuid.UUID{userID, otherUserID, colleagueID})
 		_, _ = adminPool.Exec(ctx, `DELETE FROM tenants WHERE id = ANY($1)`, []uuid.UUID{tenantID, otherTenantID})
 	}()
 
@@ -127,9 +131,26 @@ func TestConversationLoopLive(t *testing.T) {
 			return err
 		}
 		_, err := tx.Exec(ctx, `INSERT INTO agent_relay_nodes (tenant_id, node_id, agents, rooms, status, last_seen_at) VALUES ($1, 'test-pc', ARRAY['agy','codex'], ARRAY['xingyu'], 'online', NOW())`, tenantID)
-		return err
+		if err != nil {
+			return err
+		}
+		profiles := []struct {
+			handle, display, owner, visibility string
+		}{
+			{"my-pub", "My Public Agent", userID.String(), "workspace"},
+			{"my-priv", "My Private Agent", userID.String(), "private"},
+			{"org-pub", "Org Public Agent", colleagueID.String(), "workspace"},
+			{"org-priv", "Org Private Agent", colleagueID.String(), "private"},
+			{"org-shared", "Org Shared Agent", "", "workspace"},
+		}
+		for _, p := range profiles {
+			if _, err := tx.Exec(ctx, `INSERT INTO agent_profiles (tenant_id, handle, display_name, owner_principal_id, visibility) VALUES ($1, $2, $3, NULLIF($4, '')::uuid, $5)`, tenantID, p.handle, p.display, p.owner, p.visibility); err != nil {
+				return err
+			}
+		}
+		return nil
 	}); err != nil {
-		t.Fatalf("insert relay node: %v", err)
+		t.Fatalf("insert relay node and profiles: %v", err)
 	}
 
 	catalog, err := components.LoadCoreCatalog()
@@ -150,21 +171,68 @@ func TestConversationLoopLive(t *testing.T) {
 	}
 	otherToken := issueTestPAT(t, ctx, authSvc, otherTenantID, otherUserID, "other")
 
-	// 1. Agents: relay-discovered agents are listed and online.
+	// 1. Agents: the roster includes the caller's own agents plus organization-wide agents
+	// owned by other members and shared relay agents, while hiding other members' private agents.
 	code, body := liveJSON(t, srv, "GET", "/api/v1/agents", token, nil)
 	if code != 200 {
 		t.Fatalf("GET agents = %d %v", code, body)
 	}
-	foundAgy := false
+	agentsByHandle := map[string]map[string]any{}
 	if data, ok := body["data"].([]any); ok {
 		for _, raw := range data {
-			if m, ok := raw.(map[string]any); ok && m["handle"] == "agy" && m["online"] == true {
-				foundAgy = true
+			if m, ok := raw.(map[string]any); ok {
+				if h, ok := m["handle"].(string); ok {
+					agentsByHandle[strings.ToLower(h)] = m
+				}
 			}
 		}
 	}
-	if !foundAgy {
-		t.Fatalf("expected online relay agent agy in %v", body)
+	if agy := agentsByHandle["agy"]; agy == nil || agy["online"] != true || agy["scope"] != "org" {
+		t.Fatalf("expected online org relay agent agy, got %v", agy)
+	}
+	if mine := agentsByHandle["my-pub"]; mine == nil || mine["scope"] != "mine" || mine["owner_principal_id"] != userID.String() {
+		t.Fatalf("expected caller-owned agent my-pub with scope=mine, got %v", mine)
+	}
+	if minePriv := agentsByHandle["my-priv"]; minePriv == nil || minePriv["scope"] != "mine" {
+		t.Fatalf("expected caller's own private agent my-priv, got %v", minePriv)
+	}
+	if org := agentsByHandle["org-pub"]; org == nil || org["scope"] != "org" || org["owner_name"] != "Colleague" {
+		t.Fatalf("expected colleague's workspace agent org-pub with owner name, got %v", org)
+	}
+	if shared := agentsByHandle["org-shared"]; shared == nil || shared["scope"] != "org" {
+		t.Fatalf("expected org shared agent org-shared, got %v", shared)
+	}
+	if _, leaked := agentsByHandle["org-priv"]; leaked {
+		t.Fatalf("colleague private agent must not be listed: %v", agentsByHandle["org-priv"])
+	}
+	counts, _ := body["counts"].(map[string]any)
+	if counts["mine"] != float64(2) || counts["org"] != float64(4) {
+		t.Fatalf("expected counts mine=2 org=4, got %v", counts)
+	}
+
+	code, mineBody := liveJSON(t, srv, "GET", "/api/v1/agents?scope=mine", token, nil)
+	if code != 200 || mineBody["total"] != float64(2) {
+		t.Fatalf("GET agents?scope=mine = %d %v", code, mineBody)
+	}
+	for _, raw := range mineBody["data"].([]any) {
+		if m := raw.(map[string]any); m["scope"] != "mine" {
+			t.Fatalf("scope=mine returned non-mine agent: %v", m)
+		}
+	}
+	code, orgBody := liveJSON(t, srv, "GET", "/api/v1/agents?scope=org", token, nil)
+	if code != 200 || orgBody["total"] != float64(4) {
+		t.Fatalf("GET agents?scope=org = %d %v", code, orgBody)
+	}
+	for _, raw := range orgBody["data"].([]any) {
+		if m := raw.(map[string]any); m["scope"] != "org" {
+			t.Fatalf("scope=org returned non-org agent: %v", m)
+		}
+	}
+	if code, _ := liveJSON(t, srv, "GET", "/api/v1/agents?scope=bogus", token, nil); code != 400 {
+		t.Fatalf("invalid scope status = %d, want 400", code)
+	}
+	if code, otherBody := liveJSON(t, srv, "GET", "/api/v1/agents", otherToken, nil); code != 200 || otherBody["total"] != float64(0) {
+		t.Fatalf("other tenant must not see this tenant's agents: %d %v", code, otherBody)
 	}
 
 	// 2. Create group conversation.

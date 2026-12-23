@@ -26,6 +26,9 @@ export type AgentProfile = {
   runtime_kind: string;
   visibility: string;
   status: string;
+  owner_principal_id?: string;
+  owner_name?: string;
+  scope?: "mine" | "org" | string;
   online: boolean;
   nodes?: string[];
   rooms?: string[];

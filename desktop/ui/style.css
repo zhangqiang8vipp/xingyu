@@ -993,6 +993,11 @@ body { font-size: 13px; }
 .chat-empty-inner { width:min(760px,100%); }
 .chat-empty-inner h1 { margin:8px 0 6px; font-family:var(--serif); font-size:30px; font-weight:600; letter-spacing:.02em; }
 .chat-empty-inner p { margin:0 0 24px; color:var(--ink2); font-size:13px; }
+.agent-scope-tabs { display:flex; flex-wrap:wrap; gap:6px; justify-content:center; margin:12px 0 14px; }
+.agent-scope-tab { padding:5px 11px; border:1px solid var(--line); border-radius:999px; background:transparent; color:var(--ink2); font-size:11.5px; cursor:pointer; }
+.agent-scope-tab:hover { border-color:var(--line-2); color:var(--ink); }
+.agent-scope-tab.is-on { background:var(--ink); border-color:var(--ink); color:var(--paper); }
+.agent-group-label { grid-column:1/-1; margin:4px 0 1px; font-size:11px; letter-spacing:.04em; color:var(--ink3); }
 .agent-cards { display:grid; grid-template-columns:repeat(auto-fill,minmax(170px,1fr)); gap:10px; }
 .agent-card { display:flex; align-items:center; gap:10px; padding:12px; border:1px solid var(--line); border-radius:12px; background:var(--panel); color:var(--ink); cursor:pointer; text-align:left; transition:border-color .14s ease, transform .14s ease; }
 .agent-card:hover { border-color:var(--line-2); transform:translateY(-1px); }
@@ -1000,6 +1005,7 @@ body { font-size: 13px; }
 .agent-card-info { display:flex; flex-direction:column; gap:1px; min-width:0; }
 .agent-card-info b { font-size:12.5px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .agent-card-info span { font-size:10.5px; color:var(--ink3); }
+.agent-scope-tag { margin-top:2px; font-style:normal; font-size:10px; color:var(--ink2); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .agent-dot { width:6px; height:6px; border-radius:99px; background:var(--ink3); display:inline-block; margin-right:4px; }
 .agent-dot.on { background:var(--green); }
 
@@ -1085,6 +1091,9 @@ body { font-size: 13px; }
 .nc-agents { display:grid; grid-template-columns:repeat(auto-fill,minmax(150px,1fr)); gap:8px; max-height:300px; overflow-y:auto; }
 .nc-agent { display:flex; align-items:center; gap:8px; padding:9px 10px; border:1px solid var(--line); border-radius:10px; background:var(--panel); color:var(--ink); font-size:12.5px; cursor:pointer; text-align:left; }
 .nc-agent.is-picked { border-color:var(--ink); background:var(--tint); }
+.nc-agent-info { display:flex; flex-direction:column; min-width:0; gap:1px; }
+.nc-agent-info b { font-size:12.5px; font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.nc-agent-info small { font-size:10.5px; color:var(--ink3); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .nc-hint { font-size:11.5px; color:var(--ink3); }
 /* ---- 会话消息搜索 ---- */
 .chat-search-bar { flex:none; display:flex; align-items:center; gap:8px; padding:10px 24px; border-bottom:1px solid var(--line); background:var(--panel); }

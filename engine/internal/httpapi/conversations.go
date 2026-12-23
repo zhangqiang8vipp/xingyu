@@ -20,19 +20,22 @@ import (
 )
 
 type agentProfileRow struct {
-	ID           uuid.UUID      `json:"id,omitempty"`
-	Handle       string         `json:"handle"`
-	DisplayName  string         `json:"display_name"`
-	AvatarURL    string         `json:"avatar_url,omitempty"`
-	RuntimeKind  string         `json:"runtime_kind"`
-	Capabilities map[string]any `json:"capabilities,omitempty"`
-	Visibility   string         `json:"visibility"`
-	Status       string         `json:"status"`
-	Online       bool           `json:"online"`
-	Nodes        []string       `json:"nodes,omitempty"`
-	Rooms        []string       `json:"rooms,omitempty"`
-	LastSeenAt   string         `json:"last_seen_at,omitempty"`
-	Source       string         `json:"source,omitempty"`
+	ID               uuid.UUID      `json:"id,omitempty"`
+	Handle           string         `json:"handle"`
+	DisplayName      string         `json:"display_name"`
+	AvatarURL        string         `json:"avatar_url,omitempty"`
+	RuntimeKind      string         `json:"runtime_kind"`
+	Capabilities     map[string]any `json:"capabilities,omitempty"`
+	Visibility       string         `json:"visibility"`
+	Status           string         `json:"status"`
+	OwnerPrincipalID string         `json:"owner_principal_id,omitempty"`
+	OwnerName        string         `json:"owner_name,omitempty"`
+	Scope            string         `json:"scope"`
+	Online           bool           `json:"online"`
+	Nodes            []string       `json:"nodes,omitempty"`
+	Rooms            []string       `json:"rooms,omitempty"`
+	LastSeenAt       string         `json:"last_seen_at,omitempty"`
+	Source           string         `json:"source,omitempty"`
 }
 
 func (r *Router) tenantReadOK(w http.ResponseWriter, pc *domain.PrincipalContext, scope string) bool {
@@ -44,11 +47,21 @@ func (r *Router) tenantReadOK(w http.ResponseWriter, pc *domain.PrincipalContext
 }
 
 // listAgents merges declared agent profiles, live relay registrations and historical
-// message senders so the Agent 台 can show every agent that exists on any PC.
+// message senders so the Agent 台 can show the caller's own agents and the rest of the
+// organization's agents (workspace-visible profiles owned by other members + shared relay nodes).
 func (r *Router) listAgents(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
 	if !r.tenantReadOK(w, pc, "knowledge:read") {
 		return
 	}
+	scopeFilter := strings.ToLower(strings.TrimSpace(req.URL.Query().Get("scope")))
+	if scopeFilter == "all" {
+		scopeFilter = ""
+	}
+	if scopeFilter != "" && scopeFilter != "mine" && scopeFilter != "org" {
+		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "scope must be all, mine, or org", nil))
+		return
+	}
+	myID := strings.ToLower(pc.EffectiveUserID().String())
 	byHandle := map[string]*agentProfileRow{}
 	order := make([]string, 0)
 	put := func(row *agentProfileRow) *agentProfileRow {
@@ -56,29 +69,40 @@ func (r *Router) listAgents(w http.ResponseWriter, req *http.Request, pc *domain
 		if existing, ok := byHandle[key]; ok {
 			return existing
 		}
+		if row.Scope == "" {
+			row.Scope = "org"
+		}
 		byHandle[key] = row
 		order = append(order, key)
 		return row
 	}
 	err := r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
 		q, err := tx.Query(req.Context(), `
-			SELECT id, handle, display_name, avatar_url, runtime_kind, capabilities, visibility, status
-			FROM agent_profiles
-			WHERE tenant_id = $1 AND status = 'active'
-			ORDER BY display_name, handle
-		`, pc.TenantID)
+			SELECT a.id, a.handle, a.display_name, a.avatar_url, a.runtime_kind, a.capabilities, a.visibility, a.status,
+			       COALESCE(a.owner_principal_id::text, ''), COALESCE(p.display_name, '')
+			FROM agent_profiles a
+			LEFT JOIN principals p ON p.id = a.owner_principal_id
+			WHERE a.tenant_id = $1 AND a.status = 'active'
+			  AND (a.visibility = 'workspace' OR a.owner_principal_id IS NULL OR LOWER(a.owner_principal_id::text) = $2)
+			ORDER BY a.display_name, a.handle
+		`, pc.TenantID, myID)
 		if err != nil {
 			return err
 		}
 		for q.Next() {
 			var a agentProfileRow
 			var caps []byte
-			if err := q.Scan(&a.ID, &a.Handle, &a.DisplayName, &a.AvatarURL, &a.RuntimeKind, &caps, &a.Visibility, &a.Status); err != nil {
+			if err := q.Scan(&a.ID, &a.Handle, &a.DisplayName, &a.AvatarURL, &a.RuntimeKind, &caps, &a.Visibility, &a.Status, &a.OwnerPrincipalID, &a.OwnerName); err != nil {
 				q.Close()
 				return err
 			}
 			_ = json.Unmarshal(caps, &a.Capabilities)
 			a.Source = "profile"
+			if a.OwnerPrincipalID != "" && strings.EqualFold(a.OwnerPrincipalID, myID) {
+				a.Scope = "mine"
+			} else {
+				a.Scope = "org"
+			}
 			put(&a)
 		}
 		q.Close()
@@ -172,20 +196,38 @@ func (r *Router) listAgents(w http.ResponseWriter, req *http.Request, pc *domain
 		domain.WriteError(w, pc.RequestID, err)
 		return
 	}
+	counts := map[string]int{"mine": 0, "org": 0}
 	out := make([]*agentProfileRow, 0, len(order))
 	for _, k := range order {
 		row := byHandle[k]
 		sort.Strings(row.Nodes)
 		sort.Strings(row.Rooms)
+		if row.Scope == "mine" {
+			counts["mine"]++
+		} else {
+			row.Scope = "org"
+			counts["org"]++
+		}
+		if scopeFilter != "" && row.Scope != scopeFilter {
+			continue
+		}
 		out = append(out, row)
 	}
 	sort.SliceStable(out, func(i, j int) bool {
+		if out[i].Scope != out[j].Scope {
+			return out[i].Scope == "mine"
+		}
 		if out[i].Online != out[j].Online {
 			return out[i].Online
 		}
 		return strings.ToLower(out[i].DisplayName) < strings.ToLower(out[j].DisplayName)
 	})
-	domain.WriteJSON(w, http.StatusOK, map[string]any{"data": out, "total": len(out)})
+	domain.WriteJSON(w, http.StatusOK, map[string]any{
+		"data":   out,
+		"total":  len(out),
+		"counts": counts,
+		"scope":  scopeFilter,
+	})
 }
 
 func appendUnique(dst []string, items ...string) []string {

@@ -34,9 +34,9 @@ import {
 import "./chat.css";
 
 const DEMO_AGENTS: AgentProfile[] = [
-  { handle: "agy", display_name: "agy", runtime_kind: "relay", visibility: "workspace", status: "active", online: true, nodes: ["家里台式机"] },
-  { handle: "codex", display_name: "codex", runtime_kind: "relay", visibility: "workspace", status: "active", online: true, nodes: ["公司电脑"] },
-  { handle: "grok", display_name: "grok", runtime_kind: "relay", visibility: "workspace", status: "active", online: false, source: "history" },
+  { handle: "agy", display_name: "agy", runtime_kind: "relay", visibility: "workspace", status: "active", scope: "mine", online: true, nodes: ["家里台式机"] },
+  { handle: "codex", display_name: "codex", runtime_kind: "relay", visibility: "workspace", status: "active", scope: "org", owner_name: "林晓", online: true, nodes: ["公司电脑"] },
+  { handle: "grok", display_name: "grok", runtime_kind: "relay", visibility: "workspace", status: "active", scope: "org", online: false, source: "history" },
 ];
 
 function errText(e: unknown): string {
@@ -133,6 +133,9 @@ const DEFAULT_FEATURES: FeatureFlags = {
 
 export default function AgentChat({ demo, locale }: StudioProps) {
   const { t } = locale;
+  const scopeLabel = (a: AgentProfile) => a.scope === "mine"
+    ? t("我的", "Mine")
+    : a.owner_name ? t("组织 · ", "Org · ") + a.owner_name : t("组织共享", "Shared");
   const [agents, setAgents] = useState<AgentProfile[]>(demo ? DEMO_AGENTS : []);
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [convCursor, setConvCursor] = useState("");
@@ -161,6 +164,7 @@ export default function AgentChat({ demo, locale }: StudioProps) {
   const [memberPick, setMemberPick] = useState("");
   const [newOpen, setNewOpen] = useState(false);
   const [newKind, setNewKind] = useState<"dm" | "group">("dm");
+  const [newScope, setNewScope] = useState<"all" | "mine" | "org">("all");
   const [newTitle, setNewTitle] = useState("");
   const [newPicked, setNewPicked] = useState<string[]>([]);
   const [newBusy, setNewBusy] = useState(false);
@@ -762,6 +766,13 @@ export default function AgentChat({ demo, locale }: StudioProps) {
     () => agents.filter(a => !activeAgents.some(h => h.toLowerCase() === a.handle.toLowerCase())),
     [agents, activeAgents],
   );
+  const mineCount = useMemo(() => agents.filter(a => a.scope === "mine").length, [agents]);
+  const orgCount = agents.length - mineCount;
+  const scopedAgents = useMemo(() => agents.filter(a => {
+    if (newScope === "mine") return a.scope === "mine";
+    if (newScope === "org") return a.scope !== "mine";
+    return true;
+  }), [agents, newScope]);
 
   function togglePicked(handle: string) {
     setNewPicked(prev => {
@@ -859,7 +870,7 @@ export default function AgentChat({ demo, locale }: StudioProps) {
       {!active ? <div className="xm-hero">
         <span className="xm-hero-ic"><Icon name="chat" size={26} /></span>
         <h3>{t("选择或新建一个会话", "Pick a conversation or start a new one")}</h3>
-        <p>{t("在群聊里 @Agent 派任务，Agent 只读发给自己的消息和广播，不浪费 token。", "Mention an agent in a group chat. Agents only read messages addressed to them plus broadcasts, so tokens stay low.")}</p>
+        <p>{t("在群聊里 @Agent 派任务：既可以找自己的 Agent，也可以找组织内其他成员的 Agent；Agent 只读发给自己的消息和广播，不浪费 token。", "Mention an agent in a group chat — yours or one shared by another organization member. Agents only read messages addressed to them plus broadcasts, so tokens stay low.")}</p>
         <button className="xm-cta" onClick={() => setNewOpen(true)}><Icon name="plus" size={16} />{t("新建会话", "New conversation")}</button>
       </div> : <>
         <header className="xm-main-head">
@@ -908,7 +919,7 @@ export default function AgentChat({ demo, locale }: StudioProps) {
             {active.kind !== "dm" && addableAgents.length > 0 && <span className="xm-add-member">
               <select value={memberPick} onChange={e => setMemberPick(e.target.value)} aria-label={t("添加 Agent", "Add agent")}>
                 <option value="">{t("＋ 添加 Agent", "+ Add agent")}</option>
-                {addableAgents.map(a => <option key={a.handle} value={a.handle}>{a.handle}{a.online ? " · " + t("在线", "online") : ""}</option>)}
+                {addableAgents.map(a => <option key={a.handle} value={a.handle}>{a.handle} · {scopeLabel(a)}{a.online ? " · " + t("在线", "online") : ""}</option>)}
               </select>
               {memberPick && <button onClick={() => void onAddMember()}>{t("加入", "Add")}</button>}
             </span>}
@@ -1103,13 +1114,29 @@ export default function AgentChat({ demo, locale }: StudioProps) {
         </div>
         {newKind === "group" && <input className="xm-field" value={newTitle} onChange={e => setNewTitle(e.target.value)} placeholder={t("群名称（可选）", "Group name (optional)")} />}
         <div className="xm-pick-label">{newKind === "dm" ? t("选择一个 Agent", "Choose one agent") : t("选择加入群聊的 Agent", "Choose agents to add")}</div>
+        <div className="xm-seg xm-agent-scope" role="tablist" aria-label={t("Agent 范围", "Agent scope")}>
+          {([
+            ["all", t("全部", "All"), agents.length],
+            ["mine", t("我的", "Mine"), mineCount],
+            ["org", t("组织内其他", "Org"), orgCount],
+          ] as const).map(([key, label, count]) => (
+            <button key={key} role="tab" aria-selected={newScope === key} className={newScope === key ? "is-on" : ""} onClick={() => setNewScope(key)}>
+              {label} · {count}
+            </button>
+          ))}
+        </div>
         <div className="xm-pick-list">
-          {agents.length === 0 && <div className="xm-empty-list">{t("还没有发现 Agent。先启动桌面端 Relay。", "No agents discovered yet. Start a desktop relay first.")}</div>}
-          {agents.map(a => {
+          {scopedAgents.length === 0 && <div className="xm-empty-list">
+            {newScope === "mine" ? t("你还没有登记自己的 Agent", "You have no personal agents yet")
+              : newScope === "org" ? t("组织内暂时没有其他成员的 Agent", "No agents shared by other organization members yet")
+                : t("还没有发现 Agent。先启动桌面端 Relay。", "No agents discovered yet. Start a desktop relay first.")}
+          </div>}
+          {scopedAgents.map(a => {
             const on = newPicked.some(h => h.toLowerCase() === a.handle.toLowerCase());
+            const detail = [scopeLabel(a), a.nodes && a.nodes.length > 0 ? a.nodes.join(" · ") : a.runtime_kind].filter(Boolean).join(" · ");
             return <button key={a.handle} className={"xm-pick" + (on ? " is-on" : "")} onClick={() => togglePicked(a.handle)}>
               <Avatar name={a.handle} size={28} online={a.online} />
-              <span className="xm-pick-name"><strong>@{a.handle}</strong><small>{a.nodes && a.nodes.length > 0 ? a.nodes.join(" · ") : a.runtime_kind}</small></span>
+              <span className="xm-pick-name"><strong>@{a.handle}</strong><small>{detail}</small></span>
               <i className="xm-pick-check">{on && <Icon name="check" size={13} />}</i>
             </button>;
           })}
