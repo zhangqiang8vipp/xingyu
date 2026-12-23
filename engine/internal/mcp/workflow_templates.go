@@ -28,7 +28,7 @@ func workflowTemplateTools() []ToolDef {
 			Profile: "reader",
 			Toolset: "templates",
 			Description: "Use to browse workflow templates (official built-ins plus your tenant's shared/private templates) before applying one. " +
-				"Pass scope=all|official|org|mine, optional q/category and limit/offset. Returns id/kind/name/description/category/tags/variables/uses; call template_get for the full definition.",
+				"Pass scope=all|official|org|mine, optional q/category, limit is 1..100 (default 50), offset is >= 0. Returns id/kind/name/description/category/tags/variables/uses; call template_get for the full definition.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -162,7 +162,7 @@ func (s *Server) handleTemplateList(ctx context.Context, pc *domain.PrincipalCon
 		Scope    string `json:"scope"`
 		Q        string `json:"q"`
 		Category string `json:"category"`
-		Limit    int    `json:"limit"`
+		Limit    *int   `json:"limit"`
 		Offset   int    `json:"offset"`
 	}
 	_ = json.Unmarshal(raw, &in)
@@ -170,17 +170,14 @@ func (s *Server) handleTemplateList(ctx context.Context, pc *domain.PrincipalCon
 	if !ok {
 		return nil, workflowtpl.ValidationErr("scope must be all, mine, org, or official")
 	}
-	limit := in.Limit
-	if limit <= 0 {
-		limit = 50
+	limit, err := parseMCPLimit(in.Limit, 50, 100)
+	if err != nil {
+		return nil, err
 	}
-	if limit > 100 {
-		limit = 100
+	if in.Offset < 0 {
+		return nil, workflowtpl.ValidationErr("offset must be greater than or equal to 0")
 	}
 	offset := in.Offset
-	if offset < 0 {
-		offset = 0
-	}
 	me := pc.EffectiveUserID()
 	isAdmin := workflowtpl.IsAdmin(pc)
 

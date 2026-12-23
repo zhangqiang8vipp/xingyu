@@ -143,3 +143,38 @@ func TestAnnounceHumanConversationReadDegradesWithoutSSEOrDB(t *testing.T) {
 	s.announceHumanConversationRead(context.Background(), pc, "room-1", "agent:doubao-app", uuid.New(), 0)
 	s.announceHumanConversationRead(context.Background(), nil, "room-1", "user:"+pc.ActorID.String(), uuid.New(), 0)
 }
+
+func TestReadToolsLimitValidation(t *testing.T) {
+	pc := &domain.PrincipalContext{TenantID: uuid.New(), ActorID: uuid.New(), ToolProfiles: []string{"reader", "writer"}}
+	s := &Server{}
+	for _, raw := range []string{`{"room":"r1","limit":0}`, `{"room":"r1","limit":-1}`, `{"room":"r1","limit":51}`, `{"room":"r1","limit":500}`} {
+		if _, err := s.handleRoomRead(context.Background(), pc, json.RawMessage(raw)); err == nil || !strings.Contains(err.Error(), "limit must be between 1 and 50") {
+			t.Fatalf("room_read %s: err = %v, want 400 limit must be between 1 and 50", raw, err)
+		}
+		if _, err := s.handleConversationRead(context.Background(), pc, json.RawMessage(raw)); err == nil || !strings.Contains(err.Error(), "limit must be between 1 and 50") {
+			t.Fatalf("conversation_read %s: err = %v, want 400 limit must be between 1 and 50", raw, err)
+		}
+	}
+	for _, raw := range []string{`{"room":"r1"}`, `{"room":"r1","limit":1}`, `{"room":"r1","limit":50}`} {
+		res, err := s.handleRoomRead(context.Background(), pc, json.RawMessage(raw))
+		if err != nil {
+			t.Fatalf("room_read %s without DB: %v", raw, err)
+		}
+		if m, ok := res.(map[string]any); !ok || m["room"] != "default" {
+			t.Fatalf("room_read %s unexpected result: %#v", raw, res)
+		}
+		if _, err := s.handleConversationRead(context.Background(), pc, json.RawMessage(raw)); err != nil {
+			t.Fatalf("conversation_read %s without DB: %v", raw, err)
+		}
+	}
+	srv := NewServer(nil, nil, nil, nil, nil, nil, nil, nil)
+	for _, tool := range []string{"room_read", "conversation_read"} {
+		resp := srv.Dispatch(context.Background(), pc, RPCRequest{
+			JSONRPC: "2.0", ID: []byte("1"), Method: "tools/call",
+			Params: []byte(`{"name":"` + tool + `","arguments":{"room":"r1","limit":51}}`),
+		})
+		if resp.Error == nil || !strings.Contains(resp.Error.Message, "limit must be between 1 and 50") {
+			t.Fatalf("%s dispatch: expected limit validation error, got %+v", tool, resp.Error)
+		}
+	}
+}

@@ -291,3 +291,37 @@ func toolResultText(resp RPCResponse) string {
 	s, _ := content[0]["text"].(string)
 	return s
 }
+
+func TestTemplateListLimitAndOffsetValidation(t *testing.T) {
+	srv := NewServer(nil, nil, nil, nil, nil, nil, nil, nil)
+	pc := templateTestPC()
+	call := func(args string) RPCResponse {
+		return srv.Dispatch(context.Background(), pc, RPCRequest{
+			JSONRPC: "2.0", ID: []byte("1"), Method: "tools/call",
+			Params: []byte(`{"name":"template_list","arguments":` + args + `}`),
+		})
+	}
+	for _, args := range []string{`{"scope":"official","limit":0}`, `{"scope":"official","limit":-1}`, `{"scope":"official","limit":101}`, `{"scope":"official","limit":500}`} {
+		if resp := call(args); resp.Error == nil || !strings.Contains(resp.Error.Message, "limit must be between 1 and 100") {
+			t.Fatalf("expected limit validation error for %s, got %+v", args, resp.Error)
+		}
+	}
+	if resp := call(`{"scope":"official","offset":-1}`); resp.Error == nil || !strings.Contains(resp.Error.Message, "offset must be greater than or equal to 0") {
+		t.Fatalf("expected offset validation error, got %+v", resp.Error)
+	}
+	var page struct {
+		Templates []map[string]any `json:"templates"`
+		Total     int              `json:"total"`
+		Limit     int              `json:"limit"`
+		Offset    int              `json:"offset"`
+	}
+	if err := json.Unmarshal([]byte(toolResultText(call(`{"scope":"official"}`))), &page); err != nil || page.Limit != 50 || page.Offset != 0 || page.Total != 5 {
+		t.Fatalf("default page = %+v, err = %v", page, err)
+	}
+	if err := json.Unmarshal([]byte(toolResultText(call(`{"scope":"official","limit":1,"offset":2}`))), &page); err != nil || page.Limit != 1 || page.Offset != 2 || len(page.Templates) != 1 {
+		t.Fatalf("paged page = %+v, err = %v", page, err)
+	}
+	if err := json.Unmarshal([]byte(toolResultText(call(`{"scope":"official","limit":100}`))), &page); err != nil || page.Limit != 100 || len(page.Templates) != 5 {
+		t.Fatalf("max page = %+v, err = %v", page, err)
+	}
+}

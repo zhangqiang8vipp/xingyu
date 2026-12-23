@@ -701,7 +701,7 @@ func (s *Server) handleRoomRead(ctx context.Context, pc *domain.PrincipalContext
 		Full            bool   `json:"full"`             // optional: return untruncated bodies & all rooms_meta
 		MaxBodyChars    int    `json:"max_body_chars"`   // optional: per-message rune cap when full=false (default 480)
 		IncludeArchived bool   `json:"include_archived"` // optional: include compacted/archived messages
-		Limit           int    `json:"limit"`
+		Limit           *int   `json:"limit"`
 		Reader          string `json:"reader"`    // optional named read cursor, e.g. "codex-main"
 		Unread          bool   `json:"unread"`    // only messages newer than this reader's saved cursor (oldest first)
 		After           string `json:"after"`     // cursor message id: fetch messages newer than it (ascending)
@@ -717,6 +717,10 @@ func (s *Server) handleRoomRead(ctx context.Context, pc *domain.PrincipalContext
 	if kindFilter != "" && !conversationSearchMessageKinds[kindFilter] {
 		return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "kind must be chat, handoff, decision, question, status, review, dispatch, result, or checkpoint", nil)
 	}
+	limit, limitErr := parseMCPLimit(in.Limit, 15, 50)
+	if limitErr != nil {
+		return nil, limitErr
+	}
 	forAgent := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(in.ForAgent), "@"))
 	readerKey := resolveRoomReaderKey(pc, forAgent, in.Reader)
 	if s.appPool == nil {
@@ -724,9 +728,6 @@ func (s *Server) handleRoomRead(ctx context.Context, pc *domain.PrincipalContext
 	}
 	room := normalizeRoom(in.Room)
 	sessionFilter := strings.TrimSpace(in.Session)
-	if in.Limit <= 0 || in.Limit > 50 {
-		in.Limit = 15
-	}
 	maxBody := in.MaxBodyChars
 	if maxBody <= 0 {
 		maxBody = 480
@@ -786,7 +787,7 @@ func (s *Server) handleRoomRead(ctx context.Context, pc *domain.PrincipalContext
 				FROM picked
 				WHERE m.id = picked.id
 				RETURNING m.id, m.from_agent, m.to_agent, m.to_agents, m.kind, m.status, m.document_id, m.body, m.claimed_by_node, m.metadata, m.created_at
-			`, room, claimFor, kindFilter, nodeID, in.Limit)
+			`, room, claimFor, kindFilter, nodeID, limit)
 			if err != nil {
 				return err
 			}
@@ -907,7 +908,7 @@ func (s *Server) handleRoomRead(ctx context.Context, pc *domain.PrincipalContext
 		if ascQuery {
 			order = "created_at ASC, id ASC"
 		}
-		params = append(params, in.Limit+1)
+		params = append(params, limit+1)
 		limitPlaceholder := fmt.Sprintf("$%d", len(params))
 		rows, err := tx.Query(ctx, fmt.Sprintf(`
 			SELECT id, from_agent, to_agent, to_agents, kind, status, document_id, body, claimed_by_node, target_node, metadata, created_at, COALESCE(client_msg_id, '')
@@ -1009,9 +1010,9 @@ func (s *Server) handleRoomRead(ctx context.Context, pc *domain.PrincipalContext
 		}
 		rows.Close()
 
-		if len(messages) > in.Limit {
+		if len(messages) > limit {
 			hasMore = true
-			messages = messages[:in.Limit]
+			messages = messages[:limit]
 		}
 		if len(messages) > 0 {
 			firstID, _ := messages[0]["id"].(uuid.UUID)

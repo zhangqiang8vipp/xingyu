@@ -199,12 +199,15 @@ func (s *Server) handleConversationRead(ctx context.Context, pc *domain.Principa
 		After          string `json:"after"`
 		Before         string `json:"before"`
 		MarkRead       bool   `json:"mark_read"`
-		Limit          int    `json:"limit"`
+		Limit          *int   `json:"limit"`
 		Compact        bool   `json:"compact"`
 		Full           bool   `json:"full"`
 		MaxBodyChars   int    `json:"max_body_chars"`
 	}
 	if err := json.Unmarshal(raw, &in); err != nil {
+		return nil, err
+	}
+	if _, err := parseMCPLimit(in.Limit, 15, 50); err != nil {
 		return nil, err
 	}
 	room, convID, err := s.resolveConversationRoom(ctx, pc, in.ConversationID, in.Room)
