@@ -1033,3 +1033,12 @@
 - 验证：live 测试新增 model 段（设置/trim/非法值 400：空格、>64、非 ASCII；消息继承；消息显式覆盖；清空后 GET 省略且新消息不带 model）；`go build ./...`、`go vet ./internal/httpapi ./internal/mcp`、`go test ./internal/httpapi ./internal/mcp -count=1`（含 live）全部通过；Web `npm run typecheck` + `npm run build` 通过；`node --check desktop/ui/app.js` 通过。
 - 发布：引擎镜像已重建并重启（`xingyu-engine` healthy，备份 `xingyu-engine.bak-20261223-model`）；Web 已部署（Version ID `594db8a1-468d-4dfd-8f1b-af40d6de14fa`）；桌面 release 已重编并正常重启（无调试端口，CDP 实测 `#btnChatModel` 文本「模型：默认」）。
 - 生产实测（临时群聊 `4a29406a-43e1-466d-9bf6-600a152d854f`）：PATCH 设 `claude-opus-4.5` 200 → GET/列表同值 → 未带模型消息继承 `claude-opus-4.5` → 显式 `gpt-5.2-codex` 覆盖 → 非法值 400 → 清空后新消息无 model → DELETE 200；验证后已按 ID 物理清理 `agent_room_messages` / `agent_room_read_state` / `agent_conversations`，生产 open 会话恢复为 0。
+
+### 2026-12-23 桌面端沉浸式改版（按 `docs/design/2026-12-23-desktop-immersive-redesign-mockup.html`）
+
+- 用户暂停 §12 Backlog，要求先按原型风格改造 UI；本轮完成桌面端（`desktop/ui`）改版，原型文件保持未跟踪不动。
+- 外壳：58px 图标轨 `#railNav`（Agent 台 / 知识库 / 节点 / 快速打开 / 节点设置+运行状态点）+ 272px 会话列表面板（折叠按钮、会话搜索、新对话、项目树）+ 主舞台；节点锚点改为顶部胶囊条 `#nav.node-tabs`；Ctrl+B 专注模式（列表折叠/展开）。
+- 视觉：`:root` 与暗色 token 换为原型调色板；追加覆盖层重做 Hero、聊天气泡、compose 卡片（模型按钮移入底栏 `#btnChatModel.chat-pill`）、知识库三栏衬线阅读、弹层与命令面板、消息入场动画。
+- 交互：`setPrimaryActive` 同步图标轨高亮；会话搜索本地过滤；`renderState` 同步 `#railDot`；未新增任何按钮生命周期之外的接口。
+- 验证：CDP 生产真实登录态走查 7 步（节点/知识库/Hero/群聊线程/模型编辑/专注模式/搜索）0 异常、0 横向溢出，截图与 `report.json` 在 `docs/reviews/evidence/2026-12-23-desktop-immersive/`；细节见 `docs/design/2026-12-23-desktop-immersive-implementation.md`；临时群聊已物理清理；桌面 release 已重编并正常重启。
+- 未覆盖：原型「通讯录」视图（桌面端无联系人数据）、暗色模式截图验证、Web 端同步改版。

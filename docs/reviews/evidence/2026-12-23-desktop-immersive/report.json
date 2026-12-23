@@ -1,0 +1,242 @@
+{
+ "steps": [
+  {
+   "label": "initial-node",
+   "vw": 1920,
+   "vh": 1009,
+   "docOverflowX": 0,
+   "rail": [
+    0,
+    0,
+    58,
+    1009
+   ],
+   "side": [
+    58,
+    0,
+    272,
+    1009
+   ],
+   "main": [
+    330,
+    0,
+    1590,
+    1009
+   ],
+   "railOn": [
+    "node",
+    "node"
+   ],
+   "sideConvs": 1,
+   "chatMsg": 0,
+   "modelPill": "模型：默认",
+   "composeBox": [
+    0,
+    0,
+    0,
+    0
+   ],
+   "viewAgentHidden": true,
+   "viewLibHidden": true,
+   "nodeTabsVisible": "flex"
+  },
+  {
+   "label": "library",
+   "vw": 1920,
+   "vh": 1009,
+   "docOverflowX": 0,
+   "rail": [
+    0,
+    0,
+    58,
+    1009
+   ],
+   "side": [
+    58,
+    0,
+    272,
+    1009
+   ],
+   "main": [
+    330,
+    0,
+    1590,
+    1009
+   ],
+   "railOn": [
+    "library"
+   ],
+   "sideConvs": 1,
+   "chatMsg": 0,
+   "modelPill": "模型：默认",
+   "composeBox": [
+    0,
+    0,
+    0,
+    0
+   ],
+   "viewAgentHidden": true,
+   "viewLibHidden": false,
+   "nodeTabsVisible": "none"
+  },
+  {
+   "label": "agent-hero",
+   "vw": 1920,
+   "vh": 1009,
+   "docOverflowX": 0,
+   "rail": [
+    0,
+    0,
+    58,
+    1009
+   ],
+   "side": [
+    58,
+    0,
+    272,
+    1009
+   ],
+   "main": [
+    330,
+    0,
+    1590,
+    1009
+   ],
+   "railOn": [
+    "chat"
+   ],
+   "sideConvs": 1,
+   "chatMsg": 0,
+   "modelPill": "模型：默认",
+   "composeBox": [
+    0,
+    0,
+    0,
+    0
+   ],
+   "viewAgentHidden": false,
+   "viewLibHidden": true,
+   "nodeTabsVisible": "none"
+  },
+  {
+   "label": "chat-thread",
+   "vw": 1920,
+   "vh": 1009,
+   "docOverflowX": 0,
+   "rail": [
+    0,
+    0,
+    58,
+    1009
+   ],
+   "side": [
+    58,
+    0,
+    272,
+    1009
+   ],
+   "main": [
+    330,
+    0,
+    1590,
+    1009
+   ],
+   "railOn": [
+    "chat"
+   ],
+   "sideConvs": 1,
+   "chatMsg": 3,
+   "modelPill": "模型：claude-opus-4.5",
+   "composeBox": [
+    735,
+    899,
+    780,
+    54
+   ],
+   "viewAgentHidden": false,
+   "viewLibHidden": true,
+   "nodeTabsVisible": "none"
+  },
+  {
+   "label": "chat-model-edit",
+   "vw": 1920,
+   "vh": 1009,
+   "docOverflowX": 0,
+   "rail": [
+    0,
+    0,
+    58,
+    1009
+   ],
+   "side": [
+    58,
+    0,
+    272,
+    1009
+   ],
+   "main": [
+    330,
+    0,
+    1590,
+    1009
+   ],
+   "railOn": [
+    "chat"
+   ],
+   "sideConvs": 1,
+   "chatMsg": 3,
+   "modelPill": "模型：claude-opus-4.5",
+   "composeBox": [
+    735,
+    899,
+    780,
+    54
+   ],
+   "viewAgentHidden": false,
+   "viewLibHidden": true,
+   "nodeTabsVisible": "none"
+  },
+  {
+   "label": "folded",
+   "vw": 1920,
+   "vh": 1009,
+   "docOverflowX": 0,
+   "rail": [
+    0,
+    0,
+    58,
+    1009
+   ],
+   "side": [
+    58,
+    0,
+    0,
+    1009
+   ],
+   "main": [
+    58,
+    0,
+    1862,
+    1009
+   ],
+   "railOn": [
+    "chat"
+   ],
+   "sideConvs": 1,
+   "chatMsg": 3,
+   "modelPill": "模型：claude-opus-4.5",
+   "composeBox": [
+    599,
+    899,
+    780,
+    54
+   ],
+   "viewAgentHidden": false,
+   "viewLibHidden": true,
+   "nodeTabsVisible": "none"
+  }
+ ],
+ "convClicked": "ok",
+ "filterCount": 1,
+ "errors": []
+}

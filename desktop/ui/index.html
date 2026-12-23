@@ -7,31 +7,46 @@
     <link rel="stylesheet" href="./style.css" />
   </head>
   <body>
-    <div class="app">
-      <aside class="side">
-        <div class="brand">
-          <img class="brand-logo" src="./logo.png" alt="" />
-          <div class="brand-text">
-            <b class="serif">星屿</b>
-            <span>本地节点 · 工作台</span>
-          </div>
-        </div>
-
-        <button id="btnNewChat" class="new-chat-btn" type="button">
-          <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14" /></svg>
-          <span>新对话</span>
+    <div class="app" id="app">
+      <aside class="rail" id="railNav" aria-label="主导航">
+        <img class="rail-logo" src="./logo.png" alt="" />
+        <button type="button" data-view="chat" class="is-on" title="Agent 台" aria-label="Agent 台">
+          <svg viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" /></svg>
         </button>
+        <button type="button" data-view="library" title="知识库" aria-label="知识库">
+          <svg viewBox="0 0 24 24"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z" /></svg>
+        </button>
+        <button type="button" data-view="node" title="节点与设置" aria-label="节点与设置">
+          <svg viewBox="0 0 24 24"><path d="M4 13h4l3 7 4-16 3 9h4" /></svg>
+        </button>
+        <button type="button" id="railSearch" title="快速打开 (Ctrl+K)" aria-label="快速打开">
+          <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7" /><path d="M21 21l-4.3-4.3" /></svg>
+        </button>
+        <div class="rail-gap"></div>
+        <button type="button" id="railUnfold" class="rail-unfold" title="展开会话列表 (Ctrl+B)" aria-label="展开会话列表">
+          <svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16" /></svg>
+        </button>
+        <button type="button" data-view="node" class="rail-gear" title="节点与设置" aria-label="节点与设置">
+          <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3" /><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" /></svg>
+          <i class="rail-dot" id="railDot" title="节点运行中"></i>
+        </button>
+      </aside>
 
-        <nav class="nav nav-primary" id="primaryNav">
-          <a href="#viewAgent" data-view="chat" class="is-active">
-            <svg viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" /></svg>
-            <span>Agent 台</span>
-          </a>
-          <a href="#viewLibrary" data-view="library">
-            <svg viewBox="0 0 24 24"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z" /></svg>
-            <span>知识库</span>
-          </a>
-        </nav>
+      <aside class="side" id="sidePanel">
+        <div class="side-top">
+          <div class="side-top-row">
+            <span class="brand-title serif">星屿</span>
+            <span class="brand-sub">本地节点</span>
+            <button id="btnSideFold" class="icon-btn" type="button" title="折叠会话列表 (Ctrl+B)" aria-label="折叠会话列表">
+              <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="4" /><path d="M9 4v16" /></svg>
+            </button>
+          </div>
+          <input id="sideConvSearch" class="side-search" type="search" placeholder="搜索会话…" autocomplete="off" spellcheck="false" />
+          <button id="btnNewChat" class="new-chat-btn" type="button">
+            <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14" /></svg>
+            <span>新对话</span>
+          </button>
+        </div>
 
         <div class="side-list-head">
           <span>最近会话</span>
@@ -39,32 +54,15 @@
         </div>
         <div id="sideConversations" class="side-convs"></div>
 
-        <div class="side-list-head"><span>节点</span></div>
-        <nav class="nav" id="nav">
-          <a href="#secOverview" data-target="secOverview" class="is-active">
-            <svg viewBox="0 0 24 24"><path d="M4 13h4l3 7 4-16 3 9h4" /></svg>
-            <span>概览与连接</span>
-          </a>
-          <div class="side-proj-head">
-            <a href="#secProjects" data-target="secProjects">
-              <svg viewBox="0 0 24 24"><path d="M3.5 7.5a2 2 0 0 1 2-2h4l2 2.2h7a2 2 0 0 1 2 2v7.8a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z" /></svg>
-              <span>项目与目录</span>
-            </a>
-            <button id="sideProjToggle" class="side-proj-fold" type="button" aria-expanded="true" title="折叠项目列表" aria-label="折叠或展开项目列表">▾</button>
-          </div>
-          <div class="side-proj-tools" id="sideProjTools" hidden>
-            <input id="sideProjSearch" type="search" placeholder="搜索项目…" autocomplete="off" spellcheck="false">
-          </div>
-          <div id="sideProjects" class="side-projects"></div>
-          <a href="#secClis" data-target="secClis">
-            <svg viewBox="0 0 24 24"><path d="M4 17l6-5-6-5" /><path d="M12 19h8" /></svg>
-            <span>本机 CLI</span>
-          </a>
-          <a href="#secLogs" data-target="secLogs">
-            <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="4" /><path d="M7 9h4M7 13h7M7 17h5" /></svg>
-            <span>运行日志</span>
-          </a>
-        </nav>
+        <div class="side-list-head side-proj-label"><span>项目</span></div>
+        <div class="side-proj-head">
+          <button id="sideProjToggle" class="side-proj-fold" type="button" aria-expanded="true" title="折叠项目列表" aria-label="折叠或展开项目列表">▾</button>
+          <span class="side-proj-caption">项目与目录</span>
+        </div>
+        <div class="side-proj-tools" id="sideProjTools" hidden>
+          <input id="sideProjSearch" type="search" placeholder="搜索项目…" autocomplete="off" spellcheck="false">
+        </div>
+        <div id="sideProjects" class="side-projects"></div>
 
         <div class="side-foot">
           <button id="btnCmdk" class="side-cmdk-btn" type="button" title="快速打开项目或操作 (Ctrl+K)">
@@ -89,6 +87,12 @@
       </aside>
 
       <main class="main" id="main">
+        <nav class="node-tabs" id="nav" aria-label="节点导航">
+          <a href="#secOverview" data-target="secOverview" class="is-active">概览与连接</a>
+          <a href="#secProjects" data-target="secProjects">项目与目录</a>
+          <a href="#secClis" data-target="secClis">本机 CLI</a>
+          <a href="#secLogs" data-target="secLogs">运行日志</a>
+        </nav>
         <!-- ============ 01 概览与连接 ============ -->
         <section id="secOverview" class="sec">
           <header class="sec-head">
@@ -235,15 +239,16 @@
         <div id="viewAgent" class="ws-view" hidden>
           <section id="chatEmpty" class="chat-empty">
             <div class="chat-empty-inner">
-              <div class="eyebrow">Agent 台</div>
+              <div class="eyebrow">星屿 · 作战室</div>
               <h1 class="serif">今天想和谁一起干活？</h1>
-              <p>选择自己的 Agent 单聊，或从组织内其他成员的 Agent 里挑一位协作；也可以新建群聊并 @ 多个 Agent 派任务。</p>
+              <p>和自己的 Agent 单聊，调组织成员的 Agent 协作，拉真人同事进群；在群聊里 @Agent 派任务，不 @ 则广播给全员。</p>
               <div id="agentScopeTabs" class="agent-scope-tabs" role="tablist" aria-label="Agent 范围"></div>
               <div class="agent-manage-bar">
                 <button id="btnAgentNew" class="mini" type="button">＋ 登记我的 Agent</button>
                 <span class="agent-manage-hint">登记的 Agent 可被组织成员发现并拉进群聊</span>
               </div>
               <div id="agentCards" class="agent-cards"></div>
+              <p class="hero-cta"><kbd>Ctrl</kbd> <kbd>K</kbd> 快速打开 · <kbd>Ctrl</kbd> <kbd>B</kbd> 专注模式 · 输入 <kbd>@</kbd> 定向 Agent</p>
             </div>
           </section>
           <section id="chatThread" class="chat-thread" hidden>
@@ -262,7 +267,6 @@
                 <button id="btnChatMentionOnly" class="mini" type="button" title="只看 @我 和 @全体成员 的消息">@我</button>
                 <button id="btnChatSearch" class="mini" type="button">搜索</button>
                 <button id="btnAutoDigest" class="mini" type="button" title="开启后，结果/决策消息会自动沉淀到知识库">自动沉淀：关</button>
-                <button id="btnChatModel" class="mini" type="button" title="会话默认模型：新消息未单独指定模型时自动带上（点击设置或清空）">模型：默认</button>
                 <button id="btnDigest" class="mini" type="button">沉淀为知识</button>
               </div>
             </header>
@@ -287,10 +291,13 @@
                 <button id="btnChatReplyCancel" type="button" class="mini">取消</button>
               </div>
               <div class="chat-compose-box">
-                <textarea id="chatInput" rows="2" placeholder="输入 @Agent 派任务；不 @ 则广播给全员。Enter 发送，Shift+Enter 换行"></textarea>
-                <button id="btnChatSend" class="chat-send" type="button">发送</button>
+                <textarea id="chatInput" rows="1" placeholder="输入 @Agent 派任务；不 @ 则广播给全员。Enter 发送，Shift+Enter 换行"></textarea>
+                <button id="btnChatSend" class="chat-send" type="button">发送<svg viewBox="0 0 24 24"><path d="M22 2L11 13M22 2l-7 20-4-9-9-4z" /></svg></button>
               </div>
-              <div class="chat-compose-hint">@Agent 定向 · 不 @ 广播 · Agent 只读发给自己的消息与广播</div>
+              <div class="chat-compose-foot">
+                <span class="chat-compose-hint"><kbd>@</kbd> 定向 Agent · <kbd>不 @</kbd> 广播全员 · <kbd>Shift</kbd>+<kbd>Enter</kbd> 换行</span>
+                <button id="btnChatModel" class="chat-pill" type="button" title="会话默认模型：新消息未单独指定模型时自动带上（点击设置或清空）">模型：默认</button>
+              </div>
             </footer>
           </section>
         </div>

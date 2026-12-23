@@ -170,6 +170,8 @@
     if (el.bannerPid.textContent !== pidText) el.bannerPid.textContent = pidText;
 
     el.sideDot.className = "side-dot " + (running ? "" : state.error ? "is-err" : "is-off");
+    const railDot = document.getElementById("railDot");
+    if (railDot) railDot.className = "rail-dot " + (running ? "" : state.error ? "is-err" : "is-off");
     const meta = running ? "节点运行中 · 改动即时保存" : state.error ? "节点未运行" : "节点已停止";
     if (el.sideMetaText.textContent !== meta) el.sideMetaText.textContent = meta;
 
@@ -1994,6 +1996,7 @@
     convHasMore: false,
     convMoreLoading: false,
     convSeq: 0,
+    convQuery: "",
     agentScope: "all",
     agents: [],
     activeConv: null,
@@ -2072,7 +2075,12 @@
   }
 
   function setPrimaryActive(view) {
-    document.querySelectorAll("#primaryNav a").forEach((a) => a.classList.toggle("is-active", a.dataset.view === view));
+    const v = view === "node" ? "" : view;
+    document.querySelectorAll("#primaryNav a").forEach((a) => a.classList.toggle("is-active", a.dataset.view === v));
+    document.querySelectorAll("#railNav button[data-view]").forEach((b) => {
+      const on = v ? b.dataset.view === v : b.dataset.view === "node";
+      b.classList.toggle("is-on", on);
+    });
   }
   function setNodeNavActive(id) {
     document.querySelectorAll("#nav a").forEach((a) => a.classList.toggle("is-active", a.dataset.target === id));
@@ -2446,11 +2454,21 @@
     if (!ws.convs.length) {
       const d = document.createElement("div");
       d.className = "side-conv-empty";
-      d.textContent = "还没有会话，点上方「新对话」开始";
+      d.textContent = ws.convQuery ? "没有匹配的会话" : "还没有会话，点上方「新对话」开始";
       W.sideConversations.appendChild(d);
       return;
     }
-    ws.convs.forEach((c) => {
+    const shownConvs = ws.convQuery
+      ? ws.convs.filter((c) => ((convTitle(c) || "") + " " + (c.last_message || "") + " " + (c.kind || "")).toLowerCase().includes(ws.convQuery))
+      : ws.convs;
+    if (!shownConvs.length) {
+      const d = document.createElement("div");
+      d.className = "side-conv-empty";
+      d.textContent = "没有匹配的会话";
+      W.sideConversations.appendChild(d);
+      return;
+    }
+    shownConvs.forEach((c) => {
       const b = document.createElement("div");
       b.setAttribute("role", "button");
       b.tabIndex = 0;
@@ -5089,6 +5107,47 @@
       ev.stopPropagation();
       void openWorkspace(a.dataset.view || "chat");
     });
+  });
+  /* ---- icon rail (immersive redesign chrome) ---- */
+  function showNodeView() {
+    if (ui.activeWorkspaceRoom) closeSessionWorkspace();
+    exitWorkspace();
+    setPrimaryActive("");
+    setActiveNav("secOverview");
+    if (el.main) el.main.scrollTop = 0;
+  }
+  document.querySelectorAll("#railNav button[data-view]").forEach((b) => {
+    b.addEventListener("click", () => {
+      const v = b.dataset.view;
+      if (v === "node") { showNodeView(); return; }
+      void openWorkspace(v);
+    });
+  });
+  const railSearchBtn = document.getElementById("railSearch");
+  if (railSearchBtn) railSearchBtn.addEventListener("click", () => openCmdk());
+  /* ---- sidebar fold (Ctrl+B) + conversation filter ---- */
+  const appEl = document.getElementById("app");
+  function setListFolded(folded) {
+    if (appEl) appEl.classList.toggle("list-folded", !!folded);
+    try { localStorage.setItem("xy.sideFolded", folded ? "1" : "0"); } catch (_) {}
+  }
+  try {
+    if (localStorage.getItem("xy.sideFolded") === "1" && appEl) appEl.classList.add("list-folded");
+  } catch (_) {}
+  const btnSideFoldEl = document.getElementById("btnSideFold");
+  if (btnSideFoldEl) btnSideFoldEl.addEventListener("click", () => setListFolded(true));
+  const railUnfoldEl = document.getElementById("railUnfold");
+  if (railUnfoldEl) railUnfoldEl.addEventListener("click", () => setListFolded(false));
+  window.addEventListener("keydown", (e) => {
+    if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && (e.key === "b" || e.key === "B")) {
+      e.preventDefault();
+      setListFolded(!(appEl && appEl.classList.contains("list-folded")));
+    }
+  });
+  const sideConvSearchEl = document.getElementById("sideConvSearch");
+  if (sideConvSearchEl) sideConvSearchEl.addEventListener("input", (e) => {
+    ws.convQuery = String(e.target.value || "").trim().toLowerCase();
+    renderSideConvs();
   });
   /* ============================================================ refresh loop */
   async function refresh() {
