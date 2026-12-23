@@ -270,6 +270,7 @@ export default function AgentChat({ demo, locale }: StudioProps) {
   const [agentCaps, setAgentCaps] = useState("{}");
   const [agentBusy, setAgentBusy] = useState(false);
   const [agentErr, setAgentErr] = useState("");
+  const [mentionOnly, setMentionOnly] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const [searchScope, setSearchScope] = useState<"conv" | "all">("conv");
@@ -328,9 +329,9 @@ export default function AgentChat({ demo, locale }: StudioProps) {
 
   // Keep the per-conversation message cache in sync with loaded history and paging cursors.
   useEffect(() => {
-    if (!activeId || msgOwnerRef.current !== activeId) return;
+    if (!activeId || mentionOnly || msgOwnerRef.current !== activeId) return;
     putMsgCache(activeId, messages, msgCursor, msgHasMore);
-  }, [activeId, messages, msgCursor, msgHasMore, putMsgCache]);
+  }, [activeId, mentionOnly, messages, msgCursor, msgHasMore, putMsgCache]);
 
   const active = useMemo(() => conversations.find(c => c.id === activeId), [conversations, activeId]);
   useEffect(() => { setAnnounceOpen(false); setAnnounceDraft(""); setProfileOpen(false); setProfileErr(""); setInvitesOpen(false); setInviteNote(""); setInviteErr(""); setHumanQuery(""); setHumanResults([]); setHumanErr(""); setMembersOpen(false); setQrInviteId(""); setReplyTarget(null); }, [activeId]);
@@ -606,6 +607,7 @@ export default function AgentChat({ demo, locale }: StudioProps) {
   const selectConversation = useCallback(async (id: string) => {
     activeIdRef.current = id;
     setActiveId(id);
+    setMentionOnly(false);
     setSearchOpen(false);
     setTasksOpen(false);
     setSearchQuery("");
@@ -669,13 +671,43 @@ export default function AgentChat({ demo, locale }: StudioProps) {
     }
   }, [demo, scrollToBottom]);
 
+  const toggleMentionOnly = useCallback(async () => {
+    if (!activeId || demo || msgLoading) return;
+    if (mentionOnly) {
+      await selectConversation(activeId);
+      return;
+    }
+    setMentionOnly(true);
+    setSearchOpen(false);
+    setTasksOpen(false);
+    setError("");
+    setReplyTarget(null);
+    stickBottomRef.current = true;
+    setMsgLoading(true);
+    setMsgHasMore(false);
+    setMsgCursor("");
+    setMessages([]);
+    try {
+      const page = await listMessages(activeId, { limit: 60, mention: "me" });
+      if (activeIdRef.current !== activeId) return;
+      setMessages([...page.data].reverse());
+      setMsgHasMore(page.has_more);
+      setMsgCursor(page.next_cursor);
+      scrollToBottom();
+    } catch (e) {
+      setError(errText(e));
+    } finally {
+      if (activeIdRef.current === activeId) setMsgLoading(false);
+    }
+  }, [activeId, demo, mentionOnly, msgLoading, scrollToBottom, selectConversation]);
+
   const loadOlderMessages = useCallback(async () => {
     if (demo || !activeId || !msgHasMore || !msgCursor || msgOlderLoading) return;
     setMsgOlderLoading(true);
     const el = listRef.current;
     const prevHeight = el?.scrollHeight ?? 0;
     try {
-      const page = await listMessages(activeId, { before: msgCursor, limit: 50 });
+      const page = await listMessages(activeId, { before: msgCursor, limit: 50, ...(mentionOnly ? { mention: "me" as const } : {}) });
       setMessages(prev => {
         const ids = new Set(prev.map(m => m.id));
         return [...page.data.filter(m => !ids.has(m.id)).reverse(), ...prev];
@@ -690,15 +722,16 @@ export default function AgentChat({ demo, locale }: StudioProps) {
     } finally {
       setMsgOlderLoading(false);
     }
-  }, [activeId, demo, msgCursor, msgHasMore, msgOlderLoading]);
+  }, [activeId, demo, mentionOnly, msgCursor, msgHasMore, msgOlderLoading]);
 
   const syncLatest = useCallback(async (id: string) => {
     if (!id) return;
     const latest = latestIdRef.current;
     try {
+      const mentionOpts = mentionOnly ? { mention: "me" as const } : {};
       const page = latest
-        ? await listMessages(id, { after: latest, limit: 100 })
-        : await listMessages(id, { limit: 60 });
+        ? await listMessages(id, { after: latest, limit: 100, ...mentionOpts })
+        : await listMessages(id, { limit: 60, ...mentionOpts });
       if (activeIdRef.current !== id || page.data.length === 0) return;
       setMessages(prev => {
         const seen = new Set(prev.map(m => m.id));
@@ -712,7 +745,7 @@ export default function AgentChat({ demo, locale }: StudioProps) {
     } catch {
       /* ignore transient refresh errors */
     }
-  }, [scrollToBottom]);
+  }, [mentionOnly, scrollToBottom]);
 
   // SSE drives live updates; the interval below is only a slow fallback when the stream drops.
   useEffect(() => {
@@ -784,7 +817,11 @@ export default function AgentChat({ demo, locale }: StudioProps) {
         setMessages(next);
       } else {
         const msg = await postMessage(activeId, { body: text, ...(replyTo ? { reply_to_id: replyTo.id } : {}) });
-        setMessages(prev => (prev.some(m => m.id === msg.id) ? prev : [...prev, msg]));
+        if (mentionOnly) {
+          await syncLatest(activeId);
+        } else {
+          setMessages(prev => (prev.some(m => m.id === msg.id) ? prev : [...prev, msg]));
+        }
         void refreshConversations();
       }
       setInput("");
@@ -797,7 +834,7 @@ export default function AgentChat({ demo, locale }: StudioProps) {
     } finally {
       setSending(false);
     }
-  }, [active, activeId, demo, input, refreshConversations, replyTarget, scrollToBottom, sending]);
+  }, [active, activeId, demo, input, mentionOnly, refreshConversations, replyTarget, scrollToBottom, sending, syncLatest]);
 
   const runTask = useCallback(async (messageId: string, action: TaskAction) => {
     if (!activeId || taskBusy) return;
@@ -1595,6 +1632,11 @@ export default function AgentChat({ demo, locale }: StudioProps) {
               title={t("全员禁言：仅群主和管理员可发言", "Mute all members except owner/admin")}
               onClick={() => void onToggleGroupMute()}
             >{active.muted_all && (!active.muted_all_until || new Date(active.muted_all_until).getTime() > Date.now()) ? t("解除全员禁言", "Unmute all") : t("全员禁言", "Mute all")}</button>}
+            {!demo && <button
+              className={"xm-digest-btn" + (mentionOnly ? " is-on" : "")}
+              title={t("只看 @我 和 @全体成员 的消息", "Show only messages that mention me or everyone")}
+              onClick={() => void toggleMentionOnly()}
+            >{mentionOnly ? t("查看全部", "Show all") : t("@我", "@Me")}</button>}
             {features.conv_tasks && <button
               className={"xm-digest-btn" + (tasksOpen ? " is-on" : "")}
               disabled={demo}
@@ -1924,7 +1966,9 @@ export default function AgentChat({ demo, locale }: StudioProps) {
           {msgLoading && <div className="xm-msg-skel">{[0, 1, 2].map(i => <div key={i} className={"xm-skel-bubble" + (i % 2 ? " is-right" : "")}><i className="xm-skel-line" style={{ width: "70%" }} /><i className="xm-skel-line" style={{ width: "45%" }} /></div>)}</div>}
           {!msgLoading && messages.length === 0 && <div className="xm-empty-thread">
             <Icon name="chat" size={22} />
-            <p>{active.kind === "dm" ? t("给这个 Agent 发第一条消息", "Send the first message to this agent") : t("在下面输入 @Agent 派任务，或不 @ 直接广播", "Type @agent to dispatch, or send without @ to broadcast")}</p>
+            <p>{mentionOnly
+              ? t("还没有 @你 或 @全体成员 的消息", "No messages mention you or everyone yet")
+              : active.kind === "dm" ? t("给这个 Agent 发第一条消息", "Send the first message to this agent") : t("在下面输入 @Agent 派任务，或不 @ 直接广播", "Type @agent to dispatch, or send without @ to broadcast")}</p>
           </div>}
           {!msgLoading && messages.map((m, idx) => {
             const mine = m.from_agent === "human";

@@ -979,6 +979,52 @@ func TestConversationLoopLive(t *testing.T) {
 	if code, _ := liveJSON(t, srv, "PATCH", memberPath+"?type=human", token, map[string]any{"role": "member"}); code != 200 {
 		t.Fatalf("demote admin after @all = %d", code)
 	}
+	// @me filter: a human member named via @handle sees it in mention=me; @all messages count for everyone.
+	pingBody := "ping-colleague " + suffix
+	code, pingResp := liveJSON(t, srv, "POST", "/api/v1/conversations/"+roleGroupID+"/messages", token, map[string]any{"body": "@colleague-" + suffix + " " + pingBody})
+	if code != 201 {
+		t.Fatalf("human @mention post = %d %v", code, pingResp)
+	}
+	pingData, _ := pingResp["data"].(map[string]any)
+	pingID, _ := pingData["id"].(string)
+	if pingID == "" {
+		t.Fatalf("human @mention response missing id: %v", pingResp)
+	}
+	if code, _ := liveJSON(t, srv, "GET", "/api/v1/conversations/"+roleGroupID+"/messages?mention=all", token, nil); code != 400 {
+		t.Fatalf("invalid mention filter = %d, want 400", code)
+	}
+	if code, colPage := liveJSON(t, srv, "GET", "/api/v1/conversations/"+roleGroupID+"/messages?limit=100&mention=me", colleagueToken, nil); code != 200 {
+		t.Fatalf("colleague mention=me = %d %v", code, colPage)
+	} else {
+		foundPing, foundAll, leaked := false, false, false
+		for _, raw := range colPage["data"].([]any) {
+			m := raw.(map[string]any)
+			id, _ := m["id"].(string)
+			body, _ := m["body"].(string)
+			if id == pingID || strings.Contains(body, pingBody) {
+				foundPing = true
+			}
+			if strings.Contains(body, "admin notice") || strings.Contains(body, "开会") {
+				foundAll = true
+			}
+			if strings.Contains(body, "unmuted post ok") {
+				leaked = true
+			}
+		}
+		if !foundPing || !foundAll || leaked {
+			t.Fatalf("colleague mention=me unexpected: ping=%v all=%v leaked=%v page=%v", foundPing, foundAll, leaked, colPage)
+		}
+	}
+	if code, ownerPage := liveJSON(t, srv, "GET", "/api/v1/conversations/"+roleGroupID+"/messages?limit=100&mention=me", token, nil); code != 200 {
+		t.Fatalf("owner mention=me = %d %v", code, ownerPage)
+	} else {
+		for _, raw := range ownerPage["data"].([]any) {
+			m := raw.(map[string]any)
+			if id, _ := m["id"].(string); id == pingID {
+				t.Fatalf("owner mention=me leaked colleague mention: %v", m)
+			}
+		}
+	}
 	// Group-wide mute: owner/admin can mute everyone except themselves; regular members are blocked until unmuted.
 	if code, _ := liveJSON(t, srv, "PATCH", "/api/v1/conversations/"+roleGroupID, colleagueToken, map[string]any{"muted_all": true}); code != 403 {
 		t.Fatalf("member muting all = %d, want 403", code)

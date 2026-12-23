@@ -963,3 +963,11 @@
 - Web：消息操作区新增「回复」按钮；发送前在输入框上方显示回复条（可取消 / Esc 关闭）；消息气泡上方渲染引用块（作者 + 原文摘要，点击平滑滚动并高亮原消息；原消息未加载时提示）；发送时携带 `reply_to_id` 并在成功后清空回复目标；`postMessage` 入参新增 `reply_to_id`；适配 demo 本地消息。
 - 桌面端：消息元信息新增「回复」按钮；输入区上方 `#chatReplyBar` 回复条 + 「取消」按钮；气泡上方 `chat-quote` 引用块与点击跳转高亮；切换会话自动清空回复目标；`sendChat` 携带 `reply_to_id`。
 - 验证与部署：`node --check app.js` 通过；`npm run typecheck`、`npm run build` 通过；站点已发布（Version ID `0f7da52b-c4bd-4d6c-9046-f2050d64e0ac`，生产 `/studio?view=chat` 200）；桌面 release 重建并重启（新 PID 408696，exe 12:20:02）。
+
+### 2026-12-23 「@我」消息过滤（引擎 + Web + 桌面端）
+
+- 引擎：`GET /api/v1/conversations/{id}/messages` 新增 `mention=me` 过滤参数（其他值返回 400 `mention must be me`），命中 `metadata.mention_all=true` 或 `metadata.mention_users` 包含当前用户；发送消息时按活跃人类成员的 `principals.handle` 与显式 UUID/handle 解析人类提及并写入 `metadata.mention_users`，不进入 Agent `mentions` 收件人路由。无需迁移。
+- 测试：`go test ./... -count=1` 全绿；`XINGYU_LIVE_DB_TEST=1 go test ./internal/httpapi -run TestConversationLoopLive` 通过，覆盖同事可见定向 @ 与 @all、群主不可见同事专属提及、非法 `mention` 参数 400。OpenAPI 描述同步。
+- Web：会话操作区新增「@我 / 查看全部」开关；过滤态独立拉取与分页，不覆盖普通消息缓存，SSE/轮询同步与发送后刷新均携带 `mention=me`，空态提示「还没有 @你 或 @全体成员 的消息」。`npm run typecheck`、`npm run build` 通过并发布 Version ID `f22fe480-a013-41b5-9ac1-fe9ef8f74afd`，`/studio?view=chat` 返回 200。
+- 桌面端：聊天头部新增 `#btnChatMentionOnly` 开关与过滤态空文案；`loadMessages` / `loadOlderChatMessages` 携带 `mention=me`，过滤态不写普通会话缓存，切会话自动复位。`node --check app.js` 与 `cargo build --release --offline` 通过，已重启 PID 34732（exe 13:27:42）。
+- 部署：生产引擎 arm64 交叉编译上传，旧二进制备份 `xingyu-engine.bak-mentionme`，容器重建后 `/readyz` healthy（迁移仍为 0001–0026），生产 OpenAPI 已包含 `mention=me` 描述。

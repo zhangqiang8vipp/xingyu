@@ -1935,6 +1935,7 @@
     btnDigest: $("btnDigest"),
     btnAutoDigest: $("btnAutoDigest"),
     btnChatMembers: $("btnChatMembers"),
+    btnChatMentionOnly: $("btnChatMentionOnly"),
     btnChatSearch: $("btnChatSearch"),
     btnChatTasks: $("btnChatTasks"),
     chatTasksPane: $("chatTasksPane"),
@@ -2000,6 +2001,7 @@
     msgHasMore: false,
     msgCursor: "",
     msgOlderLoading: false,
+    mentionOnly: false,
     msgCache: new Map(),
     replyTarget: null,
     sending: false,
@@ -2539,7 +2541,7 @@
   }
   const MSG_CACHE_MAX = 8;
   function cacheActiveMessages() {
-    if (!ws.messagesConvId) return;
+    if (!ws.messagesConvId || ws.mentionOnly) return;
     ws.msgCache.delete(ws.messagesConvId);
     ws.msgCache.set(ws.messagesConvId, {
       messages: ws.messages.slice(),
@@ -2569,6 +2571,8 @@
     W.chatEmpty.hidden = true;
     W.chatThread.hidden = false;
     W.chatDigestNote.hidden = true;
+    ws.mentionOnly = false;
+    updateChatMentionButton();
     clearReplyTarget();
     closeChatSearch();
     closeChatTasks();
@@ -2586,9 +2590,40 @@
     try { await studio("POST", "/conversations/" + encodeURIComponent(id) + "/read", newest ? { message_id: newest } : {}); } catch (_) {}
     if (!silent) setTimeout(() => W.chatInput.focus(), 30);
   }
+  function updateChatMentionButton() {
+    if (!W.btnChatMentionOnly) return;
+    W.btnChatMentionOnly.textContent = ws.mentionOnly ? "查看全部" : "@我";
+    W.btnChatMentionOnly.classList.toggle("strong", !!ws.mentionOnly);
+    W.btnChatMentionOnly.title = ws.mentionOnly ? "返回全部消息" : "只看 @我 和 @全体成员 的消息";
+  }
+  async function toggleChatMentionOnly() {
+    const c = ws.activeConv;
+    if (!c || ws.msgSeq === undefined) return;
+    const id = c.id;
+    ws.mentionOnly = !ws.mentionOnly;
+    updateChatMentionButton();
+    closeChatSearch();
+    closeChatTasks();
+    clearReplyTarget();
+    ws.messages = [];
+    ws.messagesConvId = id;
+    ws.msgCursor = "";
+    ws.msgHasMore = false;
+    ws.msgOlderLoading = false;
+    if (!ws.mentionOnly) {
+      const cached = restoreCachedMessages(id);
+      if (cached) {
+        renderMessages();
+        W.chatMessages.scrollTop = W.chatMessages.scrollHeight;
+      }
+    }
+    await loadMessages(id, !ws.mentionOnly && ws.messages.length > 0);
+    W.chatMessages.scrollTop = W.chatMessages.scrollHeight;
+  }
   function renderChatHeader() {
     const c = ws.activeConv;
     if (!c) return;
+    updateChatMentionButton();
     W.chatTitle.textContent = convTitle(c);
     if (W.chatAvatar) {
       const av = c.kind === "group" ? String(c.avatar_url || "").trim() : "";
@@ -2693,7 +2728,8 @@
     const showSkeleton = ws.messagesConvId !== id;
     if (showSkeleton && ws.activeConv && ws.activeConv.id === id) renderMessageSkeleton();
     try {
-      const res = await studio("GET", "/conversations/" + encodeURIComponent(id) + "/messages?limit=80");
+      const mentionQuery = ws.mentionOnly ? "&mention=me" : "";
+      const res = await studio("GET", "/conversations/" + encodeURIComponent(id) + "/messages?limit=80" + mentionQuery);
       if (!ws.activeConv || ws.activeConv.id !== id) return;
       if (ws.msgSeq !== seq) return;
       W.chatMessages.removeAttribute("aria-busy");
@@ -2763,7 +2799,8 @@
     const prevHeight = el.scrollHeight;
     const prevTop = el.scrollTop;
     try {
-      const res = await studio("GET", "/conversations/" + encodeURIComponent(id) + "/messages?limit=50&before=" + encodeURIComponent(ws.msgCursor));
+      const mentionQuery = ws.mentionOnly ? "&mention=me" : "";
+      const res = await studio("GET", "/conversations/" + encodeURIComponent(id) + "/messages?limit=50&before=" + encodeURIComponent(ws.msgCursor) + mentionQuery);
       if (!ws.activeConv || ws.activeConv.id !== id) return;
       const older = (Array.isArray(res.data) ? res.data : []).slice().reverse();
       const seen = new Set(ws.messages.map((m) => m.id));
@@ -2823,7 +2860,9 @@
     if (!ws.messages.length) {
       const d = document.createElement("div");
       d.className = "chat-empty-thread";
-      d.textContent = "还没有消息。在下方输入 @Agent 派任务，或不 @ 直接广播给全员。";
+      d.textContent = ws.mentionOnly
+        ? "还没有 @你 或 @全体成员 的消息。"
+        : "还没有消息。在下方输入 @Agent 派任务，或不 @ 直接广播给全员。";
       W.chatMessages.appendChild(d);
       return;
     }
@@ -4249,6 +4288,7 @@
     });
   }
   W.btnChatTasks.addEventListener("click", () => { if (ws.tasks.open) closeChatTasks(); else openChatTasks(); });
+  if (W.btnChatMentionOnly) W.btnChatMentionOnly.addEventListener("click", () => { void toggleChatMentionOnly(); });
   if (W.btnChatReplyCancel) W.btnChatReplyCancel.addEventListener("click", () => { clearReplyTarget(); W.chatInput.focus(); });
   W.btnChatSearch.addEventListener("click", () => {
     if (!ws.activeConv) return;

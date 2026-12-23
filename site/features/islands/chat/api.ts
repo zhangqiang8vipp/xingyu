@@ -359,11 +359,12 @@ export async function deleteConversation(id: string): Promise<void> {
 
 export async function listMessages(
   id: string,
-  opts: { before?: string; after?: string; limit?: number } = {},
+  opts: { before?: string; after?: string; limit?: number; mention?: "me" } = {},
 ): Promise<MessagePage> {
   const q = new URLSearchParams({ limit: String(opts.limit ?? 50) });
   if (opts.before) q.set("before", opts.before);
   if (opts.after) q.set("after", opts.after);
+  if (opts.mention) q.set("mention", opts.mention);
   return request<MessagePage>("/api/v1/conversations/" + encodeURIComponent(id) + "/messages?" + q.toString());
 }
 

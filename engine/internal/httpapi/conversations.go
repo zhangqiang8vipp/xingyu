@@ -1128,6 +1128,11 @@ func (r *Router) listConversationMessages(w http.ResponseWriter, req *http.Reque
 	q := req.URL.Query()
 	before := strings.TrimSpace(q.Get("before"))
 	after := strings.TrimSpace(q.Get("after"))
+	mention := strings.TrimSpace(q.Get("mention"))
+	if mention != "" && mention != "me" {
+		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "mention must be me", nil))
+		return
+	}
 	limit := 50
 	if raw := strings.TrimSpace(q.Get("limit")); raw != "" {
 		var n int
@@ -1178,6 +1183,11 @@ func (r *Router) listConversationMessages(w http.ResponseWriter, req *http.Reque
 			}
 			where += " AND (created_at, id) < ($3, $4)"
 			args = append(args, at, id)
+		}
+		if mention == "me" {
+			// @me view: messages that mention all members or explicitly name the caller.
+			args = append(args, fmt.Sprintf(`["%s"]`, pc.EffectiveUserID().String()))
+			where += fmt.Sprintf(" AND (COALESCE((metadata->>'mention_all')::boolean, FALSE) = TRUE OR COALESCE(metadata->'mention_users', '[]'::jsonb) @> $%d::jsonb)", len(args))
 		}
 		order := "DESC"
 		if ascMode {
@@ -1776,6 +1786,7 @@ func (r *Router) postConversationMessage(w http.ResponseWriter, req *http.Reques
 		}
 		members := make([]conversationMemberRow, 0)
 		agentHandles := make([]string, 0)
+		humanIDs := make([]uuid.UUID, 0)
 		for rows.Next() {
 			var m conversationMemberRow
 			if err := rows.Scan(&m.Type, &m.ID, &m.Role); err != nil {
@@ -1785,11 +1796,46 @@ func (r *Router) postConversationMessage(w http.ResponseWriter, req *http.Reques
 			members = append(members, m)
 			if m.Type == "agent" {
 				agentHandles = append(agentHandles, m.ID)
+			} else if m.Type == "human" {
+				if uid, uerr := uuid.Parse(m.ID); uerr == nil {
+					humanIDs = append(humanIDs, uid)
+				}
 			}
 		}
 		rows.Close()
 		if err := rows.Err(); err != nil {
 			return err
+		}
+		// Human members are addressable by @handle (e.g. @zhang) for the "@me" message filter.
+		humanHandles := make([]string, 0)
+		humanHandleToID := map[string]string{}
+		humanIDSet := map[string]bool{}
+		if len(humanIDs) > 0 {
+			hrows, herr := tx.Query(req.Context(), `
+				SELECT id, COALESCE(handle, '') FROM principals
+				WHERE id = ANY($1) AND principal_type = 'user' AND status = 'active'
+			`, humanIDs)
+			if herr != nil {
+				return herr
+			}
+			for hrows.Next() {
+				var hid uuid.UUID
+				var handle string
+				if err := hrows.Scan(&hid, &handle); err != nil {
+					hrows.Close()
+					return err
+				}
+				id := hid.String()
+				humanIDSet[id] = true
+				if h := strings.ToLower(strings.TrimSpace(handle)); h != "" {
+					humanHandleToID[h] = id
+					humanHandles = append(humanHandles, h)
+				}
+			}
+			hrows.Close()
+			if err := hrows.Err(); err != nil {
+				return err
+			}
 		}
 		mentions := normalizeMentions(append([]string{}, in.Mentions...))
 		for _, m := range extractMentions(body, agentHandles) {
@@ -1808,11 +1854,37 @@ func (r *Router) postConversationMessage(w http.ResponseWriter, req *http.Reques
 		if r.featureOnFor(req.Context(), pc, FeatureConvMentionGuard) {
 			mentions = restrictMentionsToMembers(mentions, agentHandles)
 		}
+		// Resolve human mentions separately so they never become agent recipients.
+		mentionUsers := make([]string, 0)
+		seenMentionUser := map[string]bool{}
+		addMentionUser := func(id string) {
+			if id != "" && !seenMentionUser[id] {
+				seenMentionUser[id] = true
+				mentionUsers = append(mentionUsers, id)
+			}
+		}
+		for _, raw := range in.Mentions {
+			v := strings.ToLower(strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(raw), "@")))
+			if id, ok := humanHandleToID[v]; ok {
+				addMentionUser(id)
+			}
+			if humanIDSet[v] {
+				addMentionUser(v)
+			}
+		}
+		for _, h := range extractMentions(body, humanHandles) {
+			if id, ok := humanHandleToID[strings.ToLower(h)]; ok {
+				addMentionUser(id)
+			}
+		}
 		toAgent, toAgents := resolveConversationRecipients(c.Kind, in.ToAgent, in.ToAgents, in.Broadcast, mentions, members)
 		replyTo := strings.TrimSpace(in.ReplyToID)
 		meta := map[string]any{}
 		if mentionAllActive {
 			meta["mention_all"] = true
+		}
+		if len(mentionUsers) > 0 {
+			meta["mention_users"] = mentionUsers
 		}
 		if replyTo != "" {
 			meta["reply_to_id"] = replyTo
