@@ -46,10 +46,10 @@ func TestConversationManageToolAdvertisedInRoomsToolset(t *testing.T) {
 	props, _ := manage.InputSchema["properties"].(map[string]any)
 	actionProp, _ := props["action"].(map[string]any)
 	enumVals, _ := actionProp["enum"].([]string)
-	if strings.Join(enumVals, ",") != "create,add_members,remove_member,rename,update_member,leave,transfer_owner,dissolve,set_preferences,edit_message,retract_message" {
+	if strings.Join(enumVals, ",") != "create,add_members,remove_member,rename,update_member,update_settings,leave,transfer_owner,dissolve,set_preferences,edit_message,retract_message" {
 		t.Fatalf("conversation_manage action enum = %v", actionProp["enum"])
 	}
-	for _, prop := range []string{"message_id", "body", "reason"} {
+	for _, prop := range []string{"message_id", "body", "reason", "announcement", "description", "avatar_url", "model", "auto_digest", "muted_all", "muted_all_until", "slow_mode_seconds", "archived"} {
 		if _, ok := props[prop]; !ok {
 			t.Fatalf("conversation_manage schema missing %q", prop)
 		}
@@ -83,7 +83,7 @@ func TestConversationManageValidationWithoutDB(t *testing.T) {
 			Params: []byte(`{"name":"conversation_manage","arguments":` + args + `}`),
 		})
 	}
-	if r := call(`{}`); r.Error == nil || !strings.Contains(r.Error.Message, "action must be create, add_members, remove_member, rename, update_member, leave, transfer_owner, dissolve, set_preferences, edit_message or retract_message") {
+	if r := call(`{}`); r.Error == nil || !strings.Contains(r.Error.Message, "action must be create, add_members, remove_member, rename, update_member, update_settings, leave, transfer_owner, dissolve, set_preferences, edit_message or retract_message") {
 		t.Fatalf("expected action validation error, got %+v", r.Error)
 	}
 	if r := call(`{"action":"explode"}`); r.Error == nil || !strings.Contains(r.Error.Message, "action must be") {
@@ -173,6 +173,31 @@ func TestConversationManageValidationWithoutDB(t *testing.T) {
 	}
 	if r := call(`{"action":"retract_message","conversation_id":"` + conv + `","message_id":"` + msg + `","reason":"dup"}`); r.Error == nil || !strings.Contains(r.Error.Message, "db unavailable") {
 		t.Fatalf("expected db unavailable for retract_message, got %+v", r.Error)
+	}
+	// update_settings pre-DB validation (mirrors REST PATCH /conversations/{id}).
+	settingsCases := []struct {
+		args string
+		want string
+	}{
+		{`{"action":"update_settings","conversation_id":"` + conv + `"}`, "announcement, description, avatar_url, model, auto_digest, muted_all, muted_all_until, slow_mode_seconds, or archived is required"},
+		{`{"action":"update_settings","conversation_id":"` + conv + `","announcement":"` + strings.Repeat("公", 1001) + `"}`, "announcement too long"},
+		{`{"action":"update_settings","conversation_id":"` + conv + `","description":"` + strings.Repeat("d", 501) + `"}`, "description too long"},
+		{`{"action":"update_settings","conversation_id":"` + conv + `","avatar_url":"ftp://x/y"}`, "avatar_url must be an http(s) URL"},
+		{`{"action":"update_settings","conversation_id":"` + conv + `","avatar_url":"` + strings.Repeat("u", 501) + `"}`, "avatar_url too long"},
+		{`{"action":"update_settings","conversation_id":"` + conv + `","model":"has space"}`, "model must be printable ASCII without spaces"},
+		{`{"action":"update_settings","conversation_id":"` + conv + `","model":"` + strings.Repeat("m", 65) + `"}`, "model must be at most 64 characters"},
+		{`{"action":"update_settings","conversation_id":"` + conv + `","slow_mode_seconds":-1}`, "slow_mode_seconds must be between 0 and 300"},
+		{`{"action":"update_settings","conversation_id":"` + conv + `","slow_mode_seconds":301}`, "slow_mode_seconds must be between 0 and 300"},
+		{`{"action":"update_settings","conversation_id":"` + conv + `","muted_all_until":"not-a-time"}`, "muted_all_until must be RFC3339"},
+		{`{"action":"update_settings","conversation_id":"` + conv + `","muted_all_until":"2020-01-01T00:00:00Z"}`, "muted_all_until must be in the future"},
+	}
+	for _, tc := range settingsCases {
+		if r := call(tc.args); r.Error == nil || !strings.Contains(r.Error.Message, tc.want) {
+			t.Fatalf("expected %q for %s, got %+v", tc.want, tc.args, r.Error)
+		}
+	}
+	if r := call(`{"action":"update_settings","conversation_id":"` + conv + `","announcement":" 公告 ","slow_mode_seconds":30,"archived":true,"auto_digest":true}`); r.Error == nil || !strings.Contains(r.Error.Message, "db unavailable") {
+		t.Fatalf("expected db unavailable for update_settings, got %+v", r.Error)
 	}
 }
 
@@ -362,5 +387,106 @@ func TestBestConversationRole(t *testing.T) {
 	}
 	if conversationRoleRank("bogus") != 0 || conversationRoleRank("") != 0 {
 		t.Fatal("unknown roles must rank 0")
+	}
+}
+
+func TestMCPConversationSettingsHelpers(t *testing.T) {
+	str := func(s string) *string { return &s }
+	bl := func(b bool) *bool { return &b }
+	in := func(i int) *int { return &i }
+
+	if _, err := parseConversationSettingsInput(nil, nil, nil, nil, nil, nil, nil, nil, nil); err == nil || !strings.Contains(err.Error(), "is required") {
+		t.Fatalf("empty settings must be rejected, got %v", err)
+	}
+	// Announcement/description trimming, boundary lengths and rune (not byte) counting.
+	u, err := parseConversationSettingsInput(str("  "+strings.Repeat("公", 1000)+"  "), str("  desc "), str(" https://img.example.com/a.png "), str(" deepseek-v3.2 "), bl(true), nil, nil, in(300), bl(true))
+	if err != nil {
+		t.Fatalf("valid settings rejected: %v", err)
+	}
+	if u.Announcement != strings.Repeat("公", 1000) || u.Description != "desc" || u.AvatarURL != "https://img.example.com/a.png" || u.Model != "deepseek-v3.2" || !u.HasAutoDigest || !u.AutoDigest || !u.HasSlowMode || u.SlowModeSeconds != 300 || !u.HasArchived || !u.Archived {
+		t.Fatalf("unexpected normalized settings: %+v", u)
+	}
+	// Empty model is preserved (clears the metadata key) and still counts as a supplied setting.
+	u, err = parseConversationSettingsInput(nil, nil, nil, str("   "), nil, nil, nil, nil, nil)
+	if err != nil || !u.HasModel || u.Model != "" {
+		t.Fatalf("empty model should be accepted as clear: %+v err=%v", u, err)
+	}
+	// Mute logic mirrors REST: muted_all alone, muted_all=false with an until, until alone implies muted=true.
+	if u, err = parseConversationSettingsInput(nil, nil, nil, nil, nil, bl(true), nil, nil, nil); err != nil || !u.MuteSet || !u.MutedAll || u.MutedAllUntil != "" {
+		t.Fatalf("muted_all=true: %+v err=%v", u, err)
+	}
+	if u, err = parseConversationSettingsInput(nil, nil, nil, nil, nil, bl(false), str("2099-01-01T00:00:00Z"), nil, nil); err != nil || !u.MuteSet || u.MutedAll || u.MutedAllUntil != "" {
+		t.Fatalf("muted_all=false must drop until: %+v err=%v", u, err)
+	}
+	if u, err = parseConversationSettingsInput(nil, nil, nil, nil, nil, nil, str("2099-01-01T00:00:00+08:00"), nil, nil); err != nil || !u.MuteSet || !u.MutedAll || u.MutedAllUntil != "2098-12-31T16:00:00Z" {
+		t.Fatalf("muted_all_until alone should imply muted with UTC until: %+v err=%v", u, err)
+	}
+	if u, err = parseConversationSettingsInput(nil, nil, nil, nil, nil, bl(true), str("2099-01-01T00:00:00Z"), nil, nil); err != nil || u.MutedAllUntil != "2099-01-01T00:00:00Z" {
+		t.Fatalf("muted_all=true + until: %+v err=%v", u, err)
+	}
+	if u, err = parseConversationSettingsInput(nil, nil, nil, nil, nil, bl(true), str(""), nil, nil); err != nil || !u.MuteSet || u.MutedAllUntil != "" {
+		t.Fatalf("empty muted_all_until should clear until: %+v err=%v", u, err)
+	}
+	// Avatar URL must be an absolute http(s) URL; relative and other schemes fail.
+	for _, bad := range []string{"/relative.png", "ftp://host/x.png", "javascript:alert(1)", "https://"} {
+		if _, err := parseConversationSettingsInput(nil, nil, str(bad), nil, nil, nil, nil, nil, nil); err == nil {
+			t.Fatalf("avatar_url %q must be rejected", bad)
+		}
+	}
+	if _, err := parseConversationSettingsInput(nil, nil, str("http://example.com/x.png"), nil, nil, nil, nil, nil, nil); err != nil {
+		t.Fatalf("http avatar_url rejected: %v", err)
+	}
+	// Model rejects control chars/tab, slow mode bounds inclusive.
+	for _, bad := range []string{"a\tb", "模型", "a b"} {
+		if _, err := parseConversationSettingsInput(nil, nil, nil, str(bad), nil, nil, nil, nil, nil); err == nil {
+			t.Fatalf("model %q must be rejected", bad)
+		}
+	}
+	if _, err := parseConversationSettingsInput(nil, nil, nil, nil, nil, nil, nil, in(0), nil); err != nil {
+		t.Fatalf("slow_mode_seconds=0 rejected: %v", err)
+	}
+	// Group-only settings are rejected on DMs in REST order; auto_digest/model/announcement pass.
+	dmOK, _ := parseConversationSettingsInput(str("hi"), nil, nil, str("gpt-x"), bl(true), nil, nil, nil, nil)
+	if err := checkConversationSettingsKind("dm", dmOK); err != nil {
+		t.Fatalf("dm auto_digest/model/announcement should be allowed: %v", err)
+	}
+	if err := checkConversationSettingsKind("group", dmOK); err != nil {
+		t.Fatalf("group should allow everything: %v", err)
+	}
+	groupOnly := []struct {
+		u    *conversationSettingsUpdate
+		want string
+	}{
+		{&conversationSettingsUpdate{MuteSet: true}, "muted_all is only supported for group conversations"},
+		{&conversationSettingsUpdate{HasSlowMode: true}, "slow_mode_seconds is only supported for group conversations"},
+		{&conversationSettingsUpdate{HasArchived: true}, "archived is only supported for group conversations"},
+		{&conversationSettingsUpdate{HasDescription: true}, "description is only supported for group conversations"},
+		{&conversationSettingsUpdate{HasAvatarURL: true}, "avatar_url is only supported for group conversations"},
+	}
+	for _, c := range groupOnly {
+		err := checkConversationSettingsKind("dm", c.u)
+		if err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Fatalf("dm %+v err = %v, want %q", c.u, err, c.want)
+		}
+	}
+	// settingsDetail reports only the supplied fields and mirrors the REST response keys.
+	clearedModel, _ := parseConversationSettingsInput(nil, nil, nil, str("  "), nil, nil, nil, nil, nil)
+	detail := clearedModel.settingsDetail()
+	if v, ok := detail["model"]; !ok || v != "" {
+		t.Fatalf("cleared model should be reported as empty for the caller: %+v", detail)
+	}
+	mutedDetail := u.settingsDetail()
+	if len(mutedDetail) != 2 || mutedDetail["muted_all"] != true || mutedDetail["muted_all_until"] != "" {
+		t.Fatalf("muted_all=true with cleared until should report both keys: %+v", mutedDetail)
+	}
+	full, _ := parseConversationSettingsInput(str("a"), str("b"), str("https://h/p.png"), str("m1"), bl(true), bl(true), str("2099-01-01T00:00:00Z"), in(10), bl(true))
+	detail = full.settingsDetail()
+	for _, k := range []string{"announcement", "description", "avatar_url", "model", "auto_digest", "muted_all", "muted_all_until", "slow_mode_seconds", "archived"} {
+		if _, ok := detail[k]; !ok {
+			t.Fatalf("settingsDetail missing %q: %+v", k, detail)
+		}
+	}
+	if len(detail) != 9 {
+		t.Fatalf("settingsDetail should only carry changed fields, got %+v", detail)
 	}
 }
