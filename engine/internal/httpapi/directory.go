@@ -3,7 +3,6 @@ package httpapi
 import (
 	"context"
 	"net/http"
-	"strconv"
 	"strings"
 
 	"github.com/google/uuid"
@@ -26,17 +25,10 @@ func (r *Router) listHumanDirectory(w http.ResponseWriter, req *http.Request, pc
 		return
 	}
 	q := strings.TrimSpace(req.URL.Query().Get("q"))
-	limit := 20
-	if raw := strings.TrimSpace(req.URL.Query().Get("limit")); raw != "" {
-		n, err := strconv.Atoi(raw)
-		if err != nil || n < 1 {
-			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "limit must be a positive integer", nil))
-			return
-		}
-		if n > 50 {
-			n = 50
-		}
-		limit = n
+	limit, err := parseBoundedLimit(req.URL.Query().Get("limit"), 20, 50)
+	if err != nil {
+		domain.WriteError(w, pc.RequestID, err)
+		return
 	}
 	pattern := ""
 	if q != "" {

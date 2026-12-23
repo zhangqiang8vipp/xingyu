@@ -5,7 +5,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"strconv"
 	"strings"
 	"time"
 
@@ -81,8 +80,8 @@ type webhookDeliveryListQuery struct {
 }
 
 // parseWebhookDeliveryListQuery parses status (succeeded|failed|retrying), limit (default 20,
-// clamped to 100, unusable values fall back to the default like other list endpoints) and the
-// opaque keyset cursor. An invalid status or cursor is a 400.
+// 1..100; invalid or out-of-range values are a 400) and the opaque keyset cursor. An invalid
+// status or cursor is a 400.
 func parseWebhookDeliveryListQuery(q url.Values) (webhookDeliveryListQuery, error) {
 	out := webhookDeliveryListQuery{Limit: events.WebhookDeliveryListDefaultLimit}
 	status, err := events.NormalizeWebhookDeliveryStatus(q.Get("status"))
@@ -90,14 +89,11 @@ func parseWebhookDeliveryListQuery(q url.Values) (webhookDeliveryListQuery, erro
 		return out, err
 	}
 	out.Status = status
-	if raw := strings.TrimSpace(q.Get("limit")); raw != "" {
-		if n, err := strconv.Atoi(raw); err == nil && n > 0 {
-			if n > events.WebhookDeliveryListMaxLimit {
-				n = events.WebhookDeliveryListMaxLimit
-			}
-			out.Limit = n
-		}
+	limit, err := parseBoundedLimit(q.Get("limit"), events.WebhookDeliveryListDefaultLimit, events.WebhookDeliveryListMaxLimit)
+	if err != nil {
+		return out, err
 	}
+	out.Limit = limit
 	if raw := strings.TrimSpace(q.Get("cursor")); raw != "" {
 		at, id, ok := events.DecodeNotificationCursor(raw)
 		if !ok {

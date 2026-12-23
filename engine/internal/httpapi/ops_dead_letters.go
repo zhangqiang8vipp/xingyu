@@ -3,7 +3,6 @@ package httpapi
 import (
 	"net/http"
 	"net/url"
-	"strconv"
 	"strings"
 	"time"
 
@@ -20,9 +19,9 @@ type outboxDeadLetterQuery struct {
 	BeforeID     *uuid.UUID
 }
 
-// parseOutboxDeadLetterQuery parses consumer_name, limit (default 20, clamped to 100, unusable
-// values fall back to the default like other list endpoints) and the opaque keyset cursor. An
-// over-long consumer_name or an invalid cursor is a 400.
+// parseOutboxDeadLetterQuery parses consumer_name, limit (default 20, 1..100; invalid or
+// out-of-range values are a 400) and the opaque keyset cursor. An over-long consumer_name or
+// an invalid cursor is a 400.
 func parseOutboxDeadLetterQuery(q url.Values) (outboxDeadLetterQuery, error) {
 	out := outboxDeadLetterQuery{
 		ConsumerName: strings.TrimSpace(q.Get("consumer_name")),
@@ -31,14 +30,11 @@ func parseOutboxDeadLetterQuery(q url.Values) (outboxDeadLetterQuery, error) {
 	if len(out.ConsumerName) > 128 {
 		return out, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "consumer_name is too long", nil)
 	}
-	if raw := strings.TrimSpace(q.Get("limit")); raw != "" {
-		if n, err := strconv.Atoi(raw); err == nil && n > 0 {
-			if n > events.DeadLetterMaxLimit {
-				n = events.DeadLetterMaxLimit
-			}
-			out.Limit = n
-		}
+	limit, err := parseBoundedLimit(q.Get("limit"), events.DeadLetterDefaultLimit, events.DeadLetterMaxLimit)
+	if err != nil {
+		return out, err
 	}
+	out.Limit = limit
 	if raw := strings.TrimSpace(q.Get("cursor")); raw != "" {
 		at, id, ok := events.DecodeNotificationCursor(raw)
 		if !ok {

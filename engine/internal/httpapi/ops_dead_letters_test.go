@@ -53,18 +53,19 @@ func TestParseOutboxDeadLetterQuery(t *testing.T) {
 	if err != nil || q.ConsumerName != "" || q.Limit != events.DeadLetterDefaultLimit || q.BeforeAt != nil || q.BeforeID != nil {
 		t.Fatalf("defaults = %+v err=%v", q, err)
 	}
-	// Limit clamps above the max and falls back to default on junk; consumer is trimmed.
+	// Limit is strict 1..100; consumer is trimmed.
 	q, err = parseOutboxDeadLetterQuery(url.Values{
 		"consumer_name": {"  webhook_dispatcher "},
-		"limit":         {"999"},
+		"limit":         {"100"},
 	})
 	if err != nil || q.ConsumerName != "webhook_dispatcher" || q.Limit != events.DeadLetterMaxLimit {
-		t.Fatalf("clamped = %+v err=%v", q, err)
+		t.Fatalf("max = %+v err=%v", q, err)
 	}
-	for _, raw := range []string{"abc", "0", "-3"} {
-		q, err = parseOutboxDeadLetterQuery(url.Values{"limit": {raw}})
-		if err != nil || q.Limit != events.DeadLetterDefaultLimit {
-			t.Fatalf("limit=%s -> %+v err=%v", raw, q, err)
+	for _, raw := range []string{"101", "999", "abc", "0", "-3", "12abc", "1.5"} {
+		_, err = parseOutboxDeadLetterQuery(url.Values{"limit": {raw}})
+		appErr, ok := err.(*domain.AppError)
+		if !ok || appErr.HTTPStatus != http.StatusBadRequest || appErr.Message != "limit must be between 1 and 100" {
+			t.Fatalf("limit=%s err = %#v, want 400 limit must be between 1 and 100", raw, err)
 		}
 	}
 	// Valid cursor round-trips into the exclusive keyset pair.

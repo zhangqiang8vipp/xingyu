@@ -3,7 +3,6 @@ package httpapi
 import (
 	"net/http"
 	"net/url"
-	"strconv"
 	"strings"
 	"time"
 
@@ -28,22 +27,19 @@ type notificationListQuery struct {
 	BeforeID   *uuid.UUID
 }
 
-// parseNotificationListQuery parses unread_only, limit (default 50, clamped to 200; unusable values
-// fall back to the default like other list endpoints) and the opaque keyset cursor.
+// parseNotificationListQuery parses unread_only, limit (default 50, 1..200; invalid or
+// out-of-range values are a 400) and the opaque keyset cursor.
 func parseNotificationListQuery(q url.Values) (notificationListQuery, error) {
 	out := notificationListQuery{Limit: events.NotificationListDefaultLimit}
 	switch strings.ToLower(strings.TrimSpace(q.Get("unread_only"))) {
 	case "true", "1", "yes":
 		out.UnreadOnly = true
 	}
-	if raw := strings.TrimSpace(q.Get("limit")); raw != "" {
-		if n, err := strconv.Atoi(raw); err == nil && n > 0 {
-			if n > events.NotificationListMaxLimit {
-				n = events.NotificationListMaxLimit
-			}
-			out.Limit = n
-		}
+	limit, err := parseBoundedLimit(q.Get("limit"), events.NotificationListDefaultLimit, events.NotificationListMaxLimit)
+	if err != nil {
+		return out, err
 	}
+	out.Limit = limit
 	if raw := strings.TrimSpace(q.Get("cursor")); raw != "" {
 		at, id, ok := decodeNotificationCursor(raw)
 		if !ok {

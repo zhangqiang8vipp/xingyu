@@ -168,16 +168,19 @@ func TestParseWebhookDeliveryListQuery(t *testing.T) {
 	if q.Status != "" || q.Limit != events.WebhookDeliveryListDefaultLimit || q.BeforeAt != nil || q.BeforeID != nil {
 		t.Fatalf("empty query parsed = %+v", q)
 	}
-	q, err = parseWebhookDeliveryListQuery(url.Values{"status": {" FAILED "}, "limit": {"500"}})
+	q, err = parseWebhookDeliveryListQuery(url.Values{"status": {" FAILED "}, "limit": {"100"}})
 	if err != nil {
 		t.Fatalf("status+limit: %v", err)
 	}
 	if q.Status != "failed" || q.Limit != events.WebhookDeliveryListMaxLimit {
 		t.Fatalf("status+limit parsed = %+v", q)
 	}
-	q, err = parseWebhookDeliveryListQuery(url.Values{"limit": {"abc"}})
-	if err != nil || q.Limit != events.WebhookDeliveryListDefaultLimit {
-		t.Fatalf("non-numeric limit = %+v err=%v, want default", q, err)
+	for _, raw := range []string{"101", "500", "0", "-1", "abc", "12abc", "1.5"} {
+		_, err = parseWebhookDeliveryListQuery(url.Values{"limit": {raw}})
+		appErr, ok := err.(*domain.AppError)
+		if !ok || appErr.HTTPStatus != http.StatusBadRequest || appErr.Message != "limit must be between 1 and 100" {
+			t.Fatalf("limit=%q err = %#v, want 400 limit must be between 1 and 100", raw, err)
+		}
 	}
 	if _, err := parseWebhookDeliveryListQuery(url.Values{"status": {"pending"}}); err == nil {
 		t.Fatal("invalid status must be rejected")

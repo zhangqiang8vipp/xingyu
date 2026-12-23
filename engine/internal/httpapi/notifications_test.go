@@ -50,19 +50,24 @@ func TestParseNotificationListQuery(t *testing.T) {
 		}
 	}
 
-	// limit: valid value honoured, oversized clamped, unusable values fall back to default.
+	// limit: 1..200 strict; empty uses default; invalid or out-of-range values are 400.
 	cases := map[string]int{
 		"20":   20,
 		"200":  200,
-		"9999": events.NotificationListMaxLimit,
-		"0":    events.NotificationListDefaultLimit,
-		"-5":   events.NotificationListDefaultLimit,
-		"abc":  events.NotificationListDefaultLimit,
+		" 20 ": 20,
+		"+5":   5,
 	}
 	for raw, want := range cases {
 		q, err = parseNotificationListQuery(url.Values{"limit": {raw}})
 		if err != nil || q.Limit != want {
 			t.Fatalf("limit=%q => limit %d err %v, want %d", raw, q.Limit, err, want)
+		}
+	}
+	for _, raw := range []string{"9999", "201", "0", "-5", "abc", "12abc", "1.5"} {
+		_, err = parseNotificationListQuery(url.Values{"limit": {raw}})
+		appErr, ok := err.(*domain.AppError)
+		if !ok || appErr.HTTPStatus != 400 || appErr.Message != "limit must be between 1 and 200" {
+			t.Fatalf("limit=%q err = %#v, want 400 limit must be between 1 and 200", raw, err)
 		}
 	}
 
