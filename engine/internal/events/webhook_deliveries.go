@@ -178,10 +178,11 @@ func (w *WebhookService) RetryWebhookDelivery(ctx context.Context, pc *domain.Pr
 	err := w.appPool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
 		var enabled bool
 		var subscribed []string
+		var conversationIDs []uuid.UUID
 		serr := tx.QueryRow(ctx, `
-			SELECT enabled, subscribed_events FROM webhooks
+			SELECT enabled, subscribed_events, conversation_ids FROM webhooks
 			WHERE tenant_id = $1 AND id = $2
-		`, pc.TenantID, webhookID).Scan(&enabled, &subscribed)
+		`, pc.TenantID, webhookID).Scan(&enabled, &subscribed, &conversationIDs)
 		if errors.Is(serr, pgx.ErrNoRows) {
 			return domain.NewError(http.StatusNotFound, domain.ErrNotFound, "webhook not found", nil)
 		}
@@ -208,13 +209,14 @@ func (w *WebhookService) RetryWebhookDelivery(ctx context.Context, pc *domain.Pr
 		}
 		var outboxID uuid.UUID
 		var outboxStatus, eventType string
+		var aggregateID uuid.UUID
 		oerr := tx.QueryRow(ctx, `
-			SELECT od.id, od.delivery_status, COALESCE(o.event_type, '')
+			SELECT od.id, od.delivery_status, COALESCE(o.event_type, ''), COALESCE(o.aggregate_id, '00000000-0000-0000-0000-000000000000'::uuid)
 			FROM outbox_deliveries od
 			LEFT JOIN outbox_events o ON o.id = od.event_id AND o.tenant_id = od.tenant_id
 			WHERE od.tenant_id = $1 AND od.event_id = $2 AND od.consumer_name = $3
 			FOR UPDATE OF od
-		`, pc.TenantID, eventID, ConsumerWebhookDispatcher).Scan(&outboxID, &outboxStatus, &eventType)
+		`, pc.TenantID, eventID, ConsumerWebhookDispatcher).Scan(&outboxID, &outboxStatus, &eventType, &aggregateID)
 		if errors.Is(oerr, pgx.ErrNoRows) {
 			return domain.NewError(http.StatusConflict, domain.ErrConflict, "outbox delivery no longer exists", nil)
 		}
@@ -223,6 +225,9 @@ func (w *WebhookService) RetryWebhookDelivery(ctx context.Context, pc *domain.Pr
 		}
 		if !webhookSubscribedTo(subscribed, eventType) {
 			return domain.NewError(http.StatusConflict, domain.ErrConflict, "webhook is not subscribed to this event type", nil)
+		}
+		if !WebhookConversationFilterAllows(conversationIDs, aggregateID) {
+			return domain.NewError(http.StatusConflict, domain.ErrConflict, "webhook conversation filter does not match this event", nil)
 		}
 		if outboxStatus == "processing" {
 			return domain.NewError(http.StatusConflict, domain.ErrConflict, "delivery is already being processed", nil)

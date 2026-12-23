@@ -30,6 +30,7 @@ func decodeUpdateWebhookRequest(r io.Reader) (events.UpdateWebhookInput, error) 
 		Name             *string   `json:"name"`
 		TargetURL        *string   `json:"target_url"`
 		SubscribedEvents *[]string `json:"subscribed_events"`
+		ConversationIDs  *[]string `json:"conversation_ids"`
 		Enabled          *bool     `json:"enabled"`
 	}
 	if err := json.NewDecoder(r).Decode(&body); err != nil {
@@ -39,6 +40,7 @@ func decodeUpdateWebhookRequest(r io.Reader) (events.UpdateWebhookInput, error) 
 		Name:             body.Name,
 		TargetURL:        body.TargetURL,
 		SubscribedEvents: body.SubscribedEvents,
+		ConversationIDs:  body.ConversationIDs,
 		Enabled:          body.Enabled,
 	}, nil
 }

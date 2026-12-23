@@ -79,8 +79,9 @@ func EmitWebhookOnlyTx(ctx context.Context, tx pgx.Tx, env domain.EventEnvelope)
 			SELECT 1 FROM webhooks
 			WHERE enabled = TRUE
 			  AND ($1 = ANY(subscribed_events) OR '*' = ANY(subscribed_events))
+			  AND (cardinality(conversation_ids) = 0 OR $2 = ANY(conversation_ids))
 		)
-	`, env.EventType).Scan(&interested); err != nil {
+	`, env.EventType, env.AggregateID).Scan(&interested); err != nil {
 		return fmt.Errorf("check webhook subscriptions: %w", err)
 	}
 	if !interested {

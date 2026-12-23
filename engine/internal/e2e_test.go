@@ -394,7 +394,7 @@ func TestFullEndToEndAndAdversarialMatrix(t *testing.T) {
 	}
 
 	// 10. M2 Webhooks (SSRF block), Notifications, Obsidian ZIP Ingestion, L3 Artifact Security Scan, Grounded Chat
-	if _, _, err := webhookSvc.CreateWebhook(ctx, adminPC, "evil-ssrf", "http://127.0.0.1:8080/internal", nil); err == nil {
+	if _, _, err := webhookSvc.CreateWebhook(ctx, adminPC, "evil-ssrf", "http://127.0.0.1:8080/internal", nil, nil); err == nil {
 		t.Fatalf("webhook SSRF to 127.0.0.1 MUST be blocked!")
 	}
 	if err := webhookSvc.Notify(ctx, boot.TenantID, adminPC.ActorID, "mention", "你被提及了", "在文档中被 @", "document", &pubDoc.ID); err != nil {

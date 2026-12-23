@@ -25,6 +25,17 @@ func TestDecodeUpdateWebhookRequest(t *testing.T) {
 	if err != nil || in.SubscribedEvents == nil || len(*in.SubscribedEvents) != 1 || (*in.SubscribedEvents)[0] != "conversation.updated" {
 		t.Fatalf("decoded events = %+v err=%v", in, err)
 	}
+	if in.ConversationIDs != nil {
+		t.Fatalf("omitted conversation_ids must stay nil: %+v", in)
+	}
+	in, err = decodeUpdateWebhookRequest(strings.NewReader(`{"conversation_ids":["01a2a2c2-472e-7936-84c6-ec2b90b7c75e"]}`))
+	if err != nil || in.ConversationIDs == nil || len(*in.ConversationIDs) != 1 || (*in.ConversationIDs)[0] != "01a2a2c2-472e-7936-84c6-ec2b90b7c75e" {
+		t.Fatalf("decoded conversation_ids = %+v err=%v", in, err)
+	}
+	in, err = decodeUpdateWebhookRequest(strings.NewReader(`{"conversation_ids":[]}`))
+	if err != nil || in.ConversationIDs == nil || len(*in.ConversationIDs) != 0 {
+		t.Fatalf("explicit empty conversation_ids must decode to a non-nil empty slice: %+v err=%v", in, err)
+	}
 	if _, err := decodeUpdateWebhookRequest(strings.NewReader(`{"name":`)); err == nil {
 		t.Fatal("malformed JSON must be rejected")
 	}

@@ -650,12 +650,13 @@ func (r *Router) registerExtendedRoutes() {
 				Name             string   `json:"name"`
 				TargetURL        string   `json:"target_url"`
 				SubscribedEvents []string `json:"subscribed_events"`
+				ConversationIDs  []string `json:"conversation_ids"`
 			}
 			if err := json.NewDecoder(req.Body).Decode(&in); err != nil {
 				domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid JSON", nil))
 				return
 			}
-			id, secret, err := r.svc.Webhooks.CreateWebhook(req.Context(), pc, in.Name, in.TargetURL, in.SubscribedEvents)
+			id, secret, err := r.svc.Webhooks.CreateWebhook(req.Context(), pc, in.Name, in.TargetURL, in.SubscribedEvents, in.ConversationIDs)
 			if err != nil {
 				domain.WriteError(w, pc.RequestID, err)
 				return

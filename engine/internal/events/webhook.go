@@ -36,7 +36,9 @@ func NewWebhookService(appPool, workerPool *db.Pool) *WebhookService {
 }
 
 // CreateWebhook registers an outbound webhook after validating target_url against SSRF.
-func (w *WebhookService) CreateWebhook(ctx context.Context, pc *domain.PrincipalContext, name, targetURL string, subscribed []string) (uuid.UUID, string, error) {
+// conversationIDs is the optional conversation filter (empty = every conversation/event); each
+// entry must be a UUID.
+func (w *WebhookService) CreateWebhook(ctx context.Context, pc *domain.PrincipalContext, name, targetURL string, subscribed []string, conversationIDs []string) (uuid.UUID, string, error) {
 	if _, err := security.ValidateExternalURL(targetURL); err != nil {
 		return uuid.Nil, "", err
 	}
@@ -49,13 +51,17 @@ func (w *WebhookService) CreateWebhook(ctx context.Context, pc *domain.Principal
 		}
 		subscribed = normalized
 	}
+	convFilter, err := NormalizeWebhookConversationIDs(conversationIDs)
+	if err != nil {
+		return uuid.Nil, "", err
+	}
 	id := domain.NewID()
 	secret := "whsec_" + domain.RandomHex(24)
-	err := w.appPool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
+	err = w.appPool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
 		_, err := tx.Exec(ctx, `
-			INSERT INTO webhooks (id, tenant_id, name, target_url, secret_hash, signing_secret, subscribed_events, created_by)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-		`, id, pc.TenantID, name, targetURL, security.SHA256Hex(secret), secret, subscribed, pc.EffectiveUserID())
+			INSERT INTO webhooks (id, tenant_id, name, target_url, secret_hash, signing_secret, subscribed_events, conversation_ids, created_by)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+		`, id, pc.TenantID, name, targetURL, security.SHA256Hex(secret), secret, subscribed, convFilter, pc.EffectiveUserID())
 		return err
 	})
 	return id, secret, err
@@ -83,8 +89,10 @@ func (w *WebhookService) DeliverEvent(ctx context.Context, env domain.EventEnvel
 		rows, err := tx.Query(ctx, `
 			SELECT id, target_url, signing_secret, consecutive_failures
 			FROM webhooks
-			WHERE enabled = TRUE AND ($1 = ANY(subscribed_events) OR '*' = ANY(subscribed_events))
-		`, env.EventType)
+			WHERE enabled = TRUE
+			  AND ($1 = ANY(subscribed_events) OR '*' = ANY(subscribed_events))
+			  AND (cardinality(conversation_ids) = 0 OR $2 = ANY(conversation_ids))
+		`, env.EventType, env.AggregateID)
 		if err != nil {
 			return err
 		}
