@@ -1057,3 +1057,103 @@ func TestRoomAndSearchMaxBodyCharsValidation(t *testing.T) {
 		t.Error("product manual missing max_body_chars range")
 	}
 }
+
+// document_get(mode="hit") requires exactly one chunk selector: passing both chunk_id and
+// chunk_ids used to silently ignore chunk_id, and passing neither used to surface a misleading
+// "chunk_id must be a valid uuid" (or an empty batch result); blank chunk_ids items were skipped.
+func TestDocumentGetHitSelectorValidation(t *testing.T) {
+	srv := NewServer(nil, nil, nil, nil, nil, nil, nil, nil)
+	pc := &domain.PrincipalContext{
+		TenantID:     uuid.New(),
+		ActorID:      uuid.New(),
+		ToolProfiles: []string{"reader", "writer"},
+		Scopes:       map[string]bool{"knowledge:read": true},
+	}
+	call := func(args string) RPCResponse {
+		return srv.Dispatch(context.Background(), pc, RPCRequest{
+			JSONRPC: "2.0", ID: []byte("1"), Method: "tools/call",
+			Params: []byte(`{"name":"document_get","arguments":` + args + `}`),
+		})
+	}
+	chunk := uuid.NewString()
+	other := uuid.NewString()
+
+	// Both selectors together: rejected instead of silently preferring chunk_ids.
+	for _, args := range []string{
+		`{"mode":"hit","chunk_id":"` + chunk + `","chunk_ids":["` + other + `"]}`,
+		`{"chunk_id":"` + chunk + `","chunk_ids":["` + other + `"]}`,
+		`{"mode":"hit","chunk_id":"` + chunk + `","chunk_ids":["` + chunk + `"],"before":1,"max_chars":200}`,
+	} {
+		r := call(args)
+		if r.Error == nil || !strings.Contains(r.Error.Message, "chunk_id and chunk_ids cannot be used together") {
+			t.Errorf("document_get %s: got %+v, want chunk_id and chunk_ids cannot be used together", args, r.Error)
+		}
+	}
+
+	// Neither selector: explicit mode=hit without a chunk selector is rejected before any lookup.
+	for _, args := range []string{
+		`{"mode":"hit"}`,
+		`{"mode":"hit","document_id":"` + uuid.NewString() + `"}`,
+		`{"mode":"hit","chunk_id":"   "}`,
+		`{"mode":"hit","chunk_ids":[]}`,
+	} {
+		r := call(args)
+		if r.Error == nil || !strings.Contains(r.Error.Message, "mode=hit requires chunk_id or chunk_ids") {
+			t.Errorf("document_get %s: got %+v, want mode=hit requires chunk_id or chunk_ids", args, r.Error)
+		}
+	}
+
+	// Blank items inside chunk_ids used to be skipped silently.
+	for _, args := range []string{
+		`{"mode":"hit","chunk_ids":["` + chunk + `",""]}`,
+		`{"mode":"hit","chunk_ids":["   "]}`,
+		`{"chunk_ids":["` + chunk + `","  "]}`,
+	} {
+		r := call(args)
+		if r.Error == nil || !strings.Contains(r.Error.Message, "chunk_ids must not contain empty items") {
+			t.Errorf("document_get %s: got %+v, want chunk_ids must not contain empty items", args, r.Error)
+		}
+	}
+
+	// Precedence: range errors and the batch cap keep winning over selector checks.
+	if r := call(`{"mode":"hit","chunk_id":"` + chunk + `","chunk_ids":["` + other + `"],"before":41}`); r.Error == nil || !strings.Contains(r.Error.Message, "before must be between 0 and 40") {
+		t.Errorf("before range should win over selector conflict: %+v", r.Error)
+	}
+	eleven := make([]string, 0, 11)
+	for i := 0; i < 11; i++ {
+		eleven = append(eleven, `"`+uuid.NewString()+`"`)
+	}
+	if r := call(`{"mode":"hit","chunk_id":"` + chunk + `","chunk_ids":[` + strings.Join(eleven, ",") + `]}`); r.Error == nil || !strings.Contains(r.Error.Message, "chunk_ids must contain at most 10 items") {
+		t.Errorf("batch cap should win over selector conflict: %+v", r.Error)
+	}
+
+	// Single selector forms still work: valid single reaches the DB-unavailable branch, valid
+	// batch returns the empty-item batch container.
+	for _, args := range []string{
+		`{"mode":"hit","chunk_id":"` + chunk + `"}`,
+		`{"chunk_id":"  ` + chunk + `  "}`,
+	} {
+		r := call(args)
+		if r.Error == nil || !strings.Contains(r.Error.Message, "database unavailable") {
+			t.Errorf("document_get %s: got %+v, want database unavailable", args, r.Error)
+		}
+	}
+	if r := call(`{"mode":"hit","chunk_ids":["  ` + chunk + `  "]}`); r.Error != nil || r.Result == nil {
+		t.Errorf("document_get trimmed batch selector: got %+v", r)
+	}
+
+	for _, td := range srv.tools {
+		if td.Name == "document_get" {
+			for _, phrase := range []string{"mode=hit requires chunk_id or chunk_ids", "chunk_ids must not contain empty items"} {
+				if !strings.Contains(td.Description, phrase) {
+					t.Errorf("document_get description missing %q", phrase)
+				}
+			}
+		}
+	}
+	for _, phrase := range []string{"mode='hit' requires chunk_id or chunk_ids (passing both together or neither is rejected with 400)", "chunk_ids must not contain empty items"} {
+		if !strings.Contains(productManualMarkdown, phrase) {
+			t.Errorf("product manual missing %q", phrase)
+		}
+	}
+}
