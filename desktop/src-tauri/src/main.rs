@@ -739,33 +739,35 @@ fn probe_clis() -> Vec<CliDto> {
     let report = v.get("probe_report").and_then(|r| r.as_object());
     let mut clis: Vec<CliDto> = Vec::new();
     let mut seen: Vec<String> = Vec::new();
-    let mut push = |name: &str, note: &str| {
-        if seen.iter().any(|s| s == name) {
+    let mut push = |name: &str, note: &str, ok: bool| {
+        let display_name = if name == "claude-us" { "claude-zh" } else { name };
+        if seen.iter().any(|s| s == display_name) {
             return;
         }
-        seen.push(name.to_string());
-        // 本机 claude CLI 实际是 Claude 中文镜像，界面显示为 claude-zh
-        let display_name = if name == "claude" { "claude-zh" } else { name };
+        seen.push(display_name.to_string());
         clis.push(CliDto {
             name: display_name.to_string(),
-            ok: active.iter().any(|a| a == &name.to_lowercase()),
+            ok,
             note: note.to_string(),
         });
     };
     if let Some(rep) = report {
         for name in BUILTIN_ORDER {
             if let Some(note) = rep.get(name).and_then(|v| v.as_str()) {
-                push(name, note);
+                let ok = active.iter().any(|a| a == &name.to_lowercase());
+                push(name, note, ok);
             }
         }
         for (name, val) in rep {
             if !BUILTIN_ORDER.contains(&name.as_str()) {
-                push(name, val.as_str().unwrap_or(""));
+                let note = val.as_str().unwrap_or("");
+                let ok = active.iter().any(|a| a == &name.to_lowercase());
+                push(name, note, ok);
             }
         }
     }
     for a in &active {
-        push(a, "ready");
+        push(a, "ready", true);
     }
     if clis.is_empty() {
         clis.push(CliDto { name: "probe".into(), ok: false, note: "没有探测结果".into() });

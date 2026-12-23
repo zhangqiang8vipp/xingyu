@@ -24,15 +24,18 @@ import argparse
 import concurrent.futures
 from datetime import datetime, timezone
 import json
+import hashlib
 import os
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import threading
 import time
 from typing import Any
 import urllib.request
+from urllib.parse import urlsplit
 from pathlib import Path
 
 DEFAULT_MCP_URL = "https://zhangwansen.click/mcp"
@@ -162,6 +165,187 @@ def probe_claude_us_bridge(base_url: str | None = None, timeout: float = 1.5) ->
         return False, "installed but mirror-ui offline (start Launch-Claude-Mirror.vbs first)"
 
 
+def _claude_config_dir() -> Path:
+    raw = os.environ.get("CLAUDE_CONFIG_DIR", "").strip()
+    return Path(os.path.expanduser(raw)) if raw else Path.home() / ".claude"
+
+
+def _read_claude_settings(config_dir: Path) -> tuple[dict[str, str], str, str]:
+    """合并读取 settings.json 与 settings.local.json（local 覆盖 shared），返回 (env, source_name, apiKeyHelper)。"""
+    env: dict[str, str] = {}
+    source = "settings env"
+    api_key_helper = ""
+    for filename, label in (("settings.json", "settings env"), ("settings.local.json", "settings.local env")):
+        try:
+            data = json.loads((config_dir / filename).read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        if not isinstance(data, dict):
+            continue
+        part = data.get("env")
+        if isinstance(part, dict):
+            for k, v in part.items():
+                if isinstance(v, (str, int, float, bool)):
+                    env[str(k)] = str(v)
+                    if str(k) in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"):
+                        source = label
+        helper = data.get("apiKeyHelper")
+        if isinstance(helper, str) and helper.strip():
+            api_key_helper = helper.strip()
+    return env, source, api_key_helper
+
+
+def _claude_oauth_state(config_dir: Path) -> tuple[str, str]:
+    """检查 Claude Code OAuth 凭据与过期时间：valid / refreshable / expired / none。"""
+    cred_path = config_dir / ".credentials.json"
+    if not cred_path.exists():
+        return "none", ""
+    try:
+        data = json.loads(cred_path.read_text(encoding="utf-8"))
+    except Exception:
+        return "none", ""
+    oauth = data.get("claudeAiOauth") if isinstance(data, dict) else None
+    if not isinstance(oauth, dict):
+        oauth = data if isinstance(data, dict) and ("accessToken" in data or "refreshToken" in data) else {}
+    access = oauth.get("accessToken") or oauth.get("access_token")
+    refresh = oauth.get("refreshToken") or oauth.get("refresh_token")
+    if not access and not refresh:
+        return "none", ""
+    exp = oauth.get("expiresAt") or oauth.get("expires_at")
+    expired = False
+    if exp is not None:
+        try:
+            if isinstance(exp, (int, float)):
+                ts = float(exp)
+                if ts > 1e12:
+                    ts /= 1000.0
+                expired = ts <= time.time()
+            elif isinstance(exp, str):
+                norm = exp.strip().replace("Z", "+00:00")
+                dt = datetime.fromisoformat(norm)
+                if dt.tzinfo is None:
+                    dt = dt.replace(tzinfo=timezone.utc)
+                expired = dt.timestamp() <= time.time()
+        except Exception:
+            expired = False
+    if expired:
+        return ("refreshable", "oauth refreshable") if refresh else ("expired", "oauth expired")
+    return "valid", "oauth"
+
+
+def _is_local_url(url: str) -> bool:
+    try:
+        parsed = urlsplit(url)
+        host = (parsed.hostname or "").strip().lower()
+        return host in ("127.0.0.1", "localhost", "::1", "0.0.0.0")
+    except Exception:
+        return False
+
+
+def _local_endpoint_reachable(url: str, timeout: float = 0.5) -> bool:
+    try:
+        parsed = urlsplit(url)
+        host = (parsed.hostname or "").strip().lower()
+        if parsed.scheme not in ("http", "https") or not host:
+            return False
+        if host not in ("127.0.0.1", "localhost", "::1", "0.0.0.0"):
+            return True
+        port = parsed.port or (443 if parsed.scheme == "https" else 80)
+        with socket.create_connection((host, port), timeout=timeout):
+            return True
+    except Exception:
+        return False
+
+
+_CLAUDE_PROBE_CACHE: dict[str, tuple[float, float, str, tuple[bool, str]]] = {}
+_CLAUDE_PROBE_TTL_OK = 15.0
+_CLAUDE_PROBE_TTL_FAIL = 2.0
+
+
+def _claude_probe_signature(config_dir: Path) -> str:
+    raw: list[str] = [
+        os.environ.get("CLAUDE_CONFIG_DIR", ""),
+        os.environ.get("ANTHROPIC_API_KEY", ""),
+        os.environ.get("ANTHROPIC_AUTH_TOKEN", ""),
+        os.environ.get("ANTHROPIC_BASE_URL", ""),
+    ]
+    for p in (
+        config_dir / "settings.json",
+        config_dir / "settings.local.json",
+        config_dir / ".credentials.json",
+        Path.home() / ".claude.json",
+    ):
+        try:
+            st = p.stat()
+            raw.append(f"{p}|{st.st_mtime_ns}|{st.st_size}")
+        except Exception:
+            raw.append(f"{p}|missing")
+    return hashlib.sha256("\0".join(raw).encode("utf-8", "ignore")).hexdigest()
+
+
+def _probe_claude(config_dir: Path) -> tuple[bool, str]:
+    sig = _claude_probe_signature(config_dir)
+    now = time.monotonic()
+    cached = _CLAUDE_PROBE_CACHE.get("claude")
+    if cached:
+        ts, ttl, old_sig, old_result = cached
+        if old_sig == sig and now - ts < ttl:
+            return old_result
+
+    settings_env, source, api_key_helper = _read_claude_settings(config_dir)
+    process_api_key = os.environ.get("ANTHROPIC_API_KEY", "").strip()
+    process_token = os.environ.get("ANTHROPIC_AUTH_TOKEN", "").strip()
+    process_base_url = os.environ.get("ANTHROPIC_BASE_URL", "").strip()
+
+    api_key = process_api_key or settings_env.get("ANTHROPIC_API_KEY", "").strip()
+    auth_token = process_token or settings_env.get("ANTHROPIC_AUTH_TOKEN", "").strip()
+    base_url = (process_base_url or settings_env.get("ANTHROPIC_BASE_URL", "").strip()).strip()
+    if process_api_key or process_token:
+        source = "env"
+    token_kind = ""
+    if api_key:
+        token_kind = "api key"
+    elif auth_token:
+        token_kind = "auth token"
+
+    def finish(ok: bool, reason: str) -> tuple[bool, str]:
+        _CLAUDE_PROBE_CACHE["claude"] = (
+            time.monotonic(),
+            _CLAUDE_PROBE_TTL_OK if ok else _CLAUDE_PROBE_TTL_FAIL,
+            sig,
+            (ok, reason),
+        )
+        return ok, reason
+
+    suffix = ""
+    if base_url:
+        parsed = urlsplit(base_url)
+        if parsed.scheme not in ("http", "https") or not parsed.hostname:
+            return finish(False, "invalid ANTHROPIC_BASE_URL")
+        suffix = f" → {base_url}"
+
+    def endpoint_ok() -> bool:
+        return not (base_url and _is_local_url(base_url) and not _local_endpoint_reachable(base_url))
+
+    if token_kind:
+        if not endpoint_ok():
+            return finish(False, f"configured but gateway unreachable ({base_url})")
+        return finish(True, f"ready ({source} {token_kind}{suffix})")
+    if api_key_helper:
+        if not endpoint_ok():
+            return finish(False, f"configured but gateway unreachable ({base_url})")
+        return finish(True, f"ready (apiKeyHelper{suffix})")
+
+    oauth_state, oauth_label = _claude_oauth_state(config_dir)
+    if oauth_state in ("valid", "refreshable"):
+        if not endpoint_ok():
+            return finish(False, f"configured but gateway unreachable ({base_url})")
+        return finish(True, f"ready ({oauth_label}{suffix})")
+    if oauth_state == "expired":
+        return finish(False, "token expired (~/.claude/.credentials.json)")
+    return finish(False, "installed but not signed in (~/.claude)")
+
+
 def probe_agent(agent: str) -> tuple[bool, str]:
     """Dynamically check whether a native or custom pluggable CLI is actually installed and ready."""
     a = agent.strip().lower()
@@ -210,8 +394,7 @@ def probe_agent(agent: str) -> tuple[bool, str]:
         return False, "CLI not installed"
 
     if a == "claude":
-        authed = bool(os.environ.get("ANTHROPIC_API_KEY")) or (home / ".claude" / ".credentials.json").exists() or (home / ".claude" / "projects").is_dir()
-        return (True, "ready") if authed else (False, "installed but not signed in (~/.claude)")
+        return _probe_claude(_claude_config_dir())
     if a == "codex":
         authed = bool(os.environ.get("OPENAI_API_KEY")) or (home / ".codex" / "auth.json").exists() or (home / ".codex" / "sessions").is_dir() or (home / ".codex" / ".codex-global-state.json").exists()
         return (True, "ready") if authed else (False, "installed but not signed in (~/.codex)")

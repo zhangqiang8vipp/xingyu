@@ -81,9 +81,9 @@
 
   // 各 CLI 适配器的品牌配色与 SVG 图标（icons/agents/*.svg）
   const AGENT_BRANDS = {
-    claude: { color: "#D97757", icon: "claude-zh" },
+    claude: { color: "#D97757", icon: "claude" },
     "claude-zh": { color: "#D97757", icon: "claude-zh" },
-    "claude-us": { color: "#D97757", icon: "claude" },
+    "claude-us": { color: "#D97757", icon: "claude-zh" },
     codex: { color: "#10A37F", icon: "codex", mono: true },
     agy: { color: "#5B6AF0", icon: "antigravity" },
     antigravity: { color: "#5B6AF0", icon: "antigravity" },
@@ -99,7 +99,7 @@
   function brandOf(name) {
     const k = String(name || "").toLowerCase();
     if (AGENT_BRANDS[k]) return AGENT_BRANDS[k];
-    if (k.includes("claude")) return k.includes("us") ? AGENT_BRANDS["claude-us"] : AGENT_BRANDS["claude-zh"];
+    if (k.includes("claude")) return k.includes("zh") ? AGENT_BRANDS["claude-zh"] : AGENT_BRANDS["claude"];
     if (k.includes("codex") || k.includes("openai") || k.includes("gpt")) return AGENT_BRANDS.codex;
     if (k.includes("gemini")) return AGENT_BRANDS.gemini;
     if (k.includes("antigravity")) return AGENT_BRANDS.agy;
@@ -602,7 +602,7 @@
 
   function agentLabel(name) {
     const k = String(name || "").toLowerCase();
-    const labels = { claude: "Claude", "claude-zh": "Claude ZH", "claude-us": "Claude US", codex: "Codex", grok: "Grok", dsh: "DSH", opencode: "OpenCode", hermes: "Hermes", openclaw: "OpenClaw", agy: "Antigravity", gemini: "Gemini", qwen: "Qwen", kimi: "Kimi" };
+    const labels = { claude: "Claude", "claude-zh": "Claude ZH", "claude-us": "Claude ZH", codex: "Codex", grok: "Grok", dsh: "DSH", opencode: "OpenCode", hermes: "Hermes", openclaw: "OpenClaw", agy: "Antigravity", gemini: "Gemini", qwen: "Qwen", kimi: "Kimi" };
     return labels[k] || name;
   }
 
