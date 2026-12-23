@@ -479,3 +479,79 @@ func TestDocumentGetHitContextValidation(t *testing.T) {
 		t.Error("product manual missing document_get hit context ranges")
 	}
 }
+
+// knowledge_health(view="proposals"|"conflicts") forwards the already-validated limit (default 10,
+// 1..30) instead of the raw args, and the internal proposal_list/conflict_list handlers validate
+// an explicit limit strictly (1..50, default 20) and guard a nil document service.
+func TestKnowledgeHealthProposalConflictListLimits(t *testing.T) {
+	srv := NewServer(nil, nil, nil, nil, nil, nil, nil, nil)
+	pc := &domain.PrincipalContext{
+		TenantID:     uuid.New(),
+		ActorID:      uuid.New(),
+		ToolProfiles: []string{"reader", "writer"},
+		Scopes:       map[string]bool{"knowledge:read": true},
+	}
+	dispatch := func(args string) RPCResponse {
+		return srv.Dispatch(context.Background(), pc, RPCRequest{
+			JSONRPC: "2.0", ID: []byte("1"), Method: "tools/call",
+			Params: []byte(`{"name":"knowledge_health","arguments":` + args + `}`),
+		})
+	}
+	internal := func(tool, args string) error {
+		_, err := srv.callTool(context.Background(), pc, tool, json.RawMessage(args))
+		return err
+	}
+
+	for _, tool := range []string{"proposal_list", "conflict_list"} {
+		for _, args := range []string{`{"limit":0}`, `{"limit":-1}`, `{"limit":51}`, `{"document_id":"x","limit":0}`, `{"document_id":"x","limit":51}`} {
+			err := internal(tool, args)
+			if err == nil || !strings.Contains(err.Error(), "limit must be between 1 and 50") {
+				t.Errorf("%s %s: got %v, want limit must be between 1 and 50", tool, args, err)
+			}
+		}
+		for _, args := range []string{`{}`, `{"limit":1}`, `{"limit":50}`, `{"document_id":"x"}`} {
+			err := internal(tool, args)
+			if err == nil || !strings.Contains(err.Error(), "document service unavailable") {
+				t.Errorf("%s %s: got %v, want document service unavailable", tool, args, err)
+			}
+		}
+	}
+
+	// knowledge_health validates its own limit (1..30, default 10) before forwarding.
+	for _, args := range []string{`{"view":"proposals","limit":0}`, `{"view":"proposals","limit":31}`, `{"view":"conflicts","limit":0}`, `{"view":"conflicts","limit":31}`} {
+		r := dispatch(args)
+		if r.Error == nil || !strings.Contains(r.Error.Message, "limit must be between 1 and 30") {
+			t.Errorf("knowledge_health %s: got %+v, want limit must be between 1 and 30", args, r.Error)
+		}
+	}
+	for _, args := range []string{`{"view":"proposals"}`, `{"view":"proposals","limit":30}`, `{"view":"conflicts"}`, `{"view":"conflicts","limit":30}`, `{"view":"conflicts","document_id":"x"}`} {
+		r := dispatch(args)
+		if r.Error == nil || !strings.Contains(r.Error.Message, "knowledge service unavailable") {
+			t.Errorf("knowledge_health %s: got %+v, want knowledge service unavailable", args, r.Error)
+		}
+	}
+
+	// Forwarded args carry the validated limit (default 10, upper bound 30) and document filter.
+	for _, tc := range []struct {
+		documentID string
+		limit      int
+	}{
+		{"", 10},
+		{"doc-1", 1},
+		{"doc-2", 30},
+	} {
+		var got struct {
+			DocumentID string `json:"document_id"`
+			Limit      *int   `json:"limit"`
+		}
+		if err := json.Unmarshal(knowledgeHealthListArgs(tc.documentID, tc.limit), &got); err != nil {
+			t.Fatalf("knowledgeHealthListArgs unreadable: %v", err)
+		}
+		if got.DocumentID != tc.documentID || got.Limit == nil || *got.Limit != tc.limit {
+			t.Errorf("knowledgeHealthListArgs(%q, %d) = %+v", tc.documentID, tc.limit, got)
+		}
+	}
+	if !strings.Contains(productManualMarkdown, "knowledge_health(view=...)` for proposals/conflicts/stale/drifted/misses (limit 1..30 default 10); view=proposals and view=conflicts forward that same limit (default 10) to the underlying proposal/conflict list.") {
+		t.Error("product manual missing knowledge_health proposals/conflicts limit forwarding note")
+	}
+}

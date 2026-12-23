@@ -645,6 +645,14 @@ func (s *Server) readResource(id json.RawMessage, uri string) RPCResponse {
 	}
 }
 
+// knowledgeHealthListArgs builds the forwarded arguments for the internal proposal_list /
+// conflict_list handlers so the already-validated knowledge_health limit (1..30, default 10)
+// and document filter reach the list unchanged.
+func knowledgeHealthListArgs(documentID string, limit int) json.RawMessage {
+	b, _ := json.Marshal(map[string]any{"document_id": documentID, "limit": limit})
+	return b
+}
+
 func (s *Server) callTool(ctx context.Context, pc *domain.PrincipalContext, name string, raw json.RawMessage) (any, error) {
 	// Normalize underscore v2 tool names (identity_whoami -> identity.whoami) while preserving v1 compat tools
 	v2Alias := map[string]string{
@@ -1326,9 +1334,9 @@ func (s *Server) callTool(ctx context.Context, pc *domain.PrincipalContext, name
 		view := strings.ToLower(strings.TrimSpace(in.View))
 		switch view {
 		case "proposals":
-			return s.callTool(ctx, pc, "proposal_list", raw)
+			return s.callTool(ctx, pc, "proposal_list", knowledgeHealthListArgs(in.DocumentID, limit))
 		case "conflicts":
-			return s.callTool(ctx, pc, "conflict_list", raw)
+			return s.callTool(ctx, pc, "conflict_list", knowledgeHealthListArgs(in.DocumentID, limit))
 		}
 		health, err := s.buildKnowledgeHealth(ctx, pc, limit)
 		if err != nil {
@@ -1521,9 +1529,16 @@ func (s *Server) callTool(ctx context.Context, pc *domain.PrincipalContext, name
 	case "conflict_list":
 		var in struct {
 			DocumentID string `json:"document_id"`
-			Limit      int    `json:"limit"`
+			Limit      *int   `json:"limit"`
 		}
 		_ = json.Unmarshal(raw, &in)
+		limit, limitErr := parseMCPLimit(in.Limit, 20, 50)
+		if limitErr != nil {
+			return nil, limitErr
+		}
+		if s.docSvc == nil {
+			return nil, domain.NewError(http.StatusServiceUnavailable, domain.ErrInternal, "document service unavailable", nil)
+		}
 		if strings.TrimSpace(in.DocumentID) != "" {
 			d, err := s.resolveDocByAnyID(ctx, pc, in.DocumentID)
 			if err != nil {
@@ -1532,7 +1547,7 @@ func (s *Server) callTool(ctx context.Context, pc *domain.PrincipalContext, name
 			cs, err := s.docSvc.ListConflicts(ctx, pc, d.ID)
 			return map[string]any{"total": len(cs), "conflicts": cs}, err
 		}
-		cs, err := s.docSvc.ListOpenConflicts(ctx, pc, in.Limit)
+		cs, err := s.docSvc.ListOpenConflicts(ctx, pc, limit)
 		return map[string]any{"total": len(cs), "conflicts": cs}, err
 
 	case "conflict_resolve":
@@ -1692,9 +1707,16 @@ func (s *Server) callTool(ctx context.Context, pc *domain.PrincipalContext, name
 	case "proposal_list":
 		var in struct {
 			DocumentID string `json:"document_id"`
-			Limit      int    `json:"limit"`
+			Limit      *int   `json:"limit"`
 		}
 		_ = json.Unmarshal(raw, &in)
+		limit, limitErr := parseMCPLimit(in.Limit, 20, 50)
+		if limitErr != nil {
+			return nil, limitErr
+		}
+		if s.docSvc == nil {
+			return nil, domain.NewError(http.StatusServiceUnavailable, domain.ErrInternal, "document service unavailable", nil)
+		}
 		if strings.TrimSpace(in.DocumentID) != "" {
 			d, err := s.resolveDocByAnyID(ctx, pc, in.DocumentID)
 			if err != nil {
@@ -1703,7 +1725,7 @@ func (s *Server) callTool(ctx context.Context, pc *domain.PrincipalContext, name
 			props, err := s.docSvc.ListProposals(ctx, pc, d.ID)
 			return map[string]any{"total": len(props), "proposals": props}, err
 		}
-		props, err := s.docSvc.ListOpenProposals(ctx, pc, in.Limit)
+		props, err := s.docSvc.ListOpenProposals(ctx, pc, limit)
 		return map[string]any{"total": len(props), "proposals": props}, err
 
 	case "proposal_review":
