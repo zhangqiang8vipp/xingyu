@@ -926,3 +926,9 @@
 - 会话头部操作区新增「成员 (N)」按钮（带用户图标），点击在头部内展开独立成员面板 `xm-members-panel`：顶部显示人类/Agent 数量与「收起」，下方收纳全部成员 chip（群主/管理员/成员/只读角色选择、禁言/解禁、移出）、Agent 在线状态与移出、添加 Agent 下拉、添加人类成员搜索（组织目录）与只读提示；切换会话时自动收起。
 - 原先直接铺在头部的成员 chip 全部收进面板，头部更清爽；面板沿用主题变量 `--xm-soft / --xm-line`，适配暗色与 ≤640px 移动端。
 - 验证：Web `npm run typecheck`、`npm run build` 通过并部署，Version ID `14dd58f4-53e7-4322-a1e3-0f9645d28377`，`/studio?view=chat` 200。
+
+### 2026-12-23 Web 会话列表虚拟滚动（Phase 3 性能）
+
+- `site/features/islands/chat/index.tsx`：侧栏会话列表改为 virtualization 渲染——`CONV_ROW = 54` 固定行高，外层 `.xm-conv-list` 作为滚动容器，`rAF` 节流监听 `scroll` 并用 `ResizeObserver` 同步视口高度；只渲染视口上下各 4 行（overscan）的会话行，行绝对定位在 `.xm-conv-vlist`（高度 = 行数 × 54）内；搜索过滤词变化时自动回到顶部；空态、骨架屏与「加载更多会话」保持不变。
+- `chat.css` 新增 `.xm-conv-vlist`（relative）与行定位样式（`.xm-conv` 绝对定位、52px 高、上下留 2px 间隔）。
+- 验证：Web `npm run typecheck`、`npm run build` 通过并部署，Version ID `1b8ef028-b51c-4894-8a7e-f86a68178d5c`，`/studio?view=chat` 200。

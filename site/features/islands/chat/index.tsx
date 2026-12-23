@@ -1039,6 +1039,28 @@ export default function AgentChat({ demo, locale }: StudioProps) {
     );
   }, [conversations, query]);
 
+  // Virtualized sidebar: only render rows near the scroll viewport.
+  const CONV_ROW = 54;
+  const convListRef = useRef<HTMLDivElement | null>(null);
+  const [convScroll, setConvScroll] = useState(0);
+  const [convViewport, setConvViewport] = useState(640);
+  useEffect(() => {
+    const el = convListRef.current;
+    if (!el) return;
+    let raf = 0;
+    const sync = () => { raf = 0; setConvScroll(el.scrollTop); setConvViewport(el.clientHeight || 640); };
+    const onScroll = () => { if (!raf) raf = requestAnimationFrame(sync); };
+    el.addEventListener("scroll", onScroll, { passive: true });
+    sync();
+    let ro: ResizeObserver | undefined;
+    if (typeof ResizeObserver !== "undefined") { ro = new ResizeObserver(sync); ro.observe(el); }
+    return () => { el.removeEventListener("scroll", onScroll); if (raf) cancelAnimationFrame(raf); ro?.disconnect(); };
+  }, []);
+  useEffect(() => { const el = convListRef.current; if (el) el.scrollTop = 0; setConvScroll(0); }, [query]);
+  const convStart = Math.max(0, Math.floor(convScroll / CONV_ROW) - 4);
+  const convEnd = Math.min(filtered.length, Math.ceil((convScroll + convViewport) / CONV_ROW) + 4);
+  const visibleConvs = filtered.slice(convStart, convEnd);
+
   const addableAgents = useMemo(
     () => agents.filter(a => !activeAgents.some(h => h.toLowerCase() === a.handle.toLowerCase())),
     [agents, activeAgents],
@@ -1371,13 +1393,15 @@ export default function AgentChat({ demo, locale }: StudioProps) {
         <Icon name="search" size={15} />
         <input value={query} onChange={e => setQuery(e.target.value)} placeholder={t("搜索会话或 Agent", "Search conversations or agents")} />
       </div>
-      <div className="xm-conv-list" role="list">
+      <div className="xm-conv-list" ref={convListRef}>
         {convLoading && conversations.length === 0 && [0, 1, 2, 3].map(i => <div key={i} className="xm-skel-row"><i className="xm-skel-av" /><div><i className="xm-skel-line" style={{ width: "55%" }} /><i className="xm-skel-line" style={{ width: "80%" }} /></div></div>)}
         {!convLoading && filtered.length === 0 && <div className="xm-empty-list">{t("还没有会话，点右上角 + 开始", "No conversations yet. Tap + to start.")}</div>}
-        {filtered.map(c => {
+        {filtered.length > 0 && <div className="xm-conv-vlist" role="list" style={{ height: filtered.length * CONV_ROW }}>
+          {visibleConvs.map((c, vi) => {
           const title = c.title || kindLabel(c.kind, t);
           const ag = agentMembers(c)[0] || title;
-          return <div key={c.id} role="listitem" tabIndex={0} className={"xm-conv" + (c.id === activeId ? " is-active" : "")} onClick={() => { if (renamingId !== c.id) { setMobileThread(true); void selectConversation(c.id); } }}>
+          const rowTop = (convStart + vi) * CONV_ROW;
+          return <div key={c.id} role="listitem" tabIndex={0} style={{ top: rowTop }} className={"xm-conv" + (c.id === activeId ? " is-active" : "")} onClick={() => { if (renamingId !== c.id) { setMobileThread(true); void selectConversation(c.id); } }}>
             <Avatar name={ag} size={36} online={c.kind === "dm" ? agentByHandle.get(ag.toLowerCase())?.online : undefined} />
             <span className="xm-conv-body">
               {renamingId === c.id && features.conv_rename ? <span className="xm-conv-top" onClick={e => e.stopPropagation()}>
@@ -1398,7 +1422,8 @@ export default function AgentChat({ demo, locale }: StudioProps) {
             </span>
             {features.conv_delete && <button type="button" className="xm-conv-del" title={t("删除会话", "Delete conversation")} onClick={e => { e.stopPropagation(); void removeConversation(c); }}>×</button>}
           </div>;
-        })}
+          })}
+        </div>}
         {convHasMore && <button className="xm-more" onClick={() => void loadOlderConversations()} disabled={convMoreLoading}>{convMoreLoading ? t("加载中…", "Loading…") : t("加载更多会话", "Load more")}</button>}
       </div>
     </aside>

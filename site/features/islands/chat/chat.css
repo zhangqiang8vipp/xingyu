@@ -384,3 +384,7 @@ html[data-theme="dark"] .xm-err { color: #fca5a5; }
 .xm-members-head strong { font-size: 12.5px; font-weight: 600; }
 .xm-members-panel .xm-members { gap: 8px; }
 @media (max-width: 640px) { .xm-members-panel { padding: 8px 10px; } }
+
+/* Virtualized sidebar conversation list */
+.xm-conv-vlist { position: relative; width: 100%; flex: none; }
+.xm-conv-vlist .xm-conv { position: absolute; left: 0; right: 0; height: 52px; box-sizing: border-box; }
