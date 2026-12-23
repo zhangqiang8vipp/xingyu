@@ -422,6 +422,7 @@ func (r *Router) registerRoutes() {
 	r.mux.HandleFunc("PATCH /api/v1/agents/{handle}", r.withAuth(r.updateAgentProfile))
 	r.mux.HandleFunc("DELETE /api/v1/agents/{handle}", r.withAuth(r.disableAgentProfile))
 	r.mux.HandleFunc("GET /api/v1/features", r.withAuth(r.listFeatures))
+	r.mux.HandleFunc("GET /api/v1/ops/metrics", r.withAuth(r.getOpsMetrics))
 	r.mux.HandleFunc("PUT /api/v1/features/{name}", r.withAuth(r.putFeatureOverride))
 	r.mux.HandleFunc("DELETE /api/v1/features/{name}", r.withAuth(r.deleteFeatureOverride))
 	r.mux.HandleFunc("GET /api/v1/conversations", r.withAuth(r.listConversations))

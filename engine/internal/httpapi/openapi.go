@@ -57,7 +57,8 @@ func OpenAPISpec(baseURL string) map[string]any {
 				"patch":  p("patch", "Update an agent profile owned by the caller", "agents", true)["patch"],
 				"delete": p("delete", "Disable an agent profile owned by the caller", "agents", true)["delete"],
 			},
-			"/api/v1/features": p("get", "Get effective feature-flag snapshot for the caller", "agents", true),
+			"/api/v1/features":    p("get", "Get effective feature-flag snapshot for the caller", "agents", true),
+			"/api/v1/ops/metrics": p("get", "Get structured in-process latency metrics (per-route template P50/P95 bucket estimates, status classes, error rates, MCP/SSE/WS gauges, DB pool; admin scope only)", "agents", true),
 			"/api/v1/features/{name}": map[string]any{
 				"put":    p("put", "Upsert tenant/user feature-flag override (admin scope)", "agents", true)["put"],
 				"delete": p("delete", "Delete tenant/user feature-flag override (admin scope)", "agents", true)["delete"],

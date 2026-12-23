@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"net"
 	"net/http"
 	"runtime"
@@ -102,6 +103,189 @@ func (m *Metrics) ObserveRoute(method, pattern string, status int, d time.Durati
 	default:
 		rm.c5xx++
 	}
+}
+
+// RouteMetricsSnapshot is the JSON view of one matched route template's latency counters.
+// Latency quantiles are bucket-interpolated estimates over the 10/50/250/1000ms buckets
+// (the >1000ms overflow bucket reports max(1000, mean)); they are not exact sample quantiles.
+type RouteMetricsSnapshot struct {
+	Method    string  `json:"method"`
+	Route     string  `json:"route"`
+	Count     int64   `json:"count"`
+	C2xx      int64   `json:"c2xx"`
+	C4xx      int64   `json:"c4xx"`
+	C5xx      int64   `json:"c5xx"`
+	SumMs     int64   `json:"sum_ms"`
+	ErrorRate float64 `json:"error_rate"`
+	AvgMs     float64 `json:"avg_ms"`
+	P50Ms     float64 `json:"p50_ms"`
+	P95Ms     float64 `json:"p95_ms"`
+	Le10      int64   `json:"le_10ms"`
+	Le50      int64   `json:"le_50ms"`
+	Le250     int64   `json:"le_250ms"`
+	Le1000    int64   `json:"le_1000ms"`
+	Gt1000    int64   `json:"gt_1000ms"`
+}
+
+// HTTPMetricsSnapshot is the process-wide HTTP aggregate in JSON form.
+type HTTPMetricsSnapshot struct {
+	Total     int64   `json:"total"`
+	C2xx      int64   `json:"c2xx"`
+	C4xx      int64   `json:"c4xx"`
+	C5xx      int64   `json:"c5xx"`
+	SumMs     int64   `json:"sum_ms"`
+	ErrorRate float64 `json:"error_rate"`
+	AvgMs     float64 `json:"avg_ms"`
+	P50Ms     float64 `json:"p50_ms"`
+	P95Ms     float64 `json:"p95_ms"`
+	Le10      int64   `json:"le_10ms"`
+	Le50      int64   `json:"le_50ms"`
+	Le250     int64   `json:"le_250ms"`
+	Le1000    int64   `json:"le_1000ms"`
+	Gt1000    int64   `json:"gt_1000ms"`
+}
+
+// MetricsSnapshot is the JSON body of GET /api/v1/ops/metrics.
+type MetricsSnapshot struct {
+	UptimeSeconds    float64                `json:"uptime_seconds"`
+	Goroutines       int                    `json:"goroutines"`
+	HTTP             HTTPMetricsSnapshot    `json:"http"`
+	Routes           []RouteMetricsSnapshot `json:"routes"`
+	MCPRequestsTotal int64                  `json:"mcp_requests_total"`
+	RAGSearchesTotal int64                  `json:"rag_searches_total"`
+	ActiveSSEStreams int64                  `json:"active_sse_streams"`
+	ActiveWSSessions int64                  `json:"active_ws_sessions"`
+	PanicsRecovered  int64                  `json:"panics_recovered"`
+	DBPool           map[string]int32       `json:"db_pool,omitempty"`
+}
+
+var routeHistBounds = [4]float64{10, 50, 250, 1000}
+
+// histQuantileMs estimates a latency quantile from exclusive histogram buckets
+// [<=10, <=50, <=250, <=1000, >1000]. Returns 0 when count is 0.
+func histQuantileMs(q float64, count, sumMs int64, buckets [5]int64) float64 {
+	if count <= 0 {
+		return 0
+	}
+	target := q * float64(count)
+	cum := 0.0
+	lower := 0.0
+	for i := 0; i < 4; i++ {
+		c := float64(buckets[i])
+		if c > 0 && cum+c >= target {
+			pos := (target - cum) / c
+			if pos < 0 {
+				pos = 0
+			}
+			if pos > 1 {
+				pos = 1
+			}
+			return round1ms(lower + (routeHistBounds[i]-lower)*pos)
+		}
+		cum += c
+		lower = routeHistBounds[i]
+	}
+	avg := float64(sumMs) / float64(count)
+	if avg < lower {
+		avg = lower
+	}
+	return round1ms(avg)
+}
+
+func round1ms(v float64) float64 {
+	return math.Round(v*10) / 10
+}
+
+func ratioOrZero(n, d int64) float64 {
+	if d <= 0 {
+		return 0
+	}
+	return math.Round(float64(n)/float64(d)*10000) / 10000
+}
+
+// Snapshot returns a structured view of the current in-process metrics for dashboards and
+// load-test aggregation. Routes are ordered by estimated P95 desc, then request count desc.
+func (m *Metrics) Snapshot(appPool *db.Pool) MetricsSnapshot {
+	if m == nil {
+		m = NewMetrics()
+	}
+	le10 := m.HTTPDurationLe10ms.Load()
+	le50 := m.HTTPDurationLe50ms.Load()
+	le250 := m.HTTPDurationLe250ms.Load()
+	le1000 := m.HTTPDurationLe1000.Load()
+	gt1s := m.HTTPDurationGt1000.Load()
+	total := m.HTTPRequestsTotal.Load()
+	sumMs := m.HTTPDurationMsSum.Load()
+	c4 := m.HTTPRequests4xx.Load()
+	c5 := m.HTTPRequests5xx.Load()
+	uptime := math.Round(time.Since(m.startedAt).Seconds()*1000) / 1000
+	if uptime <= 0 {
+		uptime = 0.001
+	}
+	snap := MetricsSnapshot{
+		UptimeSeconds:    uptime,
+		Goroutines:       runtime.NumGoroutine(),
+		MCPRequestsTotal: m.MCPRequestsTotal.Load(),
+		RAGSearchesTotal: m.RAGSearchesTotal.Load(),
+		ActiveSSEStreams: m.ActiveSSEStreams.Load(),
+		ActiveWSSessions: m.ActiveWSSessions.Load(),
+		PanicsRecovered:  m.PanicsRecovered.Load(),
+		Routes:           []RouteMetricsSnapshot{},
+	}
+	var avgAll float64
+	if total > 0 {
+		avgAll = round1ms(float64(sumMs) / float64(total))
+	}
+	snap.HTTP = HTTPMetricsSnapshot{
+		Total: total, C2xx: m.HTTPRequests2xx.Load(), C4xx: c4, C5xx: c5, SumMs: sumMs,
+		ErrorRate: ratioOrZero(c4+c5, total), AvgMs: avgAll,
+		P50Ms: histQuantileMs(0.50, total, sumMs, [5]int64{le10, le50, le250, le1000, gt1s}),
+		P95Ms: histQuantileMs(0.95, total, sumMs, [5]int64{le10, le50, le250, le1000, gt1s}),
+		Le10:  le10, Le50: le50, Le250: le250, Le1000: le1000, Gt1000: gt1s,
+	}
+
+	m.routeMu.Lock()
+	routes := make([]RouteMetricsSnapshot, 0, len(m.routes))
+	for _, rm := range m.routes {
+		buckets := [5]int64{rm.le10, rm.le50, rm.le250, rm.le1000, rm.gt1s}
+		avg := 0.0
+		if rm.count > 0 {
+			avg = round1ms(float64(rm.sumMs) / float64(rm.count))
+		}
+		routes = append(routes, RouteMetricsSnapshot{
+			Method: rm.method, Route: rm.route, Count: rm.count,
+			C2xx: rm.c2xx, C4xx: rm.c4xx, C5xx: rm.c5xx, SumMs: rm.sumMs,
+			ErrorRate: ratioOrZero(rm.c4xx+rm.c5xx, rm.count), AvgMs: avg,
+			P50Ms: histQuantileMs(0.50, rm.count, rm.sumMs, buckets),
+			P95Ms: histQuantileMs(0.95, rm.count, rm.sumMs, buckets),
+			Le10:  rm.le10, Le50: rm.le50, Le250: rm.le250, Le1000: rm.le1000, Gt1000: rm.gt1s,
+		})
+	}
+	m.routeMu.Unlock()
+	sort.Slice(routes, func(i, j int) bool {
+		if routes[i].P95Ms != routes[j].P95Ms {
+			return routes[i].P95Ms > routes[j].P95Ms
+		}
+		if routes[i].Count != routes[j].Count {
+			return routes[i].Count > routes[j].Count
+		}
+		if routes[i].Method != routes[j].Method {
+			return routes[i].Method < routes[j].Method
+		}
+		return routes[i].Route < routes[j].Route
+	})
+	snap.Routes = routes
+
+	if appPool != nil {
+		st := appPool.Stat()
+		snap.DBPool = map[string]int32{
+			"acquired_conns": st.AcquiredConns(),
+			"idle_conns":     st.IdleConns(),
+			"total_conns":    st.TotalConns(),
+			"max_conns":      st.MaxConns(),
+		}
+	}
+	return snap
 }
 
 func promLabelValue(v string) string {
