@@ -441,9 +441,16 @@ def record_raw_note(
     reason: str = "",
     ref: str = "",
     day: _dt.date | None = None,
+    time_str: str = "",
+    entry_block: str = "",
+    dedup_token: str = "",
     call_fn=mcp_call,
 ) -> dict[str, Any]:
-    """Write one anchored entry into an agent's own daily raw note (zero cross-agent write conflict)."""
+    """Write one anchored entry into an agent's own daily raw note (zero cross-agent write conflict).
+
+    `entry_block` lets callers build the Markdown block once and mirror the exact
+    same content to a local `.ai/` journal without spending extra model tokens.
+    """
     err = _assert_tier2(project_space_id, log_space_id)
     if err:
         return {"ok": False, "error": err}
@@ -458,11 +465,20 @@ def record_raw_note(
     existing_body = str(doc.get("content_markdown") or doc.get("content") or "")
     base_version = int(doc.get("head_version") or 1)
 
-    dedup_token = sanitize_single_line(ref, 60) if ref.strip() else sanitize_single_line(entry_title, 80)
-    if dedup_token and dedup_token in existing_body:
-        return {"ok": True, "skipped": True, "doc_id": doc_id, "slug": raw_doc["slug"], "reason": f"already recorded ({dedup_token})"}
+    token = sanitize_single_line(dedup_token or ref, 60) if (dedup_token or ref).strip() else sanitize_single_line(entry_title, 80)
+    if token and token in existing_body:
+        return {
+            "ok": True,
+            "skipped": True,
+            "doc_id": doc_id,
+            "slug": raw_doc["slug"],
+            "day": raw_doc["day"],
+            "agent": raw_doc["agent"],
+            "entry": entry_block.strip() if entry_block else "",
+            "reason": f"already recorded ({token})",
+        }
 
-    block = format_structured_entry(
+    block = entry_block.strip() if entry_block.strip() else format_structured_entry(
         entry_title,
         summary,
         section_heading=heading,
@@ -474,6 +490,7 @@ def record_raw_note(
         ref=ref,
         raw_slug=raw_doc["slug"],
         day_str=raw_doc["day"],
+        time_str=time_str,
     )
     patch_res = call_fn(url, pat, "document_patch", {
         "document_id": doc_id,

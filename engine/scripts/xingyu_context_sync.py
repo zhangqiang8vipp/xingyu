@@ -175,12 +175,37 @@ def build_dispatched_prompt(
     *,
     is_new_session: bool,
     project_brief: str = "",
+    first_turn: bool | None = None,
+    needs_project_bootstrap: bool = False,
+    agent: str = "",
+    room: str = "",
 ) -> str:
-    """Wrap a War Room dispatch prompt: inject autonomy rules & compact brief ONLY on turn 1."""
+    """Wrap a War Room dispatch prompt: inject autonomy/rules ONLY on turn 1.
+
+    On the first interaction the agent is told that adopting an identity is its
+    own decision (no role template is prescribed), and—if the local manifest is
+    missing/incomplete—that it should orchestrate project bootstrap itself.
+    """
     clean_task = task_body.strip()
-    if not is_new_session:
+    show_first = is_new_session if first_turn is None else bool(first_turn)
+    if not is_new_session and not show_first:
         return clean_task
     parts: list[str] = [NON_INTERACTIVE_DIRECTIVE]
+    if show_first:
+        try:
+            from xingyu_agent_bootstrap import build_first_turn_notice
+
+            parts.append(
+                build_first_turn_notice(
+                    needs_project_bootstrap,
+                    agent=agent,
+                    room=room,
+                    english=(agent or "").strip().lower() in {"claude", "claude-us"},
+                )
+            )
+        except Exception:
+            if needs_project_bootstrap:
+                parts.append("[PROJECT BOOTSTRAP REQUIRED] 请先由你统一调度完成当前项目的云端规则/技能/MCP 自举。")
     if project_brief.strip():
         parts.append(project_brief.strip())
     parts.append(f"[TASK]\n{clean_task}")

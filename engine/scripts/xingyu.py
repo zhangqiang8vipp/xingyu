@@ -38,7 +38,10 @@ from pathlib import Path
 SCRIPTS_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPTS_DIR))
 
+import xingyu_agent_bootstrap as xy_boot  # noqa: E402
+import xingyu_agent_journal as xy_journal  # noqa: E402
 import xingyu_context_sync as xy_ctx  # noqa: E402
+import xingyu_curator as xy_curator  # noqa: E402
 import xingyu_doctor as xy_doc  # noqa: E402
 import xingyu_knowledge as xy_kb  # noqa: E402
 import xingyu_merge_gate as xy_mg  # noqa: E402
@@ -784,6 +787,108 @@ def cmd_monthly(args: argparse.Namespace) -> int:
     return 0 if res.get("ok") else 1
 
 
+def cmd_bootstrap(args: argparse.Namespace) -> int:
+    cfg = load_config()
+    url = args.url or cfg.get("url", "")
+    pat = args.pat or cfg.get("pat", "")
+    room = args.room or infer_room_for_dir(cfg, Path(args.dir))
+    project_dir = Path(args.dir).resolve()
+    if args.check:
+        need = xy_boot.needs_bootstrap(project_dir, args.agent, room)
+        print(json.dumps({
+            "needs_bootstrap": need,
+            "agent": args.agent,
+            "room": room,
+            "manifest": str(xy_boot.manifest_path(project_dir, args.agent)),
+        }, ensure_ascii=False, indent=2))
+        return 1 if need else 0
+    sp = (cfg.get("project_spaces") or {}).get(room) or {}
+    project_space_id = args.project_space_id or str(sp.get("project_space_id") or sp.get("space_id") or "")
+    res = xy_boot.bootstrap_project(
+        project_dir,
+        args.agent,
+        room,
+        url=url,
+        pat=pat,
+        project_space_id=project_space_id,
+        agent_dir_override=args.agent_dir,
+    )
+    print(json.dumps(res, ensure_ascii=False, indent=2))
+    return 0
+
+
+def _curator_config_from_args(args: argparse.Namespace) -> dict:
+    cfg = load_config()
+    ccfg = dict(cfg.get("curator") or {})
+    if getattr(args, "backend", ""):
+        ccfg["backend"] = args.backend
+    if getattr(args, "base_url", ""):
+        ccfg.setdefault("model", {})["base_url"] = args.base_url
+    if getattr(args, "model_name", ""):
+        ccfg.setdefault("model", {})["model"] = args.model_name
+    if getattr(args, "api_key_env", ""):
+        ccfg.setdefault("model", {})["api_key_env"] = args.api_key_env
+    if getattr(args, "cli_command", None):
+        ccfg["backend"] = "cli"
+        ccfg.setdefault("cli", {})["command"] = list(args.cli_command)
+    cfg["curator"] = ccfg
+    return cfg
+
+
+def cmd_curator_summary(args: argparse.Namespace) -> int:
+    cfg = _curator_config_from_args(args)
+    room = args.room or infer_room_for_dir(cfg, Path(args.dir))
+    sp = (cfg.get("project_spaces") or {}).get(room) or {}
+    project_space_id = getattr(args, "project_space_id", "") or str(sp.get("project_space_id") or sp.get("space_id") or "")
+    log_space_id = getattr(args, "log_space_id", "") or str(sp.get("log_space_id") or "")
+    url = args.url or cfg.get("url", "")
+    pat = args.pat or cfg.get("pat", "")
+    project_dir = Path(args.dir).resolve()
+    if args.layer == "daily":
+        res = xy_curator.summarize_daily(
+            project_dir, room, args.date or None, config=cfg, url=url, pat=pat,
+            project_space_id=project_space_id, log_space_id=log_space_id, force=args.force,
+        )
+    elif args.layer == "weekly":
+        res = xy_curator.summarize_weekly(
+            project_dir, room, args.week or "", config=cfg, url=url, pat=pat,
+            project_space_id=project_space_id, log_space_id=log_space_id, force=args.force,
+        )
+    else:
+        res = xy_curator.summarize_monthly(
+            project_dir, room, args.month or "", config=cfg, url=url, pat=pat,
+            project_space_id=project_space_id, log_space_id=log_space_id, force=args.force,
+        )
+    print(json.dumps(res, ensure_ascii=False, indent=2))
+    return 0 if res.get("ok") else 1
+
+
+def cmd_curator_watch(args: argparse.Namespace) -> int:
+    cfg = _curator_config_from_args(args)
+    room = args.room or infer_room_for_dir(cfg, Path(args.dir))
+    sp = (cfg.get("project_spaces") or {}).get(room) or {}
+    project_space_id = getattr(args, "project_space_id", "") or str(sp.get("project_space_id") or sp.get("space_id") or "")
+    log_space_id = getattr(args, "log_space_id", "") or str(sp.get("log_space_id") or "")
+    url = args.url or cfg.get("url", "")
+    pat = args.pat or cfg.get("pat", "")
+    project_dir = Path(args.dir).resolve()
+    iterations = 1 if args.once else int(args.max_iterations or 0)
+    count = 0
+    while True:
+        results = xy_curator.process_ready_batches(
+            project_dir, config=cfg, url=url, pat=pat,
+            project_space_id=project_space_id, log_space_id=log_space_id,
+        )
+        if args.once or results:
+            print(json.dumps(results, ensure_ascii=False, indent=2))
+        count += 1
+        if iterations and count >= iterations:
+            break
+        import time as _time
+        _time.sleep(max(1.0, float(args.interval)))
+    return 0
+
+
 def cmd_pipeline(args: argparse.Namespace) -> int:
     cfg = load_config()
     repo_dir = Path(args.dir).resolve()
@@ -1205,6 +1310,54 @@ def build_parser() -> argparse.ArgumentParser:
     p_mo.add_argument("--url", default="")
     p_mo.add_argument("--pat", default="")
     p_mo.set_defaults(func=cmd_monthly)
+
+    p_bs = sub.add_parser("bootstrap", help="Project-level agent bootstrap (cloud org+project rules/skills/MCP)")
+    p_bs.add_argument("--dir", default=".")
+    p_bs.add_argument("--agent", required=True)
+    p_bs.add_argument("--room", default="")
+    p_bs.add_argument("--check", action="store_true", help="Only check local manifest (no network)")
+    p_bs.add_argument("--apply", action="store_true", help="Apply install (default behavior; kept for explicit use)")
+    p_bs.add_argument("--project-space-id", default="")
+    p_bs.add_argument("--agent-dir", default="")
+    p_bs.add_argument("--url", default="")
+    p_bs.add_argument("--pat", default="")
+    p_bs.set_defaults(func=cmd_bootstrap)
+
+    p_cs = sub.add_parser("curator-summary", help="Run dedicated Curator model/CLI for daily/weekly/monthly summaries")
+    p_cs.add_argument("layer", choices=["daily", "weekly", "monthly"])
+    p_cs.add_argument("--dir", default=".")
+    p_cs.add_argument("--room", default="")
+    p_cs.add_argument("--date", default="")
+    p_cs.add_argument("--week", default="")
+    p_cs.add_argument("--month", default="")
+    p_cs.add_argument("--backend", choices=["model", "cli"], default="")
+    p_cs.add_argument("--base-url", default="")
+    p_cs.add_argument("--model-name", default="")
+    p_cs.add_argument("--api-key-env", default="")
+    p_cs.add_argument("--cli-command", nargs="+", default=None)
+    p_cs.add_argument("--force", action="store_true")
+    p_cs.add_argument("--project-space-id", default="")
+    p_cs.add_argument("--log-space-id", default="")
+    p_cs.add_argument("--url", default="")
+    p_cs.add_argument("--pat", default="")
+    p_cs.set_defaults(func=cmd_curator_summary)
+
+    p_cw = sub.add_parser("curator-watch", help="Watch local agent batches and trigger Curator when all agents finish")
+    p_cw.add_argument("--dir", default=".")
+    p_cw.add_argument("--room", default="")
+    p_cw.add_argument("--once", action="store_true")
+    p_cw.add_argument("--interval", type=float, default=15.0)
+    p_cw.add_argument("--max-iterations", type=int, default=0)
+    p_cw.add_argument("--backend", choices=["model", "cli"], default="")
+    p_cw.add_argument("--base-url", default="")
+    p_cw.add_argument("--model-name", default="")
+    p_cw.add_argument("--api-key-env", default="")
+    p_cw.add_argument("--cli-command", nargs="+", default=None)
+    p_cw.add_argument("--project-space-id", default="")
+    p_cw.add_argument("--log-space-id", default="")
+    p_cw.add_argument("--url", default="")
+    p_cw.add_argument("--pat", default="")
+    p_cw.set_defaults(func=cmd_curator_watch)
 
     p_pl = sub.add_parser("pipeline", help="Run a bounded multi-round impl -> cross-review -> fix pipeline with anti-loop guards")
     p_pl.add_argument("--dir", default=".")

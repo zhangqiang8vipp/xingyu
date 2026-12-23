@@ -1,0 +1,111 @@
+# Agent 项目自举、自动留痕与 Curator 总结
+
+日期：2026-12-23
+
+本篇说明 XINGYU 本地 Agent 的零起步接入流程：项目级规则 / 技能 / MCP 自举、抽象身份提示、本地 `.ai` 与云端 Tier-2 双写、以及由 Curator 统一生成的日 / 周 / 月总结。
+
+## 1. 云端配置入口
+
+无需额外数据库表：云端配置直接使用两篇保留 slug 的 XINGYU 文档，内容为 JSON（可用 ```` ```json ```` 围栏包裹）。
+
+- 组织级：任意可读空间中的 `xingyu-bootstrap-org`
+- 项目级：项目空间中的 `xingyu-bootstrap-project`（也支持任意空间中的 `xingyu-bootstrap-project-<room>`）
+
+示例：
+
+```json
+{
+  "schema": 1,
+  "mcp": {
+    "xingyu": {
+      "version": "2.8",
+      "config": {"type": "http", "url": "https://zhangwansen.click/mcp"}
+    }
+  },
+  "rules": {
+    "project-standard": {"version": "1", "content": "这里的 Markdown 会安装为项目规则"}
+  },
+  "skills": {
+    "xingyu-knowledge": {"version": "1", "content": "---\nname: xingyu-knowledge\n---\n..."}
+  }
+}
+```
+
+合并规则：
+
+1. 项目级按 `kind + key` 覆盖组织级；项目级写 `{"enabled": false}` 可屏蔽组织级条目。
+2. 不同 key 合并保留；内容 hash 相同的条目只安装一次（优先项目级）。
+3. 安装位置为当前项目下该 Agent 的项目级目录（默认映射：`claude* → .claude`、`codex → .codex`、`cursor → .cursor`、其他 → `.<agent>`）：
+   - 技能：`<agent_dir>/skills/<key>/SKILL.md`
+   - 规则：`<agent_dir>/rules/<key>.md`
+   - MCP：`<agent_dir>/xingyu/mcp.json`；Claude 系列同时合并到项目根 `.mcp.json` 的 `mcpServers`（保留已有其他 server）
+4. 本地清单：`.xingyu/bootstrap/<agent>.json`。客户端只查本地清单和文件完整性，不会每条消息访问云端。
+
+## 2. 首次接入与身份
+
+- 只在首次交互（新会话的第一轮）注入提示；后续轮次不重复注入。
+- 不提供身份模板、不写死角色。提示只告诉 Agent：**它需要自行判断是否为自己设定身份/职责边界，由它自己设置，不需要可跳过。**
+- 若本地缺少 manifest 或文件不完整，首轮提示同时要求 Agent 自行统一调度完成自举，再执行任务。
+- 本地检查：`xingyu bootstrap --dir . --agent codex --room <room> --check`
+- 正式安装：`xingyu bootstrap --dir . --agent codex --room <room> --apply`
+
+## 3. 自动留痕（本地 + 云端同内容双写）
+
+Relay 任务完成后自动调用 `xingyu_agent_journal.record_agent_work()`：
+
+- 每个 Agent 只写自己的记录，避免并发覆盖。
+- 本地：`.ai/daily/<日期>-<时间>-<agent>-<主题>-<hash>.md`
+- 云端：Tier-2 自动记录空间的 `raw-YYYY-MM-DD-<agent>`
+- 同一个 Markdown 记录块只生成一次，本地与云端写入同一块，不额外消耗模型 token。
+- 写入前会脱敏 Bearer / `sk-*` / `ghp_*` / `xox*` / `AKIA*` / `token=...` 等明显凭据。
+
+## 4. 专用 Curator 总结
+
+触发方式：
+
+- 带 `batch_id` 与 `batch_agents`/`expected_agents` 的派工：`xingyu_relay._auto_record_dispatch()` 在全部期望 Agent 完成后自动触发当日总结。
+- 独立监听 CLI：`xingyu curator-watch --dir . --room <room> --once`（或常驻轮询）。
+- 手动补跑：`xingyu curator-summary daily|weekly|monthly --dir . --room <room>`。
+
+总结后端（写在 `~/.xingyu/config.json` 的 `curator` 字段，或 CLI 参数覆盖）：
+
+```json
+{
+  "curator": {
+    "backend": "model",
+    "model": {
+      "base_url": "https://api.example.com/v1",
+      "model": "your-summarizer-model",
+      "api_key_env": "XINGYU_CURATOR_API_KEY"
+    }
+  }
+}
+```
+
+或指定 CLI：
+
+```json
+{
+  "curator": {
+    "backend": "cli",
+    "cli": {"command": ["your-summary-cli"], "timeout_sec": 300}
+  }
+}
+```
+
+规则：
+
+1. `daily` 读取当日各 Agent 的原始记录；`weekly` **只读每日总结**；`monthly` **只读周度总结**。
+2. 每层只调用一次模型/CLI，生成一份 Markdown，然后本地与云端镜像同一内容：
+   - 本地：`.ai/daily/<日期>-curator-summary.md`、`.ai/weekly/<周>.md`、`.ai/monthly/<月>.md`
+   - 云端 Tier-2：`daily-<日期>`、`weekly-<周>`、`monthly-<月>`
+3. 自动提炼项目级 `.ai/notes.md` 与 `.ai/decisions.md`（去重追加）。
+4. 输入 hash 记录在 `.ai/.curator-state.json`；输入未变化时直接命中缓存，不重复调用模型或云端。
+
+## 5. 测试
+
+```powershell
+cd E:\ProjectMyNew\xingyu\engine\scripts
+python -m unittest test_xingyu_agent_flow -v
+python -m unittest discover -p "test_*.py" -v
+```

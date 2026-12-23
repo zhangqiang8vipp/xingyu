@@ -15,7 +15,10 @@ xingyu = "xingyu:main"
 [tool.setuptools]
 py-modules = [
     "xingyu",
+    "xingyu_agent_bootstrap",
+    "xingyu_agent_journal",
     "xingyu_context_sync",
+    "xingyu_curator",
     "xingyu_doctor",
     "xingyu_knowledge",
     "xingyu_lease_guard",

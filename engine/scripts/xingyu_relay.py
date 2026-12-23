@@ -1264,6 +1264,14 @@ def invoke_native_agent(
     is_new_session = not bool(prev_sid)
     human_only = is_human_only_agent(agent)
     project_brief = ""
+    needs_project_bootstrap = False
+    if is_new_session and not human_only:
+        try:
+            import xingyu_agent_bootstrap as xy_bootstrap
+
+            needs_project_bootstrap = xy_bootstrap.needs_bootstrap(repo_root, agent, room)
+        except Exception:
+            needs_project_bootstrap = False
     if is_new_session and not human_only and not english_only:
         try:
             space_id = ""
@@ -1284,7 +1292,13 @@ def invoke_native_agent(
             else prompt
         )
         wrapped_prompt = xy_ctx.build_dispatched_prompt(
-            prompt_with_rewind, is_new_session=is_new_session, project_brief=project_brief
+            prompt_with_rewind,
+            is_new_session=is_new_session,
+            project_brief=project_brief,
+            first_turn=is_new_session,
+            needs_project_bootstrap=needs_project_bootstrap,
+            agent=agent,
+            room=room,
         )
 
     # 守卫 B：永久出站零中文防火墙（提示词、日志、代码、Diff、注释、审计上下文与标题一律严禁中文）
@@ -1499,6 +1513,104 @@ def invoke_native_agent(
         xy_rewind.unregister_active_proc(task_id)
 
 
+def _auto_record_dispatch(
+    url: str,
+    pat: str,
+    room: str,
+    repo_dir: Path,
+    agent: str,
+    session_name: str,
+    task_body: str,
+    result: dict,
+    msg: dict,
+    task_id: str,
+    posted: dict | None = None,
+) -> None:
+    """After a successful dispatch, dual-write the agent's own raw record and
+    advance the batch barrier (if this dispatch belongs to a batch). The
+    dedicated curator is triggered only when all expected agents finished."""
+    try:
+        cfg: dict = {}
+        if CONFIG_PATH.exists():
+            try:
+                cfg = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+            except Exception:
+                cfg = {}
+        if not cfg.get("auto_knowledge", True):
+            return
+        import xingyu_agent_journal as xy_journal
+        import xingyu_curator as xy_curator
+
+        sp_entry = (cfg.get("project_spaces") or {}).get(room) or {}
+        project_space_id = str(sp_entry.get("project_space_id") or sp_entry.get("space_id") or "")
+        log_space_id = str(sp_entry.get("log_space_id") or "")
+        raw_text = str(result.get("text") or "")
+        lines = [ln.strip() for ln in raw_text.splitlines() if ln.strip()]
+        summary = next(
+            (ln.lstrip("#*- ").strip() for ln in lines if not ln.startswith("[ok=") and ln.strip()),
+            (raw_text or "dispatch completed").strip(),
+        )[:220]
+        task_line = next((ln.strip() for ln in (task_body or "").splitlines() if ln.strip()), session_name)
+        entry_title = f"{session_name} · {task_line[:50]}"
+        rec = xy_journal.record_agent_work(
+            repo_dir,
+            room=room,
+            agent=agent,
+            entry_title=entry_title,
+            summary=summary,
+            section_key="adr" if xy_ctx.needs_decision(raw_text) else "milestone",
+            module=session_name,
+            tags=[agent, room],
+            anchors=[session_name],
+            ref=task_id,
+            url=url,
+            pat=pat,
+            project_space_id=project_space_id,
+            log_space_id=log_space_id,
+            write_local=True,
+            write_cloud=bool(url and pat and project_space_id and log_space_id),
+            call_fn=mcp_call,
+        )
+        if not rec.get("ok"):
+            print(
+                f"[xingyu-relay] JOURNAL WARN room={room} @{agent} local={rec.get('local_ok')} cloud={rec.get('cloud_ok')}",
+                flush=True,
+            )
+
+        meta = msg.get("metadata") if isinstance(msg.get("metadata"), dict) else {}
+        batch_id = str(msg.get("batch_id") or meta.get("batch_id") or "").strip()
+        if not batch_id:
+            return
+        expected = (
+            msg.get("batch_agents")
+            or meta.get("batch_agents")
+            or msg.get("expected_agents")
+            or meta.get("expected_agents")
+            or []
+        )
+        if isinstance(expected, str):
+            expected = [x for x in expected.split(",") if x.strip()]
+        day_str = datetime.now().strftime("%Y-%m-%d")
+        bfile = repo_dir / ".ai" / ".curator-batches" / xy_curator.slug_part(batch_id, "batch") / "batch.json"
+        if not bfile.is_file() and expected:
+            xy_curator.create_batch(repo_dir, batch_id, room=room, day=day_str, expected_agents=list(expected))
+        xy_curator.mark_agent_completed(repo_dir, batch_id, agent, status="done", summary=summary)
+        trig = xy_curator.maybe_trigger_batch_summary(
+            repo_dir,
+            batch_id,
+            config=cfg,
+            url=url,
+            pat=pat,
+            project_space_id=project_space_id,
+            log_space_id=log_space_id,
+            call_fn=mcp_call,
+        )
+        if trig.get("triggered"):
+            print(f"[xingyu-relay] CURATOR room={room} batch={batch_id} summarized day={trig.get('day')}", flush=True)
+    except Exception as exc:
+        print(f"[xingyu-relay] JOURNAL/CURATOR WARN room={room} @{agent}: {exc}", flush=True)
+
+
 def execute_dispatch(
     url: str,
     pat: str,
@@ -1606,6 +1718,9 @@ def execute_dispatch(
         post_payload["native_session_id"] = result["session_id"]
 
     posted = mcp_call(url, pat, "room_post", post_payload)
+    _auto_record_dispatch(
+        url, pat, room, repo_dir, agent, session_name, task_body, result, msg, mid, posted
+    )
     if result.get("session_id") and posted.get("message_id"):
         xy_rewind.record_step_checkpoint_in_registry(
             room=room,
