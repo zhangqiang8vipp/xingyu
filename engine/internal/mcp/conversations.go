@@ -182,62 +182,7 @@ func (s *Server) announceHumanConversationRead(ctx context.Context, pc *domain.P
 	s.sse.BroadcastScoped(pc.TenantID, "conversation.read", payload, map[uuid.UUID]struct{}{uid: {}})
 }
 
-// handleConversationList lists DM/group/room conversations visible to an agent. Agents use it
-// to discover which conversation (and room key) to read with conversation_read instead of
-// polling every room in the workspace.
-func (s *Server) handleConversationList(ctx context.Context, pc *domain.PrincipalContext, raw json.RawMessage) (any, error) {
-	var in struct {
-		ForAgent string `json:"for_agent"`
-		Limit    int    `json:"limit"`
-	}
-	_ = json.Unmarshal(raw, &in)
-	if in.Limit <= 0 || in.Limit > 100 {
-		in.Limit = 30
-	}
-	agent := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(in.ForAgent), "@"))
-	items := make([]map[string]any, 0)
-	err := s.appPool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
-		rows, err := tx.Query(ctx, `
-			SELECT c.id, c.kind, COALESCE(c.room, c.id::text), c.title, COALESCE(c.project_id::text,''), c.updated_at,
-			       COALESCE(c.metadata->>'model',''),
-			       (SELECT COUNT(*) FROM agent_room_messages m WHERE m.tenant_id=c.tenant_id AND m.conversation_id=c.id) AS msg_count
-			FROM agent_conversations c
-			WHERE c.tenant_id=$1 AND c.deleted_at IS NULL
-			  AND ($2 = '' OR EXISTS (
-			      SELECT 1 FROM agent_conversation_members mem
-			      WHERE mem.conversation_id=c.id AND mem.left_at IS NULL
-			        AND mem.member_type='agent' AND LOWER(mem.member_id)=$2))
-			ORDER BY c.updated_at DESC, c.id DESC
-			LIMIT $3
-		`, pc.TenantID, agent, in.Limit)
-		if err != nil {
-			return err
-		}
-		defer rows.Close()
-		for rows.Next() {
-			var id uuid.UUID
-			var kind, room, title, projectID, model string
-			var updated interface{}
-			var msgCount int
-			if err := rows.Scan(&id, &kind, &room, &title, &projectID, &updated, &model, &msgCount); err != nil {
-				return err
-			}
-			item := map[string]any{
-				"conversation_id": id.String(), "kind": kind, "room": room, "title": title,
-				"project_id": projectID, "message_count": msgCount, "updated_at": updated,
-			}
-			if model != "" {
-				item["model"] = model
-			}
-			items = append(items, item)
-		}
-		return rows.Err()
-	})
-	if err != nil {
-		return nil, err
-	}
-	return map[string]any{"conversations": items, "total": len(items), "hint": "Pass conversation_id (or room) to conversation_read; it only returns messages addressed to for_agent plus broadcasts and unread increments."}, nil
-}
+// handleConversationList lives in conversation_list.go (filters + keyset paging + unread counts).
 
 // handleConversationRead is the Agent Desk inbox: thin wrapper over handleRoomRead so
 // conversations share the exact read-cursor, addressing filter and unread-increment logic.

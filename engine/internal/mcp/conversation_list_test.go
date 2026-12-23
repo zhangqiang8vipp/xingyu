@@ -1,0 +1,222 @@
+package mcp
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/xingyu/engine/internal/domain"
+)
+
+func TestParseConversationListArgs(t *testing.T) {
+	in, err := parseConversationListArgs(json.RawMessage(`{"for_agent":"  @Claude ","kind":" GROUP ","project_id":" p1 ","q":" 周报 ","pinned":true,"limit":500}`))
+	if err != nil {
+		t.Fatalf("valid args: %v", err)
+	}
+	if in.ForAgent != "claude" || in.Kind != "group" || in.ProjectID != "p1" || in.Query != "周报" {
+		t.Fatalf("normalization unexpected: %+v", in)
+	}
+	if in.Pinned != "true" || in.Limit != 100 {
+		t.Fatalf("pinned/limit unexpected: %+v", in)
+	}
+
+	if in, err = parseConversationListArgs(json.RawMessage(`{"pinned":false}`)); err != nil || in.Pinned != "false" || in.Limit != 30 {
+		t.Fatalf("bool pinned false / default limit: %+v %v", in, err)
+	}
+	if in, err = parseConversationListArgs(json.RawMessage(`{"pinned":"1","limit":5}`)); err != nil || in.Pinned != "1" || in.Limit != 5 {
+		t.Fatalf("string pinned 1: %+v %v", in, err)
+	}
+
+	bad := []struct {
+		raw  string
+		want string
+		code string
+	}{
+		{`{"kind":"channel"}`, "kind must be dm, group, or room", domain.ErrBadRequest},
+		{`{"pinned":"yes"}`, "pinned must be true or false", domain.ErrBadRequest},
+		{`{"pinned":1}`, "pinned must be true or false", domain.ErrBadRequest},
+		{`{"cursor":"not-a-cursor"}`, "invalid cursor", domain.ErrBadRequest},
+		{`{"limit":"many"}`, "invalid arguments", domain.ErrBadRequest},
+	}
+	for _, tc := range bad {
+		_, err := parseConversationListArgs(json.RawMessage(tc.raw))
+		var derr *domain.AppError
+		if err == nil || !errors.As(err, &derr) || derr.Code != tc.code || !strings.Contains(derr.Message, tc.want) {
+			t.Fatalf("%s: got %v, want %s", tc.raw, err, tc.want)
+		}
+	}
+}
+
+func TestConversationListCursorRoundTrip(t *testing.T) {
+	id := uuid.New()
+	at := time.Date(2026, 12, 23, 10, 11, 12, 123456789, time.UTC)
+
+	for _, pinned := range []bool{false, true} {
+		cur := encodeConversationListCursor(pinned, at, id)
+		gotPinned, gotAt, gotID, ok := decodeConversationListCursor(cur)
+		if !ok || gotPinned != pinned || !gotAt.Equal(at) || gotID != id {
+			t.Fatalf("roundtrip pinned=%v: got (%v, %v, %v, %v)", pinned, gotPinned, gotAt, gotID, ok)
+		}
+	}
+
+	// Legacy v1 cursor ("<RFC3339Nano>|<uuid>", unpinned) stays accepted like REST.
+	legacy := base64.RawURLEncoding.EncodeToString([]byte(at.Format(time.RFC3339Nano) + "|" + id.String()))
+	if pinned, gotAt, gotID, ok := decodeConversationListCursor(legacy); !ok || pinned || !gotAt.Equal(at) || gotID != id {
+		t.Fatalf("legacy cursor rejected: %v %v %v %v", pinned, gotAt, gotID, ok)
+	}
+
+	for _, raw := range []string{
+		"not-base64!!",
+		base64.RawURLEncoding.EncodeToString([]byte("v2|2|" + at.Format(time.RFC3339Nano) + "|" + id.String())),
+		base64.RawURLEncoding.EncodeToString([]byte("v2|1|nope|" + id.String())),
+		base64.RawURLEncoding.EncodeToString([]byte("v2|1|" + at.Format(time.RFC3339Nano) + "|not-uuid")),
+		base64.RawURLEncoding.EncodeToString([]byte("v2|1|missing-id")),
+	} {
+		if _, _, _, ok := decodeConversationListCursor(raw); ok {
+			t.Fatalf("invalid cursor accepted: %q", raw)
+		}
+	}
+}
+
+func TestBuildConversationListQuery(t *testing.T) {
+	tenant := uuid.New()
+	user := uuid.New()
+
+	q, args := buildConversationListQuery(tenant, user, conversationListInput{Limit: 10, Kind: "group"})
+	if args[0] != tenant || args[1] != "human" || args[2] != user.String() || args[3] != "group" {
+		t.Fatalf("human args unexpected: %#v", args)
+	}
+	if args[7] != "user:"+user.String() {
+		t.Fatalf("human reader key = %v", args[7])
+	}
+	if len(args) != 9 || args[8] != 11 {
+		t.Fatalf("limit+1 arg unexpected: %#v", args)
+	}
+	for _, want := range []string{"mem.member_type = $2", "LOWER(mem.member_id) = LOWER($3)", "rs.reader = $8", "ORDER BY mem.pinned DESC, c.updated_at DESC, c.id DESC", "LIMIT $9"} {
+		if !strings.Contains(q, want) {
+			t.Fatalf("query missing %q:\n%s", want, q)
+		}
+	}
+
+	at := time.Date(2026, 12, 23, 9, 0, 0, 42, time.UTC)
+	cur := encodeConversationListCursor(true, at, uuid.New())
+	q, args = buildConversationListQuery(tenant, user, conversationListInput{Limit: 20, Pinned: "true", Cursor: cur})
+	if len(args) != 12 {
+		t.Fatalf("cursor args len = %d: %#v", len(args), args)
+	}
+	if args[8] != true || args[9] != at || args[11] != 21 {
+		t.Fatalf("cursor args unexpected: %#v", args)
+	}
+	if !strings.Contains(q, "(mem.pinned, c.updated_at, c.id) < ($9, $10, $11)") || !strings.Contains(q, "LIMIT $12") {
+		t.Fatalf("cursor placeholders unexpected:\n%s", q)
+	}
+
+	q, args = buildConversationListQuery(tenant, user, conversationListInput{ForAgent: "claude", Limit: 5})
+	if args[1] != "agent" || args[2] != "claude" || args[7] != "agent:claude" {
+		t.Fatalf("agent args unexpected: %#v", args)
+	}
+	if !strings.Contains(q, "LOWER(mem.member_id) = LOWER($3)") {
+		t.Fatalf("agent query missing member filter:\n%s", q)
+	}
+	if !strings.Contains(q, "LOWER(msg.to_agent) = LOWER($3)") || !strings.Contains(q, "unnest(msg.to_agents)") {
+		t.Fatalf("agent unread should only count messages addressed to the agent or broadcasts:\n%s", q)
+	}
+	// The addressing filter must land inside the unread subquery (before WHERE %s), not in the outer WHERE.
+	unreadIdx := strings.Index(q, "SELECT COUNT(*) FROM agent_room_messages msg")
+	whereIdx := strings.Index(q, "FROM agent_conversations c")
+	if addrIdx := strings.Index(q, "LOWER(msg.to_agent) = LOWER($3)"); addrIdx < unreadIdx || addrIdx > whereIdx {
+		t.Fatalf("agent addressing filter misplaced (addr=%d unread=%d where=%d):\n%s", addrIdx, unreadIdx, whereIdx, q)
+	}
+	if hq, _ := buildConversationListQuery(tenant, user, conversationListInput{Limit: 5}); strings.Contains(hq, "msg.to_agent") {
+		t.Fatalf("human query must keep REST unread semantics without addressing filter:\n%s", hq)
+	}
+	if hq, _ := buildConversationListQuery(tenant, user, conversationListInput{Limit: 5}); !strings.Contains(hq, "WHERE c.tenant_id = $1 AND c.deleted_at IS NULL\n\t\tAND ($4 = ''") {
+		t.Fatalf("human outer WHERE malformed:\n%s", hq)
+	}
+	if hq, _ := buildConversationListQuery(tenant, user, conversationListInput{Limit: 5}); strings.Contains(hq, "msg.to_agent") {
+		t.Fatalf("human query must keep REST unread semantics without addressing filter:\n%s", hq)
+	}
+}
+
+func TestConversationListValidationWithoutDB(t *testing.T) {
+	srv := NewServer(nil, nil, nil, nil, nil, nil, nil, nil)
+	pc := &domain.PrincipalContext{
+		TenantID:     uuid.New(),
+		ActorID:      uuid.New(),
+		ToolProfiles: []string{"reader", "writer"},
+		Scopes:       map[string]bool{"knowledge:read": true},
+	}
+	call := func(args string) RPCResponse {
+		return srv.Dispatch(context.Background(), pc, RPCRequest{
+			JSONRPC: "2.0", ID: []byte("1"), Method: "tools/call",
+			Params: []byte(`{"name":"conversation_list","arguments":` + args + `}`),
+		})
+	}
+	for _, tc := range []struct {
+		args string
+		want string
+	}{
+		{`{"kind":"channel"}`, "kind must be dm, group, or room"},
+		{`{"pinned":"maybe"}`, "pinned must be true or false"},
+		{`{"cursor":"bogus"}`, "invalid cursor"},
+	} {
+		if r := call(tc.args); r.Error == nil || !strings.Contains(r.Error.Message, tc.want) {
+			t.Fatalf("%s: expected %q, got %+v", tc.args, tc.want, r.Error)
+		}
+	}
+	if r := call(`{}`); r.Error == nil || !strings.Contains(r.Error.Message, "db unavailable") {
+		t.Fatalf("valid args without DB: expected db unavailable, got %+v", r.Error)
+	}
+	if r := call(`{"for_agent":"@claude","kind":"group","pinned":true,"limit":10}`); r.Error == nil || !strings.Contains(r.Error.Message, "db unavailable") {
+		t.Fatalf("agent args without DB: expected db unavailable, got %+v", r.Error)
+	}
+}
+
+func TestConversationListToolAdvertisesFilters(t *testing.T) {
+	srv := NewServer(nil, nil, nil, nil, nil, nil, nil, nil)
+	pc := &domain.PrincipalContext{ToolProfiles: []string{"reader", "writer"}}
+	resp := srv.Dispatch(context.Background(), pc, RPCRequest{JSONRPC: "2.0", ID: []byte("1"), Method: "tools/list"})
+	tools := resp.Result.(map[string]any)["tools"].([]ToolDef)
+	var list *ToolDef
+	var read *ToolDef
+	for i := range tools {
+		switch tools[i].Name {
+		case "conversation_list":
+			list = &tools[i]
+		case "room_read":
+			read = &tools[i]
+		}
+	}
+	if list == nil {
+		t.Fatal("conversation_list missing from core toolset")
+	}
+	props, _ := list.InputSchema["properties"].(map[string]any)
+	for _, key := range []string{"for_agent", "kind", "project_id", "q", "pinned", "cursor", "limit"} {
+		if _, ok := props[key]; !ok {
+			t.Fatalf("conversation_list schema missing %s", key)
+		}
+	}
+	for _, want := range []string{"next_cursor", "for_agent", "unread"} {
+		if !strings.Contains(list.Description, want) {
+			t.Fatalf("conversation_list description missing %q: %s", want, list.Description)
+		}
+	}
+	if !strings.Contains(productManualMarkdown, "conversation_list") || !strings.Contains(productManualMarkdown, "next_cursor") {
+		t.Fatal("product manual should document conversation_list filters and cursor")
+	}
+	if read == nil {
+		t.Fatal("room_read missing from core toolset")
+	}
+	readProps, _ := read.InputSchema["properties"].(map[string]any)
+	if _, ok := readProps["mention"]; !ok {
+		t.Fatal("room_read schema missing mention")
+	}
+	if !strings.Contains(read.Description, "mention=me") {
+		t.Fatalf("room_read description should document mention=me: %q", read.Description)
+	}
+}
