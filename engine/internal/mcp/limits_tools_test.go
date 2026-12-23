@@ -413,3 +413,69 @@ func TestKnowledgeSnippetAndTokenBudgetValidation(t *testing.T) {
 		t.Error("product manual missing token_budget range")
 	}
 }
+
+// document_get(mode="hit") validates before/after (0..40, default 6) and max_chars
+// (1..6000, default 1500) strictly instead of silently clamping them in buildHitItem.
+func TestDocumentGetHitContextValidation(t *testing.T) {
+	srv := NewServer(nil, nil, nil, nil, nil, nil, nil, nil)
+	pc := &domain.PrincipalContext{
+		TenantID:     uuid.New(),
+		ActorID:      uuid.New(),
+		ToolProfiles: []string{"reader", "writer"},
+		Scopes:       map[string]bool{"knowledge:read": true},
+	}
+	call := func(args string) RPCResponse {
+		return srv.Dispatch(context.Background(), pc, RPCRequest{
+			JSONRPC: "2.0", ID: []byte("1"), Method: "tools/call",
+			Params: []byte(`{"name":"document_get","arguments":` + args + `}`),
+		})
+	}
+	chunk := uuid.NewString()
+
+	bad := []struct{ args, want string }{
+		{`{"mode":"hit","chunk_id":"` + chunk + `","before":-1}`, "before must be between 0 and 40"},
+		{`{"mode":"hit","chunk_id":"` + chunk + `","before":41}`, "before must be between 0 and 40"},
+		{`{"mode":"hit","chunk_id":"` + chunk + `","after":-1}`, "after must be between 0 and 40"},
+		{`{"mode":"hit","chunk_id":"` + chunk + `","after":41}`, "after must be between 0 and 40"},
+		{`{"mode":"hit","chunk_id":"` + chunk + `","max_chars":0}`, "max_chars must be between 1 and 6000"},
+		{`{"mode":"hit","chunk_id":"` + chunk + `","max_chars":-5}`, "max_chars must be between 1 and 6000"},
+		{`{"mode":"hit","chunk_id":"` + chunk + `","max_chars":6001}`, "max_chars must be between 1 and 6000"},
+		{`{"chunk_id":"` + chunk + `","max_chars":6001}`, "max_chars must be between 1 and 6000"},
+		{`{"mode":"hit","chunk_id":"` + chunk + `","before":41,"after":41,"max_chars":6001}`, "before must be between 0 and 40"},
+		{`{"mode":"hit","chunk_id":"` + chunk + `","after":41,"max_chars":6001}`, "after must be between 0 and 40"},
+		{`{"mode":"hit","chunk_ids":["` + chunk + `"],"before":-1}`, "before must be between 0 and 40"},
+		{`{"mode":"hit","chunk_ids":["` + chunk + `"],"max_chars":0}`, "max_chars must be between 1 and 6000"},
+	}
+	for _, tc := range bad {
+		r := call(tc.args)
+		if r.Error == nil || !strings.Contains(r.Error.Message, tc.want) {
+			t.Errorf("document_get %s: got %+v, want %q", tc.args, r.Error, tc.want)
+		}
+	}
+
+	// Valid context values pass validation and reach the chunk lookup (no DB in unit tests).
+	for _, args := range []string{
+		`{"mode":"hit","chunk_id":"` + chunk + `"}`,
+		`{"mode":"hit","chunk_id":"` + chunk + `","before":0,"after":0}`,
+		`{"mode":"hit","chunk_id":"` + chunk + `","before":40,"after":40,"max_chars":6000}`,
+		`{"mode":"hit","chunk_id":"` + chunk + `","max_chars":1}`,
+		`{"chunk_id":"` + chunk + `","before":1,"after":1,"max_chars":1500}`,
+	} {
+		r := call(args)
+		if r.Error == nil || !strings.Contains(r.Error.Message, "database unavailable") {
+			t.Errorf("document_get %s: got %+v, want database unavailable", args, r.Error)
+		}
+	}
+	if r := call(`{"mode":"hit","chunk_ids":["` + chunk + `"],"before":40,"after":0,"max_chars":6000}`); r.Error != nil || r.Result == nil {
+		t.Errorf("document_get batch hit valid args: got %+v", r)
+	}
+
+	for _, td := range srv.tools {
+		if td.Name == "document_get" && !strings.Contains(td.Description, "before/after are 0..40, default 6; max_chars is 1..6000, default 1500") {
+			t.Errorf("document_get description missing hit context ranges: %s", td.Description)
+		}
+	}
+	if !strings.Contains(productManualMarkdown, "before/after 0..40 default 6; max_chars 1..6000 default 1500") {
+		t.Error("product manual missing document_get hit context ranges")
+	}
+}
