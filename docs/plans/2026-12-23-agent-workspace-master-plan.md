@@ -826,3 +826,9 @@
 - 权限矩阵落地：readonly 成员禁止发言（403）；群聊加成员、移出成员、编辑群名/公告/自动沉淀仅群主与管理员可用；管理员不可移出群主或其他管理员；群主与管理员均可撤回群内任意消息，消息撤回错误提示同步更新。
 - 测试：`TestConversationLoopLive` 新增 12c 段，覆盖普通成员加人/改名/移出群主 403、群主提升管理员、管理员不可改群主角色、授予 owner 400、非法角色 400、不存在成员 404、降级后权限即时失效、readonly 发言 403、恢复 member 后发言 201、`my_role=owner` 回读；live 与 `go test ./...` 全绿。
 - 部署验证：arm64 引擎与 migrator 重建部署（引擎备份 `.bak-roles`，migrator 备份 `.bak-0023`），生产 `schema_migrations` 已包含 `0023_conversation_member_roles.sql`，容器 healthy。
+
+### 2026-12-23 桌面端群成员角色管理 UI 与成员显示名
+
+- 引擎：会话成员列表新增人类成员 `display_name`（关联 `principals`）；会话读取新增 `my_member_id`，供前端识别“当前账号”。
+- 桌面端群聊管理面板：按 `my_role` 显示管理权限，仅群主/管理员可见群名称、群公告、添加 Agent、移出按钮；人类成员显示真实姓名与角色标签（群主/管理员/成员/只读/当前账号）；群主可为其他成员选择 admin/member/readonly，管理员可在 member/readonly 间切换，群主角色不可修改；支持移出非群主人类成员（管理员不可移出管理员）；只读角色切换带确认提示；非管理成员看到权限说明提示。
+- 测试与部署：`go test ./internal/httpapi` 与 live 会话测试通过；桌面 `node --check` 通过并重建 release、重启成功；arm64 引擎重建部署（备份 `.bak-rolesui`）。

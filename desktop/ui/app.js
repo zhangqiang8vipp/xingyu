@@ -2831,10 +2831,18 @@
     const key = String(handle || "").toLowerCase();
     return ws.agents.find((a) => a && String(a.handle || "").toLowerCase() === key) || null;
   }
+  function memberRoleLabel(role) {
+    const r = String(role || "member");
+    if (r === "owner") return "群主";
+    if (r === "admin") return "管理员";
+    if (r === "readonly") return "只读";
+    return "成员";
+  }
   function renderMembersPane() {
     const pane = W.chatMembersPane;
     const c = ws.activeConv;
     if (!pane || !c) return;
+    const canManage = c.kind === "group" && (c.my_role === "owner" || c.my_role === "admin");
     pane.innerHTML = "";
     const head = document.createElement("div");
     head.className = "cm-head";
@@ -2850,7 +2858,7 @@
     head.appendChild(close);
     pane.appendChild(head);
 
-    if (c.kind === "group" && featureOn("conv_rename")) {
+    if (c.kind === "group" && featureOn("conv_rename") && canManage) {
       const sec = document.createElement("div");
       sec.className = "cm-section";
       const label = document.createElement("label");
@@ -2950,29 +2958,63 @@
       const isAgent = m.member_type === "agent";
       const handle = String(m.member_id || "");
       const info = isAgent ? memberAgentInfo(handle) : null;
+      const isSelf = !isAgent && c.my_member_id && handle.toLowerCase() === String(c.my_member_id).toLowerCase();
+      const humanName = String(m.display_name || "").trim() || (isSelf ? "我" : handle.slice(0, 8));
       const row = document.createElement("div");
       row.className = "cm-member";
       const avatar = document.createElement("span");
       avatar.className = "agent-avatar";
-      avatar.textContent = (isAgent ? handle : "我").slice(0, 2);
+      avatar.textContent = (isAgent ? handle : humanName).slice(0, 2);
       const infoBox = document.createElement("span");
       infoBox.className = "cm-member-info";
       const name = document.createElement("b");
-      name.textContent = isAgent ? (info && info.display_name ? info.display_name + " @" + handle : "@" + handle) : "我";
+      name.textContent = isAgent ? (info && info.display_name ? info.display_name + " @" + handle : "@" + handle) : humanName + (isSelf ? "（我）" : "");
       const meta = document.createElement("small");
-      const scope = isAgent ? agentScopeText(info || { handle, scope: "org" }) : "群主 / 成员";
-      meta.textContent = (isAgent ? scope + (info && info.online ? " · 在线" : " · 离线") : "当前账号") + (m.role === "owner" ? " · 群主" : "");
+      const roleText = memberRoleLabel(m.role);
+      if (isAgent) {
+        meta.textContent = agentScopeText(info || { handle, scope: "org" }) + (info && info.online ? " · 在线" : " · 离线") + (m.role && m.role !== "member" ? " · " + roleText : "");
+      } else {
+        meta.textContent = roleText + (isSelf ? " · 当前账号" : "");
+      }
       infoBox.appendChild(name);
       infoBox.appendChild(meta);
       row.appendChild(avatar);
       row.appendChild(infoBox);
-      if (c.kind === "group" && isAgent) {
+      if (c.kind === "group" && canManage && !(m.role === "owner" || isSelf)) {
+        let options = null;
+        if (c.my_role === "owner") options = ["admin", "member", "readonly"];
+        else if (m.role !== "admin") options = ["member", "readonly"];
+        if (options) {
+          const roleSel = document.createElement("select");
+          roleSel.className = "cm-input cm-role-select";
+          roleSel.title = "调整角色";
+          roleSel.disabled = !!ws.members.busy;
+          options.forEach((r) => {
+            const opt = document.createElement("option");
+            opt.value = r;
+            opt.textContent = memberRoleLabel(r);
+            if (String(m.role || "member") === r) opt.selected = true;
+            roleSel.appendChild(opt);
+          });
+          roleSel.addEventListener("change", () => { void changeGroupMemberRole(handle, roleSel.value, isAgent ? "@" + handle : humanName); });
+          row.appendChild(roleSel);
+        }
+      }
+      if (c.kind === "group" && isAgent && canManage) {
         const rm = document.createElement("button");
         rm.type = "button";
         rm.className = "mini cm-remove";
         rm.textContent = "移出";
         rm.disabled = !!ws.members.busy;
-        rm.addEventListener("click", () => { void removeGroupMember(handle); });
+        rm.addEventListener("click", () => { void removeGroupMember(handle, "agent", "@" + handle); });
+        row.appendChild(rm);
+      } else if (c.kind === "group" && !isAgent && canManage && !isSelf && m.role !== "owner" && !(c.my_role === "admin" && m.role === "admin")) {
+        const rm = document.createElement("button");
+        rm.type = "button";
+        rm.className = "mini cm-remove";
+        rm.textContent = "移出";
+        rm.disabled = !!ws.members.busy;
+        rm.addEventListener("click", () => { void removeGroupMember(handle, "human", humanName); });
         row.appendChild(rm);
       }
       list.appendChild(row);
@@ -2980,7 +3022,7 @@
     memberSec.appendChild(list);
     pane.appendChild(memberSec);
 
-    if (c.kind === "group") {
+    if (c.kind === "group" && canManage) {
       const addSec = document.createElement("div");
       addSec.className = "cm-section";
       const alabel = document.createElement("div");
@@ -3020,6 +3062,11 @@
       tip.textContent = "群内 @Agent 只定向唤醒被 @ 的成员；移出后其历史消息保留。";
       addSec.appendChild(tip);
       pane.appendChild(addSec);
+    } else if (c.kind === "group") {
+      const hint = document.createElement("div");
+      hint.className = "cm-hint";
+      hint.textContent = "仅群主和管理员可以编辑群资料、调整成员角色和添加/移出成员。";
+      pane.appendChild(hint);
     } else {
       const hint = document.createElement("div");
       hint.className = "cm-hint";
@@ -3038,12 +3085,15 @@
         if (fresh.title !== undefined) ws.activeConv.title = fresh.title;
         if (fresh.auto_digest !== undefined) ws.activeConv.auto_digest = fresh.auto_digest;
         if (fresh.announcement !== undefined) ws.activeConv.announcement = fresh.announcement;
+        if (fresh.my_role !== undefined) ws.activeConv.my_role = fresh.my_role;
+        if (fresh.my_member_id !== undefined) ws.activeConv.my_member_id = fresh.my_member_id;
         ws.convs.forEach((x) => {
           if (x.id === c.id) {
             if (Array.isArray(fresh.members)) x.members = fresh.members;
             if (fresh.title !== undefined) x.title = fresh.title;
             if (fresh.auto_digest !== undefined) x.auto_digest = fresh.auto_digest;
             if (fresh.announcement !== undefined) x.announcement = fresh.announcement;
+            if (fresh.my_role !== undefined) x.my_role = fresh.my_role;
           }
         });
         renderChatHeader();
@@ -3068,18 +3118,37 @@
       showWsToast(wsErr(e));
     }
   }
-  async function removeGroupMember(handle) {
+  async function changeGroupMemberRole(memberID, role, label) {
     const c = ws.activeConv;
     if (!c || c.kind !== "group" || ws.members.busy) return;
-    if (!window.confirm("将 @" + handle + " 移出群聊？历史消息会保留。")) return;
+    if (role === "readonly" && !window.confirm("将 " + label + " 设为只读成员？只读成员不能发言。")) { renderMembersPane(); return; }
     ws.members.busy = true;
     renderMembersPane();
     try {
-      await studio("DELETE", "/conversations/" + encodeURIComponent(c.id) + "/members/" + encodeURIComponent(handle) + "?type=agent");
+      await studio("PATCH", "/conversations/" + encodeURIComponent(c.id) + "/members/" + encodeURIComponent(memberID) + "?type=human", { role });
+      ws.members.busy = false;
+      await reloadActiveConvMembers();
+      showWsToast("已将 " + label + " 设为" + memberRoleLabel(role));
+    } catch (e) {
+      ws.members.busy = false;
+      renderMembersPane();
+      showWsToast(wsErr(e));
+    }
+  }
+  async function removeGroupMember(handle, mtype, label) {
+    const c = ws.activeConv;
+    if (!c || c.kind !== "group" || ws.members.busy) return;
+    const typ = mtype || "agent";
+    const shown = label || ("@" + handle);
+    if (!window.confirm("将 " + shown + " 移出群聊？历史消息会保留。")) return;
+    ws.members.busy = true;
+    renderMembersPane();
+    try {
+      await studio("DELETE", "/conversations/" + encodeURIComponent(c.id) + "/members/" + encodeURIComponent(handle) + "?type=" + encodeURIComponent(typ));
       ws.members.busy = false;
       await reloadActiveConvMembers();
       void loadConversations(true);
-      showWsToast("已移出 @" + handle);
+      showWsToast("已移出 " + shown);
     } catch (e) {
       ws.members.busy = false;
       renderMembersPane();

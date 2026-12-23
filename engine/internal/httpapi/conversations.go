@@ -530,9 +530,10 @@ type createConversationRequest struct {
 }
 
 type conversationMemberRow struct {
-	Type string `json:"member_type"`
-	ID   string `json:"member_id"`
-	Role string `json:"role"`
+	Type        string `json:"member_type"`
+	ID          string `json:"member_id"`
+	Role        string `json:"role"`
+	DisplayName string `json:"display_name,omitempty"`
 }
 
 type conversationRow struct {
@@ -547,6 +548,7 @@ type conversationRow struct {
 	UpdatedAtRaw time.Time               `json:"-"`
 	Members      []conversationMemberRow `json:"members"`
 	MyRole       string                  `json:"my_role,omitempty"`
+	MyMemberID   string                  `json:"my_member_id,omitempty"`
 	LastBody     string                  `json:"last_message,omitempty"`
 	LastFrom     string                  `json:"last_from,omitempty"`
 	LastAt       string                  `json:"last_at,omitempty"`
@@ -653,7 +655,8 @@ const conversationSelectCols = `
 	), 0),
 	COALESCE((c.metadata->>'auto_digest')::boolean, FALSE),
 	COALESCE(c.metadata->>'announcement', ''),
-	COALESCE(NULLIF(m.role, ''), 'member')`
+	COALESCE(NULLIF(m.role, ''), 'member'),
+	m.member_id`
 
 func (r *Router) loadConversations(req *http.Request, tx pgx.Tx, tenantID uuid.UUID, userID, extraWhere string, args ...any) ([]conversationRow, error) {
 	allArgs := append([]any{tenantID, userID}, args...)
@@ -682,7 +685,7 @@ func (r *Router) loadConversations(req *http.Request, tx pgx.Tx, tenantID uuid.U
 		var c conversationRow
 		var createdAt, updatedAt time.Time
 		if err := rows.Scan(&c.ID, &c.Kind, &c.Room, &c.ProjectID, &c.Title, &createdAt, &updatedAt,
-			&c.LastBody, &c.LastFrom, &c.LastAt, &c.Unread, &c.AutoDigest, &c.Announcement, &c.MyRole); err != nil {
+			&c.LastBody, &c.LastFrom, &c.LastAt, &c.Unread, &c.AutoDigest, &c.Announcement, &c.MyRole, &c.MyMemberID); err != nil {
 			return nil, err
 		}
 		c.CreatedAt = createdAt.UTC().Format(time.RFC3339)
@@ -703,10 +706,12 @@ func (r *Router) loadConversations(req *http.Request, tx pgx.Tx, tenantID uuid.U
 		index[list[i].ID] = i
 	}
 	mq, err := tx.Query(req.Context(), `
-		SELECT conversation_id, member_type, member_id, role
-		FROM agent_conversation_members
-		WHERE tenant_id = $1 AND conversation_id = ANY($2) AND left_at IS NULL
-		ORDER BY joined_at, member_id
+		SELECT m.conversation_id, m.member_type, m.member_id, m.role,
+		       COALESCE(p.display_name, '')
+		FROM agent_conversation_members m
+		LEFT JOIN principals p ON m.member_type = 'human' AND p.id::text = m.member_id
+		WHERE m.tenant_id = $1 AND m.conversation_id = ANY($2) AND m.left_at IS NULL
+		ORDER BY m.joined_at, m.member_id
 	`, tenantID, ids)
 	if err != nil {
 		return nil, err
@@ -715,7 +720,7 @@ func (r *Router) loadConversations(req *http.Request, tx pgx.Tx, tenantID uuid.U
 	for mq.Next() {
 		var cid uuid.UUID
 		var m conversationMemberRow
-		if err := mq.Scan(&cid, &m.Type, &m.ID, &m.Role); err != nil {
+		if err := mq.Scan(&cid, &m.Type, &m.ID, &m.Role, &m.DisplayName); err != nil {
 			return nil, err
 		}
 		if i, ok := index[cid]; ok {
