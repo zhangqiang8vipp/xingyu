@@ -109,3 +109,56 @@ func (s *Server) emitConversationMessageWebhook(ctx context.Context, tenantID, c
 		slog.Warn("mcp conversation webhook emit failed", "conversation_id", convID.String(), "message_id", m.MessageID.String(), "error", err)
 	}
 }
+
+// conversationLifecycleWebhookEvents lists the non-message conversation events mirrored to
+// outbound webhooks (same set as the REST side). Tenants opt in per event type (or "*").
+var conversationLifecycleWebhookEvents = map[string]bool{
+	"conversation.updated": true,
+	"conversation.deleted": true,
+	"conversation.task":    true,
+}
+
+// emitConversationLifecycleWebhook queues an outbound webhook for a conversation lifecycle
+// event triggered by an MCP tool. Best-effort after commit: failures only log and tenants
+// without a matching enabled webhook skip the outbox insert.
+func (s *Server) emitConversationLifecycleWebhook(ctx context.Context, tenantID, convID uuid.UUID, eventType string, payload map[string]any) {
+	if s == nil || s.appPool == nil || convID == uuid.Nil || !conversationLifecycleWebhookEvents[eventType] {
+		return
+	}
+	body := make(map[string]any, len(payload)+1)
+	for k, v := range payload {
+		body[k] = v
+	}
+	if _, ok := body["conversation_id"]; !ok {
+		body["conversation_id"] = convID.String()
+	}
+	err := s.appPool.WithTenantTx(ctx, tenantID, func(tx pgx.Tx) error {
+		return events.EmitWebhookOnlyTx(ctx, tx, domain.EventEnvelope{
+			EventID:          domain.NewID(),
+			TenantID:         tenantID,
+			AggregateType:    "conversation",
+			AggregateID:      convID,
+			AggregateVersion: 1,
+			EventType:        eventType,
+			SchemaVersion:    1,
+			Payload:          body,
+			OccurredAt:       time.Now().UTC(),
+		})
+	})
+	if err != nil {
+		slog.Warn("mcp conversation lifecycle webhook emit failed", "conversation_id", convID.String(), "event", eventType, "error", err)
+	}
+}
+
+// broadcastConversationEventToRecipients delivers eventType to an already-resolved recipient
+// set (used by leave/dissolve/remove_member which resolve recipients before closing rows) and
+// mirrors lifecycle events to outbound webhooks. Safe with a nil SSE hub.
+func (s *Server) broadcastConversationEventToRecipients(ctx context.Context, pc *domain.PrincipalContext, convID uuid.UUID, eventType string, payload map[string]any, recipients map[uuid.UUID]struct{}) {
+	if s == nil || pc == nil || convID == uuid.Nil {
+		return
+	}
+	s.emitConversationLifecycleWebhook(ctx, pc.TenantID, convID, eventType, payload)
+	if s.sse != nil {
+		s.sse.BroadcastScoped(pc.TenantID, eventType, payload, recipients)
+	}
+}

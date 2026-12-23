@@ -90,3 +90,46 @@ func (r *Router) emitConversationMessageWebhook(ctx context.Context, tenantID uu
 		slog.Warn("conversation webhook emit failed", "conversation_id", m.ConversationID.String(), "message_id", m.ID.String(), "error", err)
 	}
 }
+
+// ConversationLifecycleWebhookEvents lists the non-message conversation events forwarded to
+// outbound webhooks. Tenants opt in per event (or "*") via POST /api/v1/webhooks
+// subscribed_events, so existing message-only subscribers see no change.
+var ConversationLifecycleWebhookEvents = map[string]bool{
+	"conversation.updated": true,
+	"conversation.deleted": true,
+	"conversation.task":    true,
+}
+
+// emitConversationLifecycleWebhook queues an outbound webhook for a conversation lifecycle
+// event (member/mute/title changes, task claim/complete/retry, leave/dissolve/delete). The
+// envelope mirrors conversation.message: aggregate_type=conversation, aggregate_id=conversation_id,
+// and payload is the SSE payload (with conversation_id guaranteed). Best-effort after commit:
+// failures only log, and tenants without a matching enabled webhook skip the outbox insert.
+func (r *Router) emitConversationLifecycleWebhook(ctx context.Context, tenantID, convID uuid.UUID, eventType string, payload map[string]any) {
+	if r == nil || r.svc.AppPool == nil || convID == uuid.Nil || !ConversationLifecycleWebhookEvents[eventType] {
+		return
+	}
+	body := make(map[string]any, len(payload)+1)
+	for k, v := range payload {
+		body[k] = v
+	}
+	if _, ok := body["conversation_id"]; !ok {
+		body["conversation_id"] = convID.String()
+	}
+	err := r.svc.AppPool.WithTenantTx(ctx, tenantID, func(tx pgx.Tx) error {
+		return events.EmitWebhookOnlyTx(ctx, tx, domain.EventEnvelope{
+			EventID:          domain.NewID(),
+			TenantID:         tenantID,
+			AggregateType:    "conversation",
+			AggregateID:      convID,
+			AggregateVersion: 1,
+			EventType:        eventType,
+			SchemaVersion:    1,
+			Payload:          body,
+			OccurredAt:       time.Now().UTC(),
+		})
+	})
+	if err != nil {
+		slog.Warn("conversation lifecycle webhook emit failed", "conversation_id", convID.String(), "event", eventType, "error", err)
+	}
+}

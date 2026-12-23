@@ -2813,12 +2813,10 @@ func (r *Router) removeConversationMember(w http.ResponseWriter, req *http.Reque
 		domain.WriteError(w, pc.RequestID, err)
 		return
 	}
-	if r.svc.SSE != nil {
-		r.svc.SSE.BroadcastScoped(pc.TenantID, "conversation.updated", map[string]any{
-			"conversation_id": convID.String(),
-			"removed_member":  map[string]any{"member_type": typ, "member_id": memberID},
-		}, recipients)
-	}
+	r.broadcastConversationEventToRecipients(req.Context(), pc.TenantID, convID, "conversation.updated", map[string]any{
+		"conversation_id": convID.String(),
+		"removed_member":  map[string]any{"member_type": typ, "member_id": memberID},
+	}, recipients)
 	domain.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "removed": memberID})
 }
 
@@ -3456,13 +3454,11 @@ func (r *Router) leaveConversation(w http.ResponseWriter, req *http.Request, pc 
 		domain.WriteError(w, pc.RequestID, err)
 		return
 	}
-	if r.svc.SSE != nil {
-		r.svc.SSE.BroadcastScoped(pc.TenantID, "conversation.updated", map[string]any{
-			"conversation_id": convID.String(),
-			"left":            true,
-			"member_id":       actor,
-		}, recipients)
-	}
+	r.broadcastConversationEventToRecipients(req.Context(), pc.TenantID, convID, "conversation.updated", map[string]any{
+		"conversation_id": convID.String(),
+		"left":            true,
+		"member_id":       actor,
+	}, recipients)
 	domain.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "left": true, "conversation_id": convID.String()})
 }
 
@@ -3532,13 +3528,11 @@ func (r *Router) dissolveConversation(w http.ResponseWriter, req *http.Request, 
 		domain.WriteError(w, pc.RequestID, err)
 		return
 	}
-	if r.svc.SSE != nil {
-		r.svc.SSE.BroadcastScoped(pc.TenantID, "conversation.deleted", map[string]any{
-			"conversation_id": convID.String(),
-			"dissolved":       true,
-			"dissolved_by":    actor,
-		}, recipients)
-	}
+	r.broadcastConversationEventToRecipients(req.Context(), pc.TenantID, convID, "conversation.deleted", map[string]any{
+		"conversation_id": convID.String(),
+		"dissolved":       true,
+		"dissolved_by":    actor,
+	}, recipients)
 	domain.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "dissolved": true, "conversation_id": convID.String()})
 }
 

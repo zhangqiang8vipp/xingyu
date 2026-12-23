@@ -609,13 +609,11 @@ func (s *Server) conversationManageLeave(ctx context.Context, pc *domain.Princip
 	if err != nil {
 		return nil, err
 	}
-	if s.sse != nil && recipients != nil {
-		s.sse.BroadcastScoped(pc.TenantID, "conversation.updated", map[string]any{
-			"conversation_id": convID.String(),
-			"left":            true,
-			"member_id":       actor,
-		}, recipients)
-	}
+	s.broadcastConversationEventToRecipients(ctx, pc, convID, "conversation.updated", map[string]any{
+		"conversation_id": convID.String(),
+		"left":            true,
+		"member_id":       actor,
+	}, recipients)
 	return map[string]any{"conversation_id": convID.String(), "room": target.Room, "left": true, "member_id": actor, "via": "mcp"}, nil
 }
 
@@ -762,13 +760,11 @@ func (s *Server) conversationManageDissolve(ctx context.Context, pc *domain.Prin
 	if err != nil {
 		return nil, err
 	}
-	if s.sse != nil && recipients != nil {
-		s.sse.BroadcastScoped(pc.TenantID, "conversation.deleted", map[string]any{
-			"conversation_id": convID.String(),
-			"dissolved":       true,
-			"dissolved_by":    actor,
-		}, recipients)
-	}
+	s.broadcastConversationEventToRecipients(ctx, pc, convID, "conversation.deleted", map[string]any{
+		"conversation_id": convID.String(),
+		"dissolved":       true,
+		"dissolved_by":    actor,
+	}, recipients)
 	return map[string]any{"conversation_id": convID.String(), "room": target.Room, "dissolved": true, "dissolved_by": actor, "via": "mcp"}, nil
 }
 
@@ -1037,12 +1033,10 @@ func (s *Server) conversationManageRemoveMember(ctx context.Context, pc *domain.
 	if err != nil {
 		return nil, err
 	}
-	if s.sse != nil && recipients != nil {
-		s.sse.BroadcastScoped(pc.TenantID, "conversation.updated", map[string]any{
-			"conversation_id": convID.String(),
-			"removed_member":  map[string]any{"member_type": spec.Type, "member_id": spec.ID},
-		}, recipients)
-	}
+	s.broadcastConversationEventToRecipients(ctx, pc, convID, "conversation.updated", map[string]any{
+		"conversation_id": convID.String(),
+		"removed_member":  map[string]any{"member_type": spec.Type, "member_id": spec.ID},
+	}, recipients)
 	return map[string]any{
 		"conversation_id": convID.String(), "room": target.Room,
 		"removed": map[string]any{"member_type": spec.Type, "member_id": spec.ID},

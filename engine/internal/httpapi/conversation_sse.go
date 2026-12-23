@@ -80,6 +80,9 @@ func (r *Router) broadcastConversationEvent(ctx context.Context, tenantID, convI
 // broadcastConversationEventRoles restricts delivery to members holding one of roles
 // (e.g. owner/admin for join requests). With no roles every active human member receives it.
 func (r *Router) broadcastConversationEventRoles(ctx context.Context, tenantID, convID uuid.UUID, eventType string, payload map[string]any, roles []string) {
+	// Outbound webhooks for lifecycle events run even when SSE is unconfigured; subscribers
+	// opt in per event type, so unrelated tenants skip the outbox insert.
+	r.emitConversationLifecycleWebhook(ctx, tenantID, convID, eventType, payload)
 	if r.svc.SSE == nil {
 		return
 	}
@@ -90,6 +93,19 @@ func (r *Router) broadcastConversationEventRoles(ctx context.Context, tenantID, 
 		return
 	}
 	r.svc.SSE.BroadcastScoped(tenantID, eventType, payload, recipients)
+}
+
+// broadcastConversationEventToRecipients fans eventType out to an already-resolved recipient
+// set (e.g. leave/dissolve resolve recipients before memberships close) and mirrors it to
+// outbound webhooks when it is a lifecycle event. Safe with a nil SSE hub.
+func (r *Router) broadcastConversationEventToRecipients(ctx context.Context, tenantID, convID uuid.UUID, eventType string, payload map[string]any, recipients map[uuid.UUID]struct{}) {
+	if r == nil {
+		return
+	}
+	r.emitConversationLifecycleWebhook(ctx, tenantID, convID, eventType, payload)
+	if r.svc.SSE != nil {
+		r.svc.SSE.BroadcastScoped(tenantID, eventType, payload, recipients)
+	}
 }
 
 // conversationReadPayload builds the conversation.read SSE payload emitted after a human's read

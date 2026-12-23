@@ -107,7 +107,12 @@ func conversationRecipientIDsTx(ctx context.Context, tx pgx.Tx, tenantID, convID
 // broadcastConversationEvent fans a conversation event out only to the conversation's active
 // human members (fail-closed on lookup errors) so private DMs and groups stay private.
 func (s *Server) broadcastConversationEvent(ctx context.Context, pc *domain.PrincipalContext, convID uuid.UUID, eventType string, payload map[string]any) {
-	if s.sse == nil || convID == uuid.Nil || s.appPool == nil {
+	if s == nil || pc == nil || convID == uuid.Nil || s.appPool == nil {
+		return
+	}
+	// Lifecycle events are mirrored to outbound webhooks even when SSE is unavailable.
+	s.emitConversationLifecycleWebhook(ctx, pc.TenantID, convID, eventType, payload)
+	if s.sse == nil {
 		return
 	}
 	var recipients map[uuid.UUID]struct{}
