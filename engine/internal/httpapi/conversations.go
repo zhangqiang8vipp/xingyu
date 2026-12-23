@@ -3089,6 +3089,77 @@ func (r *Router) leaveConversation(w http.ResponseWriter, req *http.Request, pc 
 	domain.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "left": true, "conversation_id": convID.String()})
 }
 
+// dissolveConversation permanently closes a group for every member: only the
+// group owner may dissolve, and the row is soft-deleted so history is retained
+// for audit/backups while disappearing from lists and rejecting further access.
+func (r *Router) dissolveConversation(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
+	w.Header().Set("Cache-Control", "no-store")
+	if !r.requireFeature(w, req, pc, FeatureConvDelete) {
+		return
+	}
+	if !r.tenantReadOK(w, pc, "knowledge:read") {
+		return
+	}
+	if !pc.HasProfile("writer") {
+		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusForbidden, domain.ErrScopeInsufficient, "writer profile required", nil))
+		return
+	}
+	actor := pc.EffectiveUserID().String()
+	var convID uuid.UUID
+	err := r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
+		c, err := r.requireConversationMember(req, tx, pc, req.PathValue("id"))
+		if err != nil {
+			return err
+		}
+		if c.Kind != "group" {
+			return domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "dissolve is only supported for group conversations", nil)
+		}
+		if c.Role != "owner" {
+			return domain.NewError(http.StatusForbidden, domain.ErrForbiddenACL, "only the group owner can dissolve the group", nil)
+		}
+		convID = c.ID
+		if _, err := tx.Exec(req.Context(), `
+			UPDATE agent_conversations
+			SET deleted_at = NOW(),
+			    updated_at = NOW(),
+			    metadata = COALESCE(metadata, '{}'::jsonb) || jsonb_build_object(
+			      'dissolved_at', NOW()::text,
+			      'dissolved_by', $3::text,
+			      'deleted_by', $3::text
+			    )
+			WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL
+		`, pc.TenantID, c.ID, actor); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(req.Context(), `
+			UPDATE agent_conversation_members SET left_at = COALESCE(left_at, NOW())
+			WHERE tenant_id = $1 AND conversation_id = $2
+		`, pc.TenantID, c.ID); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(req.Context(), `
+			UPDATE agent_conversation_invites SET revoked_at = NOW()
+			WHERE tenant_id = $1 AND conversation_id = $2 AND revoked_at IS NULL
+		`, pc.TenantID, c.ID); err != nil {
+			return err
+		}
+		r.recordConversationEvent(req.Context(), tx, pc.TenantID, c.ID, pc, "conversation.dissolved", "conversation", c.ID.String(), map[string]any{"dissolved_by": actor})
+		return nil
+	})
+	if err != nil {
+		domain.WriteError(w, pc.RequestID, err)
+		return
+	}
+	if r.svc.SSE != nil {
+		r.svc.SSE.Broadcast(pc.TenantID, "conversation.deleted", map[string]any{
+			"conversation_id": convID.String(),
+			"dissolved":       true,
+			"dissolved_by":    actor,
+		})
+	}
+	domain.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "dissolved": true, "conversation_id": convID.String()})
+}
+
 func (r *Router) deleteConversation(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
 	w.Header().Set("Cache-Control", "no-store")
 	if !r.requireFeature(w, req, pc, FeatureConvDelete) {

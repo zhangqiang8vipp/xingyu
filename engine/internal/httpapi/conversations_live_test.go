@@ -1235,6 +1235,55 @@ func TestConversationLoopLive(t *testing.T) {
 		t.Fatalf("plain member list audit events = %d, want 403", code)
 	}
 
+	// Group dissolve: owner only, group only; soft deletes the group, revokes invites,
+	// records an audit event and broadcasts conversation.deleted.
+	if code, _ := liveJSON(t, srv, "POST", "/api/v1/conversations/"+roleGroupID+"/dissolve", token, nil); code != 403 {
+		t.Fatalf("member dissolve group = %d, want 403", code)
+	}
+	if code, _ := liveJSON(t, srv, "POST", "/api/v1/conversations/"+dm1["id"].(string)+"/dissolve", token, nil); code != 400 {
+		t.Fatalf("dissolve dm = %d, want 400", code)
+	}
+	if code, _ := liveJSON(t, srv, "POST", "/api/v1/conversations/"+roleGroupID+"/dissolve", colleagueToken, nil); code != 200 {
+		t.Fatalf("owner dissolve group = %d, want 200", code)
+	}
+	if code, _ := liveJSON(t, srv, "GET", "/api/v1/conversations/"+roleGroupID, colleagueToken, nil); code != 404 {
+		t.Fatalf("dissolved group GET = %d, want 404", code)
+	}
+	if code, _ := liveJSON(t, srv, "GET", "/api/v1/conversations/"+roleGroupID, token, nil); code != 404 {
+		t.Fatalf("dissolved group member GET = %d, want 404", code)
+	}
+	if code, _ := liveJSON(t, srv, "POST", "/api/v1/conversations/"+roleGroupID+"/dissolve", colleagueToken, nil); code != 404 {
+		t.Fatalf("dissolve already dissolved group = %d, want 404", code)
+	}
+	if code, listResp := liveJSON(t, srv, "GET", "/api/v1/conversations?limit=50", colleagueToken, nil); code != 200 {
+		t.Fatalf("list after dissolve = %d", code)
+	} else if items, _ := listResp["data"].([]any); items != nil {
+		for _, it := range items {
+			if m, _ := it.(map[string]any); m != nil && m["id"] == roleGroupID {
+				t.Fatalf("dissolved group still listed: %v", m)
+			}
+		}
+	}
+	// Invites issued before dissolve must no longer be previewable or joinable.
+	if code, _ := liveJSON(t, srv, "GET", "/api/v1/conversation-invites/"+appToken, token, nil); code != 404 {
+		t.Fatalf("preview invite of dissolved group = %d, want 404", code)
+	}
+	if code, _ := liveJSON(t, srv, "POST", "/api/v1/conversation-invites/"+appToken+"/join", token, nil); code != 404 {
+		t.Fatalf("join via invite of dissolved group = %d, want 404", code)
+	}
+	var dissolvedAt string
+	if err := adminPool.QueryRow(ctx, `SELECT COALESCE(metadata->>'dissolved_at', ''), COALESCE(metadata->>'dissolved_by', '') FROM agent_conversations WHERE tenant_id = $1 AND id = $2`, tenantID, roleGroupID).Scan(&dissolvedAt, new(string)); err != nil || dissolvedAt == "" {
+		t.Fatalf("expected dissolved_at metadata on dissolved group, got %q err=%v", dissolvedAt, err)
+	}
+	var inviteRevoked int
+	if err := adminPool.QueryRow(ctx, `SELECT COUNT(*) FROM agent_conversation_invites WHERE tenant_id = $1 AND conversation_id = $2 AND revoked_at IS NULL`, tenantID, roleGroupID).Scan(&inviteRevoked); err != nil || inviteRevoked != 0 {
+		t.Fatalf("expected invites revoked after dissolve, active=%d err=%v", inviteRevoked, err)
+	}
+	var dissolvedEvents int
+	if err := adminPool.QueryRow(ctx, `SELECT COUNT(*) FROM agent_conversation_events WHERE tenant_id = $1 AND conversation_id = $2 AND action = 'conversation.dissolved'`, tenantID, roleGroupID).Scan(&dissolvedEvents); err != nil || dissolvedEvents != 1 {
+		t.Fatalf("expected conversation.dissolved audit event, got %d err=%v", dissolvedEvents, err)
+	}
+
 	// 13. Soft delete: conversation disappears from lists/search and rejects further access.
 	code, _ = liveJSON(t, srv, "DELETE", "/api/v1/conversations/"+groupID, token, nil)
 	if code != 200 {

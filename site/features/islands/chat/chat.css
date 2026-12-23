@@ -288,6 +288,8 @@ html[data-theme="dark"] .xm-err { color: #fca5a5; }
 .xm-announce-actions { display: flex; gap: 8px; margin-top: 8px; }
 /* ---------- Message search ---------- */
 .xm-digest-btn.is-on { background: var(--xm-accent); color: #fff; border-color: transparent; }
+.xm-digest-btn.is-danger { color: #b91c1c; border-color: color-mix(in srgb, #dc2626 30%, var(--xm-line)); }
+.xm-digest-btn.is-danger:hover:not(:disabled) { background: color-mix(in srgb, #dc2626 10%, transparent); }
 .xm-msg-search { flex: none; display: flex; align-items: center; gap: 8px; padding: 10px 16px; border-bottom: 1px solid var(--xm-line); background: var(--xm-panel); }
 .xm-msg-search-input { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; height: 34px; padding: 0 10px; border-radius: 9px; border: 1px solid var(--xm-line); background: var(--xm-soft); color: var(--xm-muted); }
 .xm-msg-search-input input { flex: 1; min-width: 0; border: 0; outline: 0; background: transparent; color: var(--xm-text); font: inherit; }

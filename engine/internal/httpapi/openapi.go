@@ -79,6 +79,7 @@ func OpenAPISpec(baseURL string) map[string]any {
 			"/api/v1/conversations/{id}/members/{memberID}":                map[string]any{"patch": p("patch", "Change human group member role or mute state (owner/admin/member/readonly)", "agents", true)["patch"], "delete": p("delete", "Remove conversation member", "agents", true)["delete"]},
 			"/api/v1/conversations/{id}/transfer-owner":                    p("post", "Transfer group ownership to another human member (current owner only)", "agents", true),
 			"/api/v1/conversations/{id}/leave":                             p("post", "Leave a group conversation (owner must transfer ownership first)", "agents", true),
+			"/api/v1/conversations/{id}/dissolve":                          p("post", "Dissolve (soft delete) a group conversation (group owner only)", "agents", true),
 			"/api/v1/conversations/{id}/events":                            p("get", "List group management audit events (owner/admin)", "agents", true),
 			"/api/v1/conversations/{id}/invites":                           map[string]any{"post": p("post", "Create group invite link (owner/admin)", "agents", true)["post"], "get": p("get", "List group invite links (owner/admin)", "agents", true)["get"]},
 			"/api/v1/conversations/{id}/invites/{inviteID}":                p("delete", "Revoke a group invite link (owner/admin)", "agents", true),

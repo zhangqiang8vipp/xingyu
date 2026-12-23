@@ -941,3 +941,10 @@
   - 将原先散落在 `</header>` 之后、整行拉伸的「归档 / 转让群主 / 退群」控件移入头部 `.xm-main-actions`，桌面端与移动端统一为紧凑胶囊按钮行。
   - `.xm-digest-btn` 基础样式补充 `inline-flex + nowrap`，修复「成员 (N)」在桌面/移动端被折成两行。
 - 验收：390×844 下会话页头部 111px、无横向滚动，成员面板正常展开；1440×900 桌面端头部单行 54px。Web 部署 Version ID `971220ec-fdea-4a1f-9125-4b1f1cd081d7`。
+
+### 2026-12-23 群主解散群聊（引擎 + Web + 桌面端）
+
+- 引擎：新增 `POST /api/v1/conversations/{id}/dissolve`（复用 `conv_delete` 特性开关）：仅群主可解散群聊（非群聊 400 "dissolve is only supported for group conversations"、非群主 403 "only the group owner can dissolve the group"）；软删除群聊（写 `deleted_at` 与 `metadata.dissolved_at/dissolved_by`）、所有成员置 `left_at`、撤销未撤销的邀请链接、记录 `conversation.dissolved` 审计事件并广播 SSE `conversation.deleted`（含 `dissolved:true`）；OpenAPI 已补齐。
+- 测试：`TestConversationLoopLive` 扩展断言（成员解散 403、单聊 400、群主 200、解散后 GET 404/列表不出现、邀请预览与加入 404、`dissolved_at` 元数据、邀请全部撤销、审计事件存在）；`go test ./internal/httpapi/` 与 live 测试通过（修复本地 Docker 端口转发后经 127.0.0.1 直连通过）。
+- 双端 UI：Web 头部群主操作区新增危险样式「解散群聊」按钮与二次确认（`dissolveConversation` API、`onDissolveGroup`、`.xm-digest-btn.is-danger`）；桌面端成员面板群主区新增「解散群聊（不可恢复）」区块与 `dissolveGroupConversation`，审计文案补充 `conversation.dissolved`。
+- 部署：引擎 arm64 重新构建上线（旧版备份 `.bak-dissolve`，`xingyu-engine` healthy，生产 `/dissolve` 路由生效、OpenAPI 含该路由）；站点发布 Version ID `921a293e-ffbd-450d-836f-6ba04a686177`（`/studio?view=chat` 200）；桌面 release 重建并重启（新 PID 192736，exe 11:49）。

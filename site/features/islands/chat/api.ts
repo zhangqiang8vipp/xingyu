@@ -213,6 +213,13 @@ export async function leaveConversation(id: string): Promise<{ left: boolean }> 
   );
 }
 
+export async function dissolveConversation(id: string): Promise<{ dissolved: boolean; conversation_id: string }> {
+  return request(
+    "/api/v1/conversations/" + encodeURIComponent(id) + "/dissolve",
+    { method: "POST", body: JSON.stringify({}) },
+  );
+}
+
 export type GroupInvite = {
   id: string;
   conversation_id: string;

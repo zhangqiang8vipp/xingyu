@@ -447,6 +447,7 @@ func (r *Router) registerRoutes() {
 	r.mux.HandleFunc("PATCH /api/v1/conversations/{id}/members/{memberID}", r.withAuth(r.changeConversationMemberRole))
 	r.mux.HandleFunc("POST /api/v1/conversations/{id}/transfer-owner", r.withAuth(r.transferConversationOwner))
 	r.mux.HandleFunc("POST /api/v1/conversations/{id}/leave", r.withAuth(r.leaveConversation))
+	r.mux.HandleFunc("POST /api/v1/conversations/{id}/dissolve", r.withAuth(r.dissolveConversation))
 	r.mux.HandleFunc("POST /api/v1/conversations/{id}/invites", r.withAuth(r.createConversationInvite))
 	r.mux.HandleFunc("GET /api/v1/conversations/{id}/invites", r.withAuth(r.listConversationInvites))
 	r.mux.HandleFunc("DELETE /api/v1/conversations/{id}/invites/{inviteID}", r.withAuth(r.revokeConversationInvite))

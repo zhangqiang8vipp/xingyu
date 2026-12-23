@@ -3043,6 +3043,7 @@
     const map = {
       "conversation.created": "创建群聊",
       "conversation.updated": "修改群设置",
+      "conversation.dissolved": "解散群聊",
       "member.added": "添加成员",
       "member.joined": "通过邀请加入",
       "member.removed": "移出成员",
@@ -3504,6 +3505,24 @@
         transferSec.appendChild(trow);
       }
       pane.appendChild(transferSec);
+      const dissolveSec = document.createElement("div");
+      dissolveSec.className = "cm-section";
+      const dissolveLabel = document.createElement("div");
+      dissolveLabel.className = "cm-label";
+      dissolveLabel.textContent = "解散群聊（不可恢复）";
+      const dissolveHint = document.createElement("div");
+      dissolveHint.className = "cm-hint";
+      dissolveHint.textContent = "解散后所有成员都无法再访问该群，邀请链接立即失效。";
+      const dissolveBtn = document.createElement("button");
+      dissolveBtn.type = "button";
+      dissolveBtn.className = "mini cm-remove";
+      dissolveBtn.textContent = "解散群聊";
+      dissolveBtn.disabled = !!ws.members.busy;
+      dissolveBtn.addEventListener("click", () => { void dissolveGroupConversation(); });
+      dissolveSec.appendChild(dissolveLabel);
+      dissolveSec.appendChild(dissolveHint);
+      dissolveSec.appendChild(dissolveBtn);
+      pane.appendChild(dissolveSec);
     } else if (c.kind === "group") {
       const leaveSec = document.createElement("div");
       leaveSec.className = "cm-section";
@@ -3900,6 +3919,35 @@
     renderSideConvs();
     void loadConversations(true);
     showWsToast("已退出群聊");
+  }
+  async function dissolveGroupConversation() {
+    const c = ws.activeConv;
+    if (!c || c.kind !== "group" || c.my_role !== "owner" || ws.members.busy) return;
+    if (!window.confirm("确认解散群聊「" + convTitle(c) + "」？解散后所有成员都无法再访问，邀请链接立即失效，且不可恢复。")) return;
+    ws.members.busy = true;
+    try {
+      await studio("POST", "/conversations/" + encodeURIComponent(c.id) + "/dissolve", {});
+    } catch (e) {
+      ws.members.busy = false;
+      renderMembersPane();
+      showWsToast(wsErr(e));
+      return;
+    }
+    ws.members.busy = false;
+    ws.members.open = false;
+    if (W.chatMembersPane) W.chatMembersPane.hidden = true;
+    ws.msgCache.delete(c.id);
+    if (ws.activeConv && ws.activeConv.id === c.id) {
+      ws.activeConv = null;
+      stopPoll();
+      closeChatSearch();
+      W.chatThread.hidden = true;
+      W.chatEmpty.hidden = false;
+    }
+    ws.convs = ws.convs.filter((x) => x.id !== c.id);
+    renderSideConvs();
+    void loadConversations(true);
+    showWsToast("群聊已解散");
   }
   async function loadMembersInvites(c) {
     if (!c || c.kind !== "group") return;

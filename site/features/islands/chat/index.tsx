@@ -44,6 +44,7 @@ import {
   setConversationArchived,
   transferConversationOwner,
   leaveConversation,
+  dissolveConversation,
   setConversationAutoDigest,
   taskAction,
   updateMember,
@@ -159,6 +160,7 @@ function auditLabel(action: string, t: (zh: string, en: string) => string): stri
   switch (action) {
     case "conversation.created": return t("创建群聊", "Group created");
     case "conversation.updated": return t("修改群设置", "Group settings updated");
+    case "conversation.dissolved": return t("解散群聊", "Group dissolved");
     case "member.added": return t("添加成员", "Member added");
     case "member.joined": return t("通过邀请加入", "Joined via invite");
     case "member.removed": return t("移出成员", "Member removed");
@@ -1206,6 +1208,21 @@ export default function AgentChat({ demo, locale }: StudioProps) {
     }
   }
 
+  async function onDissolveGroup() {
+    if (!active || demo || active.my_role !== "owner") return;
+    if (!window.confirm(t("确认解散该群聊？解散后所有成员都无法再访问，邀请链接立即失效，且不可恢复。", "Dissolve this group? Every member loses access, invite links stop working, and this cannot be undone."))) return;
+    setError("");
+    try {
+      await dissolveConversation(active.id);
+      msgCacheRef.current.delete(active.id);
+      setConversations(prev => prev.filter(c => c.id !== active.id));
+      if (activeId === active.id) { setActiveId(""); msgOwnerRef.current = ""; setMessages([]); }
+      setDigestNote(t("群聊已解散。", "Group dissolved."));
+    } catch (e) {
+      setError(errText(e));
+    }
+  }
+
   async function loadInvites(convId: string) {
     try {
       const [ivs, reqs] = await Promise.all([listInvites(convId), listJoinRequests(convId)]);
@@ -1556,6 +1573,12 @@ export default function AgentChat({ demo, locale }: StudioProps) {
               title={t("退出群聊", "Leave group")}
               onClick={() => void onLeaveGroup()}
             >{t("退群", "Leave")}</button>}
+            {active.kind === "group" && active.my_role === "owner" && <button
+              className="xm-digest-btn is-danger"
+              disabled={demo}
+              title={t("解散群聊：所有成员失去访问，不可恢复", "Dissolve group: closes it for every member, irreversible")}
+              onClick={() => void onDissolveGroup()}
+            >{t("解散群聊", "Dissolve")}</button>}
           </div>
           {membersOpen && <div className="xm-members-panel">
             <div className="xm-members-head">
