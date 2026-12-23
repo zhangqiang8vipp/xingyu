@@ -92,6 +92,7 @@ func (s *Server) handleConversationList(ctx context.Context, pc *domain.Principa
 	err := s.appPool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `
 			SELECT c.id, c.kind, COALESCE(c.room, c.id::text), c.title, COALESCE(c.project_id::text,''), c.updated_at,
+			       COALESCE(c.metadata->>'model',''),
 			       (SELECT COUNT(*) FROM agent_room_messages m WHERE m.tenant_id=c.tenant_id AND m.conversation_id=c.id) AS msg_count
 			FROM agent_conversations c
 			WHERE c.tenant_id=$1 AND c.deleted_at IS NULL
@@ -108,16 +109,20 @@ func (s *Server) handleConversationList(ctx context.Context, pc *domain.Principa
 		defer rows.Close()
 		for rows.Next() {
 			var id uuid.UUID
-			var kind, room, title, projectID string
+			var kind, room, title, projectID, model string
 			var updated interface{}
 			var msgCount int
-			if err := rows.Scan(&id, &kind, &room, &title, &projectID, &updated, &msgCount); err != nil {
+			if err := rows.Scan(&id, &kind, &room, &title, &projectID, &updated, &model, &msgCount); err != nil {
 				return err
 			}
-			items = append(items, map[string]any{
+			item := map[string]any{
 				"conversation_id": id.String(), "kind": kind, "room": room, "title": title,
 				"project_id": projectID, "message_count": msgCount, "updated_at": updated,
-			})
+			}
+			if model != "" {
+				item["model"] = model
+			}
+			items = append(items, item)
 		}
 		return rows.Err()
 	})
@@ -164,6 +169,13 @@ func (s *Server) handleConversationRead(ctx context.Context, pc *domain.Principa
 	if m, ok := res.(map[string]any); ok {
 		if convID != uuid.Nil {
 			m["conversation_id"] = convID.String()
+			var model string
+			var title string
+			if err := s.appPool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
+				return tx.QueryRow(ctx, `SELECT title, COALESCE(metadata->>'model','') FROM agent_conversations WHERE tenant_id=$1 AND id=$2`, pc.TenantID, convID).Scan(&title, &model)
+			}); err == nil && model != "" {
+				m["model"] = model
+			}
 		} else if in.ConversationID != "" {
 			m["conversation_id"] = in.ConversationID
 		}

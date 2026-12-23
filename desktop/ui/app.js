@@ -1931,6 +1931,8 @@
     btnChatReplyCancel: $("btnChatReplyCancel"),
     chatDigestNote: $("chatDigestNote"),
     chatAnnounce: $("chatAnnounce"),
+    chatModelEdit: $("chatModelEdit"),
+    btnChatModel: $("btnChatModel"),
     chatPinned: $("chatPinned"),
     btnDigest: $("btnDigest"),
     btnAutoDigest: $("btnAutoDigest"),
@@ -1995,6 +1997,8 @@
     agentScope: "all",
     agents: [],
     activeConv: null,
+    modelEditOpen: "",
+    modelDraft: "",
     messages: [],
     messagesConvId: "",
     msgSeq: 0,
@@ -2127,6 +2131,10 @@
             if (typeof d.announcement === "string") ws.activeConv.announcement = d.announcement;
             if (typeof d.description === "string") ws.activeConv.description = d.description;
             if (typeof d.avatar_url === "string") ws.activeConv.avatar_url = d.avatar_url;
+            if (typeof d.model === "string") {
+              ws.activeConv.model = d.model;
+              ws.convs.forEach((x) => { if (x.id === ws.activeConv.id) x.model = d.model; });
+            }
             if ("pinned_message_id" in d) { void reloadActiveConvMembers().then(() => renderMessages()); }
             renderChatHeader();
             if (ws.members.open) renderMembersPane();
@@ -2594,6 +2602,7 @@
     W.chatThread.hidden = false;
     W.chatDigestNote.hidden = true;
     ws.mentionOnly = false;
+    ws.modelEditOpen = "";
     updateChatMentionButton();
     clearReplyTarget();
     closeChatSearch();
@@ -2673,6 +2682,42 @@
       W.btnAutoDigest.textContent = "自动沉淀：" + (on ? "开" : "关");
       W.btnAutoDigest.classList.toggle("strong", on);
     }
+    if (W.btnChatModel) {
+      const mdl = String(c.model || "").trim();
+      W.btnChatModel.textContent = mdl ? "模型：" + mdl : "模型：默认";
+      W.btnChatModel.classList.toggle("strong", !!mdl || ws.modelEditOpen === c.id);
+      W.btnChatModel.title = mdl
+        ? "会话默认模型：" + mdl + "（新消息未单独指定模型时自动带上，点击修改或清空）"
+        : "会话默认模型：未设置（新消息不自动带模型，点击设置）";
+    }
+    if (W.chatModelEdit) {
+      const editing = ws.modelEditOpen === c.id;
+      W.chatModelEdit.hidden = !editing;
+      W.chatModelEdit.innerHTML = "";
+      if (editing) {
+        const tag = document.createElement("b");
+        tag.textContent = "默认模型";
+        const input = document.createElement("input");
+        input.id = "chatModelInput";
+        input.className = "chat-model-input";
+        input.maxLength = 64;
+        input.placeholder = "如 claude-opus-4.5（留空保存即清空，恢复默认）";
+        input.value = ws.modelDraft;
+        input.addEventListener("input", () => { ws.modelDraft = input.value; });
+        input.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); void saveChatModel(); } });
+        const save = document.createElement("button");
+        save.type = "button";
+        save.className = "mini strong";
+        save.textContent = "保存";
+        save.addEventListener("click", () => { void saveChatModel(); });
+        const cancel = document.createElement("button");
+        cancel.type = "button";
+        cancel.className = "mini";
+        cancel.textContent = "取消";
+        cancel.addEventListener("click", () => { ws.modelEditOpen = ""; renderChatHeader(); });
+        W.chatModelEdit.append(tag, input, save, cancel);
+      }
+    }
     if (W.chatAnnounce) {
       const note = String(c.announcement || "").trim();
       const archived = c.kind === "group" && c.archived === true;
@@ -2745,6 +2790,20 @@
       ws.convs.forEach((x) => { if (x.id === c.id) x.auto_digest = val; });
       renderChatHeader();
       showWsToast(val ? "已开启自动沉淀：结果/决策消息会写入知识库" : "已关闭自动沉淀");
+    } catch (e) { showWsToast(wsErr(e)); }
+  }
+  async function saveChatModel() {
+    const c = ws.activeConv;
+    if (!c) return;
+    const next = String(ws.modelDraft || "").trim();
+    try {
+      const res = await studio("PATCH", "/conversations/" + encodeURIComponent(c.id), { model: next });
+      const val = res && res.data && typeof res.data.model === "string" ? res.data.model : next;
+      c.model = val;
+      ws.convs.forEach((x) => { if (x.id === c.id) x.model = val; });
+      ws.modelEditOpen = "";
+      renderChatHeader();
+      showWsToast(val ? "会话默认模型已设为 " + val + "：新消息未单独指定模型时自动继承" : "已清除会话默认模型");
     } catch (e) { showWsToast(wsErr(e)); }
   }
   async function loadMessages(id, silent) {
@@ -4833,6 +4892,19 @@
   });
   W.btnChatSend.addEventListener("click", () => { void sendChat(); });
   W.btnAutoDigest.addEventListener("click", () => { void toggleAutoDigest(); });
+  if (W.btnChatModel) W.btnChatModel.addEventListener("click", () => {
+    const c = ws.activeConv;
+    if (!c) return;
+    if (ws.modelEditOpen === c.id) {
+      ws.modelEditOpen = "";
+    } else {
+      ws.modelDraft = String(c.model || "");
+      ws.modelEditOpen = c.id;
+    }
+    renderChatHeader();
+    const input = $("chatModelInput");
+    if (input) { input.focus(); input.select(); }
+  });
     W.btnDigest.addEventListener("click", () => { void digestActive(); });
   W.btnChatMembers.addEventListener("click", () => {
     if (ws.members.open) closeChatMembers();

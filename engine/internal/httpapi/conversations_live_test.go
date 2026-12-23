@@ -687,6 +687,61 @@ func TestConversationLoopLive(t *testing.T) {
 	if d, _ := cleared["data"].(map[string]any); d == nil || d["announcement"] != "" {
 		t.Fatalf("clear announcement response mismatch: %v", cleared)
 	}
+	// Per-conversation default model: set/trim/validate/clear via PATCH; messages inherit it
+	// unless the message carries its own explicit model.
+	code, modeled := liveJSON(t, srv, "PATCH", "/api/v1/conversations/"+groupID, token, map[string]any{"model": "  claude-opus-4.5  "})
+	if code != 200 {
+		t.Fatalf("set model = %d %v", code, modeled)
+	}
+	if d, _ := modeled["data"].(map[string]any); d == nil || d["model"] != "claude-opus-4.5" {
+		t.Fatalf("model patch response mismatch: %v", modeled)
+	}
+	code, conv = liveJSON(t, srv, "GET", "/api/v1/conversations/"+groupID, token, nil)
+	if cd, _ := conv["data"].(map[string]any); code != 200 || cd == nil || cd["model"] != "claude-opus-4.5" {
+		t.Fatalf("model GET mismatch: %d %v", code, conv)
+	}
+	for _, badModel := range []string{"has space", strings.Repeat("m", 65), "modèle-中文"} {
+		code, _ = liveJSON(t, srv, "PATCH", "/api/v1/conversations/"+groupID, token, map[string]any{"model": badModel})
+		if code != 400 {
+			t.Fatalf("invalid model %q should be 400, got %d", badModel, code)
+		}
+	}
+	code, inherited := liveJSON(t, srv, "POST", "/api/v1/conversations/"+groupID+"/messages", token, map[string]any{"body": "继承会话默认模型"})
+	if code != 201 {
+		t.Fatalf("post message inheriting conversation model = %d %v", code, inherited)
+	}
+	if d, _ := inherited["data"].(map[string]any); d == nil || d["model"] != "claude-opus-4.5" {
+		t.Fatalf("inherited message model mismatch: %v", inherited)
+	}
+	code, overriddenModel := liveJSON(t, srv, "POST", "/api/v1/conversations/"+groupID+"/messages", token, map[string]any{"body": "显式覆盖模型", "model": " gpt-5.2-codex "})
+	if code != 201 {
+		t.Fatalf("post message with explicit model = %d %v", code, overriddenModel)
+	}
+	if d, _ := overriddenModel["data"].(map[string]any); d == nil || d["model"] != "gpt-5.2-codex" {
+		t.Fatalf("explicit message model mismatch: %v", overriddenModel)
+	}
+	code, clearedModel := liveJSON(t, srv, "PATCH", "/api/v1/conversations/"+groupID, token, map[string]any{"model": ""})
+	if code != 200 {
+		t.Fatalf("clear model = %d %v", code, clearedModel)
+	}
+	if d, _ := clearedModel["data"].(map[string]any); d == nil || d["model"] != "" {
+		t.Fatalf("clear model response mismatch: %v", clearedModel)
+	}
+	code, conv = liveJSON(t, srv, "GET", "/api/v1/conversations/"+groupID, token, nil)
+	if cd, _ := conv["data"].(map[string]any); code != 200 || cd == nil {
+		t.Fatalf("model cleared GET = %d %v", code, conv)
+	} else if _, still := cd["model"]; still {
+		t.Fatalf("cleared model should be omitted from GET: %v", conv)
+	}
+	code, plainModelMsg := liveJSON(t, srv, "POST", "/api/v1/conversations/"+groupID+"/messages", token, map[string]any{"body": "无默认模型时消息不带模型"})
+	if code != 201 {
+		t.Fatalf("post message after model clear = %d %v", code, plainModelMsg)
+	}
+	if d, _ := plainModelMsg["data"].(map[string]any); d != nil {
+		if v, has := d["model"]; has {
+			t.Fatalf("message without explicit model should not carry one after clearing: %v", v)
+		}
+	}
 	// Group profile: description and avatar_url stored in metadata, trimmed, validated and clearable.
 	code, profiled := liveJSON(t, srv, "PATCH", "/api/v1/conversations/"+groupID, token, map[string]any{"description": "  周五发版前冻结需求  ", "avatar_url": "  https://example.com/group.png  "})
 	if code != 200 {
@@ -757,8 +812,9 @@ func TestConversationLoopLive(t *testing.T) {
 		if err := tx.QueryRow(ctx, `SELECT COUNT(*) FROM agent_room_messages WHERE room = $1 AND conversation_id = $2`, groupRoom, groupID).Scan(&cnt); err != nil {
 			return err
 		}
-		if cnt != 9 {
-			t.Fatalf("expected conversation messages, got %d", cnt)
+		if cnt != 12 {
+			// 9 setup messages + 3 per-conversation model messages posted above.
+			t.Fatalf("expected 12 conversation messages, got %d", cnt)
 		}
 		return nil
 	}); err != nil {

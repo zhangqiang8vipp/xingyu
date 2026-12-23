@@ -1022,3 +1022,14 @@
 - 验证（`desktop/scripts/chat-virt-check.cjs`，生产真实登录态 + WebView2 CDP，临时 200 条群聊，含长消息/引用/唯一检索词）：首屏 80 条非虚拟贴底 `gap=0`（DOM 1,373）；130 条进入虚拟后挂载 16 行、DOM 938；加载更早锚点差 -0.4px / +0.2px；滚动 90 帧上+90 帧下 P50 10.0 / P95 10.1 / P99 10.2ms（该 WebView2 宿主 rAF 节拍约 10ms）；搜索命中与引用跳转目标居中差 0px 并高亮；发送新消息追加贴底 `gap=0`；重开会话保持虚拟贴底；`errors=[]`。截图 8 张与 `report.json` 存 `docs/reviews/evidence/2026-12-23-desktop-chat-virt/`。
 - 报告：`docs/performance/2026-12-23-desktop-chat-message-virtualization.md`（边界：验证会话 200 条非 10k、单轮滚动样本、非优化前后对照）。桌面端 release 已重编并正常重启（无调试端口）；生产临时会话已物理清理，`agent_conversations` 恢复为 3 条历史软删单聊。
 - 关闭 `docs/performance/2026-12-23-chat-message-virtualization.md` 中的边界「桌面端消息列表未虚拟化」；§12 5 项待定范围需求仍待用户决定。
+
+### 2026-12-23 会话级模型选择（§12 待定 Backlog 第 1 项）
+
+- 用户回复“做”同意推进 §12 5 项待定 Backlog；本轮落地「会话级模型选择」，其余 4 项（全链路耗时看板/压测聚合报告、V5 多租户细分权限、模板与工作流市场、项目树分组会话）留待后续轮次。
+- 引擎 `conversations.go`：会话 `metadata.model`（trim，≤64 字符、仅可打印 ASCII 且不含空格，空串清空）；`PATCH /api/v1/conversations/{id}` 新增 `model` 字段（群聊需 owner/admin，单聊成员可设）；`conversationRow` / `conversationSelectCols` / `requireConversationMemberByID` 带出 `model`，列表、详情、创建响应均返回（清空后省略）；`postMessage` 未显式传 `model` 时继承会话默认模型写入消息 `metadata.model`，显式传入则覆盖；`conversation.updated` SSE 与审计事件携带 `model`；`openapi.go` 描述更新。
+- MCP `internal/mcp/conversations.go`：`conversation_list` 每项带 `model`，`conversation_read` 响应带会话 `model`，Agent 可据此选择模型。
+- Web `site/features/islands/chat/`：`api.ts` 会话/消息类型加 `model`、新增 `setConversationModel`；头部新增「模型：默认 / 模型：<name>」按钮与内联编辑条（datalist 预置常见模型、Enter 保存、留空保存清空），`chat.css` 新增 `.xm-model-input`。
+- 桌面端 `desktop/ui/app.js` + `index.html` + `style.css`：头部新增 `#btnChatModel` 按钮与 `#chatModelEdit` 编辑条（输入 + 保存/取消），`saveChatModel()` PATCH 会话并同步 `ws.convs`，`conversation.updated` SSE 同步 `model`，切换会话关闭编辑条。
+- 验证：live 测试新增 model 段（设置/trim/非法值 400：空格、>64、非 ASCII；消息继承；消息显式覆盖；清空后 GET 省略且新消息不带 model）；`go build ./...`、`go vet ./internal/httpapi ./internal/mcp`、`go test ./internal/httpapi ./internal/mcp -count=1`（含 live）全部通过；Web `npm run typecheck` + `npm run build` 通过；`node --check desktop/ui/app.js` 通过。
+- 发布：引擎镜像已重建并重启（`xingyu-engine` healthy，备份 `xingyu-engine.bak-20261223-model`）；Web 已部署（Version ID `594db8a1-468d-4dfd-8f1b-af40d6de14fa`）；桌面 release 已重编并正常重启（无调试端口，CDP 实测 `#btnChatModel` 文本「模型：默认」）。
+- 生产实测（临时群聊 `4a29406a-43e1-466d-9bf6-600a152d854f`）：PATCH 设 `claude-opus-4.5` 200 → GET/列表同值 → 未带模型消息继承 `claude-opus-4.5` → 显式 `gpt-5.2-codex` 覆盖 → 非法值 400 → 清空后新消息无 model → DELETE 200；验证后已按 ID 物理清理 `agent_room_messages` / `agent_room_read_state` / `agent_conversations`，生产 open 会话恢复为 0。

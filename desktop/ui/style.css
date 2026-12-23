@@ -1023,6 +1023,8 @@ body { font-size: 13px; }
 .chat-digest-note a { color:var(--ink); font-weight:600; text-decoration:underline; cursor:pointer; }
 .chat-announce { margin:10px 24px 0; padding:9px 12px; border:1px solid var(--line); border-radius:9px; background:var(--tint); font-size:12px; display:flex; align-items:flex-start; gap:8px; }
 .chat-announce b { flex:none; color:var(--ink); }
+.chat-announce input.chat-model-input { flex:1; min-width:0; height:28px; padding:0 8px; border:1px solid var(--line-2); border-radius:6px; background:var(--bg, var(--paper)); color:var(--ink); font:12.5px/1 var(--sans); outline:none; }
+.chat-announce input.chat-model-input:focus { border-color:var(--sea); }
 .chat-announce-body { flex:1; min-width:0; white-space:pre-wrap; word-break:break-word; color:var(--ink2); line-height:1.5; }
 .chat-announce .mini { flex:none; }
 .chat-messages { flex:1; min-height:0; overflow-y:auto; padding:22px 24px 18px; display:flex; flex-direction:column; gap:14px; user-select:text; overflow-anchor:none; }

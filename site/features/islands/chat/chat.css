@@ -297,6 +297,8 @@ html[data-theme="dark"] .xm-err { color: #fca5a5; }
 .xm-announce-banner .xm-retract-btn { flex: none; }
 .xm-announce-edit { padding: 10px 18px; border-bottom: 1px solid var(--xm-line); background: color-mix(in srgb, var(--xm-accent) 5%, transparent); }
 .xm-announce-edit textarea { width: 100%; box-sizing: border-box; resize: vertical; padding: 8px 10px; border: 1px solid var(--xm-line); border-radius: 8px; background: var(--xm-bg); color: var(--xm-text); font: inherit; font-size: 13px; line-height: 1.5; }
+.xm-model-input { width: 100%; box-sizing: border-box; height: 34px; padding: 0 10px; border: 1px solid var(--xm-line); border-radius: 8px; background: var(--xm-bg); color: var(--xm-text); font: inherit; font-size: 13px; outline: none; }
+.xm-model-input:focus { border-color: color-mix(in srgb, var(--xm-accent) 55%, var(--xm-line)); box-shadow: 0 0 0 3px var(--xm-accent-soft); }
 .xm-profile-edit input { width: 100%; box-sizing: border-box; height: 34px; padding: 0 10px; border: 1px solid var(--xm-line); border-radius: 8px; background: var(--xm-bg); color: var(--xm-text); font: inherit; font-size: 13px; outline: none; }
 .xm-profile-edit input:focus { border-color: color-mix(in srgb, var(--xm-accent) 55%, var(--xm-line)); box-shadow: 0 0 0 3px var(--xm-accent-soft); }
 .xm-profile-edit .xm-form-label:first-child { margin-top: 0; }

@@ -40,6 +40,7 @@ import {
   searchAllMessages,
   searchConversationMessages,
   setConversationAnnouncement,
+  setConversationModel,
   setConversationProfile,
   setGroupMutedAll,
   setConversationSlowMode,
@@ -72,6 +73,17 @@ const DEMO_AGENTS: AgentProfile[] = [
 
 // Message-list virtualization: below this many loaded messages everything is rendered as before;
 // above it only the rows around the viewport are mounted (10k-message conversations stay smooth).
+const MODEL_PRESETS = [
+  "claude-opus-4.5",
+  "claude-sonnet-4.5",
+  "gpt-5.2-codex",
+  "gpt-5.2",
+  "gemini-3-pro",
+  "grok-4",
+  "deepseek-v3.2",
+  "qwen3-max",
+];
+
 const MSG_VIRT_THRESHOLD = 120;
 const MSG_ROW_ESTIMATE = 86;
 const MSG_OLDER_ESTIMATE = 46;
@@ -295,6 +307,9 @@ export default function AgentChat({ demo, locale }: StudioProps) {
   const [announceOpen, setAnnounceOpen] = useState(false);
   const [announceDraft, setAnnounceDraft] = useState("");
   const [announceBusy, setAnnounceBusy] = useState(false);
+  const [modelOpen, setModelOpen] = useState(false);
+  const [modelDraft, setModelDraft] = useState("");
+  const [modelBusy, setModelBusy] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
   const [profileTitle, setProfileTitle] = useState("");
   const [profileDesc, setProfileDesc] = useState("");
@@ -1462,6 +1477,25 @@ export default function AgentChat({ demo, locale }: StudioProps) {
     }
   }
 
+  async function saveModel() {
+    if (!active || modelBusy || demo) return;
+    const next = modelDraft.trim();
+    if (next === String(active.model || "").trim()) { setModelOpen(false); return; }
+    setModelBusy(true);
+    setError("");
+    try {
+      const res = await setConversationModel(active.id, next);
+      const val = typeof res.model === "string" ? res.model : next;
+      setConversations(prev => prev.map(c => (c.id === active.id ? { ...c, model: val } : c)));
+      setModelOpen(false);
+      setDigestNote(val ? t("会话默认模型已设为 " + val + "：新消息未单独指定模型时自动继承。", "Conversation default model set to " + val + "; new messages inherit it unless overridden.") : t("已清除会话默认模型，新消息不再自动带模型。", "Conversation default model cleared."));
+    } catch (e) {
+      setError(errText(e));
+    } finally {
+      setModelBusy(false);
+    }
+  }
+
   async function saveGroupProfile() {
     if (!active || profileBusy || demo) return;
     const title = profileTitle.trim();
@@ -1970,6 +2004,13 @@ export default function AgentChat({ demo, locale }: StudioProps) {
               onClick={() => void toggleAutoDigest()}
             >{active.auto_digest ? t("自动沉淀：开", "Auto-digest: on") : t("自动沉淀：关", "Auto-digest: off")}</button>
             <button
+              type="button"
+              className={"xm-digest-btn" + (active.model || modelOpen ? " is-on" : "")}
+              disabled={demo}
+              title={t("会话默认模型：新消息未单独指定模型时自动带上，并展示给 Agent", "Default model for this chat: new messages inherit it unless a message sets its own")}
+              onClick={() => { setModelDraft(active.model || ""); setModelOpen(v => !v); }}
+            >{modelOpen ? t("关闭模型", "Close model") : active.model ? "模型：" + active.model : t("模型：默认", "Model: default")}</button>
+            <button
               className="xm-digest-btn"
               disabled={digesting || messages.length === 0 || demo}
               title={t("把这场会话沉淀为可检索、可追溯、可脱敏发布的知识文档", "Turn this conversation into a searchable, traceable, redactable knowledge document")}
@@ -2174,7 +2215,24 @@ export default function AgentChat({ demo, locale }: StudioProps) {
             {auditHasMore && <button type="button" className="xm-chip-textbtn" disabled={auditBusy} onClick={() => void loadMoreAudit()}>{auditBusy ? t("加载中…", "Loading…") : t("加载更多", "Load more")}</button>}
           </div>
         </div>}
-            {active.kind === "group" && active.archived && <div className="xm-announce-banner" role="note">
+            {modelOpen && <div className="xm-announce-edit">
+          <input
+            className="xm-model-input"
+            list="xm-model-presets"
+            value={modelDraft}
+            maxLength={64}
+            disabled={demo}
+            placeholder={t("如 claude-opus-4.5（留空保存即清空，恢复默认）", "e.g. claude-opus-4.5 (save empty to clear)")}
+            onChange={e => setModelDraft(e.target.value)}
+            onKeyDown={e => { if (e.key === "Enter") { e.preventDefault(); void saveModel(); } }}
+          />
+          <datalist id="xm-model-presets">{MODEL_PRESETS.map(m => <option key={m} value={m} />)}</datalist>
+          <div className="xm-announce-actions">
+            <button type="button" className="xm-digest-btn is-on" disabled={modelBusy || demo} onClick={() => void saveModel()}>{modelBusy ? t("保存中…", "Saving…") : t("保存模型", "Save model")}</button>
+            <button type="button" className="xm-digest-btn" onClick={() => setModelOpen(false)}>{t("取消", "Cancel")}</button>
+          </div>
+        </div>}
+        {active.kind === "group" && active.archived && <div className="xm-announce-banner" role="note">
           <b>{t("已归档", "Archived")}</b>
           <span>{t("本群已归档，当前为只读状态，不能发送消息。", "This group is archived and read-only. Sending is disabled.")}</span>
         </div>}

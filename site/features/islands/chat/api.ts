@@ -27,6 +27,7 @@ export type Conversation = {
   announcement?: string;
   description?: string;
   avatar_url?: string;
+  model?: string;
   muted_all?: boolean;
   muted_all_until?: string;
   slow_mode_seconds?: number;
@@ -75,6 +76,7 @@ export type ChatMessage = {
   reply_to_id?: string;
   references?: string[];
   sources?: string[];
+  model?: string;
   retracted?: boolean;
 };
 
@@ -174,6 +176,14 @@ export async function setConversationAnnouncement(id: string, announcement: stri
   const res = await request<{ data: { id: string; announcement: string } }>(
     "/api/v1/conversations/" + encodeURIComponent(id),
     { method: "PATCH", body: JSON.stringify({ announcement }) },
+  );
+  return res.data;
+}
+
+export async function setConversationModel(id: string, model: string): Promise<{ id: string; model: string }> {
+  const res = await request<{ data: { id: string; model: string } }>(
+    "/api/v1/conversations/" + encodeURIComponent(id),
+    { method: "PATCH", body: JSON.stringify({ model }) },
   );
   return res.data;
 }
