@@ -687,6 +687,46 @@ func TestConversationLoopLive(t *testing.T) {
 	if d, _ := cleared["data"].(map[string]any); d == nil || d["announcement"] != "" {
 		t.Fatalf("clear announcement response mismatch: %v", cleared)
 	}
+	// Group profile: description and avatar_url stored in metadata, trimmed, validated and clearable.
+	code, profiled := liveJSON(t, srv, "PATCH", "/api/v1/conversations/"+groupID, token, map[string]any{"description": "  周五发版前冻结需求  ", "avatar_url": "  https://example.com/group.png  "})
+	if code != 200 {
+		t.Fatalf("set group profile = %d %v", code, profiled)
+	}
+	if d, _ := profiled["data"].(map[string]any); d == nil || d["description"] != "周五发版前冻结需求" || d["avatar_url"] != "https://example.com/group.png" {
+		t.Fatalf("group profile patch response mismatch: %v", profiled)
+	}
+	code, conv = liveJSON(t, srv, "GET", "/api/v1/conversations/"+groupID, token, nil)
+	if cd, _ := conv["data"].(map[string]any); code != 200 || cd == nil || cd["description"] != "周五发版前冻结需求" || cd["avatar_url"] != "https://example.com/group.png" {
+		t.Fatalf("group profile GET mismatch: %d %v", code, conv)
+	}
+	for _, bad := range []map[string]any{
+		{"avatar_url": "ftp://example.com/a.png"},
+		{"avatar_url": "javascript:alert(1)"},
+		{"avatar_url": "not a url"},
+		{"description": strings.Repeat("长", 501)},
+		{"avatar_url": "https://example.com/" + strings.Repeat("a", 500)},
+	} {
+		if code, _ := liveJSON(t, srv, "PATCH", "/api/v1/conversations/"+groupID, token, bad); code != 400 {
+			t.Fatalf("invalid group profile %v should be 400, got %d", bad, code)
+		}
+	}
+	if code, _ := liveJSON(t, srv, "PATCH", "/api/v1/conversations/"+dm1["id"].(string), token, map[string]any{"description": "dm desc"}); code != 400 {
+		t.Fatalf("dm description should be 400, got %d", code)
+	}
+	if code, _ := liveJSON(t, srv, "PATCH", "/api/v1/conversations/"+dm1["id"].(string), token, map[string]any{"avatar_url": "https://example.com/a.png"}); code != 400 {
+		t.Fatalf("dm avatar_url should be 400, got %d", code)
+	}
+	code, profCleared := liveJSON(t, srv, "PATCH", "/api/v1/conversations/"+groupID, token, map[string]any{"description": "", "avatar_url": ""})
+	if code != 200 {
+		t.Fatalf("clear group profile = %d %v", code, profCleared)
+	}
+	if d, _ := profCleared["data"].(map[string]any); d == nil || d["description"] != "" || d["avatar_url"] != "" {
+		t.Fatalf("clear group profile response mismatch: %v", profCleared)
+	}
+	code, conv = liveJSON(t, srv, "GET", "/api/v1/conversations/"+groupID, token, nil)
+	if cd, _ := conv["data"].(map[string]any); code != 200 || cd == nil || cd["description"] != nil || cd["avatar_url"] != nil {
+		t.Fatalf("cleared group profile should be omitted from GET: %d %v", code, conv)
+	}
 
 	// 12. Post rate limit returns 429 once budget is exhausted.
 	router.convPostLimiter = security.NewRateLimiter(2)

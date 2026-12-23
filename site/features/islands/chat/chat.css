@@ -123,6 +123,8 @@ html[data-theme="dark"] .xm-chat {
 .xm-main-head { display: flex; flex-direction: column; gap: 8px; padding: 13px 18px 11px; border-bottom: 1px solid var(--xm-line); }
 .xm-main-title { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .xm-main-title strong { font-size: 15px; font-weight: 650; letter-spacing: -.01em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.xm-main-avatar { flex: none; width: 26px; height: 26px; border-radius: 8px; object-fit: cover; border: 1px solid var(--xm-line); background: var(--xm-soft); }
+.xm-main-desc { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; line-height: 1.4; color: var(--xm-muted); }
 .xm-kind-pill { flex: none; padding: 1px 7px; border-radius: 999px; border: 1px solid var(--xm-line); font-size: 11px; color: var(--xm-muted); background: var(--xm-soft); }
 .xm-members { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .xm-chip { display: inline-flex; align-items: center; gap: 5px; height: 24px; padding: 0 4px 0 8px; border-radius: 999px; background: var(--xm-soft); border: 1px solid var(--xm-line); font-size: 12px; color: var(--xm-text); }
@@ -285,6 +287,10 @@ html[data-theme="dark"] .xm-err { color: #fca5a5; }
 .xm-announce-banner .xm-retract-btn { flex: none; }
 .xm-announce-edit { padding: 10px 18px; border-bottom: 1px solid var(--xm-line); background: color-mix(in srgb, var(--xm-accent) 5%, transparent); }
 .xm-announce-edit textarea { width: 100%; box-sizing: border-box; resize: vertical; padding: 8px 10px; border: 1px solid var(--xm-line); border-radius: 8px; background: var(--xm-bg); color: var(--xm-text); font: inherit; font-size: 13px; line-height: 1.5; }
+.xm-profile-edit input { width: 100%; box-sizing: border-box; height: 34px; padding: 0 10px; border: 1px solid var(--xm-line); border-radius: 8px; background: var(--xm-bg); color: var(--xm-text); font: inherit; font-size: 13px; outline: none; }
+.xm-profile-edit input:focus { border-color: color-mix(in srgb, var(--xm-accent) 55%, var(--xm-line)); box-shadow: 0 0 0 3px var(--xm-accent-soft); }
+.xm-profile-edit .xm-form-label:first-child { margin-top: 0; }
+.xm-profile-edit .xm-form-err { margin: 6px 0 0; }
 .xm-announce-actions { display: flex; gap: 8px; margin-top: 8px; }
 /* ---------- Message search ---------- */
 .xm-digest-btn.is-on { background: var(--xm-accent); color: #fff; border-color: transparent; }

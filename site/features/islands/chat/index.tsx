@@ -39,6 +39,7 @@ import {
   searchAllMessages,
   searchConversationMessages,
   setConversationAnnouncement,
+  setConversationProfile,
   setGroupMutedAll,
   setConversationSlowMode,
   setConversationArchived,
@@ -238,6 +239,12 @@ export default function AgentChat({ demo, locale }: StudioProps) {
   const [announceOpen, setAnnounceOpen] = useState(false);
   const [announceDraft, setAnnounceDraft] = useState("");
   const [announceBusy, setAnnounceBusy] = useState(false);
+  const [profileOpen, setProfileOpen] = useState(false);
+  const [profileTitle, setProfileTitle] = useState("");
+  const [profileDesc, setProfileDesc] = useState("");
+  const [profileAvatar, setProfileAvatar] = useState("");
+  const [profileBusy, setProfileBusy] = useState(false);
+  const [profileErr, setProfileErr] = useState("");
   const [digestNote, setDigestNote] = useState("");
   const [error, setError] = useState("");
   const [mentionOpen, setMentionOpen] = useState(false);
@@ -325,7 +332,7 @@ export default function AgentChat({ demo, locale }: StudioProps) {
   }, [activeId, messages, msgCursor, msgHasMore, putMsgCache]);
 
   const active = useMemo(() => conversations.find(c => c.id === activeId), [conversations, activeId]);
-  useEffect(() => { setAnnounceOpen(false); setAnnounceDraft(""); setInvitesOpen(false); setInviteNote(""); setInviteErr(""); setHumanQuery(""); setHumanResults([]); setHumanErr(""); setMembersOpen(false); setQrInviteId(""); }, [activeId]);
+  useEffect(() => { setAnnounceOpen(false); setAnnounceDraft(""); setProfileOpen(false); setProfileErr(""); setInvitesOpen(false); setInviteNote(""); setInviteErr(""); setHumanQuery(""); setHumanResults([]); setHumanErr(""); setMembersOpen(false); setQrInviteId(""); }, [activeId]);
   useEffect(() => {
     if (demo || typeof window === "undefined") return;
     const tok = new URLSearchParams(window.location.search).get("invite") || "";
@@ -429,6 +436,7 @@ export default function AgentChat({ demo, locale }: StudioProps) {
       const demoConvs: Conversation[] = [
         {
           id: "demo-group", kind: "group", room: "demo-group", title: "构建修复小组",
+          description: "前端构建与发布协作群，发版前在此同步进度",
           created_at: new Date().toISOString(), updated_at: new Date().toISOString(), unread: 1,
           members: [
             { member_type: "human", member_id: "me", role: "owner" },
@@ -1139,6 +1147,31 @@ export default function AgentChat({ demo, locale }: StudioProps) {
     }
   }
 
+  async function saveGroupProfile() {
+    if (!active || profileBusy || demo) return;
+    const title = profileTitle.trim();
+    const description = profileDesc.trim();
+    const avatar = profileAvatar.trim();
+    if (!title) { setProfileErr(t("群名称不能为空。", "Group name is required.")); return; }
+    if (avatar && !/^https?:\/\/\S+$/i.test(avatar)) { setProfileErr(t("群头像需为 http(s) 链接。", "Avatar URL must start with http(s)://")); return; }
+    if (title === String(active.title || "").trim() && description === String(active.description || "").trim() && avatar === String(active.avatar_url || "").trim()) { setProfileOpen(false); return; }
+    setProfileBusy(true);
+    setProfileErr("");
+    try {
+      const res = await setConversationProfile(active.id, { title, description, avatar_url: avatar });
+      const valTitle = typeof res.title === "string" ? res.title : title;
+      const valDesc = typeof res.description === "string" ? res.description : description;
+      const valAvatar = typeof res.avatar_url === "string" ? res.avatar_url : avatar;
+      setConversations(prev => prev.map(c => (c.id === active.id ? { ...c, title: valTitle, description: valDesc, avatar_url: valAvatar } : c)));
+      setProfileOpen(false);
+      setDigestNote(t("群资料已更新。", "Group profile updated."));
+    } catch (e) {
+      setProfileErr(errText(e));
+    } finally {
+      setProfileBusy(false);
+    }
+  }
+
   async function onSlowModeChange(seconds: number) {
     if (!active || demo) return;
     setError("");
@@ -1480,9 +1513,11 @@ export default function AgentChat({ demo, locale }: StudioProps) {
             <button type="button" className="xm-mobile-back" onClick={() => setMobileThread(false)} aria-label={t("返回会话列表", "Back to conversations")}>
               <Icon name="arrow" size={16} />
             </button>
+            {active.kind === "group" && active.avatar_url && <img className="xm-main-avatar" src={active.avatar_url} alt="" loading="lazy" />}
             <strong>{active.title || kindLabel(active.kind, t)}</strong>
             <span className="xm-kind-pill">{kindLabel(active.kind, t)}</span>
           </div>
+          {active.kind === "group" && active.description && <div className="xm-main-desc" title={active.description}>{active.description}</div>}
           <div className="xm-main-actions">
             <button
               type="button"
@@ -1490,6 +1525,12 @@ export default function AgentChat({ demo, locale }: StudioProps) {
               title={t("查看成员并管理角色、禁言与添加成员", "View members, manage roles, mute and add people")}
               onClick={() => setMembersOpen(v => !v)}
             ><Icon name="users" size={13} /> {t("成员", "Members")} ({activeMembers.length})</button>
+            {active.kind === "group" && canManageGroup && features.conv_rename && <button
+              className={"xm-digest-btn" + (profileOpen ? " is-on" : "")}
+              disabled={demo}
+              title={t("编辑群名称、群简介与群头像", "Edit group name, description and avatar")}
+              onClick={() => { setProfileTitle(active.title || ""); setProfileDesc(active.description || ""); setProfileAvatar(active.avatar_url || ""); setProfileErr(""); setProfileOpen(v => !v); }}
+            >{profileOpen ? t("关闭群资料", "Close profile") : t("群资料", "Profile")}</button>}
             {active.kind === "group" && features.conv_rename && <button
               className={"xm-digest-btn" + (announceOpen ? " is-on" : "")}
               disabled={demo}
@@ -1652,6 +1693,35 @@ export default function AgentChat({ demo, locale }: StudioProps) {
           </div>
           </div>}
         </header>
+        {active.kind === "group" && canManageGroup && profileOpen && <div className="xm-announce-edit xm-profile-edit">
+          <label className="xm-form-label">{t("群名称", "Group name")}</label>
+          <input
+            value={profileTitle}
+            maxLength={80}
+            placeholder={t("输入群名称", "Group name")}
+            onChange={e => setProfileTitle(e.target.value)}
+          />
+          <label className="xm-form-label">{t("群简介", "Description")}</label>
+          <textarea
+            value={profileDesc}
+            maxLength={500}
+            rows={2}
+            placeholder={t("一句话介绍本群（留空保存可清空）", "Short group description (save empty to clear)")}
+            onChange={e => setProfileDesc(e.target.value)}
+          />
+          <label className="xm-form-label">{t("群头像 URL", "Avatar URL")}</label>
+          <input
+            value={profileAvatar}
+            maxLength={500}
+            placeholder="https://…"
+            onChange={e => setProfileAvatar(e.target.value)}
+          />
+          {profileErr && <div className="xm-form-err">{profileErr}</div>}
+          <div className="xm-announce-actions">
+            <button type="button" className="xm-digest-btn is-on" disabled={profileBusy || demo} onClick={() => void saveGroupProfile()}>{profileBusy ? t("保存中…", "Saving…") : t("保存群资料", "Save profile")}</button>
+            <button type="button" className="xm-digest-btn" onClick={() => setProfileOpen(false)}>{t("取消", "Cancel")}</button>
+          </div>
+        </div>}
         {active.kind === "group" && announceOpen && <div className="xm-announce-edit">
           <textarea
             value={announceDraft}

@@ -948,3 +948,11 @@
 - 测试：`TestConversationLoopLive` 扩展断言（成员解散 403、单聊 400、群主 200、解散后 GET 404/列表不出现、邀请预览与加入 404、`dissolved_at` 元数据、邀请全部撤销、审计事件存在）；`go test ./internal/httpapi/` 与 live 测试通过（修复本地 Docker 端口转发后经 127.0.0.1 直连通过）。
 - 双端 UI：Web 头部群主操作区新增危险样式「解散群聊」按钮与二次确认（`dissolveConversation` API、`onDissolveGroup`、`.xm-digest-btn.is-danger`）；桌面端成员面板群主区新增「解散群聊（不可恢复）」区块与 `dissolveGroupConversation`，审计文案补充 `conversation.dissolved`。
 - 部署：引擎 arm64 重新构建上线（旧版备份 `.bak-dissolve`，`xingyu-engine` healthy，生产 `/dissolve` 路由生效、OpenAPI 含该路由）；站点发布 Version ID `921a293e-ffbd-450d-836f-6ba04a686177`（`/studio?view=chat` 200）；桌面 release 重建并重启（新 PID 192736，exe 11:49）。
+
+### 2026-12-23 群资料：群名称 + 群简介 + 群头像 URL（引擎 + Web + 桌面端）
+
+- 引擎：`PATCH /api/v1/conversations/{id}` 新增 `description`（≤500 字，自动裁剪首尾空白）与 `avatar_url`（≤500 字符，非空必须是 http(s) URL），仅群聊可设置（单聊返回 400）；存入 `agent_conversations.metadata`，会话列表/详情 JSON 透出 `description` 与 `avatar_url`；审计事件、响应体与 `conversation.updated` SSE 均同步携带；OpenAPI 描述更新。无需新迁移。
+- 测试：`TestConversationLoopLive` 新增群资料断言（设置并裁剪、GET 回读、5 组非法输入 400、单聊 400、清空后省略字段）；`go test ./internal/httpapi/` 与 live 测试通过。
+- Web：会话头部显示群头像与群简介；群主/管理员操作区新增「群资料」按钮与编辑面板（群名称 / 群简介 / 群头像 URL，保存后即时更新列表与提示），`api.ts` 新增 `setConversationProfile`；demo 群聊补简介便于演示。`npm run typecheck`、`npm run build` 通过。
+- 桌面端：头部新增 `#chatAvatar` 与 `#chatDesc`（群头像 + 群简介），SSE `conversation.updated` 与刷新逻辑同步这两个字段；成员管理面板在「群名称」后新增「群简介 / 群头像 URL / 保存群资料」区块并校验 URL；`node --check app.js` 通过。
+- 部署：引擎 arm64 重新构建上线并 healthy（旧版备份 `.bak-groupprofile`；生产探针非法 `avatar_url` 返回 400 "avatar_url must be an http(s) URL"，合法 description 对不存在会话返回 404 说明路由生效，OpenAPI 已含新描述）；站点发布 Version ID `d2e6bef3-273a-4c2f-ae40-c8f1ee86a2d9`（`/studio?view=chat` 200）；桌面 release 重建并重启（新 PID 449756）。

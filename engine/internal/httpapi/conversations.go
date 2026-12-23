@@ -9,6 +9,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"sort"
 	"strings"
 	"time"
@@ -557,6 +558,8 @@ type conversationRow struct {
 	Unread          int                     `json:"unread"`
 	AutoDigest      bool                    `json:"auto_digest"`
 	Announcement    string                  `json:"announcement,omitempty"`
+	Description     string                  `json:"description,omitempty"`
+	AvatarURL       string                  `json:"avatar_url,omitempty"`
 	MutedAll        bool                    `json:"muted_all,omitempty"`
 	MutedAllUntil   string                  `json:"muted_all_until,omitempty"`
 	SlowModeSeconds int                     `json:"slow_mode_seconds,omitempty"`
@@ -666,6 +669,8 @@ const conversationSelectCols = `
 	), 0),
 	COALESCE((c.metadata->>'auto_digest')::boolean, FALSE),
 	COALESCE(c.metadata->>'announcement', ''),
+	COALESCE(c.metadata->>'description', ''),
+	COALESCE(c.metadata->>'avatar_url', ''),
 	COALESCE((c.metadata->>'muted_all')::boolean, FALSE),
 	COALESCE(c.metadata->>'muted_all_until', ''),
 	COALESCE((c.metadata->>'slow_mode_seconds')::int, 0),
@@ -711,7 +716,7 @@ func (r *Router) loadConversations(req *http.Request, tx pgx.Tx, tenantID uuid.U
 		var c conversationRow
 		var createdAt, updatedAt time.Time
 		if err := rows.Scan(&c.ID, &c.Kind, &c.Room, &c.ProjectID, &c.Title, &createdAt, &updatedAt,
-			&c.LastBody, &c.LastFrom, &c.LastAt, &c.Unread, &c.AutoDigest, &c.Announcement, &c.MutedAll, &c.MutedAllUntil, &c.SlowModeSeconds,
+			&c.LastBody, &c.LastFrom, &c.LastAt, &c.Unread, &c.AutoDigest, &c.Announcement, &c.Description, &c.AvatarURL, &c.MutedAll, &c.MutedAllUntil, &c.SlowModeSeconds,
 			&c.PinnedMessageID, &c.PinnedBy, &c.PinnedAt, &c.PinnedBody, &c.PinnedFrom, &c.Archived, &c.MyRole, &c.MyMemberID); err != nil {
 			return nil, err
 		}
@@ -2740,6 +2745,8 @@ func (r *Router) renameConversation(w http.ResponseWriter, req *http.Request, pc
 		Title           *string `json:"title"`
 		AutoDigest      *bool   `json:"auto_digest"`
 		Announcement    *string `json:"announcement"`
+		Description     *string `json:"description"`
+		AvatarURL       *string `json:"avatar_url"`
 		MutedAll        *bool   `json:"muted_all"`
 		MutedAllUntil   *string `json:"muted_all_until"`
 		SlowModeSeconds *int    `json:"slow_mode_seconds"`
@@ -2749,8 +2756,8 @@ func (r *Router) renameConversation(w http.ResponseWriter, req *http.Request, pc
 		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid JSON", nil))
 		return
 	}
-	if in.Title == nil && in.AutoDigest == nil && in.Announcement == nil && in.MutedAll == nil && in.MutedAllUntil == nil && in.SlowModeSeconds == nil && in.Archived == nil {
-		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "title, auto_digest, announcement, muted_all, slow_mode_seconds, or archived is required", nil))
+	if in.Title == nil && in.AutoDigest == nil && in.Announcement == nil && in.Description == nil && in.AvatarURL == nil && in.MutedAll == nil && in.MutedAllUntil == nil && in.SlowModeSeconds == nil && in.Archived == nil {
+		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "title, auto_digest, announcement, description, avatar_url, muted_all, slow_mode_seconds, or archived is required", nil))
 		return
 	}
 	if in.SlowModeSeconds != nil && (*in.SlowModeSeconds < 0 || *in.SlowModeSeconds > 300) {
@@ -2805,6 +2812,29 @@ func (r *Router) renameConversation(w http.ResponseWriter, req *http.Request, pc
 			return
 		}
 	}
+	var description string
+	if in.Description != nil {
+		description = strings.TrimSpace(*in.Description)
+		if utf8.RuneCountInString(description) > 500 {
+			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "description too long", nil))
+			return
+		}
+	}
+	var avatarURL string
+	if in.AvatarURL != nil {
+		avatarURL = strings.TrimSpace(*in.AvatarURL)
+		if utf8.RuneCountInString(avatarURL) > 500 {
+			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "avatar_url too long", nil))
+			return
+		}
+		if avatarURL != "" {
+			u, perr := url.Parse(avatarURL)
+			if perr != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+				domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "avatar_url must be an http(s) URL", nil))
+				return
+			}
+		}
+	}
 	var convID uuid.UUID
 	err := r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
 		c, err := r.requireConversationMember(req, tx, pc, req.PathValue("id"))
@@ -2822,6 +2852,12 @@ func (r *Router) renameConversation(w http.ResponseWriter, req *http.Request, pc
 		}
 		if in.Archived != nil && c.Kind != "group" {
 			return domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "archived is only supported for group conversations", nil)
+		}
+		if in.Description != nil && c.Kind != "group" {
+			return domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "description is only supported for group conversations", nil)
+		}
+		if in.AvatarURL != nil && c.Kind != "group" {
+			return domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "avatar_url is only supported for group conversations", nil)
 		}
 		convID = c.ID
 		if in.Title != nil {
@@ -2847,6 +2883,24 @@ func (r *Router) renameConversation(w http.ResponseWriter, req *http.Request, pc
 				SET metadata = COALESCE(metadata, '{}'::jsonb) || jsonb_build_object('announcement', $3::text)
 				WHERE tenant_id = $1 AND id = $2
 			`, pc.TenantID, c.ID, announcement); err != nil {
+				return err
+			}
+		}
+		if in.Description != nil {
+			if _, err := tx.Exec(req.Context(), `
+				UPDATE agent_conversations
+				SET metadata = COALESCE(metadata, '{}'::jsonb) || jsonb_build_object('description', $3::text)
+				WHERE tenant_id = $1 AND id = $2
+			`, pc.TenantID, c.ID, description); err != nil {
+				return err
+			}
+		}
+		if in.AvatarURL != nil {
+			if _, err := tx.Exec(req.Context(), `
+				UPDATE agent_conversations
+				SET metadata = COALESCE(metadata, '{}'::jsonb) || jsonb_build_object('avatar_url', $3::text)
+				WHERE tenant_id = $1 AND id = $2
+			`, pc.TenantID, c.ID, avatarURL); err != nil {
 				return err
 			}
 		}
@@ -2887,6 +2941,12 @@ func (r *Router) renameConversation(w http.ResponseWriter, req *http.Request, pc
 		if in.Announcement != nil {
 			detail["announcement"] = announcement
 		}
+		if in.Description != nil {
+			detail["description"] = description
+		}
+		if in.AvatarURL != nil {
+			detail["avatar_url"] = avatarURL
+		}
 		if muteSet {
 			detail["muted_all"] = groupMuted
 			if groupMutedUntil != "" {
@@ -2916,6 +2976,12 @@ func (r *Router) renameConversation(w http.ResponseWriter, req *http.Request, pc
 	if in.Announcement != nil {
 		data["announcement"] = announcement
 	}
+	if in.Description != nil {
+		data["description"] = description
+	}
+	if in.AvatarURL != nil {
+		data["avatar_url"] = avatarURL
+	}
 	if muteSet {
 		data["muted_all"] = groupMuted
 		data["muted_all_until"] = groupMutedUntil
@@ -2936,6 +3002,12 @@ func (r *Router) renameConversation(w http.ResponseWriter, req *http.Request, pc
 		}
 		if in.Announcement != nil {
 			payload["announcement"] = announcement
+		}
+		if in.Description != nil {
+			payload["description"] = description
+		}
+		if in.AvatarURL != nil {
+			payload["avatar_url"] = avatarURL
 		}
 		if muteSet {
 			payload["muted_all"] = groupMuted

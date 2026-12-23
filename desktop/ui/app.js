@@ -1919,6 +1919,8 @@
     chatEmpty: $("chatEmpty"),
     chatThread: $("chatThread"),
     chatTitle: $("chatTitle"),
+    chatAvatar: $("chatAvatar"),
+    chatDesc: $("chatDesc"),
     chatMeta: $("chatMeta"),
     chatMessages: $("chatMessages"),
     chatInput: $("chatInput"),
@@ -2094,6 +2096,8 @@
           if (name === "conversation.updated" && ws.activeConv && d.conversation_id === ws.activeConv.id) {
             if (d.title) ws.activeConv.title = d.title;
             if (typeof d.announcement === "string") ws.activeConv.announcement = d.announcement;
+            if (typeof d.description === "string") ws.activeConv.description = d.description;
+            if (typeof d.avatar_url === "string") ws.activeConv.avatar_url = d.avatar_url;
             if ("pinned_message_id" in d) { void reloadActiveConvMembers().then(() => renderMessages()); }
             renderChatHeader();
             if (ws.members.open) renderMembersPane();
@@ -2581,6 +2585,16 @@
     const c = ws.activeConv;
     if (!c) return;
     W.chatTitle.textContent = convTitle(c);
+    if (W.chatAvatar) {
+      const av = c.kind === "group" ? String(c.avatar_url || "").trim() : "";
+      if (av) { W.chatAvatar.src = av; W.chatAvatar.hidden = false; } else { W.chatAvatar.removeAttribute("src"); W.chatAvatar.hidden = true; }
+    }
+    if (W.chatDesc) {
+      const desc = c.kind === "group" ? String(c.description || "").trim() : "";
+      W.chatDesc.textContent = desc;
+      W.chatDesc.title = desc;
+      W.chatDesc.hidden = !desc;
+    }
     const members = (c.members || []).map((m) => (m.member_type === "agent" ? "@" + m.member_id : "我"));
     W.chatMeta.textContent = convKindLabel(c.kind) + (members.length ? " · " + members.join(" ") : "") + (c.project_id ? " · 项目 " + c.project_id : "");
     if (W.btnAutoDigest) {
@@ -3124,6 +3138,60 @@
       sec.appendChild(label);
       sec.appendChild(row);
       pane.appendChild(sec);
+
+      // Group profile: description + avatar URL (metadata, group only).
+      const profSec = document.createElement("div");
+      profSec.className = "cm-section";
+      const descLabel = document.createElement("label");
+      descLabel.className = "cm-label";
+      descLabel.textContent = "群简介";
+      const descArea = document.createElement("textarea");
+      descArea.className = "cm-input cm-textarea";
+      descArea.rows = 2;
+      descArea.maxLength = 500;
+      descArea.placeholder = "一句话介绍本群（留空保存可清空）";
+      descArea.value = c.description || "";
+      const avLabel = document.createElement("label");
+      avLabel.className = "cm-label";
+      avLabel.textContent = "群头像 URL";
+      const avInput = document.createElement("input");
+      avInput.className = "cm-input";
+      avInput.type = "text";
+      avInput.maxLength = 500;
+      avInput.placeholder = "https://…";
+      avInput.value = c.avatar_url || "";
+      const profRow = document.createElement("div");
+      profRow.className = "cm-row";
+      const profSave = document.createElement("button");
+      profSave.type = "button";
+      profSave.className = "mini strong";
+      profSave.textContent = "保存群资料";
+      profSave.addEventListener("click", async () => {
+        const nextDesc = descArea.value.trim();
+        const nextAv = avInput.value.trim();
+        if (nextAv && !/^https?:\/\/\S+$/i.test(nextAv)) { showWsToast("群头像需为 http(s) 链接"); return; }
+        if (nextDesc === String(c.description || "").trim() && nextAv === String(c.avatar_url || "").trim()) return;
+        profSave.disabled = true;
+        try {
+          const res = await studio("PATCH", "/conversations/" + encodeURIComponent(c.id), { description: nextDesc, avatar_url: nextAv });
+          const d = res && res.data ? res.data : {};
+          const valDesc = typeof d.description === "string" ? d.description : nextDesc;
+          const valAv = typeof d.avatar_url === "string" ? d.avatar_url : nextAv;
+          c.description = valDesc;
+          c.avatar_url = valAv;
+          ws.convs.forEach((x) => { if (x.id === c.id) { x.description = valDesc; x.avatar_url = valAv; } });
+          renderChatHeader();
+          showWsToast(valDesc || valAv ? "群资料已更新" : "群资料已清空");
+        } catch (e) { showWsToast(wsErr(e)); }
+        finally { profSave.disabled = false; }
+      });
+      profRow.appendChild(profSave);
+      profSec.appendChild(descLabel);
+      profSec.appendChild(descArea);
+      profSec.appendChild(avLabel);
+      profSec.appendChild(avInput);
+      profSec.appendChild(profRow);
+      pane.appendChild(profSec);
 
       const annSec = document.createElement("div");
       annSec.className = "cm-section";
@@ -3759,6 +3827,8 @@
         if (fresh.title !== undefined) ws.activeConv.title = fresh.title;
         if (fresh.auto_digest !== undefined) ws.activeConv.auto_digest = fresh.auto_digest;
         if (fresh.announcement !== undefined) ws.activeConv.announcement = fresh.announcement;
+        if (fresh.description !== undefined) ws.activeConv.description = fresh.description;
+        if (fresh.avatar_url !== undefined) ws.activeConv.avatar_url = fresh.avatar_url;
         if (fresh.archived !== undefined) ws.activeConv.archived = !!fresh.archived;
         if (fresh.my_role !== undefined) ws.activeConv.my_role = fresh.my_role;
         if (fresh.my_member_id !== undefined) ws.activeConv.my_member_id = fresh.my_member_id;
@@ -3771,6 +3841,8 @@
             if (fresh.title !== undefined) x.title = fresh.title;
             if (fresh.auto_digest !== undefined) x.auto_digest = fresh.auto_digest;
             if (fresh.announcement !== undefined) x.announcement = fresh.announcement;
+            if (fresh.description !== undefined) x.description = fresh.description;
+            if (fresh.avatar_url !== undefined) x.avatar_url = fresh.avatar_url;
             if (fresh.my_role !== undefined) x.my_role = fresh.my_role;
           }
         });
