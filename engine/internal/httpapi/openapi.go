@@ -139,7 +139,7 @@ func OpenAPISpec(baseURL string) map[string]any {
 			"/api/v1/catalog/components":                                   p("get", "List 26 XCDP Core Catalog v1 components", "xcdp", true),
 			"/api/v1/artifacts":                                            p("post", "Register L3 sandboxed widget artifact", "xcdp", true),
 			"/api/v1/registry/components":                                  map[string]any{"get": p("get", "List registry components", "registry", true)["get"], "post": p("post", "Publish component package", "registry", true)["post"]},
-			"/api/v1/templates":                                            map[string]any{"get": p("get", "List templates", "registry", true)["get"], "post": p("post", "Create template", "registry", true)["post"]},
+			"/api/v1/templates":                                            map[string]any{"get": p("get", "List registry templates ordered by created_at DESC, id DESC; keyset cursor pagination (limit 1..200 default 50) returning total/has_more/next_cursor", "registry", true)["get"], "post": p("post", "Create template", "registry", true)["post"]},
 			"/api/v1/templates/{id}/instantiate":                           p("post", "Instantiate template into document", "registry", true),
 			"/api/v1/webhooks": map[string]any{
 				"get":  p("get", "List registered webhooks (admin scope, no secrets; limit 1..200 default 50, optional cursor = previous next_cursor, returns webhooks/total/has_more/next_cursor)", "events", true)["get"],

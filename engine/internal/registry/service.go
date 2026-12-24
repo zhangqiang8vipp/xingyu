@@ -190,13 +190,50 @@ func (s *Service) CreateTemplate(ctx context.Context, pc *domain.PrincipalContex
 	return tpl, err
 }
 
-func (s *Service) ListTemplates(ctx context.Context, pc *domain.PrincipalContext) ([]Template, error) {
-	var out []Template
+// TemplateListDefaultLimit and TemplateListMaxLimit bound GET /api/v1/templates.
+// The registry list used to return every template (each carrying its full
+// content_markdown) in one response; it is now keyset paginated.
+const (
+	TemplateListDefaultLimit = 50
+	TemplateListMaxLimit     = 200
+)
+
+// TemplateListOptions selects one keyset page of registry templates ordered by
+// (created_at DESC, id DESC). Limit must be within [1, TemplateListMaxLimit].
+type TemplateListOptions struct {
+	Limit    int
+	BeforeAt time.Time
+	BeforeID uuid.UUID
+}
+
+// TemplatePage is one keyset page of templates plus the tenant-wide total.
+type TemplatePage struct {
+	Templates []Template
+	HasMore   bool
+	Total     int64
+}
+
+// ListTemplatesPage returns one keyset page of templates ordered by
+// (created_at DESC, id DESC) together with the total number of templates in the
+// tenant. BeforeAt/BeforeID hold the position of the last row of the previous
+// page; a zero BeforeID starts from the newest row.
+func (s *Service) ListTemplatesPage(ctx context.Context, pc *domain.PrincipalContext, opts TemplateListOptions) (*TemplatePage, error) {
+	limit := opts.Limit
+	if limit <= 0 || limit > TemplateListMaxLimit {
+		limit = TemplateListDefaultLimit
+	}
+	hasBefore := opts.BeforeID != uuid.Nil
+	page := &TemplatePage{Templates: []Template{}}
 	err := s.appPool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `
 			SELECT id, scope_type, scope_id, slug, title, description, content_markdown, variables, created_at
-			FROM template_registry ORDER BY created_at DESC
-		`)
+			FROM template_registry
+			WHERE (NOT $1::boolean
+			       OR created_at < $2
+			       OR (created_at = $2 AND id < $3))
+			ORDER BY created_at DESC, id DESC
+			LIMIT $4
+		`, hasBefore, opts.BeforeAt, opts.BeforeID, limit+1)
 		if err != nil {
 			return err
 		}
@@ -206,11 +243,22 @@ func (s *Service) ListTemplates(ctx context.Context, pc *domain.PrincipalContext
 			if err := rows.Scan(&t.ID, &t.ScopeType, &t.ScopeID, &t.Slug, &t.Title, &t.Description, &t.ContentMarkdown, &t.Variables, &t.CreatedAt); err != nil {
 				return err
 			}
-			out = append(out, t)
+			if len(page.Templates) == limit {
+				page.HasMore = true
+				break
+			}
+			page.Templates = append(page.Templates, t)
 		}
-		return rows.Err()
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		rows.Close()
+		return tx.QueryRow(ctx, `SELECT COUNT(*) FROM template_registry`).Scan(&page.Total)
 	})
-	return out, err
+	if err != nil {
+		return nil, err
+	}
+	return page, nil
 }
 
 // InstantiateTemplate renders {{var}} placeholders and creates a real document via doc.Service.Create.

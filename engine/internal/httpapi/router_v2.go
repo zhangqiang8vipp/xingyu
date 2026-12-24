@@ -872,14 +872,8 @@ func (r *Router) registerExtendedRoutes() {
 			}
 			domain.WriteJSON(w, http.StatusCreated, pkg)
 		}))
-		r.mux.HandleFunc("GET /api/v1/templates", r.withAuth(func(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
-			list, err := r.svc.Registry.ListTemplates(req.Context(), pc)
-			if err != nil {
-				domain.WriteError(w, pc.RequestID, err)
-				return
-			}
-			domain.WriteJSON(w, http.StatusOK, map[string]any{"templates": list})
-		}))
+		r.mux.HandleFunc("GET /api/v1/templates", r.withAuth(r.listRegistryTemplates))
+
 		r.mux.HandleFunc("POST /api/v1/templates", r.withAuth(func(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
 			var in struct {
 				ScopeType       string     `json:"scope_type"`
