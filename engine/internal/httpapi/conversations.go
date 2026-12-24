@@ -704,8 +704,16 @@ func encodeConversationCursor(pinned bool, at time.Time, id uuid.UUID) string {
 
 // decodeConversationCursor accepts the v2 cursor above and the legacy v1 form
 // ("<RFC3339Nano>|<uuid>", unpinned) so cursors issued before the pinned-first ordering stay valid.
+// conversationCursorMaxBytes bounds the opaque conversation list cursor (a legit v2 cursor is
+// ~80 bytes); longer values are rejected before base64 decoding (400 invalid cursor).
+const conversationCursorMaxBytes = 256
+
 func decodeConversationCursor(raw string) (bool, time.Time, uuid.UUID, bool) {
-	b, err := base64.RawURLEncoding.DecodeString(strings.TrimSpace(raw))
+	raw = strings.TrimSpace(raw)
+	if raw == "" || len(raw) > conversationCursorMaxBytes {
+		return false, time.Time{}, uuid.Nil, false
+	}
+	b, err := base64.RawURLEncoding.DecodeString(raw)
 	if err != nil {
 		return false, time.Time{}, uuid.Nil, false
 	}
@@ -874,6 +882,14 @@ func (r *Router) listConversations(w http.ResponseWriter, req *http.Request, pc 
 		return
 	}
 	projectID := strings.TrimSpace(q.Get("project_id"))
+	if projectID != "" {
+		pid, perr := uuid.Parse(projectID)
+		if perr != nil || pid == uuid.Nil {
+			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "project_id must be a uuid", nil))
+			return
+		}
+		projectID = pid.String()
+	}
 	search, searchQueryErr := trimConversationQuery(q.Get("q"))
 	if searchQueryErr != nil {
 		domain.WriteError(w, pc.RequestID, searchQueryErr)

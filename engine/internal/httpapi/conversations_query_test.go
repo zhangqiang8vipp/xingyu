@@ -5,7 +5,9 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/google/uuid"
 	"github.com/xingyu/engine/internal/domain"
 )
 
@@ -49,6 +51,53 @@ func TestListConversationsRejectsOverlongQuery(t *testing.T) {
 	r.listConversations(rec, req, pc)
 	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "q must be at most 200 characters") {
 		t.Fatalf("overlong q: code=%d body=%s, want 400 q must be at most 200 characters", rec.Code, rec.Body.String())
+	}
+}
+
+// listConversations validates the project_id filter and the cursor length before touching the
+// database: a malformed/zero project_id is 400 project_id must be a uuid (matching the create
+// contract) and an oversized cursor is 400 invalid cursor.
+func TestListConversationsRejectsBadProjectIDAndCursor(t *testing.T) {
+	r := &Router{}
+	pc := templateTestPC("knowledge:read")
+	cases := []struct {
+		name string
+		path string
+		want string
+	}{
+		{"non-uuid project_id", "/api/v1/conversations?project_id=p1", "project_id must be a uuid"},
+		{"zero project_id", "/api/v1/conversations?project_id=00000000-0000-0000-0000-000000000000", "project_id must be a uuid"},
+		{"overlong cursor", "/api/v1/conversations?cursor=" + strings.Repeat("A", conversationCursorMaxBytes+1), "invalid cursor"},
+	}
+	for _, tc := range cases {
+		req := httptest.NewRequest("GET", tc.path, nil)
+		rec := httptest.NewRecorder()
+		r.listConversations(rec, req, pc)
+		if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), tc.want) {
+			t.Errorf("%s: code=%d body=%s, want 400 %q", tc.name, rec.Code, rec.Body.String(), tc.want)
+		}
+	}
+}
+
+// decodeConversationCursor rejects oversized cursors before base64 decoding; a normal cursor
+// stays accepted (upper bound in bytes, whitespace trimmed).
+func TestConversationCursorLengthCap(t *testing.T) {
+	id := uuid.New()
+	at := time.Now().UTC().Truncate(time.Nanosecond)
+	cur := encodeConversationCursor(true, at, id)
+	if len(cur) > conversationCursorMaxBytes {
+		t.Fatalf("legit cursor unexpectedly long: %d", len(cur))
+	}
+	if gotPinned, gotAt, gotID, ok := decodeConversationCursor("  " + cur + "  "); !ok || !gotPinned || gotID != id || !gotAt.Equal(at) {
+		t.Fatalf("trimmed valid cursor must decode, got ok=%v", ok)
+	}
+	for _, raw := range []string{
+		strings.Repeat("A", conversationCursorMaxBytes+1),
+		strings.Repeat("A", conversationCursorMaxBytes) + cur,
+	} {
+		if _, _, _, ok := decodeConversationCursor(raw); ok {
+			t.Fatalf("oversized cursor accepted: len=%d", len(raw))
+		}
 	}
 }
 

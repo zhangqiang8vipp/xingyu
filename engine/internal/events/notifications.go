@@ -56,8 +56,17 @@ func EncodeNotificationCursor(at time.Time, id uuid.UUID) string {
 }
 
 // DecodeNotificationCursor parses an opaque cursor produced by EncodeNotificationCursor.
+// NotificationCursorMaxBytes bounds the opaque keyset cursor accepted by DecodeNotificationCursor.
+// A legit cursor is ~60 bytes (RFC3339Nano timestamp + uuid, base64url); anything longer is
+// rejected before decoding so oversized query strings never reach the base64 decoder.
+const NotificationCursorMaxBytes = 256
+
 func DecodeNotificationCursor(raw string) (time.Time, uuid.UUID, bool) {
-	b, err := base64.RawURLEncoding.DecodeString(strings.TrimSpace(raw))
+	raw = strings.TrimSpace(raw)
+	if raw == "" || len(raw) > NotificationCursorMaxBytes {
+		return time.Time{}, uuid.Nil, false
+	}
+	b, err := base64.RawURLEncoding.DecodeString(raw)
 	if err != nil {
 		return time.Time{}, uuid.Nil, false
 	}

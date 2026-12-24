@@ -67,6 +67,13 @@ func parseConversationListArgs(raw json.RawMessage) (conversationListInput, erro
 	if utf8.RuneCountInString(out.Query) > conversationQueryMaxRunes {
 		return conversationListInput{}, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "q must be at most 200 characters", nil)
 	}
+	if out.ProjectID != "" {
+		pid, perr := uuid.Parse(out.ProjectID)
+		if perr != nil || pid == uuid.Nil {
+			return conversationListInput{}, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "project_id must be a uuid", nil)
+		}
+		out.ProjectID = pid.String()
+	}
 	switch v := in.Pinned.(type) {
 	case nil:
 	case bool:
@@ -110,8 +117,16 @@ func encodeConversationListCursor(pinned bool, at time.Time, id uuid.UUID) strin
 
 // decodeConversationListCursor accepts the v2 cursor above and the legacy v1 form
 // ("<RFC3339Nano>|<uuid>", unpinned), matching REST so cursors interoperate.
+// conversationListCursorMaxBytes bounds the opaque cursor (same 256-byte cap as REST and the
+// notification cursor); longer values are rejected before base64 decoding.
+const conversationListCursorMaxBytes = 256
+
 func decodeConversationListCursor(raw string) (bool, time.Time, uuid.UUID, bool) {
-	b, err := base64.RawURLEncoding.DecodeString(strings.TrimSpace(raw))
+	raw = strings.TrimSpace(raw)
+	if raw == "" || len(raw) > conversationListCursorMaxBytes {
+		return false, time.Time{}, uuid.Nil, false
+	}
+	b, err := base64.RawURLEncoding.DecodeString(raw)
 	if err != nil {
 		return false, time.Time{}, uuid.Nil, false
 	}

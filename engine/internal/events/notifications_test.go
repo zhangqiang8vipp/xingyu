@@ -1,6 +1,7 @@
 package events
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -37,7 +38,7 @@ func TestNotificationCursorRoundTripExported(t *testing.T) {
 	if !ok || !gotAt.Equal(at) || gotID != id {
 		t.Fatalf("round trip failed: raw=%q at=%v id=%v ok=%v", raw, gotAt, gotID, ok)
 	}
-	for _, bad := range []string{"", "%%%", "bm90LWEtY3Vyc29y", raw + "x"} {
+	for _, bad := range []string{"", "%%%", "bm90LWEtY3Vyc29y", raw + "x", strings.Repeat("A", NotificationCursorMaxBytes+1)} {
 		if _, _, ok := DecodeNotificationCursor(bad); ok {
 			t.Fatalf("DecodeNotificationCursor(%q) should fail", bad)
 		}

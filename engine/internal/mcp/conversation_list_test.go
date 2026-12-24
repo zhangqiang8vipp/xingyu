@@ -14,11 +14,12 @@ import (
 )
 
 func TestParseConversationListArgs(t *testing.T) {
-	in, err := parseConversationListArgs(json.RawMessage(`{"for_agent":"  @Claude ","kind":" GROUP ","project_id":" p1 ","q":" 周报 ","pinned":true,"limit":100}`))
+	const projID = "11111111-1111-4111-8111-111111111111"
+	in, err := parseConversationListArgs(json.RawMessage(`{"for_agent":"  @Claude ","kind":" GROUP ","project_id":" ` + projID + ` ","q":" 周报 ","pinned":true,"limit":100}`))
 	if err != nil {
 		t.Fatalf("valid args: %v", err)
 	}
-	if in.ForAgent != "claude" || in.Kind != "group" || in.ProjectID != "p1" || in.Query != "周报" {
+	if in.ForAgent != "claude" || in.Kind != "group" || in.ProjectID != projID || in.Query != "周报" {
 		t.Fatalf("normalization unexpected: %+v", in)
 	}
 	if in.Pinned != "true" || in.Limit != 100 {
@@ -48,6 +49,9 @@ func TestParseConversationListArgs(t *testing.T) {
 		{`{"pinned":"yes"}`, "pinned must be true or false", domain.ErrBadRequest},
 		{`{"pinned":1}`, "pinned must be true or false", domain.ErrBadRequest},
 		{`{"cursor":"not-a-cursor"}`, "invalid cursor", domain.ErrBadRequest},
+		{`{"cursor":"` + strings.Repeat("A", conversationListCursorMaxBytes+1) + `"}`, "invalid cursor", domain.ErrBadRequest},
+		{`{"project_id":"p1"}`, "project_id must be a uuid", domain.ErrBadRequest},
+		{`{"project_id":"00000000-0000-0000-0000-000000000000"}`, "project_id must be a uuid", domain.ErrBadRequest},
 		{`{"limit":"many"}`, "invalid arguments", domain.ErrBadRequest},
 	}
 	for _, tc := range bad {
@@ -57,6 +61,31 @@ func TestParseConversationListArgs(t *testing.T) {
 			t.Fatalf("%s: got %v, want %s", tc.raw, err, tc.want)
 		}
 	}
+}
+
+// The conversation_list tool description and product manual document the strict project_id
+// and cursor contract added alongside the input bounds.
+func TestConversationListDocsMentionBounds(t *testing.T) {
+	srv := NewServer(nil, nil, nil, nil, nil, nil, nil, nil)
+	ctx := WithToolset(context.Background(), "all")
+	pc := &domain.PrincipalContext{ToolProfiles: []string{"reader"}}
+	resp := srv.Dispatch(ctx, pc, RPCRequest{JSONRPC: "2.0", ID: []byte("1"), Method: "tools/list"})
+	tools, _ := resp.Result.(map[string]any)["tools"].([]ToolDef)
+	for _, tool := range tools {
+		if tool.Name != "conversation_list" {
+			continue
+		}
+		if !strings.Contains(tool.Description, "project_id (uuid; invalid or zero is rejected with 400)") ||
+			!strings.Contains(tool.Description, "cursor at most 256 bytes; longer or malformed is 400 invalid cursor") {
+			t.Fatalf("conversation_list description missing bounds: %s", tool.Description)
+		}
+		if !strings.Contains(productManualMarkdown, "`project_id` (uuid; invalid or zero is rejected with 400)") ||
+			!strings.Contains(productManualMarkdown, "cursor at most 256 bytes; longer or malformed is 400 invalid cursor") {
+			t.Fatal("product manual missing conversation_list project_id/cursor bounds")
+		}
+		return
+	}
+	t.Fatal("conversation_list tool not found")
 }
 
 func TestConversationListCursorRoundTrip(t *testing.T) {
@@ -79,6 +108,7 @@ func TestConversationListCursorRoundTrip(t *testing.T) {
 
 	for _, raw := range []string{
 		"not-base64!!",
+		strings.Repeat("A", conversationListCursorMaxBytes+1),
 		base64.RawURLEncoding.EncodeToString([]byte("v2|2|" + at.Format(time.RFC3339Nano) + "|" + id.String())),
 		base64.RawURLEncoding.EncodeToString([]byte("v2|1|nope|" + id.String())),
 		base64.RawURLEncoding.EncodeToString([]byte("v2|1|" + at.Format(time.RFC3339Nano) + "|not-uuid")),
