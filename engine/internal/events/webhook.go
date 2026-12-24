@@ -39,7 +39,21 @@ func NewWebhookService(appPool, workerPool *db.Pool) *WebhookService {
 // conversationIDs is the optional conversation filter (empty = every conversation/event); each
 // entry must be a UUID.
 func (w *WebhookService) CreateWebhook(ctx context.Context, pc *domain.PrincipalContext, name, targetURL string, subscribed []string, conversationIDs []string) (uuid.UUID, string, error) {
-	if _, err := security.ValidateExternalURL(targetURL); err != nil {
+	// §155: guard the receiver/principal first, then run every pure input check (name, target_url,
+	// events, conversation filter) before the pool check so malformed calls fail with a
+	// deterministic 400/401/422 even when the database is unavailable.
+	if w == nil {
+		return uuid.Nil, "", domain.NewError(http.StatusServiceUnavailable, domain.ErrInternal, "db unavailable", nil)
+	}
+	if pc == nil {
+		return uuid.Nil, "", domain.NewError(http.StatusUnauthorized, domain.ErrUnauthorized, "unauthenticated", nil)
+	}
+	normName, err := normalizeWebhookName(name)
+	if err != nil {
+		return uuid.Nil, "", err
+	}
+	normTarget, err := normalizeWebhookTargetURL(targetURL)
+	if err != nil {
 		return uuid.Nil, "", err
 	}
 	if len(subscribed) == 0 {
@@ -55,13 +69,16 @@ func (w *WebhookService) CreateWebhook(ctx context.Context, pc *domain.Principal
 	if err != nil {
 		return uuid.Nil, "", err
 	}
+	if w.appPool == nil {
+		return uuid.Nil, "", domain.NewError(http.StatusServiceUnavailable, domain.ErrInternal, "db unavailable", nil)
+	}
 	id := domain.NewID()
 	secret := "whsec_" + domain.RandomHex(24)
 	err = w.appPool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
 		_, err := tx.Exec(ctx, `
 			INSERT INTO webhooks (id, tenant_id, name, target_url, secret_hash, signing_secret, subscribed_events, conversation_ids, created_by)
 			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-		`, id, pc.TenantID, name, targetURL, security.SHA256Hex(secret), secret, subscribed, convFilter, pc.EffectiveUserID())
+		`, id, pc.TenantID, normName, normTarget, security.SHA256Hex(secret), secret, subscribed, convFilter, pc.EffectiveUserID())
 		return err
 	})
 	return id, secret, err
