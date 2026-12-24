@@ -520,20 +520,151 @@ func mutationBodyExempt(method, rawPath string) bool {
 	return false
 }
 
-// applyMutationBodyLimit caps mutating request bodies at defaultMaxMutationBodyBytes.
-// Declared Content-Length over the cap is rejected immediately with 413; unknown or
-// chunked lengths are bounded by http.MaxBytesReader so decoders fail closed.
+// compactMutationBodyBytes is the tighter ceiling for mutating routes whose JSON
+// request is plain metadata (labels, handles, member lists, settings, webhook
+// definitions, ...). None of these payloads need more than a few kilobytes; the
+// 64 KiB cap keeps oversized junk away from json.Decoder and the database.
+const compactMutationBodyBytes = 64 << 10
+
+// compactMutationRoute reports whether a mutating request targets a metadata-only
+// endpoint that should be held to compactMutationBodyBytes instead of the generic
+// 1 MiB ceiling. Content-bearing writes (conversation/chat messages, memories,
+// document proposals, annotations, verifications, public comments/questions,
+// activitypub inbox, exports, war-room stream/rewind posts, template instantiation
+// payloads) stay at defaultMaxMutationBodyBytes or their own handler limits.
+func compactMutationRoute(method, rawPath string) bool {
+	p := strings.TrimRight(rawPath, "/")
+	segs := strings.Split(strings.TrimPrefix(p, "/"), "/")
+	if len(segs) < 3 || segs[0] != "api" || segs[1] != "v1" {
+		return false
+	}
+	switch segs[2] {
+	case "pats", "agents", "search", "invitations", "webhooks", "categories":
+		return method == http.MethodPost || method == http.MethodPatch || method == http.MethodDelete
+	case "features":
+		return len(segs) == 4 && (method == http.MethodPut || method == http.MethodDelete)
+	case "rooms":
+		return len(segs) == 4 && segs[3] == "heartbeat" && method == http.MethodPost
+	case "war-room":
+		if len(segs) == 4 && method == http.MethodPost {
+			switch segs[3] {
+			case "read", "presence", "invite", "claim":
+				return true
+			}
+		}
+		if len(segs) == 5 && segs[3] == "rooms" && method == http.MethodDelete {
+			return true
+		}
+		return false
+	case "workflow-templates":
+		return method == http.MethodPost || method == http.MethodPatch || method == http.MethodDelete
+	case "conversations":
+		if len(segs) == 3 {
+			return method == http.MethodPost
+		}
+		if len(segs) == 4 {
+			return method == http.MethodPatch || method == http.MethodDelete
+		}
+		if len(segs) == 5 {
+			switch segs[4] {
+			case "messages":
+				return false
+			case "read", "preferences", "members", "transfer-owner", "leave", "dissolve", "invites", "digest":
+			default:
+				return false
+			}
+			if method == http.MethodPatch && segs[4] != "preferences" {
+				return false
+			}
+			return true
+		}
+		if len(segs) == 6 {
+			switch segs[4] {
+			case "read", "members", "invites":
+				return method == http.MethodDelete || method == http.MethodPatch
+			}
+			return false
+		}
+		if len(segs) == 7 {
+			if segs[4] == "join-requests" && method == http.MethodPost {
+				return segs[6] == "approve" || segs[6] == "reject"
+			}
+			if segs[4] == "messages" {
+				if segs[6] == "pin" && method == http.MethodDelete {
+					return true
+				}
+				if method == http.MethodPost {
+					switch segs[6] {
+					case "retract", "pin", "claim", "complete", "retry":
+						return true
+					}
+				}
+			}
+		}
+		return false
+	case "conversation-invites":
+		return len(segs) == 5 && segs[4] == "join" && method == http.MethodPost
+	case "blobs":
+		return len(segs) == 4 && segs[3] == "upload-sessions" && method == http.MethodPost
+	case "spaces":
+		if len(segs) == 3 {
+			return method == http.MethodPost
+		}
+		if len(segs) == 4 {
+			return method == http.MethodPatch || method == http.MethodDelete
+		}
+		if len(segs) == 5 {
+			return segs[4] == "acl" && method == http.MethodPost
+		}
+		return false
+	case "tenant":
+		return len(segs) == 5 && segs[3] == "members" && (method == http.MethodPut || method == http.MethodDelete)
+	case "notifications":
+		return method == http.MethodPost && (len(segs) == 4 || len(segs) == 5)
+	case "organizations":
+		return method == http.MethodPost || method == http.MethodPatch || method == http.MethodDelete
+	case "documents":
+		if len(segs) == 5 && method == http.MethodPost {
+			switch segs[4] {
+			case "rollback", "relations", "reanchor", "preview-links":
+				return true
+			}
+		}
+		return false
+	case "conflicts":
+		return len(segs) == 5 && segs[4] == "resolve" && method == http.MethodPost
+	case "comments":
+		return len(segs) == 5 && segs[4] == "moderate" && method == http.MethodPatch
+	case "ops":
+		return len(segs) == 7 && segs[3] == "outbox" && segs[4] == "dead-letters" && segs[6] == "requeue" && method == http.MethodPost
+	}
+	return false
+}
+
+// mutationBodyLimitFor returns the request body ceiling for a mutating route.
+func mutationBodyLimitFor(method, rawPath string) int64 {
+	if compactMutationRoute(method, rawPath) {
+		return compactMutationBodyBytes
+	}
+	return defaultMaxMutationBodyBytes
+}
+
+// applyMutationBodyLimit caps mutating request bodies at mutationBodyLimitFor
+// (64 KiB for metadata-only writes, 1 MiB for the rest). Declared Content-Length
+// over the cap is rejected immediately with 413; unknown or chunked lengths are
+// bounded by http.MaxBytesReader so decoders fail closed.
 func (r *Router) applyMutationBodyLimit(out http.ResponseWriter, req *http.Request, reqID string) bool {
 	if !isMutationMethod(req.Method) || mutationBodyExempt(req.Method, req.URL.Path) {
 		return true
 	}
-	if req.ContentLength > defaultMaxMutationBodyBytes {
+	limit := mutationBodyLimitFor(req.Method, req.URL.Path)
+	if req.ContentLength > limit {
 		domain.WriteError(out, reqID, domain.NewError(http.StatusRequestEntityTooLarge, domain.ErrBadRequest,
-			fmt.Sprintf("request body must be at most %d bytes", defaultMaxMutationBodyBytes), nil))
+			fmt.Sprintf("request body must be at most %d bytes", limit), nil))
 		return false
 	}
 	if req.Body != nil {
-		req.Body = http.MaxBytesReader(out, req.Body, defaultMaxMutationBodyBytes)
+		req.Body = http.MaxBytesReader(out, req.Body, limit)
 	}
 	return true
 }
