@@ -57,11 +57,20 @@ func (r *Router) listConversationGates(w http.ResponseWriter, req *http.Request,
 }
 
 // resolveConversationGate implements POST /api/v1/conversations/{id}/gates/{gateID}/resolve.
+// Resolving a decision/tool-use gate unblocks task cards and emits conversation.task, so it is a
+// writer mutation like every other conversation endpoint: reader-profile PATs are rejected
+// before any path/body parsing or DB access (MCP conversation_task gate_resolve is likewise
+// restricted to the writer profile).
 func (r *Router) resolveConversationGate(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
+	w.Header().Set("Cache-Control", "no-store")
 	if !r.requireFeature(w, req, pc, FeatureConvTasks) {
 		return
 	}
 	if !r.tenantReadOK(w, pc, "knowledge:write") {
+		return
+	}
+	if !pc.HasProfile("writer") {
+		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusForbidden, domain.ErrScopeInsufficient, "writer profile required", nil))
 		return
 	}
 	gateID, err := uuid.Parse(strings.TrimSpace(req.PathValue("gateID")))
