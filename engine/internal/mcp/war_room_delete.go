@@ -15,14 +15,15 @@ import (
 // （Tier 1 项目空间 + Tier 2 自动记录子空间及其嵌套空间、全部文档与检索分块）。
 // 注意：知识空间按项目空间树归属，不会删除或归档整个工作区（一个工作区承载多个项目）。
 // 该破坏性分支需要调用者输入完整房间名作为 confirmName，并对目标工作区具备管理员权限。
+// 入参（房间键、调用者、房间名）校验先于连接池判空，nil 调用者返回 401 (§151)。
 func (s *Server) DeleteRoom(ctx context.Context, pc *domain.PrincipalContext, room string, deleteKnowledge bool, confirmName string) (map[string]any, error) {
 	if err := validateRoomKeyLength(room); err != nil {
 		return nil, err
 	}
-	if s.appPool == nil {
-		return nil, domain.NewError(http.StatusServiceUnavailable, domain.ErrInternal, "db unavailable", nil)
+	if pc == nil {
+		return nil, domain.NewError(http.StatusUnauthorized, domain.ErrUnauthorized, "unauthenticated", nil)
 	}
-	if pc == nil || pc.ActorType != "user" {
+	if pc.ActorType != "user" {
 		return nil, domain.NewError(http.StatusForbidden, domain.ErrForbiddenACL, "human account required", nil)
 	}
 	raw := strings.TrimSpace(room)
@@ -30,6 +31,9 @@ func (s *Server) DeleteRoom(ctx context.Context, pc *domain.PrincipalContext, ro
 		return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "room is required", nil)
 	}
 	room = normalizeRoom(raw)
+	if s == nil || s.appPool == nil {
+		return nil, domain.NewError(http.StatusServiceUnavailable, domain.ErrInternal, "db unavailable", nil)
+	}
 
 	out := map[string]any{
 		"ok":                 true,
@@ -43,6 +47,7 @@ func (s *Server) DeleteRoom(ctx context.Context, pc *domain.PrincipalContext, ro
 		"workspace_name":     "",
 		"workspace_archived": false,
 	}
+	aud := roomAudience{}
 
 	err := s.appPool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
 		wsID, err := s.roomWorkspaceTx(ctx, tx, room)
@@ -57,6 +62,11 @@ func (s *Server) DeleteRoom(ctx context.Context, pc *domain.PrincipalContext, ro
 			if !roleAllowsAdmin(role) {
 				return domain.NewError(http.StatusForbidden, domain.ErrForbiddenACL, "只有项目负责人或管理员可以删除项目", nil)
 			}
+			recipients, rerr := roomWorkspaceRecipientsTx(ctx, tx, wsID)
+			if rerr != nil {
+				return rerr
+			}
+			aud = roomAudience{bound: true, recipients: recipients}
 		} else if !pc.HasScope("admin:manage") {
 			return domain.NewError(http.StatusForbidden, domain.ErrForbiddenACL, "没有删除项目的权限", nil)
 		}
@@ -163,10 +173,10 @@ func (s *Server) DeleteRoom(ctx context.Context, pc *domain.PrincipalContext, ro
 	s.streamMu.Unlock()
 
 	if s.sse != nil {
-		s.sse.Broadcast(pc.TenantID, "war_room.room_deleted", map[string]any{
+		s.broadcastRoomEventTo(pc.TenantID, "war_room.room_deleted", map[string]any{
 			"room":             room,
 			"delete_knowledge": deleteKnowledge,
-		})
+		}, aud)
 	}
 	return out, nil
 }

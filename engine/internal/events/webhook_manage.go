@@ -39,6 +39,41 @@ type UpdateWebhookInput struct {
 // WebhookConversationFilterMax bounds how many conversation ids one webhook can filter on.
 const WebhookConversationFilterMax = 50
 
+// WebhookNameMaxRunes bounds the human-readable name of a registered webhook; create and update
+// enforce the same limit so POST /api/v1/webhooks cannot store an unbounded or blank name.
+const WebhookNameMaxRunes = 200
+
+// WebhookTargetURLMaxBytes bounds the target_url of a registered webhook.
+const WebhookTargetURLMaxBytes = 2048
+
+// normalizeWebhookName trims and validates a webhook name (shared by create and update).
+func normalizeWebhookName(raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "name must not be empty", nil)
+	}
+	if len([]rune(trimmed)) > WebhookNameMaxRunes {
+		return "", domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "name must be at most 200 characters", nil)
+	}
+	return trimmed, nil
+}
+
+// normalizeWebhookTargetURL trims, length-bounds and SSRF-validates a webhook target_url
+// (shared by create and update).
+func normalizeWebhookTargetURL(raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "target_url must not be empty", nil)
+	}
+	if len(trimmed) > WebhookTargetURLMaxBytes {
+		return "", domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "target_url must be at most 2048 bytes", nil)
+	}
+	if _, err := security.ValidateExternalURL(trimmed); err != nil {
+		return "", err
+	}
+	return trimmed, nil
+}
+
 // NormalizeWebhookConversationIDs trims, drops empty entries, parses UUIDs and de-duplicates the
 // optional conversation filter while preserving first-seen order. An empty slice means "all
 // conversations". Invalid ids or too many entries are rejected with 400.
@@ -115,24 +150,18 @@ func validateWebhookUpdate(in UpdateWebhookInput) (name *string, targetURL *stri
 		return nil, nil, nil, nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "at least one of name, target_url, subscribed_events, conversation_ids or enabled is required", nil)
 	}
 	if in.Name != nil {
-		trimmed := strings.TrimSpace(*in.Name)
-		if trimmed == "" {
-			return nil, nil, nil, nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "name must not be empty", nil)
+		normalized, nerr := normalizeWebhookName(*in.Name)
+		if nerr != nil {
+			return nil, nil, nil, nil, nerr
 		}
-		if len([]rune(trimmed)) > 200 {
-			return nil, nil, nil, nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "name must be at most 200 characters", nil)
-		}
-		name = &trimmed
+		name = &normalized
 	}
 	if in.TargetURL != nil {
-		trimmed := strings.TrimSpace(*in.TargetURL)
-		if trimmed == "" {
-			return nil, nil, nil, nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "target_url must not be empty", nil)
+		normalized, nerr := normalizeWebhookTargetURL(*in.TargetURL)
+		if nerr != nil {
+			return nil, nil, nil, nil, nerr
 		}
-		if _, verr := security.ValidateExternalURL(trimmed); verr != nil {
-			return nil, nil, nil, nil, verr
-		}
-		targetURL = &trimmed
+		targetURL = &normalized
 	}
 	if in.SubscribedEvents != nil {
 		normalized, nerr := NormalizeWebhookEvents(*in.SubscribedEvents)

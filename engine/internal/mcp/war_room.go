@@ -40,6 +40,14 @@ const supersedeRetractUpdateSQL = `
 	WHERE id = $1 AND room = $3
 `
 
+// room_post / conversation_send input bounds (master plan §147): mirror the REST send limits
+// (body at most 64000 bytes) and cap the assembled metadata at 64 KiB so an MCP post cannot store
+// a near-4 MiB row through the 4 MiB /mcp request cap. Both are checked before DB access.
+const (
+	roomPostBodyMaxBytes     = 64000
+	roomPostMetadataMaxBytes = 64 * 1024
+)
+
 func normalizeRoom(room string) string {
 	r := strings.TrimSpace(room)
 	if r == "" {
@@ -138,6 +146,8 @@ func (s *Server) handleRoomPost(ctx context.Context, pc *domain.PrincipalContext
 		ConversationID       string         `json:"conversation_id"`
 		Mentions             []string       `json:"mentions"`
 		ClientMsgID          string         `json:"client_msg_id"`
+		DependsOn            []string       `json:"depends_on"`
+		LeaseSeconds         *int           `json:"lease_seconds"`
 	}
 	if err := json.Unmarshal(raw, &in); err != nil {
 		return nil, err
@@ -145,6 +155,9 @@ func (s *Server) handleRoomPost(ctx context.Context, pc *domain.PrincipalContext
 	body := strings.TrimSpace(in.Body)
 	if body == "" {
 		return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "body is required", nil)
+	}
+	if len(body) > roomPostBodyMaxBytes {
+		return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "body too long", nil)
 	}
 	clientMsgID, cerr := mcpNormalizeClientMsgID(in.ClientMsgID)
 	if cerr != nil {
@@ -166,7 +179,20 @@ func (s *Server) handleRoomPost(ctx context.Context, pc *domain.PrincipalContext
 	if fromAgent == "" {
 		fromAgent = "agent"
 	}
-	toAgentIn, toAgentsIn, recipientsErr := parseMCPRecipientHandles(in.ToAgent, in.ToAgents)
+	// Pool addressing: "@all", "@idle" and "@<agent-type>" are resolved against online
+	// relay nodes inside the transaction; explicit handles pass through unchanged.
+	poolGroups := extractPoolDirectives(in.ToAgent, in.ToAgents, in.Broadcast)
+	rawTo := in.ToAgent
+	if poolDirectiveKind(rawTo) != "" {
+		rawTo = ""
+	}
+	rawToList := make([]string, 0, len(in.ToAgents))
+	for _, r := range in.ToAgents {
+		if poolDirectiveKind(r) == "" {
+			rawToList = append(rawToList, r)
+		}
+	}
+	toAgentIn, toAgentsIn, recipientsErr := parseMCPRecipientHandles(rawTo, rawToList)
 	if recipientsErr != nil {
 		return nil, recipientsErr
 	}
@@ -220,18 +246,15 @@ func (s *Server) handleRoomPost(ctx context.Context, pc *domain.PrincipalContext
 	default:
 		return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "kind must be handoff, decision, question, status, review, dispatch, result, checkpoint, chat, or close", nil)
 	}
-	if s.appPool == nil {
-		return nil, domain.NewError(http.StatusServiceUnavailable, domain.ErrInternal, "db unavailable", nil)
+	dependsOn, depsErr := parseTaskDependsOn(in.DependsOn)
+	if depsErr != nil {
+		return nil, depsErr
 	}
-	if err := s.authorizeRoom(ctx, pc, room); err != nil {
-		return nil, err
+	if len(dependsOn) > 0 && !isTaskKind(kind) {
+		return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "depends_on is only supported for dispatch, handoff, or question task cards", nil)
 	}
-
-	var docPtr *uuid.UUID
-	if strings.TrimSpace(in.DocumentID) != "" {
-		if d, err := s.resolveDocByAnyID(ctx, pc, in.DocumentID); err == nil {
-			docPtr = &d.ID
-		}
+	if _, leaseErr := taskLeaseSeconds(in.LeaseSeconds); leaseErr != nil {
+		return nil, leaseErr
 	}
 	meta := in.Metadata
 	if meta == nil {
@@ -280,6 +303,21 @@ func (s *Server) handleRoomPost(ctx context.Context, pc *domain.PrincipalContext
 		meta["sources"] = srcs
 	}
 	metaJSON, _ := json.Marshal(meta)
+	if len(metaJSON) > roomPostMetadataMaxBytes {
+		return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "metadata is too large (max 65536 bytes)", nil)
+	}
+	if s.appPool == nil {
+		return nil, domain.NewError(http.StatusServiceUnavailable, domain.ErrInternal, "db unavailable", nil)
+	}
+	if err := s.authorizeRoom(ctx, pc, room); err != nil {
+		return nil, err
+	}
+	var docPtr *uuid.UUID
+	if strings.TrimSpace(in.DocumentID) != "" {
+		if d, err := s.resolveDocByAnyID(ctx, pc, in.DocumentID); err == nil {
+			docPtr = &d.ID
+		}
+	}
 
 	type relayCandidate struct {
 		NodeID     string         `json:"node_id"`
@@ -295,6 +333,7 @@ func (s *Server) handleRoomPost(ctx context.Context, pc *domain.PrincipalContext
 	var createdAt time.Time
 	var matchingNodes []string
 	var availableOnRoom []string
+	initialStatus := "open"
 	var candidates []relayCandidate
 	var assigneeID *uuid.UUID
 	var humanAssigneeName string
@@ -342,6 +381,41 @@ func (s *Server) handleRoomPost(ctx context.Context, pc *domain.PrincipalContext
 				existingPost = &foundPost
 				return nil
 			}
+		}
+		// Resolve pool directives (@all / @idle / @<agent-type>) against online relays.
+		if len(poolGroups) > 0 && humanTarget == "" {
+			single, multi, perr := resolvePoolDirectivesTx(ctx, tx, pc.TenantID, room, poolGroups)
+			if perr != nil {
+				return perr
+			}
+			merged := make([]string, 0, len(toAgents)+1+len(multi))
+			seenLower := map[string]bool{}
+			for _, a := range toAgents {
+				if k := strings.ToLower(strings.TrimSpace(a)); k != "" && !seenLower[k] {
+					seenLower[k] = true
+					merged = append(merged, a)
+				}
+			}
+			addRecipient := func(a string) {
+				if k := strings.ToLower(strings.TrimSpace(a)); k != "" && !seenLower[k] {
+					seenLower[k] = true
+					merged = append(merged, a)
+				}
+			}
+			if single != "" {
+				addRecipient(single)
+			}
+			for _, a := range multi {
+				addRecipient(a)
+			}
+			toAgents = merged
+			if len(merged) == 1 {
+				toAgent = merged[0]
+			} else {
+				toAgent = strings.Join(merged, ",")
+			}
+			meta["pool_groups"] = poolGroups
+			metaJSON, _ = json.Marshal(meta)
 		}
 		// Conversation send gates (archived group, readonly/muted member, muted-all, slow mode)
 		// mirror REST POST /conversations/{id}/messages and run after the idempotent replay.
@@ -518,26 +592,84 @@ func (s *Server) handleRoomPost(ctx context.Context, pc *domain.PrincipalContext
 			}
 		}
 
-		initStatus := "open"
+		initialStatus = "open"
 		switch kind {
 		case "result", "status", "decision", "review", "checkpoint", "close":
-			initStatus = "done"
+			initialStatus = "done"
 		}
 		// Compute sender's unread backlog before inserting this post so concurrent replies
 		// can warn callers instead of skipping earlier messages via after=<own_message_id>.
 		senderUnreadIDs, senderUnreadCount, _ = loadSenderUnreadHintTx(ctx, tx, pc.TenantID, room, fromAgent, pc)
-		// Close parent message when replying with a result/review/decision/handoff/status, or when a human/coordinator answers an open [NEED_DECISION] question
+		// Dependencies: validate every depends_on id is a task card in this tenant and
+		// decide whether the new task is immediately claimable (open) or blocked.
+		if isTaskKind(kind) && len(dependsOn) > 0 {
+			type depInfo struct{ kind, status string }
+			found := map[uuid.UUID]depInfo{}
+			rows, derr := tx.Query(ctx, `
+				SELECT id, kind, status FROM agent_room_messages
+				WHERE tenant_id = $1 AND id = ANY($2::uuid[])`, pc.TenantID, dependsOn)
+			if derr != nil {
+				return derr
+			}
+			for rows.Next() {
+				var did uuid.UUID
+				var dk, ds string
+				if sErr := rows.Scan(&did, &dk, &ds); sErr != nil {
+					rows.Close()
+					return sErr
+				}
+				found[did] = depInfo{dk, ds}
+			}
+			if rErr := rows.Err(); rErr != nil {
+				rows.Close()
+				return rErr
+			}
+			rows.Close()
+			allDone := true
+			for _, dep := range dependsOn {
+				info, ok := found[dep]
+				if !ok {
+					return domain.NewError(http.StatusBadRequest, domain.ErrBadRequest,
+						fmt.Sprintf("depends_on task %s not found", dep.String()), nil)
+				}
+				if !isTaskKind(info.kind) {
+					return domain.NewError(http.StatusBadRequest, domain.ErrBadRequest,
+						fmt.Sprintf("depends_on %s is not a task card", dep.String()), nil)
+				}
+				if info.status != "done" {
+					allDone = false
+				}
+			}
+			if !allDone {
+				initialStatus = "blocked"
+			}
+		}
+		// Close parent message when replying with a result/review/decision/handoff/status, or when a human/coordinator answers an open [NEED_DECISION] question.
+		// Closing a task settles its active dispatch attempt and unlocks dependent tasks.
 		if rid, err := uuid.Parse(strings.TrimSpace(in.ReplyToID)); err == nil {
+			closed := false
 			if kind == "result" || kind == "review" || kind == "decision" || kind == "handoff" || kind == "status" {
-				_, _ = tx.Exec(ctx, `
+				tag, uerr := tx.Exec(ctx, `
 					UPDATE agent_room_messages
 					SET status = 'done',
 					    metadata = COALESCE(metadata, '{}'::jsonb) || jsonb_build_object('completed_by_agent', $2::text),
 					    updated_at = NOW()
 					WHERE id = $1 AND room = $3 AND kind IN ('dispatch', 'handoff', 'question') AND status IN ('open', 'claimed')
 				`, rid, fromAgent, room)
+				if uerr == nil && tag.RowsAffected() > 0 {
+					closed = true
+				}
 			} else if kind == "dispatch" {
-				_, _ = tx.Exec(ctx, `UPDATE agent_room_messages SET status = 'done', updated_at = NOW() WHERE id = $1 AND room = $2 AND kind = 'question' AND status = 'open'`, rid, room)
+				tag, uerr := tx.Exec(ctx, `UPDATE agent_room_messages SET status = 'done', updated_at = NOW() WHERE id = $1 AND room = $2 AND kind = 'question' AND status IN ('open','blocked')`, rid, room)
+				if uerr == nil && tag.RowsAffected() > 0 {
+					closed = true
+				}
+			}
+			if closed {
+				_ = finalizeDispatchTx(ctx, tx, pc.TenantID, rid, "succeeded", "reply:"+kind)
+				if _, uerr := unlockDependentsTx(ctx, tx, pc.TenantID, rid); uerr != nil {
+					return uerr
+				}
 			}
 		}
 		var convPtr *uuid.UUID
@@ -552,11 +684,14 @@ func (s *Server) handleRoomPost(ctx context.Context, pc *domain.PrincipalContext
 			storedMentions = []string{}
 		}
 		artifactsJSON := marshalArtifactsJSON(artifacts)
+		if dependsOn == nil {
+			dependsOn = []uuid.UUID{}
+		}
 		if err := tx.QueryRow(ctx, `
-INSERT INTO agent_room_messages (tenant_id, room, from_agent, to_agent, to_agents, mentions, target_node, kind, status, document_id, body, metadata, actor_id, assignee_principal_id, conversation_id, client_msg_id, resolves_id, artifacts)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12::jsonb, $13, $14, $15, NULLIF($16, ''), $17, $18::jsonb)
+			INSERT INTO agent_room_messages (tenant_id, room, from_agent, to_agent, to_agents, mentions, target_node, kind, status, document_id, body, metadata, actor_id, assignee_principal_id, conversation_id, client_msg_id, resolves_id, artifacts, depends_on)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12::jsonb, $13, $14, $15, NULLIF($16, ''), $17, $18::jsonb, $19)
 			RETURNING id, created_at
-		`, pc.TenantID, room, fromAgent, toAgent, toAgents, storedMentions, targetNode, kind, initStatus, docPtr, body, string(metaJSON), pc.ActorID, assigneeID, convPtr, clientMsgID, resolvesPtr, artifactsJSON).Scan(&msgID, &createdAt); err != nil {
+		`, pc.TenantID, room, fromAgent, toAgent, toAgents, storedMentions, targetNode, kind, initialStatus, docPtr, body, string(metaJSON), pc.ActorID, assigneeID, convPtr, clientMsgID, resolvesPtr, artifactsJSON, dependsOn).Scan(&msgID, &createdAt); err != nil {
 			return err
 		}
 		if resolvesID != uuid.Nil {
@@ -610,23 +745,22 @@ INSERT INTO agent_room_messages (tenant_id, room, from_agent, to_agent, to_agent
 	if existingPost != nil {
 		return roomPostDeduplicatedOutput(*existingPost), nil
 	}
-	initStatusOut := "open"
-	switch kind {
-	case "result", "status", "decision", "review", "checkpoint", "close":
-		initStatusOut = "done"
-	}
 	out := map[string]any{
-		"message_id":        msgID,
-		"room":              room,
-		"room_status":       roomStatusOut,
-		"from_agent":        fromAgent,
-		"to_agent":          toAgent,
-		"to_agents":         toAgents,
-		"broadcast":         len(toAgents) == 0,
-		"kind":              kind,
-		"status":            initStatusOut,
-		"created_at":        createdAt.Format(time.RFC3339),
-		"unread_remaining":  senderUnreadCount,
+		"message_id":       msgID,
+		"room":             room,
+		"room_status":      roomStatusOut,
+		"from_agent":       fromAgent,
+		"to_agent":         toAgent,
+		"to_agents":        toAgents,
+		"broadcast":        len(toAgents) == 0,
+		"kind":             kind,
+		"status":           initialStatus,
+		"created_at":       createdAt.Format(time.RFC3339),
+		"unread_remaining": senderUnreadCount,
+		"depends_on":       uuidStrings(dependsOn),
+	}
+	if len(poolGroups) > 0 {
+		out["pool_groups"] = poolGroups
 	}
 	if len(senderUnreadIDs) > 0 {
 		out["unread_ids"] = senderUnreadIDs
@@ -644,7 +778,7 @@ INSERT INTO agent_room_messages (tenant_id, room, from_agent, to_agent, to_agent
 			"closed_by":   fromAgent,
 		}
 		if s.sse != nil {
-			s.sse.Broadcast(pc.TenantID, warRoomStatusWebhookEvent, statusPayload)
+			s.broadcastRoomEvent(ctx, pc, room, warRoomStatusWebhookEvent, statusPayload)
 		}
 		s.emitWarRoomEventWebhook(ctx, pc.TenantID, warRoomStatusWebhookEvent, msgID, statusPayload, createdAt)
 	}
@@ -691,13 +825,13 @@ INSERT INTO agent_room_messages (tenant_id, room, from_agent, to_agent, to_agent
 	// event below; the tenant-wide war_room.message is for real War Rooms only.
 	if convID == uuid.Nil {
 		wrPayload := warRoomMessageEventPayload(
-			room, msgID, kind, initStatusOut, roomStatusOut,
+			room, msgID, kind, initialStatus, roomStatusOut,
 			fromAgent, toAgent, toAgents, body,
 			strings.TrimSpace(in.ReplyToID), strings.TrimSpace(in.Session), strings.TrimSpace(in.Model),
 			clientMsgID, resolvesID, artifacts, createdAt,
 		)
 		if s.sse != nil {
-			s.sse.Broadcast(pc.TenantID, warRoomMessageWebhookEvent, wrPayload)
+			s.broadcastRoomEvent(ctx, pc, room, warRoomMessageWebhookEvent, wrPayload)
 		}
 		s.emitWarRoomEventWebhook(ctx, pc.TenantID, warRoomMessageWebhookEvent, msgID, wrPayload, createdAt)
 		if len(toAgents) > 0 {
@@ -825,11 +959,12 @@ func (s *Server) handleRoomRead(ctx context.Context, pc *domain.PrincipalContext
 		IncludeRelays   bool     `json:"include_relays"`   // optional: include online_relays snapshot (default false to prevent payload bloat)
 		MessageIDs      []string `json:"message_ids"`      // optional: fetch specific messages directly (defaults full=true)
 		Limit           *int     `json:"limit"`
-		Reader          string   `json:"reader"`    // optional named read cursor, e.g. "codex-main"
-		Unread          bool     `json:"unread"`    // only messages newer than this reader's saved cursor (oldest first)
-		After           string   `json:"after"`     // cursor message id: fetch messages newer than it (ascending)
-		Before          string   `json:"before"`    // cursor message id: fetch messages older than it (descending)
-		MarkRead        bool     `json:"mark_read"` // advance this reader's saved cursor to the newest returned message
+		Reader          string   `json:"reader"`        // optional named read cursor, e.g. "codex-main"
+		Unread          bool     `json:"unread"`        // only messages newer than this reader's saved cursor (oldest first)
+		After           string   `json:"after"`         // cursor message id: fetch messages newer than it (ascending)
+		Before          string   `json:"before"`        // cursor message id: fetch messages older than it (descending)
+		MarkRead        bool     `json:"mark_read"`     // advance this reader's saved cursor to the newest returned message
+		LeaseSeconds    *int     `json:"lease_seconds"` // optional claim_for lease (30..86400, default 900)
 	}
 	_ = json.Unmarshal(raw, &in)
 	mention := strings.ToLower(strings.TrimSpace(in.Mention))
@@ -889,6 +1024,14 @@ func (s *Server) handleRoomRead(ctx context.Context, pc *domain.PrincipalContext
 	if nodeID == "" && claimFor != "" {
 		nodeID = "unnamed-node"
 	}
+	leaseSec := defaultTaskLeaseSeconds
+	if claimFor != "" {
+		var leaseErr error
+		leaseSec, leaseErr = taskLeaseSeconds(in.LeaseSeconds)
+		if leaseErr != nil {
+			return nil, leaseErr
+		}
+	}
 	legacyReaderKey := legacyRoomReaderKey(readerKey, pc)
 	useAscending := in.Unread || strings.TrimSpace(in.After) != ""
 	cursorIDText := strings.TrimSpace(in.Before)
@@ -931,6 +1074,11 @@ func (s *Server) handleRoomRead(ctx context.Context, pc *domain.PrincipalContext
 			return ferr
 		}
 		if claimFor != "" {
+			// Lazy lease reclaim: return tasks whose dispatch lease expired to open/failed
+			// before this claim pass, so a dead node's task can be picked up immediately.
+			if _, rerr := reclaimStaleTasksTx(ctx, tx, pc.TenantID); rerr != nil {
+				return rerr
+			}
 			// Atomic multi-PC safe claim: PG18 FOR UPDATE SKIP LOCKED guarantees at most ONE PC wins each task!
 			rows, err := tx.Query(ctx, `
 				WITH picked AS (
@@ -956,7 +1104,11 @@ func (s *Server) handleRoomRead(ctx context.Context, pc *domain.PrincipalContext
 			if err != nil {
 				return err
 			}
-			defer rows.Close()
+			type claimedRef struct {
+				id   uuid.UUID
+				item map[string]any
+			}
+			claimedRefs := make([]claimedRef, 0)
 			for rows.Next() {
 				var id uuid.UUID
 				var fromA, toA, kind, status, body, claimedBy string
@@ -1005,7 +1157,31 @@ func (s *Server) handleRoomRead(ctx context.Context, pc *domain.PrincipalContext
 						item["document_id"] = docID
 					}
 					messages = append(messages, item)
+					claimedRefs = append(claimedRefs, claimedRef{id: id, item: item})
 				}
+			}
+			rows.Close()
+			if rows.Err() != nil {
+				return rows.Err()
+			}
+			// Record one dispatch attempt per claimed task (with lease expiry) and mirror
+			// dispatch_id / lease into the message metadata so stale retries are detectable.
+			for _, ref := range claimedRefs {
+				dispatchID, attemptNo, expires, derr := createDispatchAttemptTx(ctx, tx, pc.TenantID, ref.id, nil, claimFor, nodeID, "claim", leaseSec)
+				if derr != nil {
+					return derr
+				}
+				if _, uerr := tx.Exec(ctx, `
+					UPDATE agent_room_messages
+					SET metadata = COALESCE(metadata, '{}'::jsonb) || jsonb_build_object(
+						'dispatch_id', $3::text, 'lease_seconds', $4::int, 'lease_expires_at', $5::text)
+					WHERE tenant_id = $1 AND id = $2`, pc.TenantID, ref.id, dispatchID.String(), leaseSec, expires.UTC().Format(time.RFC3339)); uerr != nil {
+					return uerr
+				}
+				ref.item["dispatch_id"] = dispatchID
+				ref.item["attempt_no"] = attemptNo
+				ref.item["lease_seconds"] = leaseSec
+				ref.item["lease_expires_at"] = expires.UTC().Format(time.RFC3339)
 			}
 			return nil
 		}
@@ -1290,7 +1466,7 @@ func (s *Server) handleRoomRead(ctx context.Context, pc *domain.PrincipalContext
 	}
 	if claimFor != "" && s.sse != nil && len(messages) > 0 {
 		for _, item := range messages {
-			s.sse.Broadcast(pc.TenantID, "war_room.message", map[string]any{
+			s.broadcastRoomEvent(ctx, pc, room, "war_room.message", map[string]any{
 				"room":            room,
 				"message_id":      item["id"],
 				"kind":            item["kind"],
@@ -1535,11 +1711,8 @@ func (s *Server) RelayHeartbeat(ctx context.Context, pc *domain.PrincipalContext
 		return nil, err
 	}
 	if s.sse != nil {
-		s.sse.Broadcast(pc.TenantID, "war_room.heartbeat", map[string]any{
-			"node_id": nid,
-			"status":  st,
-			"rooms":   normRooms,
-		})
+		// §153: bound rooms are announced only to their project's members.
+		s.broadcastRoomHeartbeat(ctx, pc, nid, st, normRooms)
 		for _, ch := range statusChanges {
 			s.sse.Broadcast(pc.TenantID, "agent.status", map[string]any{
 				"agent":        ch.Agent,
@@ -1716,7 +1889,7 @@ func (s *Server) handleRoomLease(ctx context.Context, pc *domain.PrincipalContex
 			return e
 		})
 		if err == nil && s.sse != nil {
-			s.sse.Broadcast(pc.TenantID, "war_room.lease", map[string]any{"room": room, "resource_key": rk, "released": true})
+			s.broadcastRoomEvent(ctx, pc, room, "war_room.lease", map[string]any{"room": room, "resource_key": rk, "released": true})
 		}
 		return map[string]any{"room": room, "resource_key": rk, "released": true}, err
 	}
@@ -1745,7 +1918,7 @@ func (s *Server) handleRoomLease(ctx context.Context, pc *domain.PrincipalContex
 		return nil, err
 	}
 	if s.sse != nil {
-		s.sse.Broadcast(pc.TenantID, "war_room.lease", map[string]any{
+		s.broadcastRoomEvent(ctx, pc, room, "war_room.lease", map[string]any{
 			"room":         room,
 			"resource_key": rk,
 			"holder_agent": agentName,
@@ -2041,6 +2214,16 @@ func (s *Server) WarRoomOverview(ctx context.Context, pc *domain.PrincipalContex
 		onlineHumans = humans
 	}
 	health, _ := s.buildKnowledgeHealth(ctx, pc, 10)
+	liveStreams := s.ActiveWarRoomStreams(pc, roomFilter)
+	if len(boundRooms) > 0 {
+		visibleStreams := liveStreams[:0]
+		for _, st := range liveStreams {
+			if canSee(st.Room) {
+				visibleStreams = append(visibleStreams, st)
+			}
+		}
+		liveStreams = visibleStreams
+	}
 	return map[string]any{
 		"room_filter":       roomFilter,
 		"room_projects":     roomProjects,
@@ -2051,6 +2234,6 @@ func (s *Server) WarRoomOverview(ctx context.Context, pc *domain.PrincipalContex
 		"active_leases":     activeLeases,
 		"recent_decisions":  recentDecisions,
 		"knowledge_health":  health,
-		"live_streams":      s.ActiveWarRoomStreams(pc, roomFilter),
+		"live_streams":      liveStreams,
 	}, nil
 }

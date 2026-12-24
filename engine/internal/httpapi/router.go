@@ -477,8 +477,12 @@ func (r *Router) registerRoutes() {
 	r.mux.HandleFunc("DELETE /api/v1/conversations/{id}/messages/{messageID}/pin", r.withAuth(r.unpinConversationMessage))
 	r.mux.HandleFunc("POST /api/v1/conversations/{id}/messages/{messageID}/claim", r.withAuth(r.claimConversationTask))
 	r.mux.HandleFunc("POST /api/v1/conversations/{id}/messages/{messageID}/complete", r.withAuth(r.completeConversationTask))
+	r.mux.HandleFunc("POST /api/v1/conversations/{id}/messages/{messageID}/fail", r.withAuth(r.failConversationTask))
 	r.mux.HandleFunc("POST /api/v1/conversations/{id}/messages/{messageID}/retry", r.withAuth(r.retryConversationTask))
 	r.mux.HandleFunc("GET /api/v1/conversations/{id}/tasks", r.withAuth(r.listConversationTasks))
+	r.mux.HandleFunc("POST /api/v1/conversations/{id}/tasks/claim", r.withAuth(r.batchClaimConversationTasks))
+	r.mux.HandleFunc("GET /api/v1/conversations/{id}/tasks/stats", r.withAuth(r.conversationTaskStats))
+	r.mux.HandleFunc("GET /api/v1/conversations/{id}/tasks/{messageID}/dispatches", r.withAuth(r.conversationTaskDispatches))
 	r.mux.HandleFunc("POST /api/v1/conversations/{id}/read", r.withAuth(r.conversationMarkRead))
 	r.mux.HandleFunc("DELETE /api/v1/conversations/{id}/read", r.withAuth(r.conversationMarkUnread))
 	r.mux.HandleFunc("PATCH /api/v1/conversations/{id}/preferences", r.withAuth(r.updateConversationPreferences))
@@ -536,8 +540,13 @@ func (r *Router) registerRoutes() {
 			domain.WriteError(w, pc.RequestID, roomErr)
 			return
 		}
+		live, err := r.svc.MCP.VisibleWarRoomStreams(req.Context(), pc, room)
+		if err != nil {
+			domain.WriteError(w, pc.RequestID, err)
+			return
+		}
 		domain.WriteJSON(w, http.StatusOK, map[string]any{
-			"live_streams": r.svc.MCP.ActiveWarRoomStreams(pc, room),
+			"live_streams": live,
 		})
 	}))
 	r.mux.HandleFunc("POST /api/v1/war-room/stream", r.withAuth(func(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {

@@ -232,7 +232,8 @@ func (s *Server) RelayPoll(ctx context.Context, pc *domain.PrincipalContext, nod
 	}
 	if s.sse != nil {
 		for _, ev := range claimedForSSE {
-			s.sse.Broadcast(pc.TenantID, "war_room.message", ev)
+			evRoom, _ := ev["room"].(string)
+			s.broadcastRoomEvent(ctx, pc, evRoom, "war_room.message", ev)
 		}
 	}
 	return map[string]any{

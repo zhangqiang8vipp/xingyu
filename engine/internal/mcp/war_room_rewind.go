@@ -441,7 +441,7 @@ func (s *Server) HandleRoomRewind(ctx context.Context, pc *domain.PrincipalConte
 	})
 
 	if s.sse != nil {
-		s.sse.Broadcast(pc.TenantID, "war_room.rewind", map[string]any{
+		s.broadcastRoomEvent(ctx, pc, room, "war_room.rewind", map[string]any{
 			"room":            room,
 			"session":         sess,
 			"batch_id":        batchID,
@@ -556,7 +556,7 @@ func (s *Server) handleRoomRewindRestore(ctx context.Context, pc *domain.Princip
 	}
 
 	if s.sse != nil {
-		s.sse.Broadcast(pc.TenantID, "war_room.rewind_restored", map[string]any{
+		s.broadcastRoomEvent(ctx, pc, room, "war_room.rewind_restored", map[string]any{
 			"room":          room,
 			"batch_id":      batchID,
 			"restored_msgs": restoredMsgs,
