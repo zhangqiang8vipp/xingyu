@@ -85,19 +85,29 @@ func (s *Server) authorizeRoom(ctx context.Context, pc *domain.PrincipalContext,
 	}
 	room = normalizeRoom(room)
 	return s.appPool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
-		wsID, err := s.roomWorkspaceTx(ctx, tx, room)
-		if err != nil || wsID == uuid.Nil {
-			return err
-		}
-		role, err := workspaceRoleTx(ctx, tx, pc, wsID)
-		if err != nil {
-			return err
-		}
-		if role == "" {
-			return domain.NewError(http.StatusForbidden, domain.ErrForbiddenACL, "not a member of this room's project", nil)
-		}
-		return nil
+		return s.authorizeRoomTx(ctx, tx, pc, room)
 	})
+}
+
+// authorizeRoomTx applies the bound-room workspace ACL check inside a caller-owned transaction so
+// multi-step room mutations (rewind/retract/restore) authorize before any write.
+func (s *Server) authorizeRoomTx(ctx context.Context, tx pgx.Tx, pc *domain.PrincipalContext, room string) error {
+	if pc == nil || pc.TenantID == uuid.Nil || pc.ActorType != "user" {
+		return nil
+	}
+	room = normalizeRoom(room)
+	wsID, err := s.roomWorkspaceTx(ctx, tx, room)
+	if err != nil || wsID == uuid.Nil {
+		return err
+	}
+	role, err := workspaceRoleTx(ctx, tx, pc, wsID)
+	if err != nil {
+		return err
+	}
+	if role == "" {
+		return domain.NewError(http.StatusForbidden, domain.ErrForbiddenACL, "not a member of this room's project", nil)
+	}
+	return nil
 }
 
 // RecordRoomPresence upserts the caller's human presence heartbeat.

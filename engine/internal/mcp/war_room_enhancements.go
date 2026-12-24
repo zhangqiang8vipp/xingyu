@@ -511,21 +511,22 @@ func (s *Server) handleRoomClose(ctx context.Context, pc *domain.PrincipalContex
 		return nil, reasonErr
 	}
 	summary := strings.TrimSpace(in.Summary)
+	if len(summary) > roomPostBodyMaxBytes {
+		return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, fmt.Sprintf("summary must be at most %d bytes", roomPostBodyMaxBytes), nil)
+	}
 	if s.appPool == nil {
 		return nil, domain.NewError(http.StatusServiceUnavailable, domain.ErrInternal, "db unavailable", nil)
 	}
 	room := normalizeRoom(in.Room)
-	if err := s.authorizeRoom(ctx, pc, room); err != nil {
-		return nil, err
-	}
 	var updatedAt time.Time
 	var msgID uuid.UUID
+	var boundConvID uuid.UUID
 	var latestID string
 	err := s.appPool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
-		var uerr error
-		updatedAt, uerr = upsertRoomStatusTx(ctx, tx, pc.TenantID, room, status, fromAgent, reason)
-		if uerr != nil {
-			return uerr
+		// Bound rooms follow the workspace ACL inside the same transaction so a non-member
+		// cannot change room status or post a close summary before authorization completes.
+		if aerr := s.authorizeRoomTx(ctx, tx, pc, room); aerr != nil {
+			return aerr
 		}
 		postBody := summary
 		if postBody == "" && (status == "closed" || status == "archived") {
@@ -535,15 +536,33 @@ func (s *Server) handleRoomClose(ctx context.Context, pc *domain.PrincipalContex
 				postBody = fmt.Sprintf("Room marked %s.", status)
 			}
 		}
+		var convPtr *uuid.UUID
 		if postBody != "" {
-			var convPtr *uuid.UUID
 			var convID uuid.UUID
-			if qerr := tx.QueryRow(ctx, `
+			qerr := tx.QueryRow(ctx, `
 				SELECT id FROM agent_conversations
 				WHERE tenant_id = $1 AND room = $2 AND deleted_at IS NULL
-			`, pc.TenantID, room).Scan(&convID); qerr == nil && convID != uuid.Nil {
+			`, pc.TenantID, room).Scan(&convID)
+			if qerr != nil && !errors.Is(qerr, pgx.ErrNoRows) {
+				return qerr
+			}
+			if convID != uuid.Nil {
+				// The close summary is a conversation-bound room message: apply the same
+				// archived/readonly/muted/muted-all/slow-mode gates as room_post. Rejection
+				// rolls back the whole transaction, including the room status change.
+				if gerr := enforceConversationPostGatesTx(ctx, tx, pc, convID, fromAgent); gerr != nil {
+					return gerr
+				}
+				boundConvID = convID
 				convPtr = &convID
 			}
+		}
+		var uerr error
+		updatedAt, uerr = upsertRoomStatusTx(ctx, tx, pc.TenantID, room, status, fromAgent, reason)
+		if uerr != nil {
+			return uerr
+		}
+		if postBody != "" {
 			metaJSON, _ := json.Marshal(map[string]any{"room_status": status})
 			if merr := tx.QueryRow(ctx, `
 				INSERT INTO agent_room_messages (tenant_id, room, from_agent, to_agent, to_agents, mentions, target_node, kind, status, body, metadata, actor_id, conversation_id)
@@ -552,12 +571,30 @@ func (s *Server) handleRoomClose(ctx context.Context, pc *domain.PrincipalContex
 			`, pc.TenantID, room, fromAgent, postBody, string(metaJSON), pc.ActorID, convPtr).Scan(&msgID); merr != nil {
 				return merr
 			}
+			if convPtr != nil {
+				if _, cerr := tx.Exec(ctx, `UPDATE agent_conversations SET updated_at = NOW() WHERE tenant_id = $1 AND id = $2`, pc.TenantID, boundConvID); cerr != nil {
+					return cerr
+				}
+			}
 		}
 		latestID, uerr = loadLatestMessageIDTx(ctx, tx, pc.TenantID, room)
 		return uerr
 	})
 	if err != nil {
 		return nil, err
+	}
+	if msgID != uuid.Nil && boundConvID != uuid.Nil {
+		s.broadcastConversationEvent(ctx, pc, boundConvID, "conversation.message", map[string]any{
+			"conversation_id": boundConvID.String(),
+			"room":            room,
+			"message_id":      msgID.String(),
+			"kind":            "close",
+			"from_agent":      fromAgent,
+			"to_agent":        "",
+			"to_agents":       []string{},
+			"broadcast":       true,
+			"at":              updatedAt,
+		})
 	}
 	statusPayload := map[string]any{
 		"room":        room,
@@ -629,6 +666,12 @@ func (s *Server) notifyRoomWaiters(room string) {
 		}
 	}
 	s.waitMu.Unlock()
+}
+
+// NotifyRoomWaiters exposes the in-process room_wait doorbell to non-MCP write adapters (such as
+// the A2A JSON-RPC endpoint) so a successful room post wakes blocked waiters like room_post does.
+func (s *Server) NotifyRoomWaiters(room string) {
+	s.notifyRoomWaiters(room)
 }
 
 // handleRoomWait 阻塞等待匹配 @for_agent 或广播的新消息（零轮询 token 消耗）。

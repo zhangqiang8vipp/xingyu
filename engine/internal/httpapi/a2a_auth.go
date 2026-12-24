@@ -107,11 +107,27 @@ func authorizeA2ARoomTx(ctx context.Context, tx pgx.Tx, pc *domain.PrincipalCont
 	return err
 }
 
-// writeA2ADBError maps room authorization failures to -32003 and hides internal DB errors.
+// writeA2ADBError maps room authorization failures to -32003, surfaces known application errors
+// (conversation post gates, missing resources, bad input) with their safe message, and hides
+// internal DB errors.
 func writeA2ADBError(w http.ResponseWriter, id json.RawMessage, err error) {
 	if errors.Is(err, errA2ARoomForbidden) {
 		writeA2AError(w, id, -32003, "not a member of this room's project")
 		return
+	}
+	var ae *domain.AppError
+	if errors.As(err, &ae) {
+		switch ae.HTTPStatus {
+		case http.StatusBadRequest:
+			writeA2AError(w, id, -32602, ae.Message)
+			return
+		case http.StatusForbidden, http.StatusTooManyRequests:
+			writeA2AError(w, id, -32003, ae.Message)
+			return
+		case http.StatusNotFound:
+			writeA2AError(w, id, -32004, ae.Message)
+			return
+		}
 	}
 	writeA2AError(w, id, -32000, "internal error")
 }

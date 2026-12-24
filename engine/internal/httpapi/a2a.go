@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/xingyu/engine/internal/domain"
+	"github.com/xingyu/engine/internal/mcp"
 )
 
 // A2A (Agent2Agent Protocol) discovery Agent Card & thin JSON-RPC 2.0 adapter.
@@ -155,19 +156,61 @@ func (r *Router) handleA2A(w http.ResponseWriter, req *http.Request, pc *domain.
 		}
 		var taskID uuid.UUID
 		var createdAt time.Time
+		var boundConv uuid.UUID
 		err := r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
+			boundConv = uuid.Nil
 			if aerr := authorizeA2ARoomTx(req.Context(), tx, pc, room); aerr != nil {
 				return aerr
 			}
-			return tx.QueryRow(req.Context(), `
-				INSERT INTO agent_room_messages (tenant_id, room, from_agent, to_agent, to_agents, mentions, target_node, kind, status, body, metadata, actor_id)
-				VALUES ($1, $2, 'a2a', $3, $4, '{}', '', 'dispatch', 'open', $5, '{"source":"a2a"}'::jsonb, $6)
+			// Bind to the live conversation for this room like room_post: a bare A2A send into a
+			// conversation room must land on the conversation timeline, and when bound it obeys
+			// the same archived/readonly/muted/muted-all gates as every other conversation writer.
+			if qerr := tx.QueryRow(req.Context(), `
+				SELECT id FROM agent_conversations
+				WHERE tenant_id = $1 AND room = $2 AND deleted_at IS NULL
+			`, pc.TenantID, room).Scan(&boundConv); qerr != nil && !errors.Is(qerr, pgx.ErrNoRows) {
+				return qerr
+			}
+			var convPtr *uuid.UUID
+			if boundConv != uuid.Nil {
+				if gerr := mcp.EnforceConversationPostGatesTx(req.Context(), tx, pc, boundConv, "a2a"); gerr != nil {
+					return gerr
+				}
+				convPtr = &boundConv
+			}
+			if qerr := tx.QueryRow(req.Context(), `
+				INSERT INTO agent_room_messages (tenant_id, room, from_agent, to_agent, to_agents, mentions, target_node, kind, status, body, metadata, actor_id, conversation_id)
+				VALUES ($1, $2, 'a2a', $3, $4, '{}', '', 'dispatch', 'open', $5, '{"source":"a2a"}'::jsonb, $6, $7)
 				RETURNING id, created_at
-			`, pc.TenantID, room, toAgent, toAgents, body, pc.ActorID).Scan(&taskID, &createdAt)
+			`, pc.TenantID, room, toAgent, toAgents, body, pc.ActorID, convPtr).Scan(&taskID, &createdAt); qerr != nil {
+				return qerr
+			}
+			if boundConv != uuid.Nil {
+				if _, uerr := tx.Exec(req.Context(), `UPDATE agent_conversations SET updated_at = NOW() WHERE tenant_id = $1 AND id = $2`, pc.TenantID, boundConv); uerr != nil {
+					return uerr
+				}
+			}
+			return nil
 		})
 		if err != nil {
 			writeA2ADBError(w, rpc.ID, err)
 			return
+		}
+		if boundConv != uuid.Nil {
+			r.broadcastConversationEvent(req.Context(), pc.TenantID, boundConv, "conversation.message", map[string]any{
+				"conversation_id": boundConv.String(),
+				"room":            room,
+				"message_id":      taskID.String(),
+				"kind":            "dispatch",
+				"from_agent":      "a2a",
+				"to_agent":        toAgent,
+				"to_agents":       toAgents,
+				"broadcast":       toAgent == "",
+				"at":              createdAt,
+			})
+		}
+		if r.svc.MCP != nil {
+			r.svc.MCP.NotifyRoomWaiters(room)
 		}
 		domain.WriteJSON(w, http.StatusOK, map[string]any{
 			"jsonrpc": "2.0",
@@ -257,7 +300,11 @@ func (r *Router) handleA2A(w http.ResponseWriter, req *http.Request, pc *domain.
 			return
 		}
 		var room string
+		var boundConv uuid.UUID
+		var canceledCount int64
 		qerr := r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
+			boundConv = uuid.Nil
+			canceledCount = 0
 			if err := tx.QueryRow(req.Context(), `
 				SELECT room FROM agent_room_messages
 				WHERE tenant_id = $1 AND id = $2
@@ -270,14 +317,31 @@ func (r *Router) handleA2A(w http.ResponseWriter, req *http.Request, pc *domain.
 			if aerr := authorizeA2ARoomTx(req.Context(), tx, pc, room); aerr != nil {
 				return aerr
 			}
-			_, err := tx.Exec(req.Context(), `
+			tag, err := tx.Exec(req.Context(), `
 				UPDATE agent_room_messages
 				SET status = 'failed',
 				    metadata = COALESCE(metadata, '{}'::jsonb) || '{"canceled": true}'::jsonb,
 				    updated_at = NOW()
 				WHERE tenant_id = $1 AND id = $2 AND status IN ('open', 'blocked', 'claimed')
 			`, pc.TenantID, taskID)
-			return err
+			if err != nil {
+				return err
+			}
+			canceledCount = tag.RowsAffected()
+			if canceledCount > 0 {
+				if qerr := tx.QueryRow(req.Context(), `
+					SELECT id FROM agent_conversations
+					WHERE tenant_id = $1 AND room = $2 AND deleted_at IS NULL
+				`, pc.TenantID, room).Scan(&boundConv); qerr != nil && !errors.Is(qerr, pgx.ErrNoRows) {
+					return qerr
+				}
+				if boundConv != uuid.Nil {
+					if _, uerr := tx.Exec(req.Context(), `UPDATE agent_conversations SET updated_at = NOW() WHERE tenant_id = $1 AND id = $2`, pc.TenantID, boundConv); uerr != nil {
+						return uerr
+					}
+				}
+			}
+			return nil
 		})
 		if errors.Is(qerr, pgx.ErrNoRows) {
 			writeA2AError(w, rpc.ID, -32004, "task not found or already finished")
@@ -286,6 +350,18 @@ func (r *Router) handleA2A(w http.ResponseWriter, req *http.Request, pc *domain.
 		if qerr != nil {
 			writeA2ADBError(w, rpc.ID, qerr)
 			return
+		}
+		if boundConv != uuid.Nil && canceledCount > 0 {
+			r.broadcastConversationEvent(req.Context(), pc.TenantID, boundConv, "conversation.task", map[string]any{
+				"conversation_id": boundConv.String(),
+				"room":            room,
+				"message_id":      taskID.String(),
+				"kind":            "dispatch",
+				"status":          "failed",
+				"action":          "a2a_cancel",
+				"canceled":        canceledCount,
+				"at":              time.Now().UTC().Format(time.RFC3339),
+			})
 		}
 		domain.WriteJSON(w, http.StatusOK, map[string]any{
 			"jsonrpc": "2.0",

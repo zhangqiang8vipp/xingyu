@@ -101,7 +101,21 @@ func (r *Router) resolveConversationGate(w http.ResponseWriter, req *http.Reques
 		convID = c.ID
 		room = c.Room
 		out, err = mcp.ResolveConversationGateTx(req.Context(), tx, pc, c.ID, gateID, resolution)
-		return err
+		if err != nil {
+			return err
+		}
+		if idemp, _ := out["idempotent"].(bool); !idemp {
+			detail := map[string]any{
+				"resolution": out["resolution"],
+				"task_id":    out["task_id"],
+				"via":        "rest",
+			}
+			if ts, ok := out["task_status"]; ok {
+				detail["task_status"] = ts
+			}
+			r.recordConversationEvent(req.Context(), tx, pc.TenantID, c.ID, pc, "task.gate_resolved", "task_gate", gateID.String(), detail)
+		}
+		return nil
 	})
 	if err != nil {
 		domain.WriteError(w, pc.RequestID, err)
