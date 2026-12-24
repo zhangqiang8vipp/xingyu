@@ -55,9 +55,15 @@ def find_codebuddy_cli() -> str | None:
     local_app = os.environ.get("LOCALAPPDATA", "").strip()
     if local_app:
         roots.append(Path(local_app) / "Programs")
-    for fixed in (Path(r"D:\Programs"), Path(r"C:\Programs"), Path(r"C:\Program Files"), Path(r"D:\Program Files")):
-        if fixed.is_dir():
-            roots.append(fixed)
+    seen_roots = {str(r).lower() for r in roots}
+    if os.name == "nt":
+        import string
+        for drive in string.ascii_uppercase:
+            for sub in (f"{drive}:\\Programs", f"{drive}:\\Program Files"):
+                p = Path(sub)
+                if str(p).lower() not in seen_roots and p.is_dir():
+                    seen_roots.add(str(p).lower())
+                    roots.append(p)
     candidates: list[Path] = []
     rel_paths = (
         "resources/app.asar.unpacked/cli/bin/codebuddy.exe",
@@ -74,7 +80,7 @@ def find_codebuddy_cli() -> str | None:
                     candidates.append(p)
             versions_dir = wb_root / "versions"
             if versions_dir.is_dir():
-                for ver in sorted(versions_dir.iterdir(), key=_version_sort_key, reverse=True):
+                for ver in versions_dir.iterdir():
                     if not ver.is_dir():
                         continue
                     for rel in rel_paths:
@@ -84,7 +90,10 @@ def find_codebuddy_cli() -> str | None:
     for mac_root in (Path("/Applications/WorkBuddy.app/Contents/Resources/app.asar.unpacked/cli/bin/codebuddy"),):
         if mac_root.is_file():
             candidates.append(mac_root)
-    return str(candidates[0]) if candidates else None
+    if not candidates:
+        return None
+    candidates.sort(key=_version_sort_key, reverse=True)
+    return str(candidates[0])
 
 
 def codebuddy_argv0(cli_path: str) -> list[str]:
@@ -167,8 +176,13 @@ def codebuddy_live_sessions(base_url: str = DEFAULT_CODEBUDDY_SERVE_URL, timeout
         raw = _http_get_json(url, timeout=timeout)
     except Exception as exc:
         return {"ok": False, "url": url, "sessions": [], "error": str(exc)}
-    items = raw.get("sessions") if isinstance(raw.get("sessions"), list) else raw.get("data")
-    if not isinstance(items, list):
+    if isinstance(raw.get("sessions"), list):
+        items = raw["sessions"]
+    elif isinstance(raw.get("data"), list):
+        items = raw["data"]
+    elif "writerOccupied" in raw or "sessionId" in raw:
+        items = [raw]
+    else:
         items = []
     sessions: list[dict[str, Any]] = []
     for item in items:
@@ -233,7 +247,7 @@ def agy_create_conversation(prompt: str, *, project_id: str = "", title: str = "
     text = str(prompt or "").strip()
     if not text:
         return {"ok": False, "error": "prompt is required"}
-    body: dict[str, Any] = {"initialMessage": text}
+    body: dict[str, Any] = {"prompt": [{"text": text}]}
     pid = (project_id or os.environ.get("ANTIGRAVITY_PROJECT_ID", "")).strip()
     if pid:
         body["projectId"] = pid

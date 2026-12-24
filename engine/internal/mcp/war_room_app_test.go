@@ -53,3 +53,29 @@ func TestWarRoomWatchMCPAppResource(t *testing.T) {
 		}
 	}
 }
+
+func TestWarRoomWatchConnectDomainsConfig(t *testing.T) {
+	t.Setenv("XINGYU_PUBLIC_BASE_URL", "")
+	t.Setenv("PUBLIC_BASE_URL", "")
+	t.Setenv("XINGYU_MCP_APP_CONNECT_DOMAINS", "")
+
+	defSrv := NewServer(nil, nil, nil, nil, nil, nil, nil, nil)
+	def := defSrv.warRoomWatchConnectDomains()
+	if len(def) != 2 || def[0] != "https://zhangwansen.click" {
+		t.Fatalf("unexpected default domains: %#v", def)
+	}
+
+	srv := NewServer(nil, nil, nil, nil, nil, nil, nil, nil)
+	srv.SetPublicBaseURL("https://kb.corp.example/api/engine")
+	t.Setenv("XINGYU_MCP_APP_CONNECT_DOMAINS", "https://sse.corp.example/stream, http://evil.example, http://127.0.0.1:8080/x, https://kb.corp.example")
+	got := srv.warRoomWatchConnectDomains()
+	want := []string{"https://kb.corp.example", "https://sse.corp.example", "http://127.0.0.1:8080"}
+	if len(got) != len(want) {
+		t.Fatalf("got %#v, want %#v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("got[%d] = %q, want %q (%#v)", i, got[i], want[i], got)
+		}
+	}
+}

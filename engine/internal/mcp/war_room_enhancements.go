@@ -23,7 +23,7 @@ const (
 	roomArtifactPathMaxLen  = 1024
 	roomWaitDefaultTimeoutS = 120
 	roomWaitMaxTimeoutS     = 240
-	roomWaitDefaultPoll     = 1 * time.Second
+	roomWaitDefaultPoll     = 12 * time.Second
 	roomOpenBlockersLimit   = 10
 	roomUnreadHintIDsLimit  = 10
 )
@@ -568,6 +568,7 @@ func (s *Server) handleRoomClose(ctx context.Context, pc *domain.PrincipalContex
 	if s.sse != nil {
 		s.sse.Broadcast(pc.TenantID, warRoomStatusWebhookEvent, statusPayload)
 	}
+	s.notifyRoomWaiters(room)
 	s.emitWarRoomEventWebhook(ctx, pc.TenantID, warRoomStatusWebhookEvent, msgID, statusPayload, updatedAt)
 	out := map[string]any{
 		"room":              room,
@@ -583,6 +584,51 @@ func (s *Server) handleRoomClose(ctx context.Context, pc *domain.PrincipalContex
 		out["message_id"] = msgID.String()
 	}
 	return out, nil
+}
+
+// subscribeRoomWait 注册进程内按房间的门铃通知通道；返回只读通道与幂等取消函数。
+func (s *Server) subscribeRoomWait(room string) (<-chan struct{}, func()) {
+	key := strings.ToLower(normalizeRoom(room))
+	ch := make(chan struct{}, 1)
+	s.waitMu.Lock()
+	if s.roomWaiters == nil {
+		s.roomWaiters = make(map[string]map[chan struct{}]struct{})
+	}
+	bucket := s.roomWaiters[key]
+	if bucket == nil {
+		bucket = make(map[chan struct{}]struct{})
+		s.roomWaiters[key] = bucket
+	}
+	bucket[ch] = struct{}{}
+	s.waitMu.Unlock()
+	unsub := func() {
+		s.waitMu.Lock()
+		if b := s.roomWaiters[key]; b != nil {
+			delete(b, ch)
+			if len(b) == 0 {
+				delete(s.roomWaiters, key)
+			}
+		}
+		s.waitMu.Unlock()
+	}
+	return ch, unsub
+}
+
+// notifyRoomWaiters 非阻塞唤醒同房间内挂起的 room_wait 监听者（零数据库轮询延迟）。
+func (s *Server) notifyRoomWaiters(room string) {
+	if s == nil {
+		return
+	}
+	key := strings.ToLower(normalizeRoom(room))
+	s.waitMu.Lock()
+	bucket := s.roomWaiters[key]
+	for ch := range bucket {
+		select {
+		case ch <- struct{}{}:
+		default:
+		}
+	}
+	s.waitMu.Unlock()
 }
 
 // handleRoomWait 阻塞等待匹配 @for_agent 或广播的新消息（零轮询 token 消耗）。
@@ -818,6 +864,10 @@ func (s *Server) handleRoomWait(ctx context.Context, pc *domain.PrincipalContext
 		return res, done, err
 	}
 
+	// 先注册内存门铃再做首次查库，防止查库与阻塞之间的丢唤醒竞态。
+	notifyCh, unsubWait := s.subscribeRoomWait(room)
+	defer unsubWait()
+
 	lastRes, done, err := check()
 	if err != nil || done {
 		return lastRes, err
@@ -839,6 +889,15 @@ func (s *Server) handleRoomWait(ctx context.Context, pc *domain.PrincipalContext
 		case <-ctx.Done():
 			lastRes["waited_ms"] = time.Since(started).Milliseconds()
 			return lastRes, nil
+		case <-notifyCh:
+			nextRes, nextDone, nextErr := check()
+			if nextErr != nil {
+				return nil, nextErr
+			}
+			lastRes = nextRes
+			if nextDone {
+				return lastRes, nil
+			}
 		case <-timer.C:
 			nextRes, nextDone, nextErr := check()
 			if nextErr != nil {
