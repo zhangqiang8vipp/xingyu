@@ -468,6 +468,9 @@ func (s *Server) handleConversationTask(ctx context.Context, pc *domain.Principa
 				if _, uerr := tx.Exec(ctx, `UPDATE agent_conversations SET updated_at=NOW() WHERE id=$1 AND tenant_id=$2`, convID, pc.TenantID); uerr != nil {
 					return uerr
 				}
+				recordMCPConversationEvent(ctx, tx, pc, convID, "task.gate_resolved", "task_gate", gateID.String(), map[string]any{
+					"resolution": resolution, "task_id": taskID.String(), "task_status": taskStatus, "via": "mcp",
+				})
 				eventKind = "gate"
 				eventAt = time.Now().UTC()
 				result = map[string]any{"conversation_id": convID.String(), "room": room, "action": "gate_resolve", "gate_id": gateID.String(), "task_id": taskID.String(), "status": "resolved", "resolution": resolution, "task_status": taskStatus}
