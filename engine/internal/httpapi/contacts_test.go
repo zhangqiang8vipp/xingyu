@@ -1,8 +1,14 @@
 package httpapi
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"reflect"
+	"strings"
 	"testing"
+
+	"github.com/google/uuid"
+	"github.com/xingyu/engine/internal/domain"
 )
 
 func TestContactRequestTransition(t *testing.T) {
@@ -57,5 +63,137 @@ func TestSanitizeContactTags(t *testing.T) {
 	want := []string{"核心", "core", "卫健委"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("sanitizeContactTags = %v, want %v", got, want)
+	}
+}
+
+func TestParseContactTarget(t *testing.T) {
+	const pid = "550e8400-e29b-41d4-a716-446655440000"
+	cases := []struct {
+		name              string
+		principal, handle string
+		email             string
+		want              contactTarget
+		wantErr           string
+	}{
+		{"id", "  " + strings.ToUpper(pid) + " ", "", "", contactTarget{PrincipalID: pid}, ""},
+		{"handle", "", "  @Alice ", "", contactTarget{Handle: "alice"}, ""},
+		{"email", "", "", " Alice@Example.COM ", contactTarget{Email: "alice@example.com"}, ""},
+		{"all", pid, "@bob", "b@x.io", contactTarget{PrincipalID: pid, Handle: "bob", Email: "b@x.io"}, ""},
+		{"empty", "  ", "", "", contactTarget{}, ""},
+		{"bad id", "not-a-uuid", "", "", contactTarget{}, "principal_id must be a uuid"},
+		{"zero id", uuid.Nil.String(), "", "", contactTarget{}, "principal_id must be a uuid"},
+		{"handle too long", "", strings.Repeat("h", 129), "", contactTarget{}, "handle must be at most 128 bytes"},
+		{"handle space", "", "a b", "", contactTarget{}, "handle must not contain whitespace or control characters"},
+		{"email too long", "", "", strings.Repeat("e", 250) + "@x.io", contactTarget{}, "email must be at most 254 bytes"},
+		{"email space", "", "", "a b@x.io", contactTarget{}, "email must not contain whitespace or control characters"},
+	}
+	for _, tc := range cases {
+		got, err := parseContactTarget(tc.principal, tc.handle, tc.email)
+		if tc.wantErr != "" {
+			appErr, ok := err.(*domain.AppError)
+			if !ok || appErr.HTTPStatus != http.StatusBadRequest || appErr.Message != tc.wantErr {
+				t.Errorf("%s: err = %#v, want 400 %q", tc.name, err, tc.wantErr)
+			}
+			continue
+		}
+		if err != nil {
+			t.Errorf("%s: unexpected error %v", tc.name, err)
+			continue
+		}
+		if got != tc.want {
+			t.Errorf("%s: got %+v, want %+v", tc.name, got, tc.want)
+		}
+	}
+	if !(contactTarget{}).empty() {
+		t.Fatal("zero contactTarget must be empty")
+	}
+	if (contactTarget{Handle: "a"}).empty() {
+		t.Fatal("non-zero contactTarget must not be empty")
+	}
+}
+
+func TestValidateContactLabels(t *testing.T) {
+	ptr := func(s string) *string { return &s }
+	ok64 := strings.Repeat("a", contactAliasMaxRunes)
+	okNote := strings.Repeat("名", contactNoteMaxRunes)
+	okAddr := strings.Repeat("x", contactPeerAddressMaxRunes)
+	if err := validateContactLabels(nil, nil, nil); err != nil {
+		t.Fatalf("nil fields should pass, got %v", err)
+	}
+	if err := validateContactLabels(&ok64, &okNote, &okAddr); err != nil {
+		t.Fatalf("exact limits should pass, got %v", err)
+	}
+	for _, tc := range []struct {
+		name              string
+		alias, note, addr *string
+		want              string
+	}{
+		{"alias", ptr(ok64 + "a"), nil, nil, "alias or note too long"},
+		{"note", nil, ptr(okNote + "名"), nil, "alias or note too long"},
+		{"addr", nil, nil, ptr(okAddr + "x"), "peer_address too long"},
+	} {
+		err := validateContactLabels(tc.alias, tc.note, tc.addr)
+		appErr, ok := err.(*domain.AppError)
+		if !ok || appErr.HTTPStatus != http.StatusBadRequest || appErr.Message != tc.want {
+			t.Errorf("%s: err = %#v, want 400 %q", tc.name, err, tc.want)
+		}
+	}
+}
+
+func TestTrimmedPtr(t *testing.T) {
+	if trimmedPtr(nil) != nil {
+		t.Fatal("nil must stay nil")
+	}
+	got := trimmedPtr(func() *string { s := "  hi  "; return &s }())
+	if got == nil || *got != "hi" {
+		t.Fatalf("trimmedPtr = %v, want hi", got)
+	}
+}
+
+func TestUpdateContactRejectsOversizedLabelsBeforeDB(t *testing.T) {
+	pc := &domain.PrincipalContext{
+		RequestID: "r1",
+		TenantID:  uuid.New(),
+		ActorID:   uuid.New(),
+		Scopes:    map[string]bool{"knowledge:read": true},
+	}
+	cases := []struct {
+		name    string
+		body    string
+		wantMsg string
+	}{
+		{"alias", `{"alias":"` + strings.Repeat("a", contactAliasMaxRunes+1) + `"}`, "alias or note too long"},
+		{"note", `{"note":"` + strings.Repeat("n", contactNoteMaxRunes+1) + `"}`, "alias or note too long"},
+		{"peer_address", `{"peer_address":"` + strings.Repeat("p", contactPeerAddressMaxRunes+1) + `"}`, "peer_address too long"},
+	}
+	for _, tc := range cases {
+		r := &Router{}
+		req := httptest.NewRequest(http.MethodPatch, "/api/v1/contacts/"+uuid.New().String(), strings.NewReader(tc.body))
+		req.SetPathValue("id", uuid.New().String())
+		rec := httptest.NewRecorder()
+		r.updateContact(rec, req, pc)
+		if rec.Code != http.StatusBadRequest {
+			t.Errorf("%s: status = %d, want 400 (body %s)", tc.name, rec.Code, rec.Body.String())
+			continue
+		}
+		if !strings.Contains(rec.Body.String(), tc.wantMsg) {
+			t.Errorf("%s: body = %s, want %q", tc.name, rec.Body.String(), tc.wantMsg)
+		}
+	}
+	// Invalid JSON and invalid contact id also fail before DB access.
+	for _, tc := range []struct {
+		name, id, body, want string
+	}{
+		{"json", uuid.New().String(), `{`, "invalid JSON"},
+		{"id", "not-a-uuid", `{}`, "invalid contact id"},
+	} {
+		r := &Router{}
+		req := httptest.NewRequest(http.MethodPatch, "/api/v1/contacts/x", strings.NewReader(tc.body))
+		req.SetPathValue("id", tc.id)
+		rec := httptest.NewRecorder()
+		r.updateContact(rec, req, pc)
+		if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), tc.want) {
+			t.Errorf("%s: status=%d body=%s, want 400 %q", tc.name, rec.Code, rec.Body.String(), tc.want)
+		}
 	}
 }

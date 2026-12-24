@@ -539,7 +539,7 @@ func compactMutationRoute(method, rawPath string) bool {
 		return false
 	}
 	switch segs[2] {
-	case "pats", "agents", "search", "invitations", "webhooks", "categories":
+	case "pats", "agents", "search", "invitations", "webhooks", "categories", "contacts":
 		return method == http.MethodPost || method == http.MethodPatch || method == http.MethodDelete
 	case "features":
 		return len(segs) == 4 && (method == http.MethodPut || method == http.MethodDelete)

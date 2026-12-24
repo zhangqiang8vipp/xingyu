@@ -183,6 +183,37 @@ func contactRequestTransition(existingIncoming bool) (myStatus, peerStatus strin
 	return "pending_outgoing", "pending_incoming"
 }
 
+const (
+	contactAliasMaxRunes       = 64
+	contactNoteMaxRunes        = 240
+	contactPeerAddressMaxRunes = 120
+)
+
+// trimmedPtr trims an optional JSON string field; nil stays nil so COALESCE
+// in SQL leaves the stored value untouched.
+func trimmedPtr(v *string) *string {
+	if v == nil {
+		return nil
+	}
+	s := strings.TrimSpace(*v)
+	return &s
+}
+
+// validateContactLabels enforces the shared contact alias/note/peer_address
+// length limits on both create and update paths.
+func validateContactLabels(alias, note, peerAddress *string) error {
+	if alias != nil && utf8.RuneCountInString(*alias) > contactAliasMaxRunes {
+		return domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "alias or note too long", nil)
+	}
+	if note != nil && utf8.RuneCountInString(*note) > contactNoteMaxRunes {
+		return domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "alias or note too long", nil)
+	}
+	if peerAddress != nil && utf8.RuneCountInString(*peerAddress) > contactPeerAddressMaxRunes {
+		return domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "peer_address too long", nil)
+	}
+	return nil
+}
+
 func sanitizeContactTags(tags []string) []string {
 	out := make([]string, 0, len(tags))
 	seen := map[string]bool{}
@@ -532,8 +563,8 @@ func (r *Router) createContactRequest(w http.ResponseWriter, req *http.Request, 
 	}
 	alias := strings.TrimSpace(in.Alias)
 	note := strings.TrimSpace(in.Note)
-	if utf8.RuneCountInString(alias) > 64 || utf8.RuneCountInString(note) > 240 {
-		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "alias or note too long", nil))
+	if err := validateContactLabels(&alias, &note, nil); err != nil {
+		domain.WriteError(w, pc.RequestID, err)
 		return
 	}
 	tags := sanitizeContactTags(in.Tags)
@@ -570,33 +601,19 @@ func (r *Router) createContactRequest(w http.ResponseWriter, req *http.Request, 
 	}
 
 	// Human friend request resolved inside caller's tenant directory only.
-	humans, err := r.queryHumanDirectory(req.Context(), pc, "", 200)
-	if err != nil {
-		domain.WriteError(w, pc.RequestID, err)
+	targetQuery, terr := parseContactTarget(in.PrincipalID, in.Handle, in.Email)
+	if terr != nil {
+		domain.WriteError(w, pc.RequestID, terr)
 		return
 	}
-	wantID := strings.TrimSpace(in.PrincipalID)
-	wantHandle := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(in.Handle), "@"))
-	wantEmail := strings.ToLower(strings.TrimSpace(in.Email))
-	if wantID == "" && wantHandle == "" && wantEmail == "" {
+	if targetQuery.empty() {
 		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "principal_id, handle, email, or peer_node_id is required", nil))
 		return
 	}
-	var target *directoryHuman
-	for i := range humans {
-		h := &humans[i]
-		if wantID != "" && strings.EqualFold(h.ID.String(), wantID) {
-			target = h
-			break
-		}
-		if wantHandle != "" && strings.EqualFold(h.Handle, wantHandle) {
-			target = h
-			break
-		}
-		if wantEmail != "" && strings.EqualFold(h.Email, wantEmail) {
-			target = h
-			break
-		}
+	target, err := r.findHumanDirectoryTarget(req.Context(), pc, targetQuery.PrincipalID, targetQuery.Handle, targetQuery.Email)
+	if err != nil {
+		domain.WriteError(w, pc.RequestID, err)
+		return
 	}
 	if target == nil {
 		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusNotFound, domain.ErrNotFound, "contact user not found in tenant", nil))
@@ -766,6 +783,15 @@ func (r *Router) updateContact(w http.ResponseWriter, req *http.Request, pc *dom
 		return
 	}
 	me := pc.EffectiveUserID()
+	// Mirror createContactRequest limits so PATCH cannot store labels that
+	// POST would have rejected. nil keeps the stored column untouched.
+	alias := trimmedPtr(in.Alias)
+	note := trimmedPtr(in.Note)
+	peerAddr := trimmedPtr(in.PeerAddress)
+	if err := validateContactLabels(alias, note, peerAddr); err != nil {
+		domain.WriteError(w, pc.RequestID, err)
+		return
+	}
 	err = r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
 		tag, qerr := tx.Exec(req.Context(), `
 			UPDATE user_contacts
@@ -776,7 +802,7 @@ func (r *Router) updateContact(w http.ResponseWriter, req *http.Request, pc *dom
 			    tags         = COALESCE($8, tags),
 			    updated_at   = NOW()
 			WHERE tenant_id = $1 AND id = $2 AND owner_principal_id = $3
-		`, pc.TenantID, cid, me, in.Alias, in.Note, in.Starred, in.PeerAddress, func() []string {
+		`, pc.TenantID, cid, me, alias, note, in.Starred, peerAddr, func() []string {
 			if in.Tags == nil {
 				return nil
 			}
