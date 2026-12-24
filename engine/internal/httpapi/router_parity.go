@@ -687,17 +687,23 @@ func (r *Router) registerParityRoutes() {
 			Slug        string `json:"slug"`
 			Description string `json:"description"`
 		}
-		if err := json.NewDecoder(req.Body).Decode(&in); err != nil || strings.TrimSpace(in.Name) == "" {
-			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "name required", nil))
+		if err := json.NewDecoder(req.Body).Decode(&in); err != nil {
+			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid JSON", nil))
 			return
 		}
-		if strings.TrimSpace(in.Slug) == "" {
-			in.Slug = fmt.Sprintf("org-%d", time.Now().Unix())
+		name, slug, description, verr := validateOrgCreate(in.Name, in.Slug, in.Description)
+		if verr != nil {
+			domain.WriteError(w, pc.RequestID, verr)
+			return
 		}
+		if slug == "" {
+			slug = fmt.Sprintf("org-%d", time.Now().Unix())
+		}
+		in.Name, in.Slug, in.Description = name, slug, description
 		id := domain.NewID()
 		err := r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
 			_, err := tx.Exec(req.Context(), `INSERT INTO organizations (id, tenant_id, name, slug, description, created_by) VALUES ($1, $2, $3, $4, $5, $6)`,
-				id, pc.TenantID, strings.TrimSpace(in.Name), strings.TrimSpace(in.Slug), in.Description, pc.ActorID)
+				id, pc.TenantID, name, slug, description, pc.ActorID)
 			return err
 		})
 		if err != nil {
@@ -752,14 +758,20 @@ func (r *Router) registerParityRoutes() {
 			ParentUnitID *uuid.UUID `json:"parent_unit_id"`
 			Description  string     `json:"description"`
 		}
-		if err := json.NewDecoder(req.Body).Decode(&in); err != nil || strings.TrimSpace(in.Name) == "" {
-			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "name required", nil))
+		if err := json.NewDecoder(req.Body).Decode(&in); err != nil {
+			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid JSON", nil))
 			return
 		}
+		name, description, verr := validateOrgTreeText(in.Name, in.Description)
+		if verr != nil {
+			domain.WriteError(w, pc.RequestID, verr)
+			return
+		}
+		in.Name = name
 		id := domain.NewID()
 		err = r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
 			_, err := tx.Exec(req.Context(), `INSERT INTO organization_units (id, tenant_id, organization_id, parent_unit_id, name, description) VALUES ($1, $2, $3, $4, $5, $6)`,
-				id, pc.TenantID, orgID, in.ParentUnitID, strings.TrimSpace(in.Name), in.Description)
+				id, pc.TenantID, orgID, in.ParentUnitID, name, description)
 			return err
 		})
 		if err != nil {
@@ -770,13 +782,18 @@ func (r *Router) registerParityRoutes() {
 	}))
 
 	r.mux.HandleFunc("DELETE /api/v1/organizations/{id}/units/{unitId}", r.withAuth(func(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
+		orgID, err := uuid.Parse(req.PathValue("id"))
+		if err != nil {
+			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid org id", nil))
+			return
+		}
 		unitID, err := uuid.Parse(req.PathValue("unitId"))
 		if err != nil {
 			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid unit id", nil))
 			return
 		}
 		err = r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
-			_, err := tx.Exec(req.Context(), `DELETE FROM organization_units WHERE id = $1`, unitID)
+			_, err := tx.Exec(req.Context(), `DELETE FROM organization_units WHERE id = $1 AND organization_id = $2 AND tenant_id = $3`, unitID, orgID, pc.TenantID)
 			return err
 		})
 		if err != nil {
@@ -831,14 +848,20 @@ func (r *Router) registerParityRoutes() {
 			UnitID      *uuid.UUID `json:"unit_id"`
 			Description string     `json:"description"`
 		}
-		if err := json.NewDecoder(req.Body).Decode(&in); err != nil || strings.TrimSpace(in.Name) == "" {
-			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "name required", nil))
+		if err := json.NewDecoder(req.Body).Decode(&in); err != nil {
+			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid JSON", nil))
 			return
 		}
+		name, description, verr := validateOrgTreeText(in.Name, in.Description)
+		if verr != nil {
+			domain.WriteError(w, pc.RequestID, verr)
+			return
+		}
+		in.Name = name
 		id := domain.NewID()
 		err = r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
 			_, err := tx.Exec(req.Context(), `INSERT INTO organization_teams (id, tenant_id, organization_id, unit_id, name, description) VALUES ($1, $2, $3, $4, $5, $6)`,
-				id, pc.TenantID, orgID, in.UnitID, strings.TrimSpace(in.Name), in.Description)
+				id, pc.TenantID, orgID, in.UnitID, name, description)
 			return err
 		})
 		if err != nil {
@@ -849,13 +872,18 @@ func (r *Router) registerParityRoutes() {
 	}))
 
 	r.mux.HandleFunc("DELETE /api/v1/organizations/{id}/teams/{teamId}", r.withAuth(func(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
+		orgID, err := uuid.Parse(req.PathValue("id"))
+		if err != nil {
+			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid org id", nil))
+			return
+		}
 		teamID, err := uuid.Parse(req.PathValue("teamId"))
 		if err != nil {
 			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid team id", nil))
 			return
 		}
 		err = r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
-			_, err := tx.Exec(req.Context(), `DELETE FROM organization_teams WHERE id = $1`, teamID)
+			_, err := tx.Exec(req.Context(), `DELETE FROM organization_teams WHERE id = $1 AND organization_id = $2 AND tenant_id = $3`, teamID, orgID, pc.TenantID)
 			return err
 		})
 		if err != nil {
@@ -915,20 +943,20 @@ func (r *Router) registerParityRoutes() {
 			UnitID      *uuid.UUID `json:"unit_id"`
 			TeamID      *uuid.UUID `json:"team_id"`
 		}
-		if err := json.NewDecoder(req.Body).Decode(&in); err != nil || strings.TrimSpace(in.Email) == "" {
-			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "email required", nil))
+		if err := json.NewDecoder(req.Body).Decode(&in); err != nil {
+			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid JSON", nil))
 			return
 		}
-		if strings.TrimSpace(in.DisplayName) == "" {
-			in.DisplayName = in.Email
+		email, displayName, role, verr := validateOrgMemberInput(in.Email, in.DisplayName, in.Role)
+		if verr != nil {
+			domain.WriteError(w, pc.RequestID, verr)
+			return
 		}
-		if in.Role == "" {
-			in.Role = "member"
-		}
+		in.Email, in.DisplayName, in.Role = email, displayName, role
 		id := domain.NewID()
 		err = r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
 			_, err := tx.Exec(req.Context(), `INSERT INTO organization_members (id, tenant_id, organization_id, unit_id, team_id, email, display_name, role) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
-				id, pc.TenantID, orgID, in.UnitID, in.TeamID, strings.ToLower(strings.TrimSpace(in.Email)), strings.TrimSpace(in.DisplayName), in.Role)
+				id, pc.TenantID, orgID, in.UnitID, in.TeamID, email, displayName, role)
 			return err
 		})
 		if err != nil {
@@ -939,6 +967,11 @@ func (r *Router) registerParityRoutes() {
 	}))
 
 	r.mux.HandleFunc("PATCH /api/v1/organizations/{id}/members/{memberId}", r.withAuth(func(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
+		orgID, err := uuid.Parse(req.PathValue("id"))
+		if err != nil {
+			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid org id", nil))
+			return
+		}
 		memberID, err := uuid.Parse(req.PathValue("memberId"))
 		if err != nil {
 			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid member id", nil))
@@ -947,26 +980,45 @@ func (r *Router) registerParityRoutes() {
 		var in struct {
 			Role string `json:"role"`
 		}
-		_ = json.NewDecoder(req.Body).Decode(&in)
+		if derr := json.NewDecoder(req.Body).Decode(&in); derr != nil {
+			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid JSON", nil))
+			return
+		}
+		role, verr := normalizeOrgRole(in.Role, false)
+		if verr != nil {
+			domain.WriteError(w, pc.RequestID, verr)
+			return
+		}
 		err = r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
-			_, err := tx.Exec(req.Context(), `UPDATE organization_members SET role = $2 WHERE id = $1`, memberID, in.Role)
-			return err
+			tag, uerr := tx.Exec(req.Context(), `UPDATE organization_members SET role = $2 WHERE id = $1 AND organization_id = $3 AND tenant_id = $4`, memberID, role, orgID, pc.TenantID)
+			if uerr != nil {
+				return uerr
+			}
+			if tag.RowsAffected() == 0 {
+				return domain.NewError(http.StatusNotFound, domain.ErrNotFound, "member not found", nil)
+			}
+			return nil
 		})
 		if err != nil {
 			domain.WriteError(w, pc.RequestID, err)
 			return
 		}
-		domain.WriteJSON(w, http.StatusOK, map[string]any{"status": "updated"})
+		domain.WriteJSON(w, http.StatusOK, map[string]any{"status": "updated", "role": role})
 	}))
 
 	r.mux.HandleFunc("DELETE /api/v1/organizations/{id}/members/{memberId}", r.withAuth(func(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
+		orgID, err := uuid.Parse(req.PathValue("id"))
+		if err != nil {
+			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid org id", nil))
+			return
+		}
 		memberID, err := uuid.Parse(req.PathValue("memberId"))
 		if err != nil {
 			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid member id", nil))
 			return
 		}
 		err = r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
-			_, err := tx.Exec(req.Context(), `DELETE FROM organization_members WHERE id = $1`, memberID)
+			_, err := tx.Exec(req.Context(), `DELETE FROM organization_members WHERE id = $1 AND organization_id = $2 AND tenant_id = $3`, memberID, orgID, pc.TenantID)
 			return err
 		})
 		if err != nil {
