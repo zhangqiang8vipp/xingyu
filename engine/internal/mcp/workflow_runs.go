@@ -261,6 +261,14 @@ func StartWorkflowRun(ctx context.Context, pool *db.Pool, pc *domain.PrincipalCo
 			}
 		}
 
+		// Conversation send gates (archived group, readonly/muted member, group muted-all)
+		// mirror the REST/MCP/ACP post paths. Run after the idempotent replay so repeating
+		// an existing run stays idempotent, and before any workflow/step/gate rows are
+		// written so a gated member cannot inject dispatch cards into a closed conversation.
+		if gerr := enforceConversationPostGatesTx(ctx, tx, pc, convID, "workflow"); gerr != nil {
+			return gerr
+		}
+
 		// Bound the expanded template before any card, gate or run row is written: a
 		// caller-supplied variable can repeat a 4000-rune placeholder many times inside
 		// one step, so the authored text caps are re-checked on the rendered output.
