@@ -18,6 +18,23 @@ type directoryHuman struct {
 	Email       string    `json:"email"`
 }
 
+const (
+	humanDirectoryDefaultLimit = 20
+	// humanDirectoryMaxLimit matches the directory overview cap and desktop's
+	// `/directory/humans?limit=200` request, which previously failed with 400.
+	humanDirectoryMaxLimit = 200
+)
+
+// humanDirectoryPattern builds the escaped ILIKE pattern used by the human
+// directory search; an empty q yields an empty pattern (no filter).
+func humanDirectoryPattern(q string) string {
+	if q == "" {
+		return ""
+	}
+	escaped := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(q)
+	return "%" + escaped + "%"
+}
+
 // listHumanDirectory returns human accounts that belong to the caller's tenant,
 // so group owners/admins can pick someone to add to a conversation by name,
 // handle, or email instead of knowing their principal UUID.
@@ -31,7 +48,7 @@ func (r *Router) listHumanDirectory(w http.ResponseWriter, req *http.Request, pc
 		domain.WriteError(w, pc.RequestID, qerr)
 		return
 	}
-	limit, err := parseBoundedLimit(req.URL.Query().Get("limit"), 20, 50)
+	limit, err := parseBoundedLimit(req.URL.Query().Get("limit"), humanDirectoryDefaultLimit, humanDirectoryMaxLimit)
 	if err != nil {
 		domain.WriteError(w, pc.RequestID, err)
 		return
@@ -40,19 +57,15 @@ func (r *Router) listHumanDirectory(w http.ResponseWriter, req *http.Request, pc
 		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusServiceUnavailable, domain.ErrInternal, "db unavailable", nil))
 		return
 	}
-	pattern := ""
-	if q != "" {
-		escaped := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(q)
-		pattern = "%" + escaped + "%"
-	}
-	out, err := r.queryHumanDirectory(req.Context(), pc, pattern, limit)
+	out, hasMore, err := r.queryHumanDirectory(req.Context(), pc, humanDirectoryPattern(q), limit)
 	if err != nil {
 		domain.WriteError(w, pc.RequestID, err)
 		return
 	}
 	domain.WriteJSON(w, http.StatusOK, map[string]any{
-		"data":  out,
-		"total": len(out),
+		"data":     out,
+		"total":    len(out),
+		"has_more": hasMore,
 	})
 }
 
@@ -80,7 +93,10 @@ const tenantHumansCTE = `
 		SELECT principal_id, MIN(prio) AS prio FROM tenant_humans GROUP BY principal_id
 	)`
 
-func (r *Router) queryHumanDirectory(ctx context.Context, pc *domain.PrincipalContext, pattern string, limit int) ([]directoryHuman, error) {
+// queryHumanDirectory fetches up to limit rows plus one probe row so callers
+// can report has_more without a second COUNT query. The returned slice never
+// contains the probe row.
+func (r *Router) queryHumanDirectory(ctx context.Context, pc *domain.PrincipalContext, pattern string, limit int) ([]directoryHuman, bool, error) {
 	rows, err := r.svc.AdminPool.Query(ctx, tenantHumansCTE+`
 		SELECT p.id, p.display_name, COALESCE(p.handle, ''), COALESCE(p.email, '')
 		FROM dedup d
@@ -89,20 +105,25 @@ func (r *Router) queryHumanDirectory(ctx context.Context, pc *domain.PrincipalCo
 		  AND ($2 = '' OR p.display_name ILIKE $2 ESCAPE '\' OR COALESCE(p.handle, '') ILIKE $2 ESCAPE '\' OR COALESCE(p.email, '') ILIKE $2 ESCAPE '\')
 		ORDER BY (p.id = $3) DESC, d.prio ASC, p.display_name ASC
 		LIMIT $4
-	`, pc.TenantID, pattern, pc.EffectiveUserID(), limit)
+	`, pc.TenantID, pattern, pc.EffectiveUserID(), limit+1)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	defer rows.Close()
-	out := make([]directoryHuman, 0)
+	out := make([]directoryHuman, 0, limit)
+	hasMore := false
 	for rows.Next() {
 		var h directoryHuman
 		if err := rows.Scan(&h.ID, &h.DisplayName, &h.Handle, &h.Email); err != nil {
-			return nil, err
+			return nil, false, err
+		}
+		if len(out) == limit {
+			hasMore = true
+			break
 		}
 		out = append(out, h)
 	}
-	return out, rows.Err()
+	return out, hasMore, rows.Err()
 }
 
 // findHumanDirectoryTarget resolves one tenant human by exact principal id,

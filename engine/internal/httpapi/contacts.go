@@ -891,8 +891,22 @@ func (r *Router) directoryOverview(w http.ResponseWriter, req *http.Request, pc 
 	}
 	me := pc.EffectiveUserID()
 	myIDStr := strings.ToLower(me.String())
+	q, qerr := trimBoundedQuery(req.URL.Query().Get("q"))
+	if qerr != nil {
+		domain.WriteError(w, pc.RequestID, qerr)
+		return
+	}
+	limit, err := parseBoundedLimit(req.URL.Query().Get("limit"), humanDirectoryMaxLimit, humanDirectoryMaxLimit)
+	if err != nil {
+		domain.WriteError(w, pc.RequestID, err)
+		return
+	}
+	if r.svc.AdminPool == nil {
+		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusServiceUnavailable, domain.ErrInternal, "db unavailable", nil))
+		return
+	}
 
-	dirHumans, err := r.queryHumanDirectory(req.Context(), pc, "", 200)
+	dirHumans, humansHasMore, err := r.queryHumanDirectory(req.Context(), pc, humanDirectoryPattern(q), limit)
 	if err != nil {
 		domain.WriteError(w, pc.RequestID, err)
 		return
@@ -1133,6 +1147,7 @@ func (r *Router) directoryOverview(w http.ResponseWriter, req *http.Request, pc 
 		"humans":        humans,
 		"agents":        agentsOut,
 		"relays":        relaysOut,
+		"has_more":      humansHasMore,
 		"counts": map[string]int{
 			"organizations": len(orgs),
 			"humans":        len(humans),
