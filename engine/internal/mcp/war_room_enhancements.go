@@ -668,6 +668,12 @@ func (s *Server) notifyRoomWaiters(room string) {
 	s.waitMu.Unlock()
 }
 
+// NotifyRoomWaiters exposes the in-process room_wait doorbell to non-MCP write adapters (such as
+// the A2A JSON-RPC endpoint) so a successful room post wakes blocked waiters like room_post does.
+func (s *Server) NotifyRoomWaiters(room string) {
+	s.notifyRoomWaiters(room)
+}
+
 // handleRoomWait 阻塞等待匹配 @for_agent 或广播的新消息（零轮询 token 消耗）。
 // 若房间已收官（closed/archived）会立即退出；超时正常返回 timed_out=true 与空 messages，不抛错。
 func (s *Server) handleRoomWait(ctx context.Context, pc *domain.PrincipalContext, raw json.RawMessage) (any, error) {
