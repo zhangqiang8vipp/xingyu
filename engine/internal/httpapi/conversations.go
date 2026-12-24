@@ -1501,26 +1501,39 @@ func parseConversationOnlyOpen(raw string) (bool, error) {
 	return false, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "only_open must be true or false", nil)
 }
 
-// parseConversationSearchSender normalizes the optional from_agent (message sender) filter:
-// trimmed, lowercase, leading '@' stripped (same handle form as for_agent). Empty = no filter.
-func parseConversationSearchSender(raw string) string {
-	return strings.ToLower(strings.TrimPrefix(strings.TrimSpace(raw), "@"))
-}
+// conversationAgentHandleMaxBytes bounds agent handles accepted by conversation query filters
+// (for_agent, from_agent): 64 bytes after trimming and stripping one leading '@'.
+const conversationAgentHandleMaxBytes = 64
 
-// parseConversationForAgent normalizes the optional for_agent view of the message list: an
-// active agent handle (optional leading @, case-insensitive). Absent means the caller's human
-// view. Present-but-empty handles, oversized handles and handles with whitespace are 400 so a
-// typo cannot silently fall back to the human view.
-func parseConversationForAgent(raw string) (string, error) {
+// parseConversationAgentHandle normalizes an optional agent handle query parameter (for_agent or
+// from_agent): trimmed, lowercase, one leading '@' stripped. Absent means no filter. A
+// present-but-empty, oversized or whitespace-containing handle is 400
+// "<param> must be an agent handle" so a typo cannot silently widen or narrow the result set.
+func parseConversationAgentHandle(param, raw string) (string, error) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
 		return "", nil
 	}
 	h := strings.ToLower(strings.TrimPrefix(raw, "@"))
-	if h == "" || len(h) > 64 || strings.ContainsAny(h, " \t\r\n") {
-		return "", domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "for_agent must be an agent handle", nil)
+	if h == "" || len(h) > conversationAgentHandleMaxBytes || strings.ContainsAny(h, " \t\r\n") {
+		return "", domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, param+" must be an agent handle", nil)
 	}
 	return h, nil
+}
+
+// parseConversationSearchSender parses the optional from_agent (message sender) filter with the
+// same handle rules as for_agent: trimmed, lowercase, leading '@' stripped, <=64 bytes, no
+// whitespace; anything else is 400 "from_agent must be an agent handle". Empty = no filter.
+func parseConversationSearchSender(raw string) (string, error) {
+	return parseConversationAgentHandle("from_agent", raw)
+}
+
+// parseConversationForAgent parses the optional for_agent view of the message list / task list:
+// an active agent handle (optional leading @, case-insensitive). Absent means the caller's human
+// view. Present-but-empty handles, oversized handles and handles with whitespace are 400 so a
+// typo cannot silently fall back to the human view.
+func parseConversationForAgent(raw string) (string, error) {
+	return parseConversationAgentHandle("for_agent", raw)
 }
 
 func (r *Router) searchConversationMessages(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
@@ -1552,7 +1565,11 @@ func (r *Router) searchConversationMessages(w http.ResponseWriter, req *http.Req
 		domain.WriteError(w, pc.RequestID, kerr)
 		return
 	}
-	fromAgent := parseConversationSearchSender(q.Get("from_agent"))
+	fromAgent, fromErr := parseConversationSearchSender(q.Get("from_agent"))
+	if fromErr != nil {
+		domain.WriteError(w, pc.RequestID, fromErr)
+		return
+	}
 	messages := make([]conversationMessage, 0)
 	hasMore := false
 	nextCursor := ""
@@ -1661,7 +1678,11 @@ func (r *Router) searchAllConversationMessages(w http.ResponseWriter, req *http.
 		domain.WriteError(w, pc.RequestID, kerr)
 		return
 	}
-	fromAgent := parseConversationSearchSender(q.Get("from_agent"))
+	fromAgent, fromErr := parseConversationSearchSender(q.Get("from_agent"))
+	if fromErr != nil {
+		domain.WriteError(w, pc.RequestID, fromErr)
+		return
+	}
 	convFilter, err := parseConversationSearchFilter(q["conversation_ids"])
 	if err != nil {
 		domain.WriteError(w, pc.RequestID, err)
@@ -2860,7 +2881,11 @@ func (r *Router) listConversationTasks(w http.ResponseWriter, req *http.Request,
 		domain.WriteError(w, pc.RequestID, berr)
 		return
 	}
-	forAgent := parseConversationSearchSender(q.Get("for_agent"))
+	forAgent, forErr := parseConversationForAgent(q.Get("for_agent"))
+	if forErr != nil {
+		domain.WriteError(w, pc.RequestID, forErr)
+		return
+	}
 	tasks := make([]conversationMessage, 0)
 	hasMore := false
 	nextCursor := ""

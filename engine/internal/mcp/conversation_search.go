@@ -27,7 +27,7 @@ func conversationSearchTool() ToolDef {
 		Profile: "reader",
 		Toolset: "rooms",
 		Description: "Use to find earlier Agent Desk messages by keyword (case-insensitive substring of the body) instead of paging whole threads. " +
-			"Pass q (required; at most 200 characters, longer is rejected with 400); optional conversation_id or room narrows to one conversation you belong to, conversation_ids (array of up to 50 conversation UUIDs, only conversations you belong to) narrows an all-conversations search and cannot be combined with conversation_id/room, for_agent scopes to conversations where that agent is a member (conversation membership only), kind filters message kind (chat|handoff|decision|question|status|review|dispatch|result|checkpoint), from_agent filters the message sender handle (case-insensitive, e.g. @claude or claude; human messages have no sender), before=<message_id> pages older matches, limit is 1..50 (default 20). " +
+			"Pass q (required; at most 200 characters, longer is rejected with 400); optional conversation_id or room narrows to one conversation you belong to, conversation_ids (array of up to 50 conversation UUIDs, only conversations you belong to) narrows an all-conversations search and cannot be combined with conversation_id/room, for_agent scopes to conversations where that agent is a member (conversation membership only), kind filters message kind (chat|handoff|decision|question|status|review|dispatch|result|checkpoint), from_agent filters the message sender handle (case-insensitive, e.g. @claude or claude; human messages have no sender), before=<message_id> pages older matches, limit is 1..50 (default 20). for_agent and from_agent must be an agent handle (optional leading @, <=64 bytes, no whitespace; anything else is rejected with 400 `for_agent must be an agent handle` / `from_agent must be an agent handle`). " +
 			"Retracted/compacted messages and deleted conversations are excluded; bodies are truncated to max_body_chars (1..4000, default 480; anything else is rejected with 400; full=true lifts it).",
 		InputSchema: map[string]any{
 			"type": "object",
@@ -135,12 +135,18 @@ func (s *Server) handleConversationSearch(ctx context.Context, pc *domain.Princi
 	if in.Full {
 		maxBody = 0
 	}
-	forAgent := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(in.ForAgent), "@"))
+	forAgent, forAgentErr := parseMCPAgentHandle("for_agent", in.ForAgent)
+	if forAgentErr != nil {
+		return nil, forAgentErr
+	}
 	kind := strings.ToLower(strings.TrimSpace(in.Kind))
 	if kind != "" && !conversationSearchMessageKinds[kind] {
 		return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "kind must be chat, handoff, decision, question, status, review, dispatch, result, or checkpoint", nil)
 	}
-	fromAgent := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(in.FromAgent), "@"))
+	fromAgent, fromAgentErr := parseMCPAgentHandle("from_agent", in.FromAgent)
+	if fromAgentErr != nil {
+		return nil, fromAgentErr
+	}
 	before := strings.TrimSpace(in.Before)
 	convRaw := strings.TrimSpace(in.ConversationID)
 	roomRaw := strings.TrimSpace(in.Room)

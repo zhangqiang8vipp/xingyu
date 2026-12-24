@@ -65,6 +65,26 @@ func parseMCPBoundedText(name, rawValue string, maxRunes int) (string, error) {
 	return v, nil
 }
 
+// mcpAgentHandleMaxBytes bounds agent handles accepted by MCP conversation tools: 64 bytes after
+// trimming and stripping one leading '@' (same rule as REST for_agent/from_agent).
+const mcpAgentHandleMaxBytes = 64
+
+// parseMCPAgentHandle normalizes an optional agent handle argument (for_agent membership scope
+// or from_agent sender filter): trimmed, lowercase, one leading '@' stripped. Empty means "not
+// provided". Non-empty values longer than 64 bytes or containing whitespace are rejected with
+// 400 "<param> must be an agent handle" before any DB access.
+func parseMCPAgentHandle(param, raw string) (string, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return "", nil
+	}
+	h := strings.ToLower(strings.TrimPrefix(raw, "@"))
+	if h == "" || len(h) > mcpAgentHandleMaxBytes || strings.ContainsAny(h, " \t\r\n") {
+		return "", domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, param+" must be an agent handle", nil)
+	}
+	return h, nil
+}
+
 // parseMCPLimit validates an optional limit argument strictly: omitted (nil) falls back to def;
 // an explicit value must be between 1 and max, otherwise 400
 // limit must be between 1 and <max> before any DB access.

@@ -142,10 +142,13 @@ func (s *Server) handleConversationTask(ctx context.Context, pc *domain.Principa
 			beforeID = id
 		}
 	}
+	agent, agentErr := parseMCPAgentHandle("for_agent", in.ForAgent)
+	if agentErr != nil {
+		return nil, agentErr
+	}
 	if s.appPool == nil {
 		return nil, domain.NewError(http.StatusServiceUnavailable, domain.ErrInternal, "db unavailable", nil)
 	}
-	agent := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(in.ForAgent), "@"))
 	result := map[string]any{}
 	eventKind := ""
 	var eventAt time.Time

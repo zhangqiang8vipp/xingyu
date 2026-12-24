@@ -52,8 +52,12 @@ func parseConversationListArgs(raw json.RawMessage) (conversationListInput, erro
 	if err != nil {
 		return conversationListInput{}, err
 	}
+	forAgent, forAgentErr := parseMCPAgentHandle("for_agent", in.ForAgent)
+	if forAgentErr != nil {
+		return conversationListInput{}, forAgentErr
+	}
 	out := conversationListInput{
-		ForAgent:  strings.ToLower(strings.TrimPrefix(strings.TrimSpace(in.ForAgent), "@")),
+		ForAgent:  forAgent,
 		Kind:      strings.ToLower(strings.TrimSpace(in.Kind)),
 		ProjectID: strings.TrimSpace(in.ProjectID),
 		Query:     strings.TrimSpace(in.Q),

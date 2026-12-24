@@ -65,7 +65,9 @@ func TestConversationLimitOpenAPISummaries(t *testing.T) {
 		"List DM/group/room conversations (cursor paginated; kind, project_id, q at most 200 chars (400 if longer), pinned, limit 1..100 default 50, cursor)",
 		"only_open=true keeps open task cards; limit 1..100 default 50)",
 		"Search message bodies within a conversation (q required, at most 200 chars (400 if longer), before, limit 1..100 default 30",
-		"from_agent sender filter, before, limit 1..100 default 30)",
+		"from_agent sender filter (agent handle: optional leading @, at most 64 bytes, no whitespace, else 400), before, limit 1..100 default 30)",
+		"from_agent sender filter (agent handle: optional leading @, at most 64 bytes, no whitespace, else 400 from_agent must be an agent handle))",
+		"for_agent addressed/mentioned agent filter (agent handle: optional leading @, at most 64 bytes, no whitespace, else 400 for_agent must be an agent handle), before=",
 	} {
 		if !strings.Contains(spec, want) {
 			t.Fatalf("OpenAPI spec missing summary fragment %q", want)

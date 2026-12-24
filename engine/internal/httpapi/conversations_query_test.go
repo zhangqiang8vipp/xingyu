@@ -51,3 +51,31 @@ func TestListConversationsRejectsOverlongQuery(t *testing.T) {
 		t.Fatalf("overlong q: code=%d body=%s, want 400 q must be at most 200 characters", rec.Code, rec.Body.String())
 	}
 }
+
+// REST search and task-list handlers validate agent handles (from_agent / for_agent) before
+// touching the database: whitespace, bare "@" and >64-byte values are clean 400s, not SQL filters.
+func TestConversationAgentHandleRejectsBadQueries(t *testing.T) {
+	r := &Router{}
+	pc := templateTestPC("knowledge:read")
+	over := strings.Repeat("a", 65)
+	cases := []struct {
+		name   string
+		path   string
+		handle func(http.ResponseWriter, *http.Request, *domain.PrincipalContext)
+		want   string
+	}{
+		{"search in conversation from_agent", "/api/v1/conversations/c1/messages/search?q=deploy&from_agent=a+b", r.searchConversationMessages, "from_agent must be an agent handle"},
+		{"cross-conversation search from_agent", "/api/v1/conversations/messages/search?q=deploy&from_agent=" + over, r.searchAllConversationMessages, "from_agent must be an agent handle"},
+		{"task list for_agent", "/api/v1/conversations/c1/tasks?for_agent=%40", r.listConversationTasks, "for_agent must be an agent handle"},
+		{"task list for_agent overlong", "/api/v1/conversations/c1/tasks?for_agent=" + over, r.listConversationTasks, "for_agent must be an agent handle"},
+	}
+	for _, tc := range cases {
+		req := httptest.NewRequest("GET", tc.path, nil)
+		req.SetPathValue("id", "c1")
+		rec := httptest.NewRecorder()
+		tc.handle(rec, req, pc)
+		if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), tc.want) {
+			t.Errorf("%s: code=%d body=%s, want 400 %q", tc.name, rec.Code, rec.Body.String(), tc.want)
+		}
+	}
+}
