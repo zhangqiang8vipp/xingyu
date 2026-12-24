@@ -57,6 +57,13 @@
     .pill.ok { color: var(--ok); border-color: rgba(21, 128, 61, 0.35); }
     .pill.warn { color: var(--warn); border-color: rgba(180, 83, 9, 0.35); }
     .pill.err { color: var(--err); border-color: rgba(185, 28, 28, 0.35); }
+    button.pill {
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 12px;
+      background: transparent;
+    }
+    button.pill:hover { filter: brightness(0.95); }
     .grid {
       display: grid;
       grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
@@ -108,7 +115,10 @@
   <div class="card">
     <div class="row head">
       <div class="title">XINGYU 作战室门铃（MCP App）</div>
-      <span id="statusPill" class="pill">未连接</span>
+      <div class="row">
+        <span id="modeBadge" class="pill warn">总机模式（仅提醒）</span>
+        <span id="statusPill" class="pill">未连接</span>
+      </div>
     </div>
     <div class="grid">
       <label>SSE 流地址
@@ -132,6 +142,7 @@
       </div>
       <div class="row">
         <label class="check"><input id="autoWake" type="checkbox" checked />自动调 <code>ui/message</code> 唤醒</label>
+        <label class="check"><input id="switchboardMode" type="checkbox" checked />总机模式（仅提醒不拉全文，防串上下文）</label>
         <label class="check"><input id="onlyDirect" type="checkbox" checked />仅 @我（忽略纯广播/close）</label>
         <label class="check"><input id="stopOnClose" type="checkbox" checked />仅单房模式收官停表</label>
       </div>
@@ -155,7 +166,7 @@
       <span class="pill" id="roomStatePill">room: active</span>
     </div>
     <div id="log" class="log">
-      <div class="empty">Room 留空即自动监听全部房间（无需手动切换），填写 PAT 后点击「连接并监听」。PAT 仅通过 Authorization 请求头发送，不写入 URL 或浏览器存储。</div>
+      <div class="empty">总机模式（默认）：Room 留空即可自动发现全部活跃房间并仅发送门牌提醒，避免多项目全文混入同一窗口。如需深度处理某个项目，请另开新窗口锁定对应 Room 并取消勾选「总机模式」。PAT 仅通过 Authorization 请求头发送，不写入 URL 或浏览器存储。</div>
     </div>
   </div>
 
@@ -177,8 +188,10 @@
       const testWakeBtn = el("testWakeBtn");
       const clearBtn = el("clearBtn");
       const autoWakeBox = el("autoWake");
+      const switchboardBox = el("switchboardMode");
       const onlyDirectBox = el("onlyDirect");
       const stopOnCloseBox = el("stopOnClose");
+      const modeBadge = el("modeBadge");
       const statusPill = el("statusPill");
       const roomStatePill = el("roomStatePill");
       const roomsCountPill = el("roomsCountPill");
@@ -313,6 +326,51 @@
         return out;
       }
 
+      function isSwitchboardActive() {
+        const rooms = parseRoomList(roomInput.value);
+        // 留空或多房监听时强制按总机语义防串上下文；单房时可按开关决定是否仅提醒。
+        return switchboardBox.checked || rooms.length !== 1;
+      }
+
+      function updateModeBadge() {
+        const rooms = parseRoomList(roomInput.value);
+        if (rooms.length === 1 && !switchboardBox.checked) {
+          setPill(modeBadge, "专属单房（#" + rooms[0] + "）", "ok");
+        } else if (rooms.length === 1 && switchboardBox.checked) {
+          setPill(modeBadge, "单房门铃（#" + rooms[0] + " · 仅提醒）", "warn");
+        } else if (rooms.length > 1) {
+          setPill(modeBadge, "总机模式（" + rooms.length + " 房 · 仅提醒）", "warn");
+        } else {
+          setPill(modeBadge, "总机模式（全部房间 · 仅提醒）", "warn");
+        }
+      }
+
+      function formatRecipients(data) {
+        const seen = new Set();
+        const out = [];
+        const add = (raw) => {
+          const name = normalizeAgent(raw);
+          if (!name || seen.has(name)) return;
+          seen.add(name);
+          out.push("@" + name);
+        };
+        if (Array.isArray(data && data.to_agents)) {
+          for (const v of data.to_agents) add(v);
+        }
+        const single = String(data && data.to_agent || "").trim();
+        if (single) {
+          for (const part of single.split(/[,，\s]+/)) add(part);
+        }
+        if (Array.isArray(data && data.mentions)) {
+          for (const v of data.mentions) add(v);
+        }
+        return out.length ? out.join(", ") : "广播";
+      }
+
+      function oneLinePreview(raw, maxLen) {
+        return String(raw || "").replace(/\s+/g, " ").trim().slice(0, maxLen);
+      }
+
       function enqueueWake(summary, room) {
         pendingWakes.push({ room: String(room || "").trim(), text: summary });
         updateStats();
@@ -329,15 +387,17 @@
           const batch = pendingWakes.splice(0, pendingWakes.length);
           const agent = normalizeAgent(agentInput.value);
           const rooms = Array.from(new Set(batch.map((b) => b.room).filter(Boolean)));
+          const switchboard = isSwitchboardActive();
           let text;
           if (batch.length === 1) {
             text = batch[0].text;
-          } else if (rooms.length === 1) {
-            text = "[XINGYU] #" + rooms[0] + " 收到 " + batch.length + " 条新消息，请调用 room_read(room=\"" + rooms[0] + "\", for_agent=\"" + agent + "\", unread=true, mark_read=true) 拉取全文：\n"
-              + batch.map((b) => b.text).join("\n---\n");
+          } else if (switchboard || rooms.length > 1) {
+            const roomTags = rooms.map((r) => "#" + r).join(", ") || "未指定房间";
+            text = "[XINGYU 总机] 收到 " + batch.length + " 条新提醒（" + roomTags + "）：\n"
+              + batch.map((b) => b.text).join("\n---\n")
+              + "\n请勿在本窗口拉取多房间全文；如需处理请另开专属窗口并锁定对应 Room 后再调用 room_read。";
           } else {
-            const roomCalls = rooms.map((r) => "room_read(room=\"" + r + "\", for_agent=\"" + agent + "\", unread=true, mark_read=true)").join("、");
-            text = "[XINGYU] 多房间（" + rooms.map((r) => "#" + r).join(", ") + "）收到 " + batch.length + " 条新消息，请分别调用 " + (roomCalls || "room_read") + " 拉取全文：\n"
+            text = "[XINGYU] #" + rooms[0] + " 收到 " + batch.length + " 条新消息，请调用 room_read(room=\"" + rooms[0] + "\", for_agent=\"" + agent + "\", unread=true, mark_read=true) 拉取全文：\n"
               + batch.map((b) => b.text).join("\n---\n");
           }
           lastWakeAt = Date.now();
@@ -379,8 +439,15 @@
         const from = data.from_agent || "agent";
         const kind = data.kind || "status";
         const msgId = data.message_id || "";
+        const recipients = formatRecipients(data);
+        if (isSwitchboardActive()) {
+          const preview = oneLinePreview(data.body_preview || data.body || "", 100);
+          return "[XINGYU 总机 · @" + agent + "] #" + room + " · " + from + " → " + recipients + " (" + kind + (msgId ? ", id=" + msgId : "") + ")\n"
+            + (preview ? "摘要：" + preview + "\n" : "")
+            + "请勿在本窗口拉取全文；如需处理，请在独立窗口固定 Room=\"" + room + "\" 后调用 room_read(room=\"" + room + "\", for_agent=\"" + agent + "\", unread=true, mark_read=true)。";
+        }
         const preview = String(data.body_preview || data.body || "").slice(0, 240);
-        return "[XINGYU @" + agent + "] #" + room + " " + from + " (" + kind + ", id=" + msgId + ")\n"
+        return "[XINGYU @" + agent + "] #" + room + " " + from + " → " + recipients + " (" + kind + ", id=" + msgId + ")\n"
           + (preview ? preview + "\n" : "")
           + "请调用 room_read(room=\"" + room + "\", for_agent=\"" + agent + "\", unread=true, mark_read=true) 处理最新消息。";
       }
@@ -401,7 +468,8 @@
           return;
         }
         for (const info of entries) {
-          const p = document.createElement("span");
+          const p = document.createElement("button");
+          p.type = "button";
           const cls = info.status === "active" ? "ok" : "warn";
           p.className = "pill " + cls;
           const parts = ["#" + info.room, info.status];
@@ -409,6 +477,19 @@
           if (info.openBlockers > 0) parts.push("阻塞 " + info.openBlockers);
           if (info.isNew) parts.push("NEW");
           p.textContent = parts.join(" · ");
+          p.title = running
+            ? "监听中：建议另开新窗口并填入 Room=" + info.room
+            : "点击将 Room 设为 " + info.room + "（单房专属窗口）";
+          p.addEventListener("click", () => {
+            if (running) {
+              appendLog("房间隔离提示 #" + info.room, "为避免污染总机窗口上下文，建议另开新对话窗口，将 Room 填为 " + info.room + " 并取消勾选「总机模式」。若要在本窗口切换，请先点击「停止监听」。", "isolate");
+              return;
+            }
+            roomInput.value = info.room;
+            switchboardBox.checked = false;
+            updateModeBadge();
+            appendLog("已切换为专属单房草稿 #" + info.room, "已自动取消「总机模式」，填写 PAT 后点击「连接并监听」即可专注该房间。", "isolate");
+          });
           roomsList.appendChild(p);
         }
       }
@@ -485,9 +566,18 @@
             appendLog("自动发现完成", "已纳入 " + discoveredRooms.size + " 个活跃房间，其中 " + unreadRooms.length + " 个有未读", "discover");
             if (unreadRooms.length > 0 && autoWakeBox.checked) {
               const agent = normalizeAgent(agentInput.value);
-              const lines = unreadRooms.map((u) => "- #" + u.room + "（未读 " + u.unread + (u.openBlockers > 0 ? "，阻塞 " + u.openBlockers : "") + "）→ room_read(room=\"" + u.room + "\", for_agent=\"" + agent + "\", unread=true, mark_read=true)");
-              const summary = "[XINGYU] 建连自动发现 " + unreadRooms.length + " 个存量房间有未读消息：\n" + lines.join("\n");
-              enqueueWake(summary, unreadRooms[0].room);
+              const switchboard = isSwitchboardActive();
+              if (switchboard) {
+                const lines = unreadRooms.map((u) => "- #" + u.room + "（未读 " + u.unread + (u.openBlockers > 0 ? "，阻塞 " + u.openBlockers : "") + "）");
+                const summary = "[XINGYU 总机提醒] 建连自动发现 " + unreadRooms.length + " 个存量房间有未读消息：\n"
+                  + lines.join("\n")
+                  + "\n请勿在本窗口拉取多房间全文；如需处理请另开独立窗口，锁定对应 Room 后再调用 room_read。";
+                enqueueWake(summary, unreadRooms[0].room);
+              } else {
+                const lines = unreadRooms.map((u) => "- #" + u.room + "（未读 " + u.unread + (u.openBlockers > 0 ? "，阻塞 " + u.openBlockers : "") + "）→ room_read(room=\"" + u.room + "\", for_agent=\"" + agent + "\", unread=true, mark_read=true)");
+                const summary = "[XINGYU] 建连自动发现 " + unreadRooms.length + " 个存量房间有未读消息：\n" + lines.join("\n");
+                enqueueWake(summary, unreadRooms[0].room);
+              }
             }
           }
         } catch (err) {
@@ -515,10 +605,14 @@
             upsertDiscoveredRoom(label, { status: "active", isNew: true, lastAt: new Date().toISOString() });
             appendLog("自动加入新会话 #" + label, "已将 " + myAgent + " 加入成员列表", "conversation.member");
             if (autoWakeBox.checked) {
-              const call = evRoom
-                ? "room_read(room=\"" + evRoom + "\", for_agent=\"" + myAgent + "\", unread=true, mark_read=true)"
-                : "conversation_read(conversation_id=\"" + convId + "\", for_agent=\"" + myAgent + "\", unread=true, mark_read=true)";
-              enqueueWake("[XINGYU @" + myAgent + "] 已自动加入新会话 " + label + "，请调用 " + call + " 查看上下文。", label);
+              if (isSwitchboardActive()) {
+                enqueueWake("[XINGYU 总机 · @" + myAgent + "] 已自动加入新会话 #" + label + "。请勿在本窗口拉取全文；如需处理请在独立窗口固定 Room=\"" + label + "\" 后查看。", label);
+              } else {
+                const call = evRoom
+                  ? "room_read(room=\"" + evRoom + "\", for_agent=\"" + myAgent + "\", unread=true, mark_read=true)"
+                  : "conversation_read(conversation_id=\"" + convId + "\", for_agent=\"" + myAgent + "\", unread=true, mark_read=true)";
+                enqueueWake("[XINGYU @" + myAgent + "] 已自动加入新会话 " + label + "，请调用 " + call + " 查看上下文。", label);
+              }
             }
           }
           return;
@@ -552,14 +646,15 @@
           return;
         }
         const kind = String(data.kind || "msg");
+        const recipients = formatRecipients(data);
         if (onlyDirectBox.checked && (!isAddressedDirectly(data, myAgent) || kind === "close")) {
-          appendLog((roomTag ? roomTag + " " : "") + from + " (" + kind + ", 已跳过广播/收官)", String(data.body_preview || "").slice(0, 120), eventType);
+          appendLog((roomTag ? roomTag + " " : "") + from + " → " + recipients + " (" + kind + ", 已跳过广播/收官)", String(data.body_preview || "").slice(0, 120), eventType);
           return;
         }
         if (isNewRoom) {
-          appendLog("自动发现并加入 " + roomTag, "首条消息来自 " + from, "discover");
+          appendLog("自动发现并加入 " + roomTag, "首条消息来自 " + from + " → " + recipients, "discover");
         }
-        appendLog((roomTag ? roomTag + " " : "") + from + " (" + kind + ")", String(data.body_preview || ""), eventType + (msgId ? " · " + msgId.slice(0, 8) : ""));
+        appendLog((roomTag ? roomTag + " " : "") + from + " → " + recipients + " (" + kind + ")", String(data.body_preview || ""), eventType + (msgId ? " · " + msgId.slice(0, 8) : ""));
         if (autoWakeBox.checked) {
           enqueueWake(buildWakeText(data), evRoom);
         }
@@ -696,10 +791,13 @@
         if (running) stopStream("已停止", "");
         else startStream();
       });
+      roomInput.addEventListener("input", updateModeBadge);
+      switchboardBox.addEventListener("change", updateModeBadge);
       testWakeBtn.addEventListener("click", () => {
         const room = parseRoomList(roomInput.value)[0] || "all";
         const agent = normalizeAgent(agentInput.value) || "doubao-app";
-        enqueueWake("[XINGYU TEST] 门铃连通测试（room=" + room + ", for_agent=" + agent + "）", room);
+        const prefix = isSwitchboardActive() ? "[XINGYU 总机测试]" : "[XINGYU TEST]";
+        enqueueWake(prefix + " 门铃连通测试（room=" + room + ", for_agent=" + agent + "）", room);
       });
       clearBtn.addEventListener("click", () => {
         logBox.replaceChildren();
@@ -709,6 +807,7 @@
         logBox.appendChild(d);
       });
 
+      updateModeBadge();
       initHostHandshake();
     })();
   </script>

@@ -811,7 +811,7 @@ def build_official_cli_cmd(
     if agent == "codebuddy":
         return xy_adapters.build_codebuddy_dispatch_cmd(
             prompt,
-            cli_path=base[0],
+            cli_path=base[-1],
             bg=False,
             model=m,
             channels=["server:xingyu"] if os.environ.get("CODEBUDDY_ENABLE_CHANNELS") == "1" else None,
@@ -1342,6 +1342,8 @@ def invoke_acp_agent(
     env["XINGYU_ROOM"] = room
     env["XINGYU_AGENT"] = agent
     env["XINGYU_REPO_ROOT"] = str(repo_root)
+    if agent.strip().lower() == "codebuddy":
+        env.setdefault("CODEBUDDY_FORCE_LITE_WB_BUNDLE", "1")
 
     approval_cfg = None
     if url and pat and conversation_id and task_id:
@@ -1600,6 +1602,8 @@ def invoke_native_agent(
     env["XINGYU_ROOM"] = room
     env["XINGYU_AGENT"] = agent
     env["XINGYU_REPO_ROOT"] = str(repo_root)
+    if agent.strip().lower() == "codebuddy":
+        env.setdefault("CODEBUDDY_FORCE_LITE_WB_BUNDLE", "1")
     use_stdin_prompt = uses_stdin_prompt(agent, wrapped_prompt)
     started = time.time()
     proc: subprocess.Popen[str] | None = None
