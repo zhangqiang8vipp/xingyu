@@ -40,6 +40,14 @@ const supersedeRetractUpdateSQL = `
 	WHERE id = $1 AND room = $3
 `
 
+// room_post / conversation_send input bounds (master plan §147): mirror the REST send limits
+// (body at most 64000 bytes) and cap the assembled metadata at 64 KiB so an MCP post cannot store
+// a near-4 MiB row through the 4 MiB /mcp request cap. Both are checked before DB access.
+const (
+	roomPostBodyMaxBytes     = 64000
+	roomPostMetadataMaxBytes = 64 * 1024
+)
+
 func normalizeRoom(room string) string {
 	r := strings.TrimSpace(room)
 	if r == "" {
@@ -144,6 +152,9 @@ func (s *Server) handleRoomPost(ctx context.Context, pc *domain.PrincipalContext
 	if body == "" {
 		return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "body is required", nil)
 	}
+	if len(body) > roomPostBodyMaxBytes {
+		return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "body too long", nil)
+	}
 	clientMsgID, cerr := mcpNormalizeClientMsgID(in.ClientMsgID)
 	if cerr != nil {
 		return nil, cerr
@@ -210,19 +221,6 @@ func (s *Server) handleRoomPost(ctx context.Context, pc *domain.PrincipalContext
 	default:
 		return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "kind must be handoff, decision, question, status, review, dispatch, result, checkpoint, or chat", nil)
 	}
-	if s.appPool == nil {
-		return nil, domain.NewError(http.StatusServiceUnavailable, domain.ErrInternal, "db unavailable", nil)
-	}
-	if err := s.authorizeRoom(ctx, pc, room); err != nil {
-		return nil, err
-	}
-
-	var docPtr *uuid.UUID
-	if strings.TrimSpace(in.DocumentID) != "" {
-		if d, err := s.resolveDocByAnyID(ctx, pc, in.DocumentID); err == nil {
-			docPtr = &d.ID
-		}
-	}
 	meta := in.Metadata
 	if meta == nil {
 		meta = map[string]any{}
@@ -270,6 +268,21 @@ func (s *Server) handleRoomPost(ctx context.Context, pc *domain.PrincipalContext
 		meta["sources"] = srcs
 	}
 	metaJSON, _ := json.Marshal(meta)
+	if len(metaJSON) > roomPostMetadataMaxBytes {
+		return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "metadata is too large (max 65536 bytes)", nil)
+	}
+	if s.appPool == nil {
+		return nil, domain.NewError(http.StatusServiceUnavailable, domain.ErrInternal, "db unavailable", nil)
+	}
+	if err := s.authorizeRoom(ctx, pc, room); err != nil {
+		return nil, err
+	}
+	var docPtr *uuid.UUID
+	if strings.TrimSpace(in.DocumentID) != "" {
+		if d, err := s.resolveDocByAnyID(ctx, pc, in.DocumentID); err == nil {
+			docPtr = &d.ID
+		}
+	}
 
 	type relayCandidate struct {
 		NodeID     string         `json:"node_id"`
