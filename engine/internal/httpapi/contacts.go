@@ -939,6 +939,7 @@ func (r *Router) directoryOverview(w http.ResponseWriter, req *http.Request, pc 
 	dirHumans, humansHasMore, humansNextCursor := humanPage.humans, humanPage.hasMore, humanPage.nextCursor
 
 	orgs := make([]directoryOrgOverview, 0)
+	orgTreeTruncated := false
 	humans := make([]directoryHumanOverview, 0, len(dirHumans))
 	agentsOut := make([]*agentProfileRow, 0)
 	relaysOut := make([]directoryRelayOverview, 0)
@@ -1029,12 +1030,14 @@ func (r *Router) directoryOverview(w http.ResponseWriter, req *http.Request, pc 
 		}
 
 		// Load organizations, units, teams, and members.
+		orgBudget := newOrgTreeRowBudget(directoryOverviewOrgTreeMax)
 		oq, err := tx.Query(req.Context(), `
 			SELECT id::text, name, slug, COALESCE(description, '')
 			FROM organizations
 			WHERE tenant_id = $1
-			ORDER BY created_at ASC
-		`, pc.TenantID)
+			ORDER BY created_at ASC, id ASC
+			LIMIT $2
+		`, pc.TenantID, directoryOverviewOrgTreeMax+1)
 		if err != nil {
 			if isUndefinedTableErr(err) {
 				return nil
@@ -1043,6 +1046,9 @@ func (r *Router) directoryOverview(w http.ResponseWriter, req *http.Request, pc 
 		}
 		orgIdx := map[string]int{}
 		for oq.Next() {
+			if !orgBudget.accept() {
+				break
+			}
 			var o directoryOrgOverview
 			if oq.Scan(&o.ID, &o.Name, &o.Slug, &o.Description) == nil {
 				o.Units = []directoryOrgUnit{}
@@ -1055,14 +1061,19 @@ func (r *Router) directoryOverview(w http.ResponseWriter, req *http.Request, pc 
 		oq.Close()
 
 		unitNameByID := map[string]string{}
+		unitBudget := newOrgTreeRowBudget(directoryOverviewOrgTreeMax)
 		uq, err := tx.Query(req.Context(), `
 			SELECT id::text, organization_id::text, parent_unit_id::text, name, COALESCE(description, '')
 			FROM organization_units
 			WHERE tenant_id = $1
-			ORDER BY created_at ASC
-		`, pc.TenantID)
+			ORDER BY created_at ASC, id ASC
+			LIMIT $2
+		`, pc.TenantID, directoryOverviewOrgTreeMax+1)
 		if err == nil {
 			for uq.Next() {
+				if !unitBudget.accept() {
+					break
+				}
 				var u directoryOrgUnit
 				var oid string
 				if uq.Scan(&u.ID, &oid, &u.ParentUnitID, &u.Name, &u.Description) == nil {
@@ -1076,14 +1087,19 @@ func (r *Router) directoryOverview(w http.ResponseWriter, req *http.Request, pc 
 		}
 
 		teamNameByID := map[string]string{}
+		teamBudget := newOrgTreeRowBudget(directoryOverviewOrgTreeMax)
 		tq, err := tx.Query(req.Context(), `
 			SELECT id::text, organization_id::text, unit_id::text, name, COALESCE(description, '')
 			FROM organization_teams
 			WHERE tenant_id = $1
-			ORDER BY created_at ASC
-		`, pc.TenantID)
+			ORDER BY created_at ASC, id ASC
+			LIMIT $2
+		`, pc.TenantID, directoryOverviewOrgTreeMax+1)
 		if err == nil {
 			for tq.Next() {
+				if !teamBudget.accept() {
+					break
+				}
 				var t directoryOrgTeam
 				var oid string
 				if tq.Scan(&t.ID, &oid, &t.UnitID, &t.Name, &t.Description) == nil {
@@ -1096,14 +1112,19 @@ func (r *Router) directoryOverview(w http.ResponseWriter, req *http.Request, pc 
 			tq.Close()
 		}
 
+		memberBudget := newOrgTreeRowBudget(directoryOverviewOrgTreeMax)
 		mq, err := tx.Query(req.Context(), `
 			SELECT id::text, organization_id::text, unit_id::text, team_id::text, email, display_name, role, status
 			FROM organization_members
 			WHERE tenant_id = $1
-			ORDER BY created_at ASC
-		`, pc.TenantID)
+			ORDER BY created_at ASC, id ASC
+			LIMIT $2
+		`, pc.TenantID, directoryOverviewOrgTreeMax+1)
 		if err == nil {
 			for mq.Next() {
+				if !memberBudget.accept() {
+					break
+				}
 				var m directoryOrgMember
 				var oid string
 				if mq.Scan(&m.ID, &oid, &m.UnitID, &m.TeamID, &m.Email, &m.DisplayName, &m.Role, &m.Status) == nil {
@@ -1134,6 +1155,7 @@ func (r *Router) directoryOverview(w http.ResponseWriter, req *http.Request, pc 
 			}
 			mq.Close()
 		}
+		orgTreeTruncated = orgBudget.truncated || unitBudget.truncated || teamBudget.truncated || memberBudget.truncated
 		_ = humanByID
 		return nil
 	})
@@ -1168,13 +1190,14 @@ func (r *Router) directoryOverview(w http.ResponseWriter, req *http.Request, pc 
 		}
 	}
 	domain.WriteJSON(w, http.StatusOK, map[string]any{
-		"me_id":         me.String(),
-		"organizations": orgs,
-		"humans":        humans,
-		"agents":        agentsOut,
-		"relays":        relaysOut,
-		"has_more":      humansHasMore,
-		"next_cursor":   humansNextCursor,
+		"me_id":                   me.String(),
+		"organizations":           orgs,
+		"organizations_truncated": orgTreeTruncated,
+		"humans":                  humans,
+		"agents":                  agentsOut,
+		"relays":                  relaysOut,
+		"has_more":                humansHasMore,
+		"next_cursor":             humansNextCursor,
 		"counts": map[string]int{
 			"organizations": len(orgs),
 			"humans":        len(humans),
