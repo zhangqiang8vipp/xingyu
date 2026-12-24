@@ -487,6 +487,8 @@ func (r *Router) registerRoutes() {
 	r.mux.HandleFunc("POST /api/v1/conversations/{id}/tasks/claim", r.withAuth(r.batchClaimConversationTasks))
 	r.mux.HandleFunc("GET /api/v1/conversations/{id}/tasks/stats", r.withAuth(r.conversationTaskStats))
 	r.mux.HandleFunc("GET /api/v1/conversations/{id}/tasks/{messageID}/dispatches", r.withAuth(r.conversationTaskDispatches))
+	r.mux.HandleFunc("GET /api/v1/conversations/{id}/gates", r.withAuth(r.listConversationGates))
+	r.mux.HandleFunc("POST /api/v1/conversations/{id}/gates/{gateID}/resolve", r.withAuth(r.resolveConversationGate))
 	r.mux.HandleFunc("POST /api/v1/conversations/{id}/read", r.withAuth(r.conversationMarkRead))
 	r.mux.HandleFunc("DELETE /api/v1/conversations/{id}/read", r.withAuth(r.conversationMarkUnread))
 	r.mux.HandleFunc("PATCH /api/v1/conversations/{id}/preferences", r.withAuth(r.updateConversationPreferences))

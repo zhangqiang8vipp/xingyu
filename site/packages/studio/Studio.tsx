@@ -527,7 +527,7 @@ function Workspace({ host, account, english }: Props & { account: Account }) {
                     <Tasks
                       key={id}
                       tasks={tasks.data}
-                      {...{ host, id, refresh, t }}
+                      {...{ host, id, tick, refresh, t }}
                       locate={(m) => {
                         V(false);
                         F({ ...m });

@@ -1208,13 +1208,17 @@ def ensure_worktree(repo_dir: Path, room: str, session_name: str, agent: str) ->
     r_s, s_s, a_s = sanitize_slug(room), sanitize_slug(session_name), sanitize_slug(agent)
     wt_dir = wt_root / f"{r_s}-{s_s}-{a_s}"
     branch = f"agent/{r_s}/{s_s}/{a_s}"
-    if wt_dir.exists():
-        return wt_dir, branch
-    res = subprocess.run(["git", "worktree", "add", "-b", branch, str(wt_dir), "HEAD"], cwd=str(repo_dir), capture_output=True, text=True)
-    if res.returncode != 0:
-        res2 = subprocess.run(["git", "worktree", "add", str(wt_dir), branch], cwd=str(repo_dir), capture_output=True, text=True)
-        if res2.returncode != 0:
-            return repo_dir, f"(worktree-fallback: {res2.stderr.strip()[:80]})"
+    if not wt_dir.exists():
+        res = subprocess.run(["git", "worktree", "add", "-b", branch, str(wt_dir), "HEAD"], cwd=str(repo_dir), capture_output=True, text=True)
+        if res.returncode != 0:
+            res2 = subprocess.run(["git", "worktree", "add", str(wt_dir), branch], cwd=str(repo_dir), capture_output=True, text=True)
+            if res2.returncode != 0:
+                return repo_dir, f"(worktree-fallback: {res2.stderr.strip()[:80]})"
+    try:
+        import xingyu_worktree as xy_wt
+        xy_wt.link_shared_paths(repo_dir, wt_dir)
+    except Exception:
+        pass
     return wt_dir, branch
 
 

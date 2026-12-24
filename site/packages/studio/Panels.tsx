@@ -1,3 +1,4 @@
+import { isVirtualRoomId } from "./rooms";
 import { Body } from "./Markdown";
 import { useState, useEffect } from "react";
 import {
@@ -49,10 +50,22 @@ export function Face({ m, size = 32 }: { m?: ChatMember; size?: number }) {
   );
 }
 
+type ApprovalGate = {
+  id: string;
+  task_id: string;
+  question: string;
+  options: string[];
+  status: string;
+  task_from_agent?: string;
+  task_preview?: string;
+  created_at?: string;
+};
+
 export function Tasks({
   tasks,
   host,
   id,
+  tick = 0,
   refresh,
   locate,
   t,
@@ -60,6 +73,7 @@ export function Tasks({
   tasks: Page;
   host: Host;
   id: string;
+  tick?: number;
   refresh: () => void;
   locate: (m: ChatMessage) => void;
   t: T;
@@ -67,8 +81,29 @@ export function Tasks({
   const [filter, set] = useState(""),
     [busy, wait] = useState(false),
     [error, fail] = useState("");
+  const gates = useData<{ gates: ApprovalGate[] }>(
+    host,
+    id && !isVirtualRoomId(id) ? base(id) + "/gates?status=open&limit=20" : "",
+    tick,
+  );
+  const openGates = gates.data?.gates || [];
   const list = tasks.data || [],
     done = list.filter((m) => m.status === "done").length;
+  async function resolveGate(gate: ApprovalGate, resolution: string) {
+    wait(true);
+    fail("");
+    try {
+      await host.request(
+        base(id) + "/gates/" + enc(gate.id) + "/resolve",
+        { resolution },
+      );
+      refresh();
+    } catch (e) {
+      fail(errorText(e));
+    } finally {
+      wait(false);
+    }
+  }
   async function act(m: ChatMessage, action: string) {
     if (
       action === "retry" &&
@@ -109,6 +144,33 @@ export function Tasks({
         />
       </div>
       {error && <p role="alert">{error}</p>}
+      {openGates.length > 0 && (
+        <>
+          <h3>
+            {t("待你审批", "Pending approvals")} · {openGates.length}
+          </h3>
+          {openGates.map((g) => {
+            const opts = g.options?.length ? g.options : [t("允许一次", "Allow once"), t("拒绝", "Deny")];
+            return (
+              <article className="item9" key={g.id}>
+                <div className="row">
+                  <b className="grow cut">{g.task_from_agent || t("审批请求", "Approval")}</b>
+                  <small>{t("待确认", "Open")}</small>
+                </div>
+                <p>{g.question}</p>
+                {g.task_preview && <small>{g.task_preview}</small>}
+                <div className="row">
+                  {opts.map((opt) => (
+                    <button key={opt} disabled={busy} onClick={() => resolveGate(g, opt)}>
+                      {opt}
+                    </button>
+                  ))}
+                </div>
+              </article>
+            );
+          })}
+        </>
+      )}
       {!list.length && <small>{t("暂无任务", "No tasks yet")}</small>}
       {list
         .filter((m) =>
