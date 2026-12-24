@@ -124,6 +124,10 @@ func parseSignatureHeader(hdr string) map[string]string {
 
 // GetPublicOutbox returns an ActivityStreams OrderedCollection for an actor's outbox.
 func (s *Service) GetPublicOutbox(ctx context.Context, handle string) (map[string]any, error) {
+	handle, hErr := normalizePublicHandle(handle)
+	if hErr != nil {
+		return nil, hErr
+	}
 	var actorURI string
 	err := s.appPool.WithPublicReadTx(ctx, func(tx pgx.Tx) error {
 		return tx.QueryRow(ctx, `SELECT actor_uri FROM activitypub_actors WHERE preferred_username = $1 AND enabled = TRUE`, handle).Scan(&actorURI)
@@ -142,6 +146,10 @@ func (s *Service) GetPublicOutbox(ctx context.Context, handle string) (map[strin
 
 // ReceiveInboxActivity parses and records an inbound ActivityPub Follow/Like/Create activity.
 func (s *Service) ReceiveInboxActivity(ctx context.Context, handle string, rawBody []byte) (map[string]any, error) {
+	handle, hErr := normalizePublicHandle(handle)
+	if hErr != nil {
+		return nil, hErr
+	}
 	var act struct {
 		ID     string `json:"id"`
 		Type   string `json:"type"`

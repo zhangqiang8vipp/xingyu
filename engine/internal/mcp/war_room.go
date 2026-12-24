@@ -1291,14 +1291,22 @@ func normalizeRelayRooms(rooms []string) ([]string, error) {
 	return out, nil
 }
 
+// relayNodeIDMaxBytes, relayAgentNameMaxBytes and relayRoomsMetaMaxBytes bound the relay
+// heartbeat registration payload before it is written to agent_relay_nodes.
+const (
+	relayNodeIDMaxBytes    = 128
+	relayAgentNameMaxBytes = 128
+	relayRoomsMetaMaxBytes = 64 * 1024
+)
+
 // RelayHeartbeat registers or refreshes an active local relay machine's online status, mounted rooms, Git freshness, and CLI agents.
 func (s *Server) RelayHeartbeat(ctx context.Context, pc *domain.PrincipalContext, nodeID string, rooms, agents []string, roomsMeta map[string]any, worktreeMode, safeMode bool, status string) (map[string]any, error) {
-	if s.appPool == nil {
-		return nil, domain.NewError(http.StatusServiceUnavailable, domain.ErrInternal, "db unavailable", nil)
-	}
 	nid := strings.TrimSpace(nodeID)
 	if nid == "" {
 		return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "node_id is required", nil)
+	}
+	if len(nid) > relayNodeIDMaxBytes {
+		return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "node_id must be at most 128 bytes", nil)
 	}
 	st := strings.ToLower(strings.TrimSpace(status))
 	if st != "offline" {
@@ -1306,7 +1314,11 @@ func (s *Server) RelayHeartbeat(ctx context.Context, pc *domain.PrincipalContext
 	}
 	normAgents := make([]string, 0, len(agents))
 	for _, a := range agents {
-		if t := strings.ToLower(strings.TrimSpace(a)); t != "" {
+		t := strings.ToLower(strings.TrimSpace(a))
+		if len(t) > relayAgentNameMaxBytes {
+			return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "agent must be at most 128 bytes", nil)
+		}
+		if t != "" {
 			normAgents = append(normAgents, t)
 		}
 	}
@@ -1318,6 +1330,12 @@ func (s *Server) RelayHeartbeat(ctx context.Context, pc *domain.PrincipalContext
 		roomsMeta = map[string]any{}
 	}
 	metaJSON, _ := json.Marshal(roomsMeta)
+	if len(metaJSON) > relayRoomsMetaMaxBytes {
+		return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "rooms_meta must be at most 65536 bytes", nil)
+	}
+	if s.appPool == nil {
+		return nil, domain.NewError(http.StatusServiceUnavailable, domain.ErrInternal, "db unavailable", nil)
+	}
 	var seen time.Time
 	err := s.appPool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
 		return tx.QueryRow(ctx, `

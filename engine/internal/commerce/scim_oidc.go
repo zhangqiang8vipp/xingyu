@@ -117,8 +117,16 @@ func (s *Service) DeleteSCIMUser(ctx context.Context, tenantID, userID uuid.UUID
 	return tx.Commit(ctx)
 }
 
+// oidcRedirectURIMaxBytes bounds the optional redirect_uri query value accepted by the SSO login
+// redirect before the provider lookup happens.
+const oidcRedirectURIMaxBytes = 2048
+
 // BuildOIDCAuthURL generates a PKCE S256 OIDC authorization redirect URL for an SSO provider.
 func (s *Service) BuildOIDCAuthURL(ctx context.Context, providerID uuid.UUID, redirectURI string) (map[string]any, error) {
+	redirectURI = strings.TrimSpace(redirectURI)
+	if len(redirectURI) > oidcRedirectURIMaxBytes {
+		return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "redirect_uri must be at most 2048 bytes", nil)
+	}
 	var issuer, clientID, protocol string
 	err := s.adminPool.QueryRow(ctx, `
 		SELECT protocol, issuer_url, client_id FROM sso_providers WHERE id = $1 AND enabled = TRUE

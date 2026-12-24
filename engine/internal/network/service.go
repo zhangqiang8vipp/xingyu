@@ -22,10 +22,38 @@ import (
 	"github.com/xingyu/engine/internal/security"
 )
 
+// webFingerResourceMaxBytes bounds the public WebFinger ?resource= query value: acct: handles are
+// short usernames, so 256 bytes is generous while keeping the actor lookup bounded.
+const webFingerResourceMaxBytes = 256
+
+// publicActorHandleMaxBytes bounds ActivityPub actor handles from public path segments and
+// WebFinger lookups before they reach the activitypub_actors table.
+const publicActorHandleMaxBytes = 128
+
 type Service struct {
 	appPool       *db.Pool
 	httpClient    *http.Client
 	publicBaseURL string
+}
+
+// normalizeWebFingerResource trims the resource query value and rejects overlong values with 400
+// before any DB access.
+func normalizeWebFingerResource(raw string) (string, error) {
+	res := strings.TrimSpace(raw)
+	if len(res) > webFingerResourceMaxBytes {
+		return "", domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "resource must be at most 256 bytes", nil)
+	}
+	return res, nil
+}
+
+// normalizePublicHandle trims an actor handle and rejects overlong values with 400 before any
+// DB access.
+func normalizePublicHandle(raw string) (string, error) {
+	h := strings.TrimSpace(raw)
+	if len(h) > publicActorHandleMaxBytes {
+		return "", domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "handle must be at most 128 bytes", nil)
+	}
+	return h, nil
 }
 
 func NewService(appPool *db.Pool, publicBaseURL string) *Service {
@@ -242,6 +270,10 @@ func (s *Service) EnableActivityPub(ctx context.Context, pc *domain.PrincipalCon
 }
 
 func (s *Service) GetPublicActor(ctx context.Context, handle string) (map[string]any, error) {
+	handle, hErr := normalizePublicHandle(handle)
+	if hErr != nil {
+		return nil, hErr
+	}
 	var actorURI, username, pubPEM string
 	err := s.appPool.WithPublicReadTx(ctx, func(tx pgx.Tx) error {
 		return tx.QueryRow(ctx, `
@@ -273,6 +305,10 @@ func (s *Service) GetPublicActor(ctx context.Context, handle string) (map[string
 }
 
 func (s *Service) ResolveWebFinger(ctx context.Context, resource string) (map[string]any, error) {
+	resource, rErr := normalizeWebFingerResource(resource)
+	if rErr != nil {
+		return nil, rErr
+	}
 	if !strings.HasPrefix(resource, "acct:") {
 		return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "resource must start with acct:", nil)
 	}
@@ -282,6 +318,9 @@ func (s *Service) ResolveWebFinger(ctx context.Context, resource string) (map[st
 		return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid acct format", nil)
 	}
 	handle := parts[0]
+	if len(handle) > publicActorHandleMaxBytes {
+		return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "handle must be at most 128 bytes", nil)
+	}
 	var actorURI string
 	err := s.appPool.WithPublicReadTx(ctx, func(tx pgx.Tx) error {
 		return tx.QueryRow(ctx, `
