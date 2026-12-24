@@ -459,15 +459,30 @@ func ClaimTaskTx(ctx context.Context, tx pgx.Tx, tenantID, convID, taskID, human
 	if _, err := tx.Exec(ctx, conversationTaskClaimSQL, tenantID, humanID.String(), displayName, taskID, convID, dispatchID.String(), leaseSec); err != nil {
 		return nil, err
 	}
-	return map[string]any{
+	var taskPriority int
+	var taskDueAt, taskBody string
+	if err := tx.QueryRow(ctx, `
+		SELECT CASE WHEN COALESCE(metadata->>'priority','') ~ '^[1-5]$' THEN (metadata->>'priority')::int ELSE 3 END,
+		       COALESCE(metadata->>'due_at',''), body
+		FROM agent_room_messages WHERE tenant_id=$1 AND id=$2`, tenantID, taskID).Scan(&taskPriority, &taskDueAt, &taskBody); err != nil {
+		return nil, err
+	}
+	item := map[string]any{
 		"message_id":       taskID.String(),
 		"status":           "claimed",
 		"agent":            assignee,
+		"body":             taskBody,
 		"dispatch_id":      dispatchID.String(),
 		"attempt_no":       attemptNo,
 		"lease_seconds":    leaseSec,
 		"lease_expires_at": expires.UTC().Format(time.RFC3339),
-	}, nil
+		"priority":         taskPriority,
+		"overdue":          taskDueIsOverdue(taskDueAt, "claimed", time.Now().UTC()),
+	}
+	if taskDueAt != "" {
+		item["due_at"] = taskDueAt
+	}
+	return item, nil
 }
 
 // ClaimNextOpenTasksTx drains the open queue of a conversation inside one transaction.
