@@ -288,6 +288,9 @@ func (w *WebhookService) UpdateWebhook(ctx context.Context, pc *domain.Principal
 	if err != nil {
 		return nil, err
 	}
+	if gerr := requireWebhookAppPool(w, pc); gerr != nil {
+		return nil, gerr
+	}
 	var updated *Webhook
 	err = w.appPool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
 		var evParam []string
@@ -333,6 +336,9 @@ func (w *WebhookService) DeleteWebhook(ctx context.Context, pc *domain.Principal
 	if id == uuid.Nil {
 		return domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid webhook id", nil)
 	}
+	if gerr := requireWebhookAppPool(w, pc); gerr != nil {
+		return gerr
+	}
 	return w.appPool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `DELETE FROM webhook_deliveries WHERE tenant_id = $1 AND webhook_id = $2`, pc.TenantID, id); err != nil {
 			return err
@@ -352,6 +358,9 @@ func (w *WebhookService) DeleteWebhook(ctx context.Context, pc *domain.Principal
 func (w *WebhookService) GetWebhook(ctx context.Context, pc *domain.PrincipalContext, id uuid.UUID) (*Webhook, error) {
 	if id == uuid.Nil {
 		return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid webhook id", nil)
+	}
+	if gerr := requireWebhookAppPool(w, pc); gerr != nil {
+		return nil, gerr
 	}
 	var out *Webhook
 	err := w.appPool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {

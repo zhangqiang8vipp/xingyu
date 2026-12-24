@@ -34,6 +34,23 @@ func NewWebhookService(appPool, workerPool *db.Pool) *WebhookService {
 	}
 }
 
+// requireWebhookAppPool guards the tenant-facing webhook methods against a nil receiver, a nil
+// caller and a nil app pool. Callers run their pure parameter checks first and then call this
+// helper, so malformed ids still fail with 400 while nil values return 503/401 instead of
+// panicking on w.appPool or pc.TenantID.
+func requireWebhookAppPool(w *WebhookService, pc *domain.PrincipalContext) error {
+	if w == nil {
+		return domain.NewError(http.StatusServiceUnavailable, domain.ErrInternal, "db unavailable", nil)
+	}
+	if pc == nil {
+		return domain.NewError(http.StatusUnauthorized, domain.ErrUnauthorized, "unauthenticated", nil)
+	}
+	if w.appPool == nil {
+		return domain.NewError(http.StatusServiceUnavailable, domain.ErrInternal, "db unavailable", nil)
+	}
+	return nil
+}
+
 // CreateWebhook registers an outbound webhook after validating target_url against SSRF.
 // conversationIDs is the optional conversation filter (empty = every conversation/event); each
 // entry must be a UUID.
@@ -94,6 +111,9 @@ func ComputeHMACSignature(secret, timestamp string, body []byte) string {
 
 // DeliverEvent fans out an Outbox event to all matching enabled webhooks for that tenant.
 func (w *WebhookService) DeliverEvent(ctx context.Context, env domain.EventEnvelope) error {
+	if w == nil || w.workerPool == nil {
+		return domain.NewError(http.StatusServiceUnavailable, domain.ErrInternal, "db unavailable", nil)
+	}
 	type hook struct {
 		id     uuid.UUID
 		url    string
@@ -190,6 +210,9 @@ func (w *WebhookService) DeliverEvent(ctx context.Context, env domain.EventEnvel
 
 // Notify creates an in-app notification for a recipient inside a tenant.
 func (w *WebhookService) Notify(ctx context.Context, tenantID, recipientID uuid.UUID, eventType, title, body, resType string, resID *uuid.UUID) error {
+	if w == nil || w.workerPool == nil {
+		return domain.NewError(http.StatusServiceUnavailable, domain.ErrInternal, "db unavailable", nil)
+	}
 	return w.workerPool.WithTenantTx(ctx, tenantID, func(tx pgx.Tx) error {
 		_, err := tx.Exec(ctx, `
 			INSERT INTO notifications (id, tenant_id, recipient_id, event_type, title, body, resource_type, resource_id)

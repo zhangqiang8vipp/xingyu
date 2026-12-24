@@ -88,6 +88,9 @@ func (w *WebhookService) ListWebhookDeliveries(ctx context.Context, pc *domain.P
 		return nil, err
 	}
 	limit := normalizeWebhookDeliveryLimit(opts.Limit)
+	if gerr := requireWebhookAppPool(w, pc); gerr != nil {
+		return nil, gerr
+	}
 	var beforeAt any
 	var beforeID any
 	if opts.BeforeAt != nil && opts.BeforeID != nil {
@@ -184,6 +187,9 @@ func (w *WebhookService) RetryWebhookDelivery(ctx context.Context, pc *domain.Pr
 	}
 	if deliveryID == uuid.Nil {
 		return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid delivery id", nil)
+	}
+	if gerr := requireWebhookAppPool(w, pc); gerr != nil {
+		return nil, gerr
 	}
 	out := &WebhookDeliveryRetry{Status: "retry_scheduled", WebhookID: webhookID, DeliveryID: deliveryID}
 	err := w.appPool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
