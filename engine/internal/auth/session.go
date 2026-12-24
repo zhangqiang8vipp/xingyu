@@ -260,25 +260,74 @@ type PATSummary struct {
 	CreatedAt    time.Time  `json:"created_at"`
 }
 
-func (s *Service) ListPATs(ctx context.Context, pc *domain.PrincipalContext) ([]PATSummary, error) {
+const (
+	// PATListDefaultLimit and PATListMaxLimit bound GET /api/v1/pats.
+	PATListDefaultLimit = 50
+	PATListMaxLimit     = 200
+)
+
+// PATListOptions selects one keyset page of active PATs ordered by
+// (created_at DESC, id DESC). Limit must be within [1, PATListMaxLimit].
+type PATListOptions struct {
+	Limit    int
+	BeforeAt time.Time
+	BeforeID uuid.UUID
+}
+
+// PATPage is one keyset page of PATs plus the caller's total for the tenant.
+type PATPage struct {
+	PATs    []PATSummary
+	HasMore bool
+	Total   int64
+}
+
+// ListPATsPage returns one keyset page of the caller's active PATs in the
+// current tenant ordered by (created_at DESC, id DESC) together with the total
+// count. ListPATs used to return every PAT at once.
+func (s *Service) ListPATsPage(ctx context.Context, pc *domain.PrincipalContext, opts PATListOptions) (*PATPage, error) {
+	limit := opts.Limit
+	if limit <= 0 || limit > PATListMaxLimit {
+		limit = PATListDefaultLimit
+	}
+	hasBefore := opts.BeforeID != uuid.Nil
+	page := &PATPage{PATs: []PATSummary{}}
+	const ownerFilter = `principal_id = $1 AND tenant_id = $2 AND credential_type = 'pat' AND revoked_at IS NULL`
 	rows, err := s.adminPool.Query(ctx, `
 		SELECT id, label, scopes, tool_profiles, last_used_at, expires_at, created_at
 		FROM principal_credentials
-		WHERE principal_id = $1 AND tenant_id = $2 AND credential_type = 'pat' AND revoked_at IS NULL
-		ORDER BY created_at DESC
-	`, pc.EffectiveUserID(), pc.TenantID)
+		WHERE `+ownerFilter+`
+		  AND (NOT $3::boolean
+		       OR created_at < $4
+		       OR (created_at = $4 AND id < $5))
+		ORDER BY created_at DESC, id DESC
+		LIMIT $6
+	`, pc.EffectiveUserID(), pc.TenantID, hasBefore, opts.BeforeAt, opts.BeforeID, limit+1)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	var out []PATSummary
 	for rows.Next() {
 		var p PATSummary
-		if rows.Scan(&p.ID, &p.Label, &p.Scopes, &p.ToolProfiles, &p.LastUsedAt, &p.ExpiresAt, &p.CreatedAt) == nil {
-			out = append(out, p)
+		if err := rows.Scan(&p.ID, &p.Label, &p.Scopes, &p.ToolProfiles, &p.LastUsedAt, &p.ExpiresAt, &p.CreatedAt); err != nil {
+			rows.Close()
+			return nil, err
 		}
+		if len(page.PATs) == limit {
+			page.HasMore = true
+			break
+		}
+		page.PATs = append(page.PATs, p)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, err
+	}
+	rows.Close()
+	if err := s.adminPool.QueryRow(ctx, `
+		SELECT COUNT(*) FROM principal_credentials
+		WHERE `+ownerFilter, pc.EffectiveUserID(), pc.TenantID).Scan(&page.Total); err != nil {
+		return nil, err
+	}
+	return page, nil
 }
 
 type ACLGrantSummary struct {

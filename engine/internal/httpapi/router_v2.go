@@ -106,14 +106,7 @@ func (r *Router) registerExtendedRoutes() {
 	r.mux.HandleFunc("GET /api/v1/tenant/members", r.withAuth(r.listTenantMembers))
 	r.mux.HandleFunc("PUT /api/v1/tenant/members/{principalID}", r.withAuth(r.upsertTenantMember))
 	r.mux.HandleFunc("DELETE /api/v1/tenant/members/{principalID}", r.withAuth(r.deleteTenantMemberOverride))
-	r.mux.HandleFunc("GET /api/v1/pats", r.withAuth(func(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
-		pats, err := r.svc.Auth.ListPATs(req.Context(), pc)
-		if err != nil {
-			domain.WriteError(w, pc.RequestID, err)
-			return
-		}
-		domain.WriteJSON(w, http.StatusOK, map[string]any{"pats": pats})
-	}))
+	r.mux.HandleFunc("GET /api/v1/pats", r.withAuth(r.listPATs))
 	r.mux.HandleFunc("POST /api/v1/pats", r.withAuth(func(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
 		var in struct {
 			Label    string   `json:"label"`
@@ -376,14 +369,7 @@ func (r *Router) registerExtendedRoutes() {
 		}
 		domain.WriteJSON(w, http.StatusOK, map[string]any{"status": "confirmed"})
 	}))
-	r.mux.HandleFunc("GET /api/v1/sites", r.withAuth(func(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
-		sites, err := r.svc.Pub.ListSites(req.Context(), pc)
-		if err != nil {
-			domain.WriteError(w, pc.RequestID, err)
-			return
-		}
-		domain.WriteJSON(w, http.StatusOK, map[string]any{"sites": sites})
-	}))
+	r.mux.HandleFunc("GET /api/v1/sites", r.withAuth(r.listSites))
 	r.mux.HandleFunc("POST /api/v1/publications/{logical_id}/retract", r.withAuth(func(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
 		id, err := uuid.Parse(req.PathValue("logical_id"))
 		if err != nil {
@@ -851,14 +837,7 @@ func (r *Router) registerExtendedRoutes() {
 	// M3 Component Registry, Template Registry, Billing/Usage, OIDC SSO & Full SCIM 2.0 CRUD
 	// ============================================================
 	if r.svc.Registry != nil {
-		r.mux.HandleFunc("GET /api/v1/registry/components", r.withAuth(func(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
-			pkgs, err := r.svc.Registry.ListComponents(req.Context(), pc)
-			if err != nil {
-				domain.WriteError(w, pc.RequestID, err)
-				return
-			}
-			domain.WriteJSON(w, http.StatusOK, map[string]any{"components": pkgs})
-		}))
+		r.mux.HandleFunc("GET /api/v1/registry/components", r.withAuth(r.listRegistryComponents))
 		r.mux.HandleFunc("POST /api/v1/registry/components", r.withAuth(func(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
 			var in registry.PublishComponentInput
 			if err := decodeRequiredJSONBody(req.Body, registryComponentBodyMaxBytes, &in); err != nil {
