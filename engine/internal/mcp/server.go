@@ -163,12 +163,18 @@ type Server struct {
 	llmAPIKey     string
 	llmModel      string
 	appPool       *db.Pool
+	adminPool     *db.Pool
 	features      map[string]bool
 	tools         []ToolDef
 }
 
 func (s *Server) SetDB(pool *db.Pool) {
 	s.appPool = pool
+}
+
+// SetAdminPool installs the cross-tenant pool used by background sweeps to list active tenants.
+func (s *Server) SetAdminPool(pool *db.Pool) {
+	s.adminPool = pool
 }
 
 // SetFeatures installs the process-level feature flag snapshot. A nil map means all enabled.
