@@ -83,6 +83,11 @@ OFFICIAL_AGENTS = {
 }
 
 _WSL_CLI_CACHE: dict[str, str | None] = {}
+_NO_WINDOW_KWARGS: dict[str, Any] = (
+    {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)}
+    if os.name == "nt"
+    else {}
+)
 
 
 def load_custom_agents() -> dict[str, dict]:
@@ -116,6 +121,7 @@ def _detect_wsl_cli(command: str) -> str | None:
                 encoding="utf-8",
                 errors="replace",
                 timeout=4,
+                **_NO_WINDOW_KWARGS,
             )
             if p.returncode == 0 and "OK" in (p.stdout or ""):
                 _WSL_CLI_CACHE[cache_key] = distro
@@ -1021,16 +1027,16 @@ def collect_rooms_meta(projects: dict[str, Path], agents: list[str] | None = Non
         info: dict[str, object] = {"branch": "", "head_sha": "", "head_ts": 0, "dirty_files": 0, "sessions": []}
         if (repo_dir / ".git").exists():
             try:
-                br = subprocess.run(["git", "rev-parse", "--abbrev-ref", "HEAD"], cwd=str(repo_dir), capture_output=True, text=True, timeout=5)
+                br = subprocess.run(["git", "rev-parse", "--abbrev-ref", "HEAD"], cwd=str(repo_dir), capture_output=True, text=True, timeout=5, **_NO_WINDOW_KWARGS)
                 if br.returncode == 0:
                     info["branch"] = br.stdout.strip()
-                lg = subprocess.run(["git", "log", "-1", "--format=%h %ct"], cwd=str(repo_dir), capture_output=True, text=True, timeout=5)
+                lg = subprocess.run(["git", "log", "-1", "--format=%h %ct"], cwd=str(repo_dir), capture_output=True, text=True, timeout=5, **_NO_WINDOW_KWARGS)
                 if lg.returncode == 0 and lg.stdout.strip():
                     parts = lg.stdout.strip().split()
                     if len(parts) >= 2:
                         info["head_sha"] = parts[0]
                         info["head_ts"] = int(parts[1])
-                st = subprocess.run(["git", "status", "--porcelain"], cwd=str(repo_dir), capture_output=True, text=True, timeout=5)
+                st = subprocess.run(["git", "status", "--porcelain"], cwd=str(repo_dir), capture_output=True, text=True, timeout=5, **_NO_WINDOW_KWARGS)
                 changed: list[str] = []
                 if st.returncode == 0:
                     dirty_lines = [ln for ln in st.stdout.splitlines() if ln.strip()]
@@ -1039,7 +1045,7 @@ def collect_rooms_meta(projects: dict[str, Path], agents: list[str] | None = Non
                         fp = ln[3:].strip().replace("\\", "/")
                         if fp and fp not in changed:
                             changed.append(fp)
-                df = subprocess.run(["git", "diff", "--name-only", "HEAD~5..HEAD"], cwd=str(repo_dir), capture_output=True, text=True, timeout=5)
+                df = subprocess.run(["git", "diff", "--name-only", "HEAD~5..HEAD"], cwd=str(repo_dir), capture_output=True, text=True, timeout=5, **_NO_WINDOW_KWARGS)
                 if df.returncode == 0:
                     for ln in df.stdout.splitlines():
                         fp = ln.strip().replace("\\", "/")
@@ -1250,9 +1256,9 @@ def ensure_worktree(repo_dir: Path, room: str, session_name: str, agent: str) ->
     wt_dir = wt_root / f"{r_s}-{s_s}-{a_s}"
     branch = f"agent/{r_s}/{s_s}/{a_s}"
     if not wt_dir.exists():
-        res = subprocess.run(["git", "worktree", "add", "-b", branch, str(wt_dir), "HEAD"], cwd=str(repo_dir), capture_output=True, text=True)
+        res = subprocess.run(["git", "worktree", "add", "-b", branch, str(wt_dir), "HEAD"], cwd=str(repo_dir), capture_output=True, text=True, **_NO_WINDOW_KWARGS)
         if res.returncode != 0:
-            res2 = subprocess.run(["git", "worktree", "add", str(wt_dir), branch], cwd=str(repo_dir), capture_output=True, text=True)
+            res2 = subprocess.run(["git", "worktree", "add", str(wt_dir), branch], cwd=str(repo_dir), capture_output=True, text=True, **_NO_WINDOW_KWARGS)
             if res2.returncode != 0:
                 return repo_dir, f"(worktree-fallback: {res2.stderr.strip()[:80]})"
     try:
@@ -1632,6 +1638,7 @@ def invoke_native_agent(
             text=True,
             encoding="utf-8",
             errors="replace",
+            **_NO_WINDOW_KWARGS,
         )
         xy_rewind.register_active_proc(
             task_id, room=room, session=session_name, agent=agent, proc=proc
@@ -2043,7 +2050,7 @@ def execute_dispatch(
     diff_summary = ""
     if use_worktree and not is_external_x99 and (work_dir / ".git").exists():
         try:
-            ds = subprocess.run(["git", "diff", "--stat"], cwd=str(work_dir), capture_output=True, text=True, timeout=5)
+            ds = subprocess.run(["git", "diff", "--stat"], cwd=str(work_dir), capture_output=True, text=True, timeout=5, **_NO_WINDOW_KWARGS)
             if ds.returncode == 0 and ds.stdout.strip():
                 diff_summary = "\n[worktree diff]\n" + ds.stdout.strip()[-400:]
         except Exception:
