@@ -240,7 +240,7 @@ func (r *Router) registerParityRoutes() {
 			RevokedAt    *time.Time `json:"revoked_at,omitempty"`
 			CreatedAt    time.Time  `json:"created_at"`
 		}
-		var out []clientRow
+		out := []clientRow{}
 		err := r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
 			rows, err := tx.Query(req.Context(), `
 				SELECT id, client_id, client_name, redirect_uris, scopes, revoked_at, created_at
@@ -292,7 +292,7 @@ func (r *Router) registerParityRoutes() {
 			DurationMs  int       `json:"duration_ms"`
 			CreatedAt   time.Time `json:"created_at"`
 		}
-		var out []actRow
+		out := []actRow{}
 		err := r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
 			rows, err := tx.Query(req.Context(), `
 				SELECT id, client_label, method, tool_name, status_code, duration_ms, created_at
@@ -408,7 +408,7 @@ func (r *Router) registerParityRoutes() {
 			SizeBytes int64     `json:"size_bytes"`
 			CreatedAt time.Time `json:"created_at"`
 		}
-		var out []blobRow
+		out := []blobRow{}
 		err := r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
 			rows, err := tx.Query(req.Context(), `
 				SELECT id, COALESCE(original_filename, 'unnamed'), COALESCE(mime_type, 'application/octet-stream'), COALESCE(size_bytes, 0), created_at
@@ -480,7 +480,7 @@ func (r *Router) registerParityRoutes() {
 			ExpiresAt time.Time `json:"expires_at"`
 			CreatedAt time.Time `json:"created_at"`
 		}
-		var out []linkRow
+		out := []linkRow{}
 		err = r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
 			rows, err := tx.Query(req.Context(), `
 				SELECT id, token, label, expires_at, created_at
@@ -587,7 +587,7 @@ func (r *Router) registerParityRoutes() {
 			Description string    `json:"description"`
 			SortOrder   int       `json:"sort_order"`
 		}
-		var out []catRow
+		out := []catRow{}
 		err := r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
 			rows, err := tx.Query(req.Context(), `SELECT id, slug, name, description, sort_order FROM categories ORDER BY sort_order ASC, created_at ASC`)
 			if err != nil {
@@ -659,7 +659,7 @@ func (r *Router) registerParityRoutes() {
 			Description string    `json:"description"`
 			CreatedAt   time.Time `json:"created_at"`
 		}
-		var out []orgRow
+		out := []orgRow{}
 		err := r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
 			rows, err := tx.Query(req.Context(), `SELECT id, name, slug, description, created_at FROM organizations ORDER BY created_at ASC`)
 			if err != nil {
@@ -725,7 +725,7 @@ func (r *Router) registerParityRoutes() {
 			Name         string     `json:"name"`
 			Description  string     `json:"description"`
 		}
-		var out []unitRow
+		out := []unitRow{}
 		err = r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
 			rows, err := tx.Query(req.Context(), `SELECT id, parent_unit_id, name, description FROM organization_units WHERE organization_id = $1 ORDER BY created_at ASC`, orgID)
 			if err != nil {
@@ -815,7 +815,7 @@ func (r *Router) registerParityRoutes() {
 			Name        string     `json:"name"`
 			Description string     `json:"description"`
 		}
-		var out []teamRow
+		out := []teamRow{}
 		err = r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
 			rows, err := tx.Query(req.Context(), `SELECT id, unit_id, name, description FROM organization_teams WHERE organization_id = $1 ORDER BY created_at ASC`, orgID)
 			if err != nil {
@@ -908,7 +908,7 @@ func (r *Router) registerParityRoutes() {
 			Role        string     `json:"role"`
 			Status      string     `json:"status"`
 		}
-		var out []memberRow
+		out := []memberRow{}
 		err = r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
 			rows, err := tx.Query(req.Context(), `SELECT id, unit_id, team_id, email, display_name, role, status FROM organization_members WHERE organization_id = $1 ORDER BY created_at ASC`, orgID)
 			if err != nil {
