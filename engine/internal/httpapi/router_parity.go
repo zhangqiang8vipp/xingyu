@@ -604,29 +604,25 @@ func (r *Router) registerParityRoutes() {
 	}))
 
 	r.mux.HandleFunc("POST /api/v1/categories", r.withAuth(func(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
-		var in struct {
-			Name        string `json:"name"`
-			Slug        string `json:"slug"`
-			Description string `json:"description"`
-		}
-		if err := json.NewDecoder(req.Body).Decode(&in); err != nil || strings.TrimSpace(in.Name) == "" {
-			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "name required", nil))
+		name, slug, description, perr := parseCategoryCreate(req.Body)
+		if perr != nil {
+			domain.WriteError(w, pc.RequestID, perr)
 			return
 		}
-		if strings.TrimSpace(in.Slug) == "" {
-			in.Slug = fmt.Sprintf("cat-%d", time.Now().Unix())
+		if slug == "" {
+			slug = fmt.Sprintf("cat-%d", time.Now().Unix())
 		}
 		id := domain.NewID()
 		err := r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
 			_, err := tx.Exec(req.Context(), `INSERT INTO categories (id, tenant_id, slug, name, description) VALUES ($1, $2, $3, $4, $5)`,
-				id, pc.TenantID, strings.TrimSpace(in.Slug), strings.TrimSpace(in.Name), in.Description)
+				id, pc.TenantID, slug, name, description)
 			return err
 		})
 		if err != nil {
-			domain.WriteError(w, pc.RequestID, err)
+			domain.WriteError(w, pc.RequestID, mapCategoryCreateError(err))
 			return
 		}
-		domain.WriteJSON(w, http.StatusCreated, map[string]any{"id": id, "slug": in.Slug, "name": in.Name})
+		domain.WriteJSON(w, http.StatusCreated, map[string]any{"id": id, "slug": slug, "name": name})
 	}))
 
 	r.mux.HandleFunc("DELETE /api/v1/categories/{id}", r.withAuth(func(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
