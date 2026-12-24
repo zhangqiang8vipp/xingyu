@@ -1468,19 +1468,11 @@ func escapeLikePattern(s string) string {
 	return r.Replace(s)
 }
 
-// conversationQueryMaxRunes bounds the q keyword filter shared by conversation lists and
-// message search (REST and MCP): longer values are rejected with 400 instead of being
-// silently truncated to the first 200 runes or passed through unbounded.
-const conversationQueryMaxRunes = 200
-
-// trimConversationQuery trims and length-checks a q keyword filter: more than 200 runes is 400
-// "q must be at most 200 characters".
+// trimConversationQuery trims and length-checks a q keyword filter (conversation lists and
+// message search, REST and MCP): more than 200 runes is 400 "q must be at most 200 characters".
+// It shares the bounded-query rule with the other list endpoints (see trimBoundedQuery).
 func trimConversationQuery(raw string) (string, error) {
-	q := strings.TrimSpace(raw)
-	if utf8.RuneCountInString(q) > conversationQueryMaxRunes {
-		return "", domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "q must be at most 200 characters", nil)
-	}
-	return q, nil
+	return trimBoundedQuery(raw)
 }
 
 // conversationSearchFilterMax bounds how many conversation ids one cross-conversation search may filter on.

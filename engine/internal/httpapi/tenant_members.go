@@ -183,15 +183,19 @@ func (r *Router) listTenantMembers(w http.ResponseWriter, req *http.Request, pc 
 		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusForbidden, domain.ErrScopeInsufficient, "admin scope required", nil))
 		return
 	}
-	if r.svc.AdminPool == nil {
-		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusServiceUnavailable, domain.ErrInternal, "db unavailable", nil))
-		return
-	}
 	if pc.TenantID == uuid.Nil {
 		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusForbidden, domain.ErrScopeInsufficient, "tenant required", nil))
 		return
 	}
-	q := req.URL.Query().Get("q")
+	q, qerr := trimBoundedQuery(req.URL.Query().Get("q"))
+	if qerr != nil {
+		domain.WriteError(w, pc.RequestID, qerr)
+		return
+	}
+	if r.svc.AdminPool == nil {
+		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusServiceUnavailable, domain.ErrInternal, "db unavailable", nil))
+		return
+	}
 	rows, err := r.svc.AdminPool.Query(req.Context(), tenantMemberListSQL, pc.TenantID)
 	if err != nil {
 		domain.WriteError(w, pc.RequestID, err)

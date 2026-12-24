@@ -24,10 +24,18 @@ func (r *Router) listHumanDirectory(w http.ResponseWriter, req *http.Request, pc
 	if !r.tenantReadOK(w, pc, "knowledge:read") {
 		return
 	}
-	q := strings.TrimSpace(req.URL.Query().Get("q"))
+	q, qerr := trimBoundedQuery(req.URL.Query().Get("q"))
+	if qerr != nil {
+		domain.WriteError(w, pc.RequestID, qerr)
+		return
+	}
 	limit, err := parseBoundedLimit(req.URL.Query().Get("limit"), 20, 50)
 	if err != nil {
 		domain.WriteError(w, pc.RequestID, err)
+		return
+	}
+	if r.svc.AdminPool == nil {
+		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusServiceUnavailable, domain.ErrInternal, "db unavailable", nil))
 		return
 	}
 	pattern := ""
