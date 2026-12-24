@@ -466,8 +466,10 @@ func (s *Server) TransitionRoomTask(ctx context.Context, pc *domain.PrincipalCon
 		if err != nil {
 			return err
 		}
+		var role string
 		if wsID != uuid.Nil {
-			role, rerr := workspaceRoleTx(ctx, tx, pc, wsID)
+			var rerr error
+			role, rerr = workspaceRoleTx(ctx, tx, pc, wsID)
 			if rerr != nil {
 				return rerr
 			}
@@ -477,6 +479,12 @@ func (s *Server) TransitionRoomTask(ctx context.Context, pc *domain.PrincipalCon
 		}
 		if action == "claim" && assignee != nil && *assignee != pc.EffectiveUserID() {
 			return domain.NewError(http.StatusForbidden, domain.ErrForbiddenACL, "this task is assigned to another member", nil)
+		}
+		// §154: bound rooms also require a work role to claim and the assignee or a project admin to complete/retry.
+		if wsID != uuid.Nil {
+			if terr := authorizeRoomTaskTransition(pc, role, action, assignee); terr != nil {
+				return terr
+			}
 		}
 		switch action {
 		case "claim":
