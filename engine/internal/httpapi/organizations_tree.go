@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -105,6 +106,31 @@ func isOrganizationSlugUniqueViolation(err error) bool {
 		return false
 	}
 	return pgErr.Code == "23505" && pgErr.ConstraintName == organizationSlugUniqueConstraint
+}
+
+// orgOwnerProtectedError rejects demoting or removing an existing organization
+// owner unless the caller is a tenant owner. Active organization owner
+// membership contributes to the implicit tenant owner role (see
+// internal/auth/tenant_roles.go), so stripping an owner is as sensitive as
+// granting the role.
+func orgOwnerProtectedError() error {
+	return domain.NewError(http.StatusForbidden, domain.ErrScopeInsufficient, "owner role requires tenant owner", nil)
+}
+
+// orgMemberOwnerProtected reports whether mutating an existing organization
+// member holding currentRole must be refused for pc.
+func orgMemberOwnerProtected(pc *domain.PrincipalContext, currentRole string) bool {
+	return strings.EqualFold(strings.TrimSpace(currentRole), auth.TenantRoleOwner) && !tenantOwnerOK(pc)
+}
+
+// orgMemberRoleForUpdate locks the member row and returns its current role.
+// It returns pgx.ErrNoRows when the member is not part of the organization.
+func orgMemberRoleForUpdate(ctx context.Context, q orgTreeQuerier, tenantID, orgID, memberID uuid.UUID) (string, error) {
+	var role string
+	if err := q.QueryRow(ctx, `SELECT role FROM organization_members WHERE id = $1 AND organization_id = $2 AND tenant_id = $3 FOR UPDATE`, memberID, orgID, tenantID).Scan(&role); err != nil {
+		return "", err
+	}
+	return role, nil
 }
 
 func (r *Router) createOrganization(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
@@ -320,6 +346,16 @@ func (r *Router) updateOrganizationMember(w http.ResponseWriter, req *http.Reque
 		return
 	}
 	err = r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
+		currentRole, rerr := orgMemberRoleForUpdate(req.Context(), tx, pc.TenantID, orgID, memberID)
+		if rerr != nil {
+			if errors.Is(rerr, pgx.ErrNoRows) {
+				return domain.NewError(http.StatusNotFound, domain.ErrNotFound, "member not found", nil)
+			}
+			return rerr
+		}
+		if orgMemberOwnerProtected(pc, currentRole) {
+			return orgOwnerProtectedError()
+		}
 		tag, uerr := tx.Exec(req.Context(), `UPDATE organization_members SET role = $2 WHERE id = $1 AND organization_id = $3 AND tenant_id = $4`, memberID, role, orgID, pc.TenantID)
 		if uerr != nil {
 			return uerr
@@ -401,8 +437,19 @@ func (r *Router) deleteOrganizationMember(w http.ResponseWriter, req *http.Reque
 		return
 	}
 	err = r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
-		_, err := tx.Exec(req.Context(), `DELETE FROM organization_members WHERE id = $1 AND organization_id = $2 AND tenant_id = $3`, memberID, orgID, pc.TenantID)
-		return err
+		currentRole, rerr := orgMemberRoleForUpdate(req.Context(), tx, pc.TenantID, orgID, memberID)
+		if rerr != nil {
+			if errors.Is(rerr, pgx.ErrNoRows) {
+				// Keep the legacy idempotent delete: unknown members still 200.
+				return nil
+			}
+			return rerr
+		}
+		if orgMemberOwnerProtected(pc, currentRole) {
+			return orgOwnerProtectedError()
+		}
+		_, derr := tx.Exec(req.Context(), `DELETE FROM organization_members WHERE id = $1 AND organization_id = $2 AND tenant_id = $3`, memberID, orgID, pc.TenantID)
+		return derr
 	})
 	if err != nil {
 		domain.WriteError(w, pc.RequestID, err)
