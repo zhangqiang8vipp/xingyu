@@ -9,6 +9,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/xingyu/engine/internal/domain"
+	"github.com/xingyu/engine/internal/events"
 )
 
 func TestConversationManageToolAdvertisedInRoomsToolset(t *testing.T) {
@@ -209,6 +210,8 @@ func TestConversationManageValidationWithoutDB(t *testing.T) {
 		{`{"action":"list_events","conversation_id":"` + conv + `","limit":201}`, "limit must be between 1 and 200"},
 		{`{"action":"list_events","conversation_id":"` + conv + `","before":"not-a-time"}`, "before must be RFC3339"},
 		{`{"action":"list_events","conversation_id":"` + conv + `","before":"2026-12-23"}`, "before must be RFC3339"},
+		{`{"action":"list_events","conversation_id":"` + conv + `","cursor":"nope"}`, "invalid cursor"},
+		{`{"action":"list_events","conversation_id":"` + conv + `","before":"2026-12-23T00:00:00Z","cursor":"` + events.EncodeNotificationCursor(time.Now(), uuid.New()) + `"}`, "cursor and before cannot be combined"},
 	}
 	for _, tc := range eventCases {
 		if r := call(tc.args); r.Error == nil || !strings.Contains(r.Error.Message, tc.want) {
@@ -219,6 +222,7 @@ func TestConversationManageValidationWithoutDB(t *testing.T) {
 		`{"action":"list_events","conversation_id":"` + conv + `"}`,
 		`{"action":"list_events","room":"group:` + conv + `","limit":200,"before":"2026-12-23T00:00:00Z"}`,
 		`{"action":"list_events","conversation_id":"` + conv + `","from_agent":"Owner-Bot"}`,
+		`{"action":"list_events","conversation_id":"` + conv + `","limit":1,"cursor":"` + events.EncodeNotificationCursor(time.Now(), uuid.New()) + `"}`,
 	} {
 		if r := call(args); r.Error == nil || !strings.Contains(r.Error.Message, "db unavailable") {
 			t.Fatalf("expected db unavailable for %s, got %+v", args, r.Error)
@@ -401,26 +405,40 @@ func TestConversationAuditGate(t *testing.T) {
 			t.Fatalf("group %q audit gate = %v, want nil", role, err)
 		}
 	}
-	// Args validation: defaults, boundaries and RFC3339 before.
-	if before, limit, err := parseConversationEventsArgs("", nil); err != nil || before != nil || limit != 50 {
-		t.Fatalf("defaults = %v, %d, %v", before, limit, err)
+	// Args validation: defaults, boundaries, RFC3339 before and opaque (created_at, id) cursor.
+	if before, beforeID, limit, err := parseConversationEventsArgs("", "", nil); err != nil || before != nil || beforeID != nil || limit != 50 {
+		t.Fatalf("defaults = %v, %v, %d, %v", before, beforeID, limit, err)
 	}
 	maxLimit := 200
-	if before, limit, err := parseConversationEventsArgs(" 2026-12-23T08:00:00Z ", &maxLimit); err != nil || before == nil || !before.Equal(time.Date(2026, 12, 23, 8, 0, 0, 0, time.UTC)) || limit != 200 {
-		t.Fatalf("explicit args = %v, %d, %v", before, limit, err)
+	if before, beforeID, limit, err := parseConversationEventsArgs(" 2026-12-23T08:00:00Z ", "", &maxLimit); err != nil || before == nil || beforeID != nil || !before.Equal(time.Date(2026, 12, 23, 8, 0, 0, 0, time.UTC)) || limit != 200 {
+		t.Fatalf("explicit args = %v, %v, %d, %v", before, beforeID, limit, err)
+	}
+	cursorAt := time.Date(2026, 12, 24, 9, 0, 0, 987654321, time.UTC)
+	cursorID := uuid.New()
+	cursorRaw := events.EncodeNotificationCursor(cursorAt, cursorID)
+	if before, beforeID, limit, err := parseConversationEventsArgs("", " "+cursorRaw+" ", nil); err != nil || before == nil || beforeID == nil || !before.Equal(cursorAt) || *beforeID != cursorID || limit != 50 {
+		t.Fatalf("cursor args = %v, %v, %d, %v", before, beforeID, limit, err)
 	}
 	for _, bad := range []int{-5, 0, 201} {
 		v := bad
-		if _, _, err := parseConversationEventsArgs("", &v); err == nil || !strings.Contains(err.Error(), "limit must be between 1 and 200") {
+		if _, _, _, err := parseConversationEventsArgs("", "", &v); err == nil || !strings.Contains(err.Error(), "limit must be between 1 and 200") {
 			t.Fatalf("limit %d err = %v", bad, err)
 		}
 	}
-	if _, _, err := parseConversationEventsArgs("yesterday", nil); err == nil || !strings.Contains(err.Error(), "before must be RFC3339") {
+	if _, _, _, err := parseConversationEventsArgs("yesterday", "", nil); err == nil || !strings.Contains(err.Error(), "before must be RFC3339") {
 		t.Fatalf("bad before err = %v", err)
+	}
+	for _, badCursor := range []string{"nope", "!!!", cursorRaw[:6]} {
+		if _, _, _, err := parseConversationEventsArgs("", badCursor, nil); err == nil || !strings.Contains(err.Error(), "invalid cursor") {
+			t.Fatalf("cursor %q err = %v", badCursor, err)
+		}
+	}
+	if _, _, _, err := parseConversationEventsArgs("2026-12-23T08:00:00Z", cursorRaw, nil); err == nil || !strings.Contains(err.Error(), "cursor and before cannot be combined") {
+		t.Fatalf("combined before+cursor err = %v", err)
 	}
 	// Description and manual advertise the read action.
 	td := conversationManageTool()
-	for _, want := range []string{"action=list_events", "next_before", "only group owner or admin can view audit events"} {
+	for _, want := range []string{"action=list_events", "next_before", "next_cursor", "passing both is 400", "only group owner or admin can view audit events"} {
 		if !strings.Contains(td.Description, want) {
 			t.Fatalf("conversation_manage description missing %q", want)
 		}

@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/xingyu/engine/internal/domain"
+	"github.com/xingyu/engine/internal/events"
 )
 
 // conversationAuditEventRow mirrors one entry of the REST group management audit log
@@ -33,24 +34,38 @@ const (
 )
 
 // parseConversationEventsArgs validates list_events arguments without touching the database so
-// malformed calls fail with a deterministic 400 even when the DB is unavailable.
-func parseConversationEventsArgs(rawBefore string, rawLimit *int) (*time.Time, int, error) {
+// malformed calls fail with a deterministic 400 even when the DB is unavailable. Paging takes
+// either the legacy before=<RFC3339> (strictly older timestamps) or the opaque (created_at, id)
+// cursor returned as next_cursor by a previous page (same encoding as REST and notifications);
+// passing both is rejected.
+func parseConversationEventsArgs(rawBefore, rawCursor string, rawLimit *int) (*time.Time, *uuid.UUID, int, error) {
 	limit := conversationEventsDefaultLimit
 	if rawLimit != nil {
 		if *rawLimit < 1 || *rawLimit > conversationEventsMaxLimit {
-			return nil, 0, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "limit must be between 1 and 200", nil)
+			return nil, nil, 0, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "limit must be between 1 and 200", nil)
 		}
 		limit = *rawLimit
 	}
 	var before *time.Time
+	var beforeID *uuid.UUID
 	if s := strings.TrimSpace(rawBefore); s != "" {
 		t, err := time.Parse(time.RFC3339, s)
 		if err != nil {
-			return nil, 0, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "before must be RFC3339", nil)
+			return nil, nil, 0, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "before must be RFC3339", nil)
 		}
 		before = &t
 	}
-	return before, limit, nil
+	if c := strings.TrimSpace(rawCursor); c != "" {
+		if before != nil {
+			return nil, nil, 0, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "cursor and before cannot be combined", nil)
+		}
+		at, id, ok := events.DecodeNotificationCursor(c)
+		if !ok {
+			return nil, nil, 0, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid cursor", nil)
+		}
+		before, beforeID = &at, &id
+	}
+	return before, beforeID, limit, nil
 }
 
 // conversationAuditGate enforces the REST listConversationEvents rule: in a group only the
@@ -65,10 +80,11 @@ func conversationAuditGate(t *conversationManageTarget) error {
 
 // conversationManageListEvents mirrors GET /api/v1/conversations/{id}/events: newest-first
 // audit rows of the group management log (role changes, invites, pins, edits, retractions...),
-// paged with before=<RFC3339 of the oldest row of the previous page>. The response carries
-// next_before when has_more is true so an agent can walk older pages.
-func (s *Server) conversationManageListEvents(ctx context.Context, pc *domain.PrincipalContext, rawConvID, room, agent, rawBefore string, rawLimit *int) (any, error) {
-	before, limit, err := parseConversationEventsArgs(rawBefore, rawLimit)
+// paged with before=<RFC3339 of the oldest row of the previous page> or the opaque
+// (created_at, id) cursor returned as next_cursor (interoperable with REST). The response
+// carries next_before and next_cursor when has_more is true so an agent can walk older pages.
+func (s *Server) conversationManageListEvents(ctx context.Context, pc *domain.PrincipalContext, rawConvID, room, agent, rawBefore, rawCursor string, rawLimit *int) (any, error) {
+	before, beforeID, limit, err := parseConversationEventsArgs(rawBefore, rawCursor, rawLimit)
 	if err != nil {
 		return nil, err
 	}
@@ -94,10 +110,10 @@ func (s *Server) conversationManageListEvents(ctx context.Context, pc *domain.Pr
 			FROM agent_conversation_events e
 			LEFT JOIN principals p ON e.actor_type = 'human' AND p.id::text = e.actor_id
 			WHERE e.tenant_id = $1 AND e.conversation_id = $2
-			  AND ($3::timestamptz IS NULL OR e.created_at < $3)
+			  AND ($3::timestamptz IS NULL OR e.created_at < $3 OR ($4::uuid IS NOT NULL AND e.created_at = $3 AND e.id < $4))
 			ORDER BY e.created_at DESC, e.id DESC
-			LIMIT $4
-		`, pc.TenantID, t.ID, before, limit+1)
+			LIMIT $5
+		`, pc.TenantID, t.ID, before, beforeID, limit+1)
 		if qerr != nil {
 			return qerr
 		}
@@ -124,8 +140,11 @@ func (s *Server) conversationManageListEvents(ctx context.Context, pc *domain.Pr
 		return nil, err
 	}
 	nextBefore := ""
+	nextCursor := ""
 	if hasMore && len(list) > 0 {
-		nextBefore = list[len(list)-1].CreatedAt.UTC().Format(time.RFC3339Nano)
+		last := list[len(list)-1]
+		nextBefore = last.CreatedAt.UTC().Format(time.RFC3339Nano)
+		nextCursor = events.EncodeNotificationCursor(last.CreatedAt, last.ID)
 	}
 	return map[string]any{
 		"conversation_id": target.ID.String(),
@@ -134,5 +153,6 @@ func (s *Server) conversationManageListEvents(ctx context.Context, pc *domain.Pr
 		"count":           len(list),
 		"has_more":        hasMore,
 		"next_before":     nextBefore,
+		"next_cursor":     nextCursor,
 	}, nil
 }

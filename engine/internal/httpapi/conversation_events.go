@@ -79,6 +79,29 @@ func parseConversationEventBefore(raw string) (*time.Time, error) {
 	return &t, nil
 }
 
+// parseConversationEventCursor parses the optional paging selector of the audit log: either
+// the legacy before=<RFC3339> (strictly older timestamps) or the opaque (created_at, id)
+// cursor returned as next_cursor by a previous page (same encoding as notifications, so
+// events that share a timestamp are never skipped or repeated). Passing both is rejected.
+func parseConversationEventCursor(rawBefore, rawCursor string) (*time.Time, *uuid.UUID, error) {
+	before, err := parseConversationEventBefore(rawBefore)
+	if err != nil {
+		return nil, nil, err
+	}
+	cursor := strings.TrimSpace(rawCursor)
+	if cursor == "" {
+		return before, nil, nil
+	}
+	if before != nil {
+		return nil, nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "cursor and before cannot be combined", nil)
+	}
+	at, id, ok := decodeNotificationCursor(cursor)
+	if !ok {
+		return nil, nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid cursor", nil)
+	}
+	return &at, &id, nil
+}
+
 func (r *Router) listConversationEvents(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
 	w.Header().Set("Cache-Control", "no-store")
 	if !r.tenantReadOK(w, pc, "knowledge:read") {
@@ -90,7 +113,7 @@ func (r *Router) listConversationEvents(w http.ResponseWriter, req *http.Request
 		domain.WriteError(w, pc.RequestID, err)
 		return
 	}
-	before, err := parseConversationEventBefore(q.Get("before"))
+	before, beforeID, err := parseConversationEventCursor(q.Get("before"), q.Get("cursor"))
 	if err != nil {
 		domain.WriteError(w, pc.RequestID, err)
 		return
@@ -115,10 +138,10 @@ func (r *Router) listConversationEvents(w http.ResponseWriter, req *http.Request
 			FROM agent_conversation_events e
 			LEFT JOIN principals p ON e.actor_type = 'human' AND p.id::text = e.actor_id
 			WHERE e.tenant_id = $1 AND e.conversation_id = $2
-			  AND ($3::timestamptz IS NULL OR e.created_at < $3)
+			  AND ($3::timestamptz IS NULL OR e.created_at < $3 OR ($4::uuid IS NOT NULL AND e.created_at = $3 AND e.id < $4))
 			ORDER BY e.created_at DESC, e.id DESC
-			LIMIT $4
-		`, pc.TenantID, c.ID, before, limit+1)
+			LIMIT $5
+		`, pc.TenantID, c.ID, before, beforeID, limit+1)
 		if err != nil {
 			return err
 		}
@@ -147,8 +170,11 @@ func (r *Router) listConversationEvents(w http.ResponseWriter, req *http.Request
 		return
 	}
 	nextBefore := ""
+	nextCursor := ""
 	if hasMore && len(list) > 0 {
-		nextBefore = list[len(list)-1].CreatedAt.UTC().Format(time.RFC3339Nano)
+		last := list[len(list)-1]
+		nextBefore = last.CreatedAt.UTC().Format(time.RFC3339Nano)
+		nextCursor = encodeNotificationCursor(last.CreatedAt, last.ID)
 	}
 	domain.WriteJSON(w, http.StatusOK, map[string]any{
 		"data":            list,
@@ -158,5 +184,6 @@ func (r *Router) listConversationEvents(w http.ResponseWriter, req *http.Request
 		"limit":           limit,
 		"has_more":        hasMore,
 		"next_before":     nextBefore,
+		"next_cursor":     nextCursor,
 	})
 }
