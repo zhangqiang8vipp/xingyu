@@ -11,6 +11,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/xingyu/engine/internal/auth"
 	"github.com/xingyu/engine/internal/db"
 	"github.com/xingyu/engine/internal/domain"
@@ -124,6 +125,44 @@ func idempotencySourceHash(key string) string {
 	return "idem:" + security.SHA256Bytes([]byte(key))
 }
 
+// idempotencyUniqueIndex is the partial unique index from migration 0035 enforcing one memory
+// per (tenant, owner, idempotency hash) for rows tagged with an "idem:" source_hash.
+const idempotencyUniqueIndex = "uq_agent_memories_owner_idem_hash"
+
+// errIdempotencyUniqueViolation signals that a concurrent remember with the same owner and
+// idempotency_key committed first; Remember rolls back and replays the winner's row.
+var errIdempotencyUniqueViolation = errors.New("memory idempotency key conflict")
+
+// isIdempotencyUniqueViolation reports whether err is the PostgreSQL unique violation raised by
+// idempotencyUniqueIndex (the concurrent retry race that slips past the pre-insert replay query).
+func isIdempotencyUniqueViolation(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == "23505" && pgErr.ConstraintName == idempotencyUniqueIndex
+}
+
+// lookupRememberByIdempotency returns the memory already stored for this owner and idempotency
+// hash, or pgx.ErrNoRows when the key has not been used yet.
+func lookupRememberByIdempotency(ctx context.Context, tx pgx.Tx, ownerID uuid.UUID, idemHash string) (*RememberResult, error) {
+	var existingID uuid.UUID
+	var existingEpistemic, existingLifecycle string
+	err := tx.QueryRow(ctx, `
+		SELECT id, epistemic_status, lifecycle_status
+		FROM agent_memories
+		WHERE owner_principal_id = $1 AND source_hash = $2
+		ORDER BY created_at ASC
+		LIMIT 1
+	`, ownerID, idemHash).Scan(&existingID, &existingEpistemic, &existingLifecycle)
+	if err != nil {
+		return nil, err
+	}
+	return &RememberResult{
+		MemoryID:        existingID,
+		EpistemicStatus: existingEpistemic,
+		LifecycleStatus: existingLifecycle,
+		Deduplicated:    true,
+	}, nil
+}
+
 // Remember writes a structured memory candidate (ALWAYS 'inferred' by default; NEVER auto-overwrites 'confirmed' facts).
 func (s *Service) Remember(ctx context.Context, pc *domain.PrincipalContext, in RememberInput) (*RememberResult, error) {
 	if err := ValidateRememberInput(&in); err != nil {
@@ -152,22 +191,9 @@ func (s *Service) Remember(ctx context.Context, pc *domain.PrincipalContext, in 
 		// 0. Idempotency replay: same owner + idempotency_key (stored hashed in
 		// source_hash) returns the original memory even if the payload differs.
 		if idemHash != "" {
-			var existingID uuid.UUID
-			var existingEpistemic, existingLifecycle string
-			err := tx.QueryRow(ctx, `
-				SELECT id, epistemic_status, lifecycle_status
-				FROM agent_memories
-				WHERE owner_principal_id = $1 AND source_hash = $2
-				ORDER BY created_at ASC
-				LIMIT 1
-			`, ownerID, idemHash).Scan(&existingID, &existingEpistemic, &existingLifecycle)
+			replay, err := lookupRememberByIdempotency(ctx, tx, ownerID, idemHash)
 			if err == nil {
-				res = RememberResult{
-					MemoryID:        existingID,
-					EpistemicStatus: existingEpistemic,
-					LifecycleStatus: existingLifecycle,
-					Deduplicated:    true,
-				}
+				res = *replay
 				return nil
 			}
 			if !errors.Is(err, pgx.ErrNoRows) {
@@ -227,6 +253,9 @@ func (s *Service) Remember(ctx context.Context, pc *domain.PrincipalContext, in 
 			lifecycle, in.ScopeType, in.ScopeID, in.CanonicalKey,
 			contentBytes, contentHash, in.Confidence, in.SourceType, in.SourceRef, in.ValidUntil, idemHash)
 		if err != nil {
+			if idemHash != "" && isIdempotencyUniqueViolation(err) {
+				return errIdempotencyUniqueViolation
+			}
 			return err
 		}
 		res = RememberResult{
@@ -237,6 +266,23 @@ func (s *Service) Remember(ctx context.Context, pc *domain.PrincipalContext, in 
 		}
 		return s.authSvc.WriteAuditTx(ctx, tx, pc, "memory.remember", "agent_memory", &memID, "allow", "", map[string]any{"canonical_key": in.CanonicalKey, "lifecycle": lifecycle})
 	})
+	if errors.Is(err, errIdempotencyUniqueViolation) {
+		// A concurrent retry with the same owner and idempotency_key won the unique index race;
+		// the failed transaction is rolled back, so replay the committed winner in a fresh tx.
+		var replayed *RememberResult
+		err = s.pool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
+			r, qerr := lookupRememberByIdempotency(ctx, tx, ownerID, idemHash)
+			if qerr != nil {
+				return qerr
+			}
+			replayed = r
+			return nil
+		})
+		if err != nil {
+			return nil, err
+		}
+		return replayed, nil
+	}
 	return &res, err
 }
 

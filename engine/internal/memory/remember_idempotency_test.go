@@ -83,7 +83,7 @@ func TestRememberIdempotencySQLGuard(t *testing.T) {
 		"if in.IdempotencyKey != \"\" {",
 		"idemHash = idempotencySourceHash(in.IdempotencyKey)",
 		"WHERE owner_principal_id = $1 AND source_hash = $2",
-		"ORDER BY created_at ASC\n\t\t\t\tLIMIT 1",
+		"ORDER BY created_at ASC\n\t\tLIMIT 1",
 		"if !errors.Is(err, pgx.ErrNoRows) {",
 		"content, content_hash, confidence, source_type, source_ref, source_hash, valid_until",
 		"$10, $11, $12, $13, NULLIF($14, ''), NULLIF($16, ''), $15",
