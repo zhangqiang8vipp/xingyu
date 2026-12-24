@@ -369,14 +369,31 @@ func (r *Router) roomList(w http.ResponseWriter, req *http.Request, pc *domain.P
 		domain.WriteError(w, pc.RequestID, err)
 		return
 	}
+	statusFilter := strings.ToLower(strings.TrimSpace(req.URL.Query().Get("status")))
+	if statusFilter != "" && statusFilter != "active" && statusFilter != "closed" && statusFilter != "archived" {
+		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "status must be active, closed, or archived", nil))
+		return
+	}
+	forAgent := ""
+	if rawFor := strings.TrimSpace(req.URL.Query().Get("for_agent")); rawFor != "" {
+		h := strings.ToLower(strings.TrimPrefix(rawFor, "@"))
+		if h == "" || len(h) > 64 || strings.IndexFunc(h, func(r rune) bool { return r == ' ' || r == '\t' || r == '\n' || r == '\r' || r < 0x20 || r == 0x7f }) >= 0 {
+			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "for_agent must be an agent handle", nil))
+			return
+		}
+		forAgent = h
+	}
 	type roomSummary struct {
-		Room         string   `json:"room"`
-		LastAt       string   `json:"last_at"`
-		Messages     int      `json:"messages"`
-		LastMessage  string   `json:"last_message,omitempty"`
-		LastFrom     string   `json:"last_from,omitempty"`
-		Participants []string `json:"participants,omitempty"`
-		NextAfter    string   `json:"-"`
+		Room           string   `json:"room"`
+		Status         string   `json:"status"`
+		LastAt         string   `json:"last_at"`
+		Messages       int      `json:"messages"`
+		OpenBlockers   int      `json:"open_blockers"`
+		ForAgentUnread *int     `json:"for_agent_unread,omitempty"`
+		LastMessage    string   `json:"last_message,omitempty"`
+		LastFrom       string   `json:"last_from,omitempty"`
+		Participants   []string `json:"participants,omitempty"`
+		NextAfter      string   `json:"-"`
 	}
 	items := make([]roomSummary, 0)
 	hasMore := false
@@ -387,7 +404,39 @@ func (r *Router) roomList(w http.ResponseWriter, req *http.Request, pc *domain.P
 	}
 	err = r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
 		rows, err := tx.Query(req.Context(), fmt.Sprintf(`
-			SELECT m.room, MAX(m.created_at), COUNT(*)::int,
+			SELECT m.room,
+			       COALESCE(rs.status, 'active') AS room_status,
+			       MAX(m.created_at),
+			       COUNT(*)::int,
+			       COUNT(*) FILTER (
+			           WHERE m.kind IN ('dispatch', 'handoff', 'question', 'review')
+			             AND m.status IN ('open', 'claimed')
+			             AND COALESCE((m.metadata->>'compacted')::boolean, FALSE) = FALSE
+			             AND COALESCE((m.metadata->>'retracted')::boolean, FALSE) = FALSE
+			       )::int AS open_blockers,
+			       CASE WHEN $4 = '' THEN NULL ELSE (
+			           SELECT COUNT(*)::int
+			           FROM agent_room_messages um
+			           WHERE um.tenant_id = $1 AND um.room = m.room
+			             AND LOWER(um.from_agent) <> $4
+			             AND (
+			                 EXISTS (SELECT 1 FROM unnest(um.to_agents) ta WHERE LOWER(ta) = $4)
+			                 OR EXISTS (SELECT 1 FROM unnest(um.mentions) mn WHERE LOWER(mn) = $4)
+			                 OR LOWER(um.to_agent) = $4
+			             )
+			             AND um.kind <> 'close'
+			             AND COALESCE((um.metadata->>'compacted')::boolean, FALSE) = FALSE
+			             AND COALESCE((um.metadata->>'retracted')::boolean, FALSE) = FALSE
+			             AND NOT EXISTS (
+			                 SELECT 1 FROM agent_room_read_state rd
+			                 WHERE rd.tenant_id = $1 AND rd.room = m.room
+			                   AND rd.reader IN ('agent:' || $4, 'reader:' || $4)
+			                   AND (
+			                       (rd.last_read_id IS NOT NULL AND (um.created_at, um.id) <= (rd.last_read_at, rd.last_read_id))
+			                       OR (rd.last_read_id IS NULL AND um.created_at <= rd.last_read_at)
+			                   )
+			             )
+			       ) END AS for_agent_unread,
 			       COALESCE((
 			           SELECT lm.body FROM agent_room_messages lm
 			           WHERE lm.tenant_id = $1 AND lm.room = m.room
@@ -422,11 +471,14 @@ func (r *Router) roomList(w http.ResponseWriter, req *http.Request, pc *domain.P
 			           )
 			       ), ARRAY[]::text[])
 			FROM agent_room_messages m
-			WHERE m.tenant_id = $1 AND ($2 = '' OR m.room > $2)
-			GROUP BY m.room
+			LEFT JOIN agent_room_state rs ON rs.tenant_id = m.tenant_id AND rs.room = m.room
+			WHERE m.tenant_id = $1
+			  AND ($2 = '' OR m.room > $2)
+			  AND ($5 = '' OR COALESCE(rs.status, 'active') = $5)
+			GROUP BY m.room, rs.status
 			%s
 			LIMIT $3
-		`, orderSQL), pc.TenantID, cursor, limit+1)
+		`, orderSQL), pc.TenantID, cursor, limit+1, forAgent, statusFilter)
 		if err != nil {
 			return err
 		}
@@ -434,7 +486,7 @@ func (r *Router) roomList(w http.ResponseWriter, req *http.Request, pc *domain.P
 		for rows.Next() {
 			var item roomSummary
 			var lastAt time.Time
-			if err := rows.Scan(&item.Room, &lastAt, &item.Messages, &item.LastMessage, &item.LastFrom, &item.Participants); err != nil {
+			if err := rows.Scan(&item.Room, &item.Status, &lastAt, &item.Messages, &item.OpenBlockers, &item.ForAgentUnread, &item.LastMessage, &item.LastFrom, &item.Participants); err != nil {
 				return err
 			}
 			item.LastAt = lastAt.UTC().Format(time.RFC3339Nano)

@@ -141,6 +141,16 @@
 
   <div class="card">
     <div class="row head">
+      <div class="title">已发现作战室（自动加入 · 自动监听）</div>
+      <span class="pill" id="roomsCountPill">0 个房间</span>
+    </div>
+    <div id="roomsList" class="row">
+      <div class="empty">连接后自动扫描存量活跃作战室，并实时加入新房间与新拉入会话。</div>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="row head">
       <div class="title">实时事件</div>
       <span class="pill" id="roomStatePill">room: active</span>
     </div>
@@ -171,8 +181,14 @@
       const stopOnCloseBox = el("stopOnClose");
       const statusPill = el("statusPill");
       const roomStatePill = el("roomStatePill");
+      const roomsCountPill = el("roomsCountPill");
+      const roomsList = el("roomsList");
       const statsLine = el("statsLine");
       const logBox = el("log");
+
+      const discoveredRooms = new Map();
+      const initialNotifiedRooms = new Set();
+      let initialScanDone = false;
 
       let abortCtrl = null;
       let running = false;
@@ -367,6 +383,116 @@
           + "请调用 room_read(room=\"" + room + "\", for_agent=\"" + agent + "\", unread=true, mark_read=true) 处理最新消息。";
       }
 
+      function renderRooms() {
+        roomsList.replaceChildren();
+        const entries = Array.from(discoveredRooms.values()).sort((a, b) => {
+          if (a.status !== b.status) return a.status === "active" ? -1 : 1;
+          if ((b.unread || 0) !== (a.unread || 0)) return (b.unread || 0) - (a.unread || 0);
+          return String(b.lastAt || "").localeCompare(String(a.lastAt || ""));
+        });
+        setPill(roomsCountPill, entries.length + " 个房间", entries.some((e) => e.status === "active") ? "ok" : "");
+        if (!entries.length) {
+          const d = document.createElement("div");
+          d.className = "empty";
+          d.textContent = "暂未发现活跃房间；一旦有新房间出现或被拉入会话将自动加入。";
+          roomsList.appendChild(d);
+          return;
+        }
+        for (const info of entries) {
+          const p = document.createElement("span");
+          const cls = info.status === "active" ? "ok" : "warn";
+          p.className = "pill " + cls;
+          const parts = ["#" + info.room, info.status];
+          if (info.unread > 0) parts.push("未读 " + info.unread);
+          if (info.openBlockers > 0) parts.push("阻塞 " + info.openBlockers);
+          if (info.isNew) parts.push("NEW");
+          p.textContent = parts.join(" · ");
+          roomsList.appendChild(p);
+        }
+      }
+
+      function upsertDiscoveredRoom(room, patch) {
+        const name = String(room || "").trim();
+        if (!name) return false;
+        const key = name.toLowerCase();
+        const existed = discoveredRooms.has(key);
+        const cur = discoveredRooms.get(key) || { room: name, status: "active", unread: 0, openBlockers: 0, lastAt: "", isNew: false };
+        Object.assign(cur, patch || {});
+        if (!cur.room) cur.room = name;
+        discoveredRooms.set(key, cur);
+        renderRooms();
+        return !existed;
+      }
+
+      function deriveRoomsURL() {
+        const base = sseUrlInput.value.trim();
+        if (!base) throw new Error("SSE 流地址不能为空");
+        const u = new URL(base);
+        if (u.pathname.endsWith("/events/stream")) {
+          u.pathname = u.pathname.slice(0, -"/events/stream".length) + "/war-room/rooms";
+        } else {
+          u.pathname = u.pathname.replace(/\/+$/, "") + "/war-room/rooms";
+        }
+        u.search = "";
+        u.searchParams.set("status", "active");
+        u.searchParams.set("limit", "50");
+        const agent = normalizeAgent(agentInput.value);
+        if (agent) u.searchParams.set("for_agent", agent);
+        return u.toString();
+      }
+
+      async function discoverActiveRooms(pat) {
+        let roomsUrl;
+        try { roomsUrl = deriveRoomsURL(); } catch (_) { return; }
+        const targetRooms = parseRoomList(roomInput.value);
+        const targetSet = new Set(targetRooms.map((r) => r.toLowerCase()));
+        try {
+          const resp = await fetch(roomsUrl, {
+            method: "GET",
+            headers: {
+              "Authorization": "Bearer " + pat,
+              "Accept": "application/json"
+            }
+          });
+          if (!resp.ok) {
+            appendLog("自动发现房间失败", "HTTP " + resp.status, "discover");
+            return;
+          }
+          const data = await resp.json();
+          const list = Array.isArray(data && data.rooms) ? data.rooms : [];
+          const unreadRooms = [];
+          for (const item of list) {
+            const name = String(item && item.room || "").trim();
+            if (!name) continue;
+            if (targetSet.size > 0 && !targetSet.has(name.toLowerCase())) continue;
+            const unread = Number(item.for_agent_unread || 0);
+            const openBlockers = Number(item.open_blockers || 0);
+            upsertDiscoveredRoom(name, {
+              status: String(item.status || "active"),
+              unread: unread,
+              openBlockers: openBlockers,
+              lastAt: String(item.last_at || ""),
+            });
+            if (unread > 0 && !initialNotifiedRooms.has(name.toLowerCase())) {
+              unreadRooms.push({ room: name, unread: unread, openBlockers: openBlockers });
+              initialNotifiedRooms.add(name.toLowerCase());
+            }
+          }
+          if (!initialScanDone) {
+            initialScanDone = true;
+            appendLog("自动发现完成", "已纳入 " + discoveredRooms.size + " 个活跃房间，其中 " + unreadRooms.length + " 个有未读", "discover");
+            if (unreadRooms.length > 0 && autoWakeBox.checked) {
+              const agent = normalizeAgent(agentInput.value);
+              const lines = unreadRooms.map((u) => "- #" + u.room + "（未读 " + u.unread + (u.openBlockers > 0 ? "，阻塞 " + u.openBlockers : "") + "）→ room_read(room=\"" + u.room + "\", for_agent=\"" + agent + "\", unread=true, mark_read=true)");
+              const summary = "[XINGYU] 建连自动发现 " + unreadRooms.length + " 个存量房间有未读消息：\n" + lines.join("\n");
+              enqueueWake(summary, unreadRooms[0].room);
+            }
+          }
+        } catch (err) {
+          appendLog("自动发现异常", String(err && err.message || err), "discover");
+        }
+      }
+
       function handleSSEEvent(rawPayload) {
         let env;
         try { env = JSON.parse(rawPayload); } catch (_) { return; }
@@ -376,6 +502,26 @@
         const myAgent = normalizeAgent(agentInput.value);
         const targetRooms = parseRoomList(roomInput.value);
         const targetSet = new Set(targetRooms.map((r) => r.toLowerCase()));
+
+        if (eventType === "conversation.member") {
+          const action = String(data.action || "");
+          const members = Array.isArray(data.members) ? data.members : [];
+          const hitMe = members.some((m) => m && String(m.member_type || "").toLowerCase() === "agent" && normalizeAgent(m.member_id) === myAgent);
+          if (action === "added" && hitMe) {
+            const convId = String(data.conversation_id || "");
+            const label = evRoom || ("conv:" + convId.slice(0, 8));
+            upsertDiscoveredRoom(label, { status: "active", isNew: true, lastAt: new Date().toISOString() });
+            appendLog("自动加入新会话 #" + label, "已将 " + myAgent + " 加入成员列表", "conversation.member");
+            if (autoWakeBox.checked) {
+              const call = evRoom
+                ? "room_read(room=\"" + evRoom + "\", for_agent=\"" + myAgent + "\", unread=true, mark_read=true)"
+                : "conversation_read(conversation_id=\"" + convId + "\", for_agent=\"" + myAgent + "\", unread=true, mark_read=true)";
+              enqueueWake("[XINGYU @" + myAgent + "] 已自动加入新会话 " + label + "，请调用 " + call + " 查看上下文。", label);
+            }
+          }
+          return;
+        }
+
         if (targetSet.size > 0 && (!evRoom || !targetSet.has(evRoom.toLowerCase()))) {
           return;
         }
@@ -384,6 +530,7 @@
 
         if (eventType === "war_room.status") {
           const st = String(data.room_status || "active");
+          upsertDiscoveredRoom(evRoom, { status: st, lastAt: new Date().toISOString() });
           const pillLabel = (isSingleRoomMode || !evRoom) ? ("room: " + st) : (evRoom + ": " + st);
           setPill(roomStatePill, pillLabel, st === "active" ? "ok" : "warn");
           appendLog((roomTag ? roomTag + " " : "") + "房间状态变更：" + st, data.reason || "", "war_room.status");
@@ -396,6 +543,7 @@
         if (!WAKE_KINDS.has(eventType)) return;
         const msgId = String(data.message_id || "");
         if (!rememberID(msgId)) return;
+        const isNewRoom = evRoom ? upsertDiscoveredRoom(evRoom, { status: String(data.room_status || "active"), lastAt: String(data.created_at || new Date().toISOString()), isNew: !discoveredRooms.has(evRoom.toLowerCase()) }) : false;
         const from = normalizeAgent(data.from_agent);
         if (myAgent && from === myAgent) {
           appendLog((roomTag ? roomTag + " " : "") + "忽略自身发言", String(data.body_preview || "").slice(0, 120), eventType);
@@ -405,6 +553,9 @@
         if (onlyDirectBox.checked && (!isAddressedDirectly(data, myAgent) || kind === "close")) {
           appendLog((roomTag ? roomTag + " " : "") + from + " (" + kind + ", 已跳过广播/收官)", String(data.body_preview || "").slice(0, 120), eventType);
           return;
+        }
+        if (isNewRoom) {
+          appendLog("自动发现并加入 " + roomTag, "首条消息来自 " + from, "discover");
         }
         appendLog((roomTag ? roomTag + " " : "") + from + " (" + kind + ")", String(data.body_preview || ""), eventType + (msgId ? " · " + msgId.slice(0, 8) : ""));
         if (autoWakeBox.checked) {
@@ -456,6 +607,7 @@
           }
           reconnectDelay = 2000;
           setPill(statusPill, "已连接监听中", "ok");
+          discoverActiveRooms(pat);
           const reader = resp.body.getReader();
           const decoder = new TextDecoder("utf-8");
           let buf = "";
@@ -499,6 +651,7 @@
       function startStream() {
         if (running) return;
         running = true;
+        initialScanDone = false;
         const rooms = parseRoomList(roomInput.value);
         setPill(roomStatePill, rooms.length === 0 ? "all rooms" : (rooms.length === 1 ? "room: active" : rooms.length + " rooms"), "ok");
         toggleBtn.textContent = "停止监听";

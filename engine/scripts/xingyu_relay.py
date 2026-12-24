@@ -1120,10 +1120,7 @@ def send_heartbeat(
     status: str = "online",
     agent_states: dict[str, dict[str, Any]] | None = None,
 ) -> None:
-    base = mcp_url.rstrip("/")
-    if base.endswith("/mcp"):
-        base = base[:-4]
-    hb_url = f"{base}/api/engine/api/v1/rooms/heartbeat"
+    hb_url = derive_engine_api_url(mcp_url, "rooms/heartbeat")
     meta_payload: dict[str, Any] = dict(rooms_meta or {})
     if agent_states:
         meta_payload[AGENT_STATES_META_KEY] = agent_states
@@ -1816,11 +1813,132 @@ def load_default_models(model_args: list[str]) -> dict[str, str]:
 
 
 def derive_engine_api_url(mcp_url: str, path: str) -> str:
-    """Derive an authenticated engine REST URL from the MCP URL."""
+    """Derive an authenticated engine REST URL from the MCP URL.
+
+    Direct engine hosts (mcp.* / loopback) expose /api/v1/* directly, whereas the
+    Cloudflare Worker site host (e.g. zhangwansen.click) proxies engine traffic under
+    /api/engine/api/v1/*.
+    """
     base = mcp_url.rstrip("/")
     if base.endswith("/mcp"):
         base = base[:-4]
-    return f"{base}/api/engine/api/v1/{path.lstrip('/')}"
+    parsed = urlsplit(base)
+    host = (parsed.hostname or "").lower()
+    clean_path = path.lstrip("/")
+    if host.startswith("mcp.") or host in ("127.0.0.1", "localhost"):
+        return f"{base}/api/v1/{clean_path}"
+    return f"{base}/api/engine/api/v1/{clean_path}"
+
+
+def fetch_active_rooms(mcp_url: str, pat: str, limit: int = 50) -> list[dict]:
+    """Fetch active War Room summaries for automatic room discovery."""
+    endpoint = derive_engine_api_url(mcp_url, f"war-room/rooms?status=active&limit={limit}")
+    req = urllib.request.Request(
+        endpoint,
+        headers={
+            "Authorization": f"Bearer {pat}",
+            "Accept": "application/json",
+            "User-Agent": UA,
+        },
+        method="GET",
+    )
+    with urllib.request.urlopen(req, timeout=15) as resp:
+        data = json.loads(resp.read().decode("utf-8", "replace"))
+    rooms = data.get("rooms")
+    return rooms if isinstance(rooms, list) else []
+
+
+def _safe_room_slug(room: str) -> str:
+    cleaned = re.sub(r"[^a-zA-Z0-9._-]+", "-", str(room or "").strip()).strip("-.")
+    return (cleaned or "room")[:64]
+
+
+def _is_safe_sibling_room_name(room: str) -> bool:
+    if not room or room in (".", ".."):
+        return False
+    if "/" in room or "\\" in room or ":" in room or ".." in room:
+        return False
+    return True
+
+
+def reconcile_discovered_rooms(
+    static_projects: dict[str, Path],
+    active_projects: dict[str, Path],
+    cloud_rooms: dict[str, Path],
+    api_rooms: list[dict],
+    agents: list[str],
+    sandbox_root: Path | None = None,
+) -> tuple[list[tuple[str, str, Path]], list[str]]:
+    """Reconcile active API rooms with local repo bindings and safe cloud-room sandboxes.
+
+    Returns (added_events, removed_rooms) where added_events holds (room, mode, path).
+    Never mutates or removes entries in static_projects.
+    """
+    agent_set = {a.strip().lower() for a in agents if a and a.strip()}
+    parent_roots: list[Path] = []
+    seen_roots: set[str] = set()
+    for p in static_projects.values():
+        parent = p.parent
+        key = str(parent).lower()
+        if key not in seen_roots and parent.exists() and parent.is_dir():
+            seen_roots.add(key)
+            parent_roots.append(parent)
+
+    sb_root = sandbox_root or (Path.home() / ".xingyu" / "auto-rooms")
+    active_names: set[str] = set()
+    added: list[tuple[str, str, Path]] = []
+
+    for item in api_rooms or []:
+        if not isinstance(item, dict):
+            continue
+        room = str(item.get("room") or "").strip()
+        if not room:
+            continue
+        status = str(item.get("status") or "active").strip().lower()
+        if status != "active":
+            continue
+        active_names.add(room)
+        if room in static_projects or room in active_projects or room in cloud_rooms:
+            continue
+
+        # 1) Try exact sibling folder under existing mapped project root parents.
+        matched_dir: Path | None = None
+        if _is_safe_sibling_room_name(room):
+            for root in parent_roots:
+                try:
+                    cand = (root / room).resolve()
+                    cand.relative_to(root.resolve())
+                except Exception:
+                    continue
+                if cand.is_dir() and ((cand / ".git").exists() or cand.name.lower() == room.lower()):
+                    if cand.is_dir() and (cand / ".git").exists():
+                        matched_dir = cand
+                        break
+        if matched_dir is not None:
+            active_projects[room] = matched_dir
+            added.append((room, "local", matched_dir))
+            continue
+
+        # 2) Otherwise only join unmapped cloud rooms that actually involve our agents or have open blockers.
+        participants = {
+            str(p).strip().lstrip("@").lower()
+            for p in (item.get("participants") or [])
+            if str(p).strip()
+        }
+        open_blockers = int(item.get("open_blockers") or 0)
+        if (participants & agent_set) or open_blockers > 0:
+            sb_dir = sb_root / _safe_room_slug(room)
+            cloud_rooms[room] = sb_dir
+            added.append((room, "cloud", sb_dir))
+
+    removed: list[str] = []
+    for target_map in (active_projects, cloud_rooms):
+        for r in list(target_map.keys()):
+            if r not in static_projects and r not in active_names:
+                del target_map[r]
+                removed.append(r)
+
+    return added, removed
 
 
 def derive_sse_stream_url(mcp_url: str) -> str:
@@ -1915,15 +2033,20 @@ def main() -> int:
     p.add_argument("--interval", type=float, default=3.0, help="Polling interval in seconds")
     p.add_argument("--timeout", type=int, default=0, help="Optional CLI idle timeout in seconds (0 = event-driven, wait until task completes)")
     p.add_argument("--once", action="store_true", help="Poll once, wait for claimed tasks, then exit")
+    p.add_argument("--no-auto-discover", action="store_true", help="Disable automatic discovery/joining of new active War Rooms")
+    p.add_argument("--discover-interval", type=float, default=15.0, help="Seconds between automatic active room scans (default 15)")
     args = p.parse_args()
 
     if not args.pat:
         print("Error: --pat or XINGYU_PAT is required", file=sys.stderr)
         return 2
-    projects = load_projects(args.projects, args.map)
-    if not projects:
-        print("Error: provide at least one --map room=path or --projects file", file=sys.stderr)
+    static_projects = load_projects(args.projects, args.map)
+    if not static_projects and args.no_auto_discover:
+        print("Error: provide at least one --map room=path or --projects file (or leave auto-discover enabled)", file=sys.stderr)
         return 2
+    active_projects: dict[str, Path] = dict(static_projects)
+    cloud_rooms: dict[str, Path] = {}
+    auto_discover = not args.no_auto_discover
 
     raw_agents = args.agents.strip().lower()
     requested_agents = None if raw_agents in ("", "auto") else [a.strip().lower() for a in raw_agents.split(",") if a.strip()]
@@ -1933,10 +2056,10 @@ def main() -> int:
         print(f"Error: no usable local CLI detected ({probe_report}). Sign in to at least one CLI or pass --agents <name> --no-probe.", file=sys.stderr)
         return 2
     default_models = load_default_models(args.default_model)
-    rooms = list(projects.keys())
+    rooms = sorted(set(active_projects.keys()) | set(cloud_rooms.keys()))
     node_id = resolve_node_id(args.node_id)
     print(
-        f"[xingyu-relay v2.6] node={node_id} url={args.url} rooms={rooms} "
+        f"[xingyu-relay v2.6] node={node_id} url={args.url} rooms={rooms} auto_discover={auto_discover} "
         f"active_agents={agents} skipped={skipped or 'none'} default_models={default_models} worktree={args.worktree} safe={args.safe}",
         flush=True,
     )
@@ -1947,6 +2070,7 @@ def main() -> int:
     }
     last_probe = time.time()
     last_hb = 0.0
+    last_discover = 0.0
     use_legacy = False
     batch_mode_logged = False
     wake_event = threading.Event()
@@ -1958,8 +2082,26 @@ def main() -> int:
         with concurrent.futures.ThreadPoolExecutor(max_workers=args.workers) as pool:
             futures: list[concurrent.futures.Future] = []
             while True:
+                sse_woke = wake_event.is_set()
                 wake_event.clear()
                 now = time.time()
+                if auto_discover and (last_discover == 0.0 or sse_woke or now - last_discover >= max(5.0, args.discover_interval)):
+                    try:
+                        api_rooms = fetch_active_rooms(args.url, args.pat, limit=50)
+                        added_rooms, removed_rooms = reconcile_discovered_rooms(
+                            static_projects, active_projects, cloud_rooms, api_rooms, agents
+                        )
+                        for r_name, r_mode, r_path in added_rooms:
+                            print(f"[xingyu-relay] AUTO_DISCOVERED room={r_name} mode={r_mode} path={r_path}", flush=True)
+                        for r_name in removed_rooms:
+                            print(f"[xingyu-relay] AUTO_REMOVED room={r_name} reason=inactive", flush=True)
+                        rooms = sorted(set(active_projects.keys()) | set(cloud_rooms.keys()))
+                        if added_rooms or removed_rooms:
+                            last_hb = 0.0
+                        last_discover = now
+                    except Exception as exc:
+                        print(f"[xingyu-relay] auto-discover warn: {exc}", file=sys.stderr, flush=True)
+                        last_discover = now
                 if now - last_probe >= 60.0:
                     try:
                         refresh_probe_cache(agents, probe_cache, skip_probe=args.no_probe)
@@ -1968,7 +2110,7 @@ def main() -> int:
                     last_probe = now
                 if now - last_hb >= 25.0:
                     try:
-                        rmeta = collect_rooms_meta(projects, agents=agents)
+                        rmeta = collect_rooms_meta(active_projects, agents=agents)
                         agent_states = collect_agent_states(agents, probe_cache)
                         send_heartbeat(
                             args.url,
@@ -1987,7 +2129,7 @@ def main() -> int:
                         print(f"[xingyu-relay] heartbeat warn: {exc}", file=sys.stderr, flush=True)
                     try:
                         synced = xy_rewind.detect_and_sync_local_cli_rewinds(
-                            args.url, args.pat, mcp_call_fn=mcp_call, rooms_filter=set(rooms)
+                            args.url, args.pat, mcp_call_fn=mcp_call, rooms_filter=set(active_projects.keys())
                         )
                         for s_item in synced:
                             print(f"[xingyu-relay] LOCAL_REWIND_SYNCED {s_item}", flush=True)
@@ -1997,7 +2139,9 @@ def main() -> int:
                 ready_agents = [a for a in agents if probe_cache.get(a, (True, "ready"))[0]]
                 batch = None
                 poll_failed = False
-                if not use_legacy:
+                if not rooms:
+                    poll_failed = False
+                elif not use_legacy:
                     try:
                         batch = relay_poll(args.url, args.pat, node_id, rooms, ready_agents, limit=5)
                         if not isinstance(batch, dict) or not isinstance(batch.get("rooms"), dict):
@@ -2017,24 +2161,27 @@ def main() -> int:
                         print(f"[xingyu-relay] batch poll error: {exc}", file=sys.stderr, flush=True)
 
                 if batch is not None:
-                    for room, repo_dir in projects.items():
+                    room_targets: list[tuple[str, Path, bool]] = [(r, d, False) for r, d in active_projects.items()]
+                    room_targets.extend((r, d, True) for r, d in cloud_rooms.items())
+                    for room, repo_dir, is_cloud in room_targets:
                         rr = batch.get("rooms", {}).get(room) or {}
                         # 先消费待执行的代码/CLI 会话回退指令，再领取新 dispatch，避免先跑了旧派单
-                        try:
-                            for rw_item in rr.get("pending_rewinds") or []:
-                                applied = xy_rewind.apply_pending_rewind_locally(
-                                    url=args.url,
-                                    pat=args.pat,
-                                    room=room,
-                                    repo_dir=repo_dir,
-                                    rewind_item=rw_item,
-                                    use_worktree=args.worktree,
-                                    mcp_call_fn=mcp_call,
-                                    resolve_work_dir_fn=lambda rd, rm, ss, ag: ensure_worktree(rd, rm, ss, ag)[0],
-                                )
-                                print(f"[xingyu-relay] REWIND_APPLIED room={room} batch={applied.get('batch_id')} killed={applied.get('killed_tasks')}", flush=True)
-                        except Exception as exc:
-                            print(f"[xingyu-relay] rewind check warn ({room}): {exc}", file=sys.stderr, flush=True)
+                        if not is_cloud:
+                            try:
+                                for rw_item in rr.get("pending_rewinds") or []:
+                                    applied = xy_rewind.apply_pending_rewind_locally(
+                                        url=args.url,
+                                        pat=args.pat,
+                                        room=room,
+                                        repo_dir=repo_dir,
+                                        rewind_item=rw_item,
+                                        use_worktree=args.worktree,
+                                        mcp_call_fn=mcp_call,
+                                        resolve_work_dir_fn=lambda rd, rm, ss, ag: ensure_worktree(rd, rm, ss, ag)[0],
+                                    )
+                                    print(f"[xingyu-relay] REWIND_APPLIED room={room} batch={applied.get('batch_id')} killed={applied.get('killed_tasks')}", flush=True)
+                            except Exception as exc:
+                                print(f"[xingyu-relay] rewind check warn ({room}): {exc}", file=sys.stderr, flush=True)
 
                         for claim in rr.get("claims") or []:
                             agent = str(claim.get("agent") or "").lower()
@@ -2043,35 +2190,40 @@ def main() -> int:
                             for msg in claim.get("messages") or []:
                                 if msg.get("claimed_by_node") != node_id:
                                     continue
+                                if is_cloud:
+                                    repo_dir.mkdir(parents=True, exist_ok=True)
                                 futures.append(pool.submit(
                                     execute_dispatch,
                                     args.url, args.pat, room, repo_dir,
                                     agent, default_models.get(agent, ""),
-                                    msg, args.worktree, args.safe,
-                                    args.enforce_lease_hook or (not args.worktree),
+                                    msg, False if is_cloud else args.worktree, True if is_cloud else args.safe,
+                                    False if is_cloud else (args.enforce_lease_hook or (not args.worktree)),
                                     args.timeout,
                                     node_id,
                                 ))
 
                 elif use_legacy:
-                    for room, repo_dir in projects.items():
+                    legacy_targets: list[tuple[str, Path, bool]] = [(r, d, False) for r, d in active_projects.items()]
+                    legacy_targets.extend((r, d, True) for r, d in cloud_rooms.items())
+                    for room, repo_dir, is_cloud in legacy_targets:
                         # Legacy path for older engines: per-room room_read + per-agent claim.
-                        try:
-                            rw_res = mcp_call(args.url, args.pat, "room_read", {"room": room, "limit": 5})
-                            for rw_item in rw_res.get("pending_rewinds") or []:
-                                applied = xy_rewind.apply_pending_rewind_locally(
-                                    url=args.url,
-                                    pat=args.pat,
-                                    room=room,
-                                    repo_dir=repo_dir,
-                                    rewind_item=rw_item,
-                                    use_worktree=args.worktree,
-                                    mcp_call_fn=mcp_call,
-                                    resolve_work_dir_fn=lambda rd, rm, ss, ag: ensure_worktree(rd, rm, ss, ag)[0],
-                                )
-                                print(f"[xingyu-relay] REWIND_APPLIED room={room} batch={applied.get('batch_id')} killed={applied.get('killed_tasks')}", flush=True)
-                        except Exception as exc:
-                            print(f"[xingyu-relay] rewind check warn ({room}): {exc}", file=sys.stderr, flush=True)
+                        if not is_cloud:
+                            try:
+                                rw_res = mcp_call(args.url, args.pat, "room_read", {"room": room, "limit": 5})
+                                for rw_item in rw_res.get("pending_rewinds") or []:
+                                    applied = xy_rewind.apply_pending_rewind_locally(
+                                        url=args.url,
+                                        pat=args.pat,
+                                        room=room,
+                                        repo_dir=repo_dir,
+                                        rewind_item=rw_item,
+                                        use_worktree=args.worktree,
+                                        mcp_call_fn=mcp_call,
+                                        resolve_work_dir_fn=lambda rd, rm, ss, ag: ensure_worktree(rd, rm, ss, ag)[0],
+                                    )
+                                    print(f"[xingyu-relay] REWIND_APPLIED room={room} batch={applied.get('batch_id')} killed={applied.get('killed_tasks')}", flush=True)
+                            except Exception as exc:
+                                print(f"[xingyu-relay] rewind check warn ({room}): {exc}", file=sys.stderr, flush=True)
 
                         for agent in ready_agents:
                             try:
@@ -2086,12 +2238,14 @@ def main() -> int:
                                 for msg in res.get("messages", []):
                                     if msg.get("to_agent", "").lower() != agent or msg.get("claimed_by_node") != node_id:
                                         continue
+                                    if is_cloud:
+                                        repo_dir.mkdir(parents=True, exist_ok=True)
                                     futures.append(pool.submit(
                                         execute_dispatch,
                                         args.url, args.pat, room, repo_dir,
                                         agent, default_models.get(agent, ""),
-                                        msg, args.worktree, args.safe,
-                                        args.enforce_lease_hook or (not args.worktree),
+                                        msg, False if is_cloud else args.worktree, True if is_cloud else args.safe,
+                                        False if is_cloud else (args.enforce_lease_hook or (not args.worktree)),
                                         args.timeout,
                                         node_id,
                                     ))

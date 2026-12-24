@@ -55,6 +55,20 @@ func TestCORSSSENullOriginScopedWithoutCredentials(t *testing.T) {
 		t.Fatalf("GET ACAC must be empty for Origin: null, got %q", got)
 	}
 
+	// 2b) OPTIONS & GET on /api/v1/war-room/rooms (auto-discovery) with Origin: null -> allowed WITHOUT credentials
+	for _, method := range []string{http.MethodOptions, http.MethodGet} {
+		req := httptest.NewRequest(method, "/api/v1/war-room/rooms?for_agent=doubao-app&status=active", nil)
+		req.Header.Set("Origin", "null")
+		rec := httptest.NewRecorder()
+		r.applyCORS(rec, req)
+		if got := rec.Header().Get("Access-Control-Allow-Origin"); got != "null" {
+			t.Fatalf("%s /api/v1/war-room/rooms ACAO = %q, want null", method, got)
+		}
+		if got := rec.Header().Get("Access-Control-Allow-Credentials"); got != "" {
+			t.Fatalf("%s /api/v1/war-room/rooms ACAC must be empty, got %q", method, got)
+		}
+	}
+
 	// 3) Non-SSE routes with Origin: null MUST NOT receive CORS headers
 	for _, tc := range []struct{ method, path string }{
 		{http.MethodOptions, "/api/v1/conversations"},

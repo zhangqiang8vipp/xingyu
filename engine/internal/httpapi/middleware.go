@@ -434,11 +434,11 @@ func (r *Router) applyCORS(w http.ResponseWriter, req *http.Request) bool {
 		w.Header().Set("Access-Control-Allow-Headers", "Accept, Authorization, Cache-Control, Content-Type, X-Request-ID, Mcp-Method, MCP-Protocol-Version, Idempotency-Key")
 		w.Header().Set("Access-Control-Expose-Headers", "X-Request-ID, Retry-After, MCP-Protocol-Version")
 		w.Header().Set("Access-Control-Max-Age", "600")
-	} else if req.URL.Path == "/api/v1/events/stream" &&
+	} else if (req.URL.Path == "/api/v1/events/stream" || req.URL.Path == "/api/v1/war-room/rooms") &&
 		(req.Method == http.MethodGet || req.Method == http.MethodOptions) &&
 		strings.EqualFold(strings.TrimSpace(origin), "null") {
 		// 沙箱 MCP App iframe（如豆包工作台）发送 Origin: null 并以 Bearer PAT 鉴权；
-		// 仅对 SSE 流端点放行且绝不设置 Access-Control-Allow-Credentials，避免携带 Cookie。
+		// 仅对只读 SSE 流与房间自动发现接口放行，绝不设置 Access-Control-Allow-Credentials，避免携带 Cookie。
 		w.Header().Set("Access-Control-Allow-Origin", "null")
 		w.Header().Set("Vary", "Origin")
 		w.Header().Set("Access-Control-Allow-Methods", "GET, OPTIONS")
