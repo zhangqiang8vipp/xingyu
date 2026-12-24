@@ -20,6 +20,11 @@ go run ./cmd/xingyu-eval -cases ..\docs\eval\retrieval-eval.json -url https://mc
 - 2 条来自线上 `rag_query_logs` 的真实问题（个人密码账号、服务密钥与接入凭证总表）。
 - `xingyu 引擎 部署 端口` 存在同分文档（周报与正式规范都包含同一条 RULE），当前允许两个文档 ID，避免分页顺序造成假失败。
 
+## 2026-12-24 校准
+
+- 线上复跑发现 `alarm_push_config` 失败：原验收文档指向 TrustMore《辅警无 6443 页面环境授权操作》，与“报警推送怎么配置”无关，属于历史用例标注错误。
+- 已将验收文档校准为丰台卫健委《视频安防平台运维与交接手册（综合版）》的“六、通用原理与排障 > 5. 边缘模拟告警接口（验证全链路）”章节，校准后线上复跑 10/10 通过。
+
 ## 2026-12-22 首轮日志观察
 
 - `mcp_activity_logs` 在 2026-12-16 至 12-22 共 394,477 行，但几乎全部是 `POST / mcp.rpc / 200`，平均 0.7ms、p95 1ms。原因是旧实现把 HTTP method 当 method、把 `mcp.rpc` 硬编码成 tool_name，无法看出真实工具调用。本次已改为记录 JSON-RPC method（如 `tools/list`、`tools/call`）和真实 tool_name（如 `knowledge_search`），并改为异步落库避免拖慢响应。

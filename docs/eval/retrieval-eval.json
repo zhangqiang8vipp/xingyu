@@ -34,8 +34,9 @@
       "id": "alarm_push_config",
       "query": "报警推送怎么配置",
       "category": "baseline",
-      "accepted_doc_ids": ["01a281e7-e393-7aa9-a10b-b02448ca343f"],
-      "expected_ast_contains": "辅警无 6443"
+      "accepted_doc_ids": ["01a27cce-dfc2-7020-83e5-2e2a370f4224"],
+      "expected_ast_contains": "边缘模拟告警接口",
+      "note": "2026-12-24 校准：原验收指向 TrustMore 辅警无 6443 授权章节，与报警推送无关；改为丰台卫健委手册中告警上报/模拟告警章节。"
     },
     {
       "id": "paradedb_disk_502",
