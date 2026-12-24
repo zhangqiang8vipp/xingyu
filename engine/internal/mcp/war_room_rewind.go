@@ -3,6 +3,7 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -181,6 +182,11 @@ func (s *Server) HandleRoomRewind(ctx context.Context, pc *domain.PrincipalConte
 			room = aRoom
 		} else if room != aRoom {
 			return domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "target message does not belong to specified room", nil)
+		}
+		// Bound rooms follow the workspace ACL: a writer-profile caller outside the room's
+		// project must not be able to retract messages, rewind history or roll back documents.
+		if aerr := s.authorizeRoomTx(ctx, tx, pc, room); aerr != nil {
+			return aerr
 		}
 
 		sess = strings.TrimSpace(in.Session)
@@ -482,6 +488,55 @@ func (s *Server) handleRoomRewindRestore(ctx context.Context, pc *domain.Princip
 	var docRollbacks []map[string]any
 
 	err := s.appPool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
+		// Collect every room touched by this batch (retracted messages plus the checkpoint card)
+		// and authorize them before the first UPDATE so non-members cannot restore foreign rooms.
+		authRooms := map[string]bool{}
+		roomRows, rerr := tx.Query(ctx, `
+			SELECT DISTINCT room FROM agent_room_messages
+			WHERE metadata->>'retract_batch_id' = $1
+			  AND ($2 = '' OR room = $2)
+		`, batchID, roomHint)
+		if rerr != nil {
+			return rerr
+		}
+		for roomRows.Next() {
+			var r string
+			if serr := roomRows.Scan(&r); serr != nil {
+				roomRows.Close()
+				return serr
+			}
+			authRooms[r] = true
+		}
+		if rerr := roomRows.Err(); rerr != nil {
+			roomRows.Close()
+			return rerr
+		}
+		roomRows.Close()
+
+		var cpFound bool
+		var cpMeta []byte
+		var cpRoom string
+		qerr := tx.QueryRow(ctx, `
+			SELECT id, room, metadata
+			FROM agent_room_messages
+			WHERE kind = 'checkpoint'
+			  AND COALESCE((metadata->>'rewind_event')::boolean, FALSE) = TRUE
+			  AND metadata->>'batch_id' = $1
+			  AND ($2 = '' OR room = $2)
+			LIMIT 1
+		`, batchID, roomHint).Scan(&cpID, &cpRoom, &cpMeta)
+		if qerr == nil {
+			cpFound = true
+			authRooms[cpRoom] = true
+		} else if !errors.Is(qerr, pgx.ErrNoRows) {
+			return qerr
+		}
+		for r := range authRooms {
+			if aerr := s.authorizeRoomTx(ctx, tx, pc, r); aerr != nil {
+				return aerr
+			}
+		}
+
 		tag, uerr := tx.Exec(ctx, `
 			UPDATE agent_room_messages
 			SET status = CASE
@@ -499,18 +554,10 @@ func (s *Server) handleRoomRewindRestore(ctx context.Context, pc *domain.Princip
 		}
 		restoredMsgs = int(tag.RowsAffected())
 
-		var mb []byte
-		if qerr := tx.QueryRow(ctx, `
-			SELECT id, room, metadata
-			FROM agent_room_messages
-			WHERE kind = 'checkpoint'
-			  AND COALESCE((metadata->>'rewind_event')::boolean, FALSE) = TRUE
-			  AND metadata->>'batch_id' = $1
-			  AND ($2 = '' OR room = $2)
-			LIMIT 1
-		`, batchID, roomHint).Scan(&cpID, &room, &mb); qerr == nil {
+		if cpFound {
+			room = cpRoom
 			var cm map[string]any
-			_ = json.Unmarshal(mb, &cm)
+			_ = json.Unmarshal(cpMeta, &cm)
 			if rawDocs, ok := cm["doc_rollbacks"].([]any); ok {
 				for _, item := range rawDocs {
 					if m, ok2 := item.(map[string]any); ok2 {
