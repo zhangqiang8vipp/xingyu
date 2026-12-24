@@ -3034,6 +3034,17 @@ func (r *Router) conversationTaskAction(w http.ResponseWriter, req *http.Request
 		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid message id", nil))
 		return
 	}
+	var body conversationTaskActionBody
+	if cerr := decodeOptionalJSONBody(req.Body, conversationTaskActionBodyMaxBytes, &body); cerr != nil {
+		domain.WriteError(w, pc.RequestID, cerr)
+		return
+	}
+	act, actErr := validateConversationTaskActionBody(action, body)
+	if actErr != nil {
+		domain.WriteError(w, pc.RequestID, actErr)
+		return
+	}
+	extra := map[string]any{}
 	var updated conversationMessage
 	err = r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
 		c, err := r.requireConversationMember(req, tx, pc, req.PathValue("id"))
@@ -3107,31 +3118,62 @@ func (r *Router) conversationTaskAction(w http.ResponseWriter, req *http.Request
 				return derr
 			}
 			var dispatchID uuid.UUID
+			var attemptNo int
+			var leaseExpires time.Time
 			if derr := tx.QueryRow(req.Context(), `
 				INSERT INTO agent_task_dispatches (tenant_id, task_id, conversation_id, attempt_no, mode, agent, node_id, lease_seconds, lease_expires_at)
 				SELECT $1, $2, $3,
 				       COALESCE((SELECT MAX(attempt_no) FROM agent_task_dispatches WHERE tenant_id = $1 AND task_id = $2), 0) + 1,
-				       'claim', $4, '', 900, NOW() + INTERVAL '900 seconds'
-				RETURNING id
-			`, pc.TenantID, msgID, c.ID, pc.EffectiveUserID().String()).Scan(&dispatchID); derr != nil {
+				       'claim', $4, '', $5, NOW() + make_interval(secs => $5::int)
+				RETURNING id, attempt_no, lease_expires_at
+			`, pc.TenantID, msgID, c.ID, pc.EffectiveUserID().String(), act.LeaseSeconds).Scan(&dispatchID, &attemptNo, &leaseExpires); derr != nil {
 				return derr
 			}
 			_, err = tx.Exec(req.Context(), `
 				UPDATE agent_room_messages
-				SET status = 'claimed', updated_at = NOW(),
-				    metadata = COALESCE(metadata, '{}'::jsonb) || jsonb_build_object(
-				      'claimed_by_human', $2::text, 'claimed_by_name', $3::text, 'claimed_at', NOW()::text,
-				      'dispatch_id', $5::text, 'lease_seconds', 900, 'lease_expires_at', (NOW() + INTERVAL '900 seconds')::text)
+				SET status = 'claimed', updated_at = NOW(), claimed_by_node = '',
+				    metadata = ((COALESCE(metadata, '{}'::jsonb) - 'completed_by_human' - 'completed_by_name' - 'completed_at' - 'last_error')
+				      || jsonb_build_object(
+				        'claimed_by_human', $2::text, 'claimed_by_name', $3::text, 'claimed_at', NOW()::text,
+				        'dispatch_id', $5::text, 'lease_seconds', $6::int, 'lease_expires_at', (NOW() + make_interval(secs => $6::int))::text))
 				WHERE tenant_id = $1 AND id = $4
-			`, pc.TenantID, pc.EffectiveUserID().String(), displayName, msgID, dispatchID.String())
+			`, pc.TenantID, pc.EffectiveUserID().String(), displayName, msgID, dispatchID.String(), act.LeaseSeconds)
+			extra["dispatch_id"] = dispatchID.String()
+			extra["attempt_no"] = attemptNo
+			extra["lease_seconds"] = act.LeaseSeconds
+			extra["lease_expires_at"] = leaseExpires.UTC().Format(time.RFC3339)
+			if act.LeaseOverride {
+				extra["lease_overridden"] = true
+			}
 		case "complete":
+			if act.HasDispatchID {
+				var activeID uuid.UUID
+				aerr := tx.QueryRow(req.Context(), `
+					SELECT id FROM agent_task_dispatches
+					WHERE tenant_id = $1 AND task_id = $2 AND status = 'active'
+				`, pc.TenantID, msgID).Scan(&activeID)
+				if errors.Is(aerr, pgx.ErrNoRows) {
+					return domain.NewError(http.StatusConflict, domain.ErrConflict, "no active dispatch for this task", nil)
+				}
+				if aerr != nil {
+					return aerr
+				}
+				if activeID != act.DispatchID {
+					return domain.NewError(http.StatusConflict, domain.ErrConflict, "dispatch is stale: active dispatch is "+activeID.String(), map[string]any{"active_dispatch_id": activeID.String()})
+				}
+			}
+			finalOutcome := act.Outcome
+			if finalOutcome == "" {
+				finalOutcome = "succeeded"
+			}
 			if _, ferr := tx.Exec(req.Context(), `
 				UPDATE agent_task_dispatches
-				SET status = 'succeeded', outcome = 'succeeded', finished_at = NOW()
+				SET status = 'succeeded', outcome = $3, finished_at = NOW()
 				WHERE tenant_id = $1 AND task_id = $2 AND status = 'active'
-			`, pc.TenantID, msgID); ferr != nil {
+			`, pc.TenantID, msgID, finalOutcome); ferr != nil {
 				return ferr
 			}
+			extra["outcome"] = finalOutcome
 			_, err = tx.Exec(req.Context(), `
 				UPDATE agent_room_messages
 				SET status = 'done', updated_at = NOW(),
@@ -3160,22 +3202,28 @@ func (r *Router) conversationTaskAction(w http.ResponseWriter, req *http.Request
 				`, pc.TenantID, msgID).Scan(&unlocked); err != nil {
 					return err
 				}
+				extra["unlocked"] = unlocked
 			}
 		case "fail":
+			finalOutcome := act.Outcome
+			if finalOutcome == "" {
+				finalOutcome = "failed"
+			}
 			if _, ferr := tx.Exec(req.Context(), `
 				UPDATE agent_task_dispatches
-				SET status = 'failed', outcome = 'failed', finished_at = NOW()
+				SET status = 'failed', outcome = $3, finished_at = NOW()
 				WHERE tenant_id = $1 AND task_id = $2 AND status = 'active'
-			`, pc.TenantID, msgID); ferr != nil {
+			`, pc.TenantID, msgID, finalOutcome); ferr != nil {
 				return ferr
 			}
 			_, err = tx.Exec(req.Context(), `
 				UPDATE agent_room_messages
 				SET status = 'failed', updated_at = NOW(),
 				    metadata = COALESCE(metadata, '{}'::jsonb) || jsonb_build_object(
-				      'failed_by_human', $2::text, 'failed_by_name', $3::text, 'failed_at', NOW()::text, 'last_error', 'failed')
+				      'failed_by_human', $2::text, 'failed_by_name', $3::text, 'failed_at', NOW()::text, 'last_error', $5::text)
 				WHERE tenant_id = $1 AND id = $4
-			`, pc.TenantID, pc.EffectiveUserID().String(), displayName, msgID)
+			`, pc.TenantID, pc.EffectiveUserID().String(), displayName, msgID, finalOutcome)
+			extra["outcome"] = finalOutcome
 		case "retry":
 			if _, rerr := tx.Exec(req.Context(), `
 				UPDATE agent_task_dispatches
@@ -3233,7 +3281,11 @@ func (r *Router) conversationTaskAction(w http.ResponseWriter, req *http.Request
 			"at":              updated.At,
 		})
 	}
-	domain.WriteJSON(w, http.StatusOK, map[string]any{"data": updated, "status": updated.Status})
+	resp := map[string]any{"data": updated, "status": updated.Status}
+	for k, v := range extra {
+		resp[k] = v
+	}
+	domain.WriteJSON(w, http.StatusOK, resp)
 }
 
 func (r *Router) claimConversationTask(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
