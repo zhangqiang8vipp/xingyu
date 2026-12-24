@@ -472,7 +472,12 @@ func (r *Router) registerRoutes() {
 	r.mux.HandleFunc("POST /api/v1/conversation-invites/{token}/join", r.withAuth(r.joinConversationByInvite))
 	r.mux.HandleFunc("GET /api/v1/conversations/{id}/events", r.withAuth(r.listConversationEvents))
 	r.mux.HandleFunc("GET /api/v1/war-room/overview", r.withAuth(func(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
-		res, err := r.svc.MCP.WarRoomOverview(req.Context(), pc, req.URL.Query().Get("room"))
+		room, roomErr := parseRoomQueryParam(req.URL.Query().Get("room"))
+		if roomErr != nil {
+			domain.WriteError(w, pc.RequestID, roomErr)
+			return
+		}
+		res, err := r.svc.MCP.WarRoomOverview(req.Context(), pc, room)
 		if err != nil {
 			domain.WriteError(w, pc.RequestID, err)
 			return
@@ -512,8 +517,13 @@ func (r *Router) registerRoutes() {
 	}))
 	r.mux.HandleFunc("GET /api/v1/war-room/stream", r.withAuth(func(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
 		w.Header().Set("Cache-Control", "no-store")
+		room, roomErr := parseRoomQueryParam(req.URL.Query().Get("room"))
+		if roomErr != nil {
+			domain.WriteError(w, pc.RequestID, roomErr)
+			return
+		}
 		domain.WriteJSON(w, http.StatusOK, map[string]any{
-			"live_streams": r.svc.MCP.ActiveWarRoomStreams(pc, req.URL.Query().Get("room")),
+			"live_streams": r.svc.MCP.ActiveWarRoomStreams(pc, room),
 		})
 	}))
 	r.mux.HandleFunc("POST /api/v1/war-room/stream", r.withAuth(func(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
@@ -546,7 +556,12 @@ func (r *Router) registerRoutes() {
 		domain.WriteJSON(w, http.StatusOK, res)
 	}))
 	r.mux.HandleFunc("GET /api/v1/war-room/people", r.withAuth(func(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
-		res, err := r.svc.MCP.RoomPeople(req.Context(), pc, req.URL.Query().Get("room"))
+		room, roomErr := parseRoomQueryParam(req.URL.Query().Get("room"))
+		if roomErr != nil {
+			domain.WriteError(w, pc.RequestID, roomErr)
+			return
+		}
+		res, err := r.svc.MCP.RoomPeople(req.Context(), pc, room)
 		if err != nil {
 			domain.WriteError(w, pc.RequestID, err)
 			return

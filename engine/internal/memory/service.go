@@ -311,8 +311,8 @@ func (s *Service) Recall(ctx context.Context, pc *domain.PrincipalContext, in Re
 	default:
 		return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "epistemic_filter must be one of confirmed_only, all", nil)
 	}
-	if in.Limit <= 0 || in.Limit > 30 {
-		in.Limit = 20
+	if in.Limit < 1 || in.Limit > 30 {
+		return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "limit must be between 1 and 30", nil)
 	}
 	ownerID := pc.EffectiveUserID()
 	patterns := recallPatterns(in.Query)

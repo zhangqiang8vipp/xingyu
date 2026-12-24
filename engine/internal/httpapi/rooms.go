@@ -60,6 +60,20 @@ func parseWarRoomLimit(raw string) (int, error) {
 	return n, nil
 }
 
+// roomKeyMaxBytes bounds room keys accepted from query strings on REST room / war-room read
+// endpoints; existing room keys are short (slugs or conversation UUIDs), so 128 bytes is generous.
+const roomKeyMaxBytes = 128
+
+// parseRoomQueryParam trims a room query parameter and rejects overly long values with 400
+// before any DB access.
+func parseRoomQueryParam(raw string) (string, error) {
+	room := strings.TrimSpace(raw)
+	if len(room) > roomKeyMaxBytes {
+		return "", domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "room must be at most 128 bytes", nil)
+	}
+	return room, nil
+}
+
 // roomActivity 汇总已离线项目和在线项目的近期动态。读路径与 MCP 的单房间领取操作分离。
 // 支持 before=<message id> 向更早消息游标分页，并返回当前用户每个房间的阅读游标与未读数。
 func (r *Router) roomActivity(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
@@ -68,7 +82,11 @@ func (r *Router) roomActivity(w http.ResponseWriter, req *http.Request, pc *doma
 		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusForbidden, domain.ErrScopeInsufficient, "tenant-wide read access required", nil))
 		return
 	}
-	room := strings.TrimSpace(req.URL.Query().Get("room"))
+	room, roomErr := parseRoomQueryParam(req.URL.Query().Get("room"))
+	if roomErr != nil {
+		domain.WriteError(w, pc.RequestID, roomErr)
+		return
+	}
 	before := strings.TrimSpace(req.URL.Query().Get("before"))
 	limit, err := parseWarRoomLimit(req.URL.Query().Get("limit"))
 	if err != nil {
@@ -300,6 +318,10 @@ func (r *Router) roomList(w http.ResponseWriter, req *http.Request, pc *domain.P
 	cursor := strings.TrimSpace(req.URL.Query().Get("cursor"))
 	if cursor == "" {
 		cursor = strings.TrimSpace(req.URL.Query().Get("after"))
+	}
+	if len(cursor) > roomKeyMaxBytes {
+		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid cursor", nil))
+		return
 	}
 	limit, err := parseWarRoomLimit(req.URL.Query().Get("limit"))
 	if err != nil {

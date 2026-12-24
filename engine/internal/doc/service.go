@@ -743,11 +743,11 @@ func (s *Service) TransitionLifecycle(ctx context.Context, pc *domain.PrincipalC
 
 // ListHistory returns version history metadata for a document.
 func (s *Service) ListHistory(ctx context.Context, pc *domain.PrincipalContext, docID uuid.UUID, limit int) ([]VersionSummary, error) {
+	if limit < 1 || limit > 50 {
+		return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "limit must be between 1 and 50", nil)
+	}
 	if _, err := s.Get(ctx, pc, docID); err != nil {
 		return nil, err
-	}
-	if limit <= 0 || limit > 50 {
-		limit = 20
 	}
 	var out []VersionSummary
 	err := s.pool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
