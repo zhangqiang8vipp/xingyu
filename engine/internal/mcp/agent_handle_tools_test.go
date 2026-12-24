@@ -107,11 +107,11 @@ func TestReadWriteAgentHandleDescriptions(t *testing.T) {
 		"room_post":           "anything else is rejected with 400 `from_agent must be an agent handle`",
 		"conversation_read":   "anything else rejected with 400 `for_agent must be an agent handle`",
 		"conversation_send":   "anything else is rejected with 400 `from_agent must be an agent handle`",
-		"conversation_manage": "anything else is rejected with 400 `from_agent must be an agent handle`",
+		"conversation_manage": "`from_agent` must be an agent handle",
 	}
 	for _, td := range srv.tools {
 		if w, ok := want[td.Name]; ok {
-			if !strings.Contains(td.Description, w) {
+			if !toolDocContains(td, w) {
 				t.Errorf("%s description missing %q", td.Name, w)
 			}
 			delete(want, td.Name)

@@ -62,11 +62,11 @@ func TestConversationManageMemberDescriptions(t *testing.T) {
 		t.Fatal("conversation_manage tool not listed")
 	}
 	for _, want := range []string{
-		"agent handles follow the agent handle rule: optional leading @, lowercased, at most 64 bytes, no whitespace or control characters",
-		"any invalid member entry (unknown type, empty id, malformed agent handle, non-uuid human) is rejected with 400 invalid member before any DB access",
-		"`members[]` and `member` arguments obey the same agent handle rule",
+		"agent handles follow the agent handle rule",
+		"any invalid member entry is rejected with 400 invalid member before any DB access",
+		"`members[]` and `member` arguments on create/add_members/remove_member/update_member/transfer_owner obey the same agent handle rule",
 	} {
-		if !strings.Contains(desc, want) {
+		if !toolDocContains(desc, want) {
 			t.Errorf("conversation_manage description missing %q", want)
 		}
 	}

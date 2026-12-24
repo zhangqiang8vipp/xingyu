@@ -75,7 +75,7 @@ func TestRoomReadAndConversationReadAdvertiseKindAndOnlyOpen(t *testing.T) {
 			t.Fatalf("%s schema missing only_open", name)
 		}
 		for _, want := range []string{"only_open=true", "?kind=&only_open=", "chat|handoff|decision|question|status|review|dispatch|result|checkpoint"} {
-			if !strings.Contains(td.Description, want) {
+			if !toolDocContains(td, want) {
 				t.Fatalf("%s description missing %q", name, want)
 			}
 		}

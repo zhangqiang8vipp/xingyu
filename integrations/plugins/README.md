@@ -85,7 +85,7 @@ node integrations/plugins/sync-skills.mjs
 
 云端四层 Agent 配置（个人 > 项目 > 组织内部 > XINGYU 全局）也直接对接到 MCP：
 
-- 工具 `agent_bootstrap_get(room, agent)`：返回合并后的 `effective`（`mcp` / `rules` / `skills`）与来源，可直接安装到项目 Agent 目录。
-- 资源 `xingyu://bootstrap/current?room=&agent=`（四层合并后的完整配置）、`xingyu://skill/<key>/SKILL.md?room=&agent=`（单个云端技能全文）。
+- 工具 `agent_bootstrap_get(room, agent, include_content?)`：默认返回合并后的轻量 `effective` manifest（`key/hash/source`，skills 带 `content_uri`）；传 `include_content=true` 才返回 rules/skills 正文与 MCP config，供客户端安装到项目 Agent 目录。
+- 资源 `xingyu://bootstrap/current?room=&agent=&include_content=true`（四层合并后的完整配置）、`xingyu://skill/<key>/SKILL.md?room=&agent=`（单个云端技能全文）。
 
 `xingyu bootstrap --apply` 会优先调用 `agent_bootstrap_get`，旧服务端不支持时自动回退逐篇读取配置文档。

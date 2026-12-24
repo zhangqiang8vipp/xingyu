@@ -373,7 +373,7 @@ func TestConversationPinGate(t *testing.T) {
 	// The tool advertises both new actions in its description and the manual documents them.
 	td := conversationManageTool()
 	for _, want := range []string{"action=pin_message", "action=unpin_message", "conversation.updated", "message is not pinned"} {
-		if !strings.Contains(td.Description, want) {
+		if !toolDocContains(td, want) {
 			t.Fatalf("conversation_manage description missing %q", want)
 		}
 	}
@@ -439,7 +439,7 @@ func TestConversationAuditGate(t *testing.T) {
 	// Description and manual advertise the read action.
 	td := conversationManageTool()
 	for _, want := range []string{"action=list_events", "next_before", "next_cursor", "passing both is 400", "only group owner or admin can view audit events"} {
-		if !strings.Contains(td.Description, want) {
+		if !toolDocContains(td, want) {
 			t.Fatalf("conversation_manage description missing %q", want)
 		}
 	}

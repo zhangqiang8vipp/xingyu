@@ -12,7 +12,7 @@
 <p align="center">
   <img src="https://img.shields.io/badge/Engine-Go%20v2-00ADD8?style=flat-square&logo=go&logoColor=white" alt="Go v2" />
   <img src="https://img.shields.io/badge/Database-PostgreSQL%2018%20ParadeDB%20(BM25%20%2B%20pgvector)-336791?style=flat-square&logo=postgresql&logoColor=white" alt="PostgreSQL 18 ParadeDB" />
-  <img src="https://img.shields.io/badge/MCP-40%20Tools%20%2B%20OAuth%202.1%20%2B%20%2Fmcp%2Fpublic-10B981?style=flat-square" alt="MCP 40 Tools" />
+  <img src="https://img.shields.io/badge/MCP-43%20Tools%20%2B%20OAuth%202.1%20%2B%20%2Fmcp%2Fpublic-10B981?style=flat-square" alt="MCP 43 Tools" />
   <img src="https://img.shields.io/badge/Edge%20Web-Cloudflare%20Workers%20%2B%20Vinext-F38020?style=flat-square&logo=cloudflare&logoColor=white" alt="Cloudflare Workers" />
 </p>
 
@@ -64,7 +64,7 @@ flowchart TB
 
     subgraph Core["Go v2 主权知识引擎 (engine/)"]
         Auth["OAuth 2.1 + PKCE + PAT\n细粒度 Profile / ACL 鉴权"]
-        MCP["MCP Streamable HTTP\n40 纯 v2 工具 · 4 Prompts · 3 Resources"]
+        MCP["MCP Streamable HTTP\n43 纯 v2 工具（默认只加载 11 个 core）· 4 Prompts · 3 Resources"]
         RAG["Hybrid RAG 编排\ncontext_pack · Contradiction Guard"]
         WarRoom["Multi-Agent War Room\nroom_read · room_post · room_lease"]
         PubSafety["Publish Safety\n密钥/内网 IP 扫描与自动脱敏"]
@@ -160,7 +160,7 @@ flowchart LR
 
 ---
 
-## MCP 工具全景（40 个纯 v2 工具）
+## MCP 工具全景（43 个纯 v2 工具，默认只加载 11 个 core）
 
 - **Reader（18）**：`identity_whoami`、`space_list`、`document_list`、`knowledge_search`、`context_pack`、`knowledge_health`、`knowledge_check_contradictions`、`room_read`、`document_get`、`document_history`、`relation_list`、`memory_recall`、`category_list`、`page_get`、`attachment_list`、`proposal_list`、`conflict_list`、`space_members`
 - **Writer（16）**：`space_create`、`space_update`、`space_invite`、`document_create`、`document_patch`、`document_update`、`document_propose`、`proposal_review`、`conflict_resolve`、`document_ingest_url`、`room_post`、`room_lease`、`document_archive`、`relation_create`、`memory_remember`、`page_update`
@@ -176,7 +176,7 @@ flowchart LR
 
 | 目录 | 模块 | 说明 |
 | --- | --- | --- |
-| [`engine/`](engine/) | **XINGYU Go v2 Engine** | 主权知识引擎核心：OAuth 2.1、40 工具 MCP 服务、ParadeDB 混合 RAG、War Room、安全发布与数据库迁移 |
+| [`engine/`](engine/) | **XINGYU Go v2 Engine** | 主权知识引擎核心：OAuth 2.1、43 工具 MCP 服务（默认 11 个 core）、ParadeDB 混合 RAG、War Room、安全发布与数据库迁移 |
 | [`engine/scripts/`](engine/scripts/) | **Local Native CLI Relay** | `xingyu_relay.py` v2.6（多机非交互调度）、`xingyu_context_sync.py`（本项目省 Token 规则同步）、`xingyu_sessions.py`（已有会话发现与统一改名）、`xingyu_merge_gate.py`（跨模型评审与合流）、`xingyu_lease_guard.py`（PreToolUse 硬锁） |
 | [`desktop/`](desktop/) | **XINGYU Native Desktop** | Tauri v2 单进程原生桌面工作台，内置本地 CLI 探活、SQLite FTS5 会话全文检索、离线 GFM Markdown 渲染与系统托盘中继守护 |
 | [`site/`](site/) | **XINGYU Edge Web** | Cloudflare Workers + Vinext 前端阅读站、管理后台与边缘 MCP/OAuth 代理 |

@@ -149,10 +149,10 @@ func TestReadCursorDocsMentionCanonicalHumanKey(t *testing.T) {
 	if roomRead == nil || convRead == nil {
 		t.Fatal("room_read and conversation_read must be in the core toolset")
 	}
-	if !strings.Contains(roomRead.Description, "user:<uuid>") || !strings.Contains(roomRead.Description, "principal:<uuid>") {
+	if !toolDocContains(roomRead, "user:<uuid>") || !toolDocContains(roomRead, "principal:<uuid>") {
 		t.Fatalf("room_read description should document canonical and legacy human cursor keys: %q", roomRead.Description)
 	}
-	if !strings.Contains(convRead.Description, "user:<uuid>") {
+	if !toolDocContains(convRead, "user:<uuid>") {
 		t.Fatalf("conversation_read description should document the canonical human cursor key: %q", convRead.Description)
 	}
 	if !strings.Contains(productManualMarkdown, "the human cursor defaults to `user:<uuid>`") {

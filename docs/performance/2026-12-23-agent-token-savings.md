@@ -23,7 +23,7 @@
 ## 复现
 
 ```powershell
-cd D:\ai\xingyu\engine
+cd E:\ProjectMyNew\xingyu\engine
 $env:XINGYU_LIVE_DB_TEST='1'
 $env:DATABASE_MIGRATOR_URL='postgres://xingyu_migrator:xingyu_dev_pass@127.0.0.1:5432/xingyu?sslmode=disable'
 $env:DATABASE_APP_URL='postgres://xingyu_app:xingyu_app_dev@127.0.0.1:5432/xingyu?sslmode=disable'

@@ -1,0 +1,57 @@
+name: Retrieval Eval Gate
+
+on:
+  schedule:
+    # Every Monday 02:00 UTC (10:00 Asia/Shanghai)
+    - cron: "0 2 * * 1"
+  workflow_dispatch:
+    inputs:
+      endpoint:
+        description: "MCP endpoint to evaluate"
+        required: false
+        default: "https://mcp.zhangwansen.click/mcp"
+
+permissions:
+  contents: read
+
+jobs:
+  retrieval-eval:
+    name: Retrieval Top-1 Eval
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: engine/go.mod
+          cache-dependency-path: engine/go.sum
+      - name: Validate eval fixture offline
+        working-directory: engine
+        run: go test ./cmd/xingyu-eval -count=1 -v
+      - name: Check eval PAT secret
+        env:
+          XINGYU_EVAL_PAT: ${{ secrets.XINGYU_EVAL_PAT }}
+        run: |
+          if [ -z "$XINGYU_EVAL_PAT" ]; then
+            echo "::error::Missing repository secret XINGYU_EVAL_PAT; add a read-only XINGYU PAT to enable the scheduled eval gate."
+            exit 1
+          fi
+      - name: Run retrieval eval against production MCP
+        working-directory: engine
+        env:
+          XINGYU_TOKEN: ${{ secrets.XINGYU_EVAL_PAT }}
+        run: |
+          go run ./cmd/xingyu-eval \
+            -cases ../docs/eval/retrieval-eval.json \
+            -url "${{ github.event.inputs.endpoint || 'https://mcp.zhangwansen.click/mcp' }}" \
+            -json-out ../retrieval-eval-report.json
+      - name: Upload eval report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: retrieval-eval-report
+          path: retrieval-eval-report.json
+          if-no-files-found: ignore
+          retention-days: 30

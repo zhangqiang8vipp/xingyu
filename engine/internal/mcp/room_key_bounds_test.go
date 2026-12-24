@@ -137,7 +137,7 @@ func TestRoomArgBoundDocumented(t *testing.T) {
 	if roomRead == nil {
 		t.Fatal("room_read missing from toolset all")
 	}
-	if !strings.Contains(roomRead.Description, "room must be at most 128 bytes") {
+	if !toolDocContains(roomRead, "room must be at most 128 bytes") {
 		t.Errorf("room_read description missing room cap: %q", roomRead.Description)
 	}
 	if !strings.Contains(productManualMarkdown, "room must be at most 128 bytes") {

@@ -1,7 +1,7 @@
 # 星屿终极目标（正式版）
 
 > 日期：2026-12-23  
-> 仓库：`D:\ai\xingyu`  
+> 仓库：`E:\ProjectMyNew\xingyu`
 > 生产站点：`https://zhangwansen.click`
 
 ## 星屿的终极目标

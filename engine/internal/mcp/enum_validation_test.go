@@ -141,7 +141,7 @@ func TestMCPToolEnumValidation(t *testing.T) {
 	} {
 		found := false
 		for _, td := range srv.tools {
-			if strings.Contains(td.Description, phrase) {
+			if toolDocContains(td, phrase) {
 				found = true
 				break
 			}

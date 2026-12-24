@@ -49,6 +49,15 @@ type bootstrapEntry struct {
 	Hash        string         `json:"hash,omitempty"`
 }
 
+func bootstrapQueryBool(v string) bool {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "1", "true", "yes", "on":
+		return true
+	default:
+		return false
+	}
+}
+
 func bootstrapSlugPart(text, fallback string) string {
 	s := strings.ToLower(strings.TrimSpace(text))
 	s = bootstrapSlugRe.ReplaceAllString(s, "-")
@@ -442,7 +451,7 @@ func (s *Server) loadBootstrapLayers(ctx context.Context, pc *domain.PrincipalCo
 	return layers, sources, documents, warnings, nil
 }
 
-func (s *Server) bootstrapBundle(ctx context.Context, pc *domain.PrincipalContext, room, agent, projectSpaceID string, includeLayers bool) (map[string]any, error) {
+func (s *Server) bootstrapBundle(ctx context.Context, pc *domain.PrincipalContext, room, agent, projectSpaceID string, includeLayers, includeContent bool) (map[string]any, error) {
 	if err := validateRoomKeyLength(room); err != nil {
 		return nil, err
 	}
@@ -451,16 +460,21 @@ func (s *Server) bootstrapBundle(ctx context.Context, pc *domain.PrincipalContex
 	if err != nil {
 		return nil, err
 	}
-	_, effective := mergeBootstrapLayers(layers)
+	_, fullEffective := mergeBootstrapLayers(layers)
+	effective := bootstrapEffectiveView(fullEffective, includeContent, room, agent)
 	res := map[string]any{
-		"ok":         true,
-		"precedence": []string{"personal", "project", "org", "xingyu"},
-		"room":       strings.TrimSpace(room),
-		"agent":      strings.TrimSpace(agent),
-		"effective":  effective,
-		"sources":    sources,
-		"warnings":   warnings,
-		"elapsed_ms": time.Since(started).Milliseconds(),
+		"ok":              true,
+		"precedence":      []string{"personal", "project", "org", "xingyu"},
+		"room":            strings.TrimSpace(room),
+		"agent":           strings.TrimSpace(agent),
+		"include_content": includeContent,
+		"effective":       effective,
+		"sources":         sources,
+		"warnings":        warnings,
+		"elapsed_ms":      time.Since(started).Milliseconds(),
+	}
+	if !includeContent {
+		res["hint"] = "effective 默认只返回轻量 manifest（key/hash/source/version）；需要规则正文或 MCP config 时传 include_content=true，技能正文也可按 content_uri 读取。"
 	}
 	if includeLayers {
 		res["layers"] = layers
@@ -468,11 +482,70 @@ func (s *Server) bootstrapBundle(ctx context.Context, pc *domain.PrincipalContex
 	return res, nil
 }
 
+// bootstrapEffectiveView builds the response payload for effective. By default it is a
+// compact manifest (key/hash/source/version/description) so first-contact bootstrap stays
+// cheap; rules/skills content and MCP config are only included when includeContent is true.
+func bootstrapEffectiveView(full map[string]any, includeContent bool, room, agent string) map[string]any {
+	out := make(map[string]any, len(bootstrapKinds))
+	room = strings.TrimSpace(room)
+	agent = strings.TrimSpace(agent)
+	for _, kind := range bootstrapKinds {
+		src, _ := full[kind].(map[string]any)
+		dst := make(map[string]any, len(src))
+		for key, raw := range src {
+			item, _ := raw.(map[string]any)
+			if item == nil {
+				continue
+			}
+			slim := map[string]any{
+				"key":    key,
+				"source": item["source"],
+				"hash":   item["hash"],
+			}
+			if v := item["version"]; v != nil && v != "" {
+				slim["version"] = v
+			}
+			if v := item["description"]; v != nil && v != "" {
+				slim["description"] = v
+			}
+			switch kind {
+			case "mcp":
+				if includeContent {
+					slim["config"] = item["config"]
+				}
+			case "skills":
+				if includeContent {
+					slim["content"] = item["content"]
+				}
+				u := "xingyu://skill/" + url.PathEscape(key) + "/SKILL.md"
+				q := url.Values{}
+				if room != "" {
+					q.Set("room", room)
+				}
+				if agent != "" {
+					q.Set("agent", agent)
+				}
+				if enc := q.Encode(); enc != "" {
+					u += "?" + enc
+				}
+				slim["content_uri"] = u
+			default:
+				if includeContent {
+					slim["content"] = item["content"]
+				}
+			}
+			dst[key] = slim
+		}
+		out[kind] = dst
+	}
+	return out
+}
+
 func (s *Server) bootstrapSkillResource(ctx context.Context, pc *domain.PrincipalContext, key, room, agent string) (string, map[string]any, bool, error) {
 	if key == "xingyu-knowledge" {
 		return xingyuSkillMarkdown, map[string]any{"key": key, "source": "builtin"}, true, nil
 	}
-	res, err := s.bootstrapBundle(ctx, pc, room, agent, "", false)
+	res, err := s.bootstrapBundle(ctx, pc, room, agent, "", false, true)
 	if err != nil {
 		return "", nil, false, err
 	}
@@ -526,7 +599,7 @@ func (s *Server) readBootstrapResource(ctx context.Context, pc *domain.Principal
 
 	switch {
 	case path == "/bootstrap/current":
-		res, err := s.bootstrapBundle(ctx, pc, room, agent, projectSpaceID, true)
+		res, err := s.bootstrapBundle(ctx, pc, room, agent, projectSpaceID, true, bootstrapQueryBool(q.Get("include_content")))
 		if err != nil {
 			return RPCResponse{JSONRPC: "2.0", ID: id, Error: &RPCError{Code: -32000, Message: err.Error()}}, true
 		}

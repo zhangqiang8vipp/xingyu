@@ -58,7 +58,7 @@ func TestConversationSendAdvertisesSupersedesAndRewindAck(t *testing.T) {
 			t.Errorf("conversation_send schema missing %s", key)
 		}
 	}
-	if !strings.Contains(send.Description, "supersedes_id") || !strings.Contains(send.Description, "release their key") {
+	if !toolDocContains(send, "supersedes_id") || !toolDocContains(send, "release their key") {
 		t.Errorf("conversation_send description should document supersedes_id and key release: %q", send.Description)
 	}
 	if !strings.Contains(rewind.Description, "client_msg_id") {

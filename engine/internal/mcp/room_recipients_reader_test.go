@@ -126,7 +126,7 @@ func TestRoomRecipientReaderDescriptions(t *testing.T) {
 			continue
 		}
 		for _, p := range phrases {
-			if !strings.Contains(td.Description, p) {
+			if !toolDocContains(td, p) {
 				t.Errorf("%s description missing %q", tool, p)
 			}
 		}

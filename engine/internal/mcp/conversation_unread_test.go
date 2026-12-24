@@ -63,9 +63,8 @@ func TestConversationManageMarkUnreadValidationWithoutDB(t *testing.T) {
 
 func TestConversationManageAdvertisesMarkUnread(t *testing.T) {
 	td := conversationManageTool()
-	desc := td.Description
 	for _, want := range []string{"action=mark_unread", "DELETE /api/v1/conversations/{id}/read", "message not found in conversation", "reset"} {
-		if !strings.Contains(desc, want) {
+		if !toolDocContains(td, want) {
 			t.Fatalf("conversation_manage description missing %q", want)
 		}
 	}

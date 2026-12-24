@@ -167,8 +167,8 @@ func TestConversationDigestToolAdvertised(t *testing.T) {
 	if _, ok := props["space_id"]; !ok {
 		t.Fatal("conversation_manage schema missing space_id")
 	}
-	for _, want := range []string{"action=digest", "POST /api/v1/conversations/{id}/digest", "legacy_source_system=xingyu-conversation", "conversation not found", "500", "redaction_findings", "space_id"} {
-		if !strings.Contains(manage.Description, want) {
+	for _, want := range []string{"digest", "xingyu-conversation", "conversation not found", "redaction_findings", "space_id"} {
+		if !toolDocContains(manage, want) {
 			t.Fatalf("conversation_manage description missing %q", want)
 		}
 	}

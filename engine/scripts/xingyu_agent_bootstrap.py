@@ -904,7 +904,7 @@ def fetch_bootstrap_effective(
     """
     if not url or not pat:
         return None
-    args: dict[str, Any] = {}
+    args: dict[str, Any] = {"include_content": True}
     if room.strip():
         args["room"] = room.strip()
     if agent.strip():

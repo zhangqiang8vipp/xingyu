@@ -105,7 +105,7 @@ func TestConversationManageGetToolAdvertised(t *testing.T) {
 		t.Fatalf("conversation_manage action enum missing get: %v", enumVals)
 	}
 	for _, want := range []string{"action=get", "GET /api/v1/conversations/{id}", "my_role", "unread", "conversation not found"} {
-		if !strings.Contains(manage.Description, want) {
+		if !toolDocContains(manage, want) {
 			t.Errorf("conversation_manage description missing %q", want)
 		}
 	}

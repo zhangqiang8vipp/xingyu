@@ -55,7 +55,7 @@ func TestConversationSearchToolAdvertisedInRoomsToolset(t *testing.T) {
 	if _, ok := props["conversation_ids"]; !ok {
 		t.Fatal("conversation_search schema missing conversation_ids")
 	}
-	if !strings.Contains(search.Description, "conversation_ids") || !strings.Contains(search.Description, "50") {
+	if !toolDocContains(search, "conversation_ids") || !toolDocContains(search, "50") {
 		t.Fatal("conversation_search description should document the conversation_ids filter and its 50 id cap")
 	}
 	kindProp, ok := props["kind"].(map[string]any)
@@ -75,7 +75,7 @@ func TestConversationSearchToolAdvertisedInRoomsToolset(t *testing.T) {
 		t.Fatal("conversation_search schema missing from_agent")
 	}
 	for _, want := range []string{"kind filters message kind", "from_agent filters the message sender", "conversation membership only"} {
-		if !strings.Contains(search.Description, want) {
+		if !toolDocContains(search, want) {
 			t.Fatalf("conversation_search description missing %q", want)
 		}
 	}

@@ -90,11 +90,11 @@ func TestConversationAgentHandleValidation(t *testing.T) {
 	for _, td := range srv.tools {
 		switch td.Name {
 		case "conversation_search":
-			if want := "for_agent and from_agent must be an agent handle"; !strings.Contains(td.Description, want) {
+			if want := "for_agent and from_agent must be an agent handle"; !toolDocContains(td, want) {
 				t.Errorf("conversation_search description missing %q", want)
 			}
 		case "conversation_list", "conversation_task":
-			if want := "`for_agent` must be an agent handle"; !strings.Contains(td.Description, want) {
+			if want := "`for_agent` must be an agent handle"; !toolDocContains(td, want) {
 				t.Errorf("%s description missing %q", td.Name, want)
 			}
 		}

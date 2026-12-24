@@ -154,7 +154,7 @@ func TestConversationTaskToolAdvertisesRoomMembershipGate(t *testing.T) {
 		}
 	}
 	for _, want := range []string{"conversation_id or room", "active member", "conversation not found", "before=", "has_more", "next_cursor", "1..200, default 50"} {
-		if !strings.Contains(task.Description, want) {
+		if !toolDocContains(task, want) {
 			t.Errorf("conversation_task description missing %q: %s", want, task.Description)
 		}
 	}

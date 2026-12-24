@@ -83,7 +83,7 @@ func TestConversationManageCreateSchemaAndManualRoomProject(t *testing.T) {
 		t.Fatalf("kind enum = %q, want group,dm,room", joined)
 	}
 	for _, want := range []string{"kind=room", "project_id"} {
-		if !strings.Contains(tool.Description, want) {
+		if !toolDocContains(tool, want) {
 			t.Fatalf("conversation_manage description missing %q", want)
 		}
 	}

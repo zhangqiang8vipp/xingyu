@@ -49,11 +49,11 @@
 
 ```powershell
 # 1) 构建并带调试端口启动桌面端（需先关闭已运行的 xingyu-node）
-cd D:\ai\xingyu\desktop\src-tauri; $env:CARGO_NET_OFFLINE="true"; cargo build --release --offline
+cd E:\ProjectMyNew\xingyu\desktop\src-tauri; $env:CARGO_NET_OFFLINE="true"; cargo build --release --offline
 $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS="--remote-debugging-port=9311 --remote-allow-origins=*"
-Start-Process D:\ai\xingyu\desktop\src-tauri\target\release\xingyu-node.exe
+Start-Process E:\ProjectMyNew\xingyu\desktop\src-tauri\target\release\xingyu-node.exe
 # 2) 运行走查脚本（清空代理变量，NO_PROXY 放行 zhangwansen.click / 127.0.0.1）
-node D:\ai\xingyu\desktop\scripts\chat-virt-check.cjs
+node E:\ProjectMyNew\xingyu\desktop\scripts\chat-virt-check.cjs
 # 3) 走查完去掉环境变量正常重启，确认 9311 已关闭；临时会话用 SQL 物理清理
 ```
 

@@ -15,7 +15,7 @@
 
 ## 2. 引擎发布步骤（无新迁移）
 
-1. 在 `D:\ai\xingyu\engine` 交叉编译：
+1. 在 `E:\ProjectMyNew\xingyu\engine` 交叉编译：
    `$env:GOOS='linux'; $env:GOARCH='arm64'; $env:CGO_ENABLED='0'; go build -o $env:TEMP\xingyu-engine ./cmd/xingyu-engine`
 2. 上传到生产：`scp $env:TEMP\xingyu-engine opc@161.153.118.138:/opt/xingyu/xingyu-engine.new`
 3. 远端（PowerShell 用 base64 包装 bash 脚本）：
@@ -31,7 +31,7 @@
 ## 3. 站点发布步骤
 
 ```powershell
-cd D:\ai\xingyu\site
+cd E:\ProjectMyNew\xingyu\site
 npm run typecheck
 npm run build
 npx wrangler deploy --config wrangler.production.jsonc
@@ -42,11 +42,11 @@ npx wrangler deploy --config wrangler.production.jsonc
 ## 4. 桌面端发布步骤
 
 ```powershell
-node --check D:\ai\xingyu\desktop\ui\app.js
-cd D:\ai\xingyu\desktop\src-tauri
+node --check E:\ProjectMyNew\xingyu\desktop\ui\app.js
+cd E:\ProjectMyNew\xingyu\desktop\src-tauri
 cargo build --release --offline
 Get-Process xingyu-node -ErrorAction SilentlyContinue | Stop-Process -Force
-Start-Process D:\ai\xingyu\desktop\src-tauri\target\release\xingyu-node.exe
+Start-Process E:\ProjectMyNew\xingyu\desktop\src-tauri\target\release\xingyu-node.exe
 ```
 
 桌面端配置位于 `C:\Users\zhang\.xingyu\config.json`（MCP 地址、PAT、节点名、项目映射）。UI 资源通过 `frontendDist: "../ui"` 嵌入二进制，改动 `ui/` 或 `main.rs` 均需重新构建。

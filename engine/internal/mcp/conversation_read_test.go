@@ -94,7 +94,7 @@ func TestConversationReadToolAdvertisesMentionFilter(t *testing.T) {
 	if _, ok := props["mention"]; !ok {
 		t.Fatal("conversation_read schema missing mention")
 	}
-	if !strings.Contains(read.Description, "mention=me") {
+	if !toolDocContains(read, "mention=me") {
 		t.Fatalf("conversation_read description should document mention=me: %q", read.Description)
 	}
 	if !strings.Contains(productManualMarkdown, "mention=me") {

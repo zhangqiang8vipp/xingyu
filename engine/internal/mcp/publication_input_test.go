@@ -75,7 +75,7 @@ func TestPublicationApplyDescriptionDocumentsSlugConflict(t *testing.T) {
 			"409 CONFLICT `slug already exists`",
 			"current (not withdrawn) publication on the same site",
 		} {
-			if !strings.Contains(td.Description, want) {
+			if !toolDocContains(td, want) {
 				t.Errorf("publication_apply description missing %q", want)
 			}
 		}

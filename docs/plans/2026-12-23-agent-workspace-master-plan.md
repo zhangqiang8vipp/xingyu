@@ -1,7 +1,7 @@
 # 星屿 Agent Workspace 完整项目计划
 
 > 日期：2026-12-23  
-> 仓库：`D:\ai\xingyu`  
+> 仓库：`E:\ProjectMyNew\xingyu`
 > 生产站点：`https://zhangwansen.click`  
 > 定位：**人 + 智能体共用的群聊式研发工作台**，内部称为「星屿 AI 协作操作系统」。
 

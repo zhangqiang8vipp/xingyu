@@ -62,7 +62,7 @@
 
 ```powershell
 # 1) 本地构建并起 Worker（先清空代理环境变量）
-cd D:\ai\xingyu\site
+cd E:\ProjectMyNew\xingyu\site
 npm run typecheck; npm run build
 npx wrangler dev --config wrangler.production.jsonc --port 3101 --ip 127.0.0.1
 

@@ -99,7 +99,7 @@ func TestMCPToolLimitDescriptions(t *testing.T) {
 	for _, td := range srv.tools {
 		if phrase, ok := want[td.Name]; ok {
 			seen[td.Name] = true
-			if !strings.Contains(td.Description, phrase) {
+			if !toolDocContains(td, phrase) {
 				t.Errorf("%s description missing %q", td.Name, phrase)
 			}
 		}
@@ -172,7 +172,7 @@ func TestPublicToolLimitValidation(t *testing.T) {
 	}
 	for _, td := range tools {
 		if phrase, has := want[td.Name]; has {
-			if !strings.Contains(td.Description, phrase) {
+			if !toolDocContains(td, phrase) {
 				t.Errorf("%s description missing %q", td.Name, phrase)
 			}
 			delete(want, td.Name)
@@ -237,7 +237,7 @@ func TestDocumentHistoryLimitValidation(t *testing.T) {
 	for _, td := range srv.tools {
 		if td.Name == "document_get" {
 			found = true
-			if !strings.Contains(td.Description, "history (limit is 1..50, default 20)") {
+			if !toolDocContains(td, "history (limit is 1..50, default 20)") {
 				t.Errorf("document_get description missing history limit range: %s", td.Description)
 			}
 		}
@@ -306,7 +306,7 @@ func TestKnowledgeTopKLimitValidation(t *testing.T) {
 	for _, td := range srv.tools {
 		if phrase, ok := want[td.Name]; ok {
 			seen[td.Name] = true
-			if !strings.Contains(td.Description, phrase) {
+			if !toolDocContains(td, phrase) {
 				t.Errorf("%s description missing %q", td.Name, phrase)
 			}
 		}
@@ -397,7 +397,7 @@ func TestKnowledgeSnippetAndTokenBudgetValidation(t *testing.T) {
 	for _, td := range srv.tools {
 		if phrase, ok := want[td.Name]; ok {
 			seen[td.Name] = true
-			if !strings.Contains(td.Description, phrase) {
+			if !toolDocContains(td, phrase) {
 				t.Errorf("%s description missing %q", td.Name, phrase)
 			}
 		}
@@ -472,7 +472,7 @@ func TestDocumentGetHitContextValidation(t *testing.T) {
 	}
 
 	for _, td := range srv.tools {
-		if td.Name == "document_get" && !strings.Contains(td.Description, "before/after are 0..40, default 6; max_chars is 1..6000, default 1500") {
+		if td.Name == "document_get" && !toolDocContains(td, "before/after are 0..40, default 6; max_chars is 1..6000, default 1500") {
 			t.Errorf("document_get description missing hit context ranges: %s", td.Description)
 		}
 	}
@@ -623,7 +623,7 @@ func TestPublicGetArgumentValidation(t *testing.T) {
 		}
 		found = true
 		for _, phrase := range []string{"outline|section|full", "1..100000", "only accepted with mode='section'"} {
-			if !strings.Contains(td.Description, phrase) {
+			if !toolDocContains(td, phrase) {
 				t.Errorf("public_get description missing %q", phrase)
 			}
 		}
@@ -709,7 +709,7 @@ func TestDocumentGetBatchAndSectionValidation(t *testing.T) {
 	for _, td := range srv.tools {
 		if td.Name == "document_get" {
 			for _, phrase := range []string{"chunk_ids accepts at most 10 items", "optional max_chars 1..6000, omitted = unlimited"} {
-				if !strings.Contains(td.Description, phrase) {
+				if !toolDocContains(td, phrase) {
 					t.Errorf("document_get description missing %q", phrase)
 				}
 			}
@@ -838,7 +838,7 @@ func TestDocumentGetSectionLineValidation(t *testing.T) {
 	for _, td := range srv.tools {
 		if td.Name == "document_get" {
 			for _, phrase := range []string{"start_line 1..100000 default 1", "line arguments are only accepted with mode=section"} {
-				if !strings.Contains(td.Description, phrase) {
+				if !toolDocContains(td, phrase) {
 					t.Errorf("document_get description missing %q", phrase)
 				}
 			}
@@ -973,7 +973,7 @@ func TestDocumentGetModeAndArgumentScoping(t *testing.T) {
 	for _, td := range srv.tools {
 		if td.Name == "document_get" {
 			for _, phrase := range []string{"mode must be one of hit, section, outline, history, relations, full", "limit only with history, include_related only with outline"} {
-				if !strings.Contains(td.Description, phrase) {
+				if !toolDocContains(td, phrase) {
 					t.Errorf("document_get description missing %q", phrase)
 				}
 			}
@@ -1046,7 +1046,7 @@ func TestRoomAndSearchMaxBodyCharsValidation(t *testing.T) {
 	for _, td := range srv.tools {
 		if phrase, ok := want[td.Name]; ok {
 			seen[td.Name] = true
-			if !strings.Contains(td.Description, phrase) {
+			if !toolDocContains(td, phrase) {
 				t.Errorf("%s description missing %q", td.Name, phrase)
 			}
 		}
@@ -1148,7 +1148,7 @@ func TestDocumentGetHitSelectorValidation(t *testing.T) {
 	for _, td := range srv.tools {
 		if td.Name == "document_get" {
 			for _, phrase := range []string{"mode=hit requires chunk_id or chunk_ids", "chunk_ids must not contain empty items"} {
-				if !strings.Contains(td.Description, phrase) {
+				if !toolDocContains(td, phrase) {
 					t.Errorf("document_get description missing %q", phrase)
 				}
 			}
@@ -1218,11 +1218,11 @@ func TestConversationQueryMaxRunesValidation(t *testing.T) {
 	for _, td := range srv.tools {
 		switch td.Name {
 		case "conversation_search":
-			if !strings.Contains(td.Description, "at most 200 characters, longer is rejected with 400") {
+			if !toolDocContains(td, "at most 200 characters, longer is rejected with 400") {
 				t.Errorf("conversation_search description missing q length contract: %s", td.Description)
 			}
 		case "conversation_list":
-			if !strings.Contains(td.Description, "q (title match; at most 200 characters, longer is rejected with 400)") {
+			if !toolDocContains(td, "q (title match; at most 200 characters, longer is rejected with 400)") {
 				t.Errorf("conversation_list description missing q length contract: %s", td.Description)
 			}
 		}
@@ -1302,7 +1302,7 @@ func TestDocumentGetKeyArgumentScopingAndNilServiceGuard(t *testing.T) {
 	}
 
 	for _, td := range srv.tools {
-		if td.Name == "document_get" && !strings.Contains(td.Description, "private_key/reveal_vaults only with hit, section, outline, or full (otherwise 400)") {
+		if td.Name == "document_get" && !toolDocContains(td, "private_key/reveal_vaults only with hit, section, outline, or full (otherwise 400)") {
 			t.Errorf("document_get description missing key arg scoping contract: %s", td.Description)
 		}
 	}
@@ -1367,7 +1367,7 @@ func TestMemoryRecallScopeIDValidation(t *testing.T) {
 		if td.Name != "memory_recall" {
 			continue
 		}
-		if !strings.Contains(td.Description, "scope_type/scope_id/epistemic_filter") {
+		if !toolDocContains(td, "scope_type/scope_id/epistemic_filter") {
 			t.Errorf("memory_recall description missing scope_id contract: %s", td.Description)
 		}
 		props, _ := td.InputSchema["properties"].(map[string]any)
@@ -1463,7 +1463,7 @@ func TestMemoryRecallEnumValidation(t *testing.T) {
 			"scope_type must be one of user, workspace, space, task (anything else is rejected with 400)",
 			"epistemic_filter must be one of confirmed_only, all (anything else is rejected with 400)",
 		} {
-			if !strings.Contains(td.Description, want) {
+			if !toolDocContains(td, want) {
 				t.Errorf("memory_recall description missing %q: %s", want, td.Description)
 			}
 		}
@@ -1568,7 +1568,7 @@ func TestMemoryRememberEnumValidation(t *testing.T) {
 			"source_type is one of user_explicit, agent_inferred, document_extract, task_event (default agent_inferred)",
 			"any other enum value is rejected with 400",
 		} {
-			if !strings.Contains(td.Description, want) {
+			if !toolDocContains(td, want) {
 				t.Errorf("memory_remember description missing %q: %s", want, td.Description)
 			}
 		}
@@ -1696,11 +1696,11 @@ func TestMemoryRecallQueryAndTemplateListQValidation(t *testing.T) {
 	for _, td := range srv.tools {
 		switch td.Name {
 		case "memory_recall":
-			if want := "query is a free-text keyword filter of at most 200 characters (non-string or longer is rejected with 400)"; !strings.Contains(td.Description, want) {
+			if want := "query is a free-text keyword filter of at most 200 characters (non-string or longer is rejected with 400)"; !toolDocContains(td, want) {
 				t.Errorf("memory_recall description missing %q: %s", want, td.Description)
 			}
 		case "template_list":
-			if want := "q is a free-text keyword filter of at most 200 characters (non-string or longer is rejected with 400)"; !strings.Contains(td.Description, want) {
+			if want := "q is a free-text keyword filter of at most 200 characters (non-string or longer is rejected with 400)"; !toolDocContains(td, want) {
 				t.Errorf("template_list description missing %q: %s", want, td.Description)
 			}
 		}

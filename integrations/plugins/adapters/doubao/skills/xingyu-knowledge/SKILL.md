@@ -12,8 +12,8 @@ description: 当问题涉及 XINGYU 知识库、项目文档、手册、章节�
 
 ## 最短路径
 1. 已知 XINGYU 已连接时，优先直接调用 mcp__XINGYU__knowledge_search（实际工具名以当前工具列表为准）；句柄未加载时只用精确名搜一次，再用 execute_defer_tool，禁止用 XINGYU / 告警 / webhook 等泛词多轮 tool_search。
-2. 需要当前项目生效的 MCP / 规则 / 技能配置时，直接调用 agent_bootstrap_get(room, agent) 或读取资源 xingyu://bootstrap/current?room=&agent=；不要逐层扫描配置文档。四层优先级固定为 个人 > 项目 > 组织内部 > XINGYU 全局。
-3. 云端技能用 xingyu://skill/<key>/SKILL.md?room=&agent=；把 effective bundle 安装到当前项目 Agent 目录即可。
+2. 需要当前项目生效的 MCP / 规则 / 技能配置时，先调用 agent_bootstrap_get(room, agent, include_content=true) 或读取资源 xingyu://bootstrap/current?room=&agent=&include_content=true 获取完整配置；默认不传只返回轻量 manifest（key/hash/source，skills 带 content_uri）。不要逐层扫描配置文档。四层优先级固定为 个人 > 项目 > 组织内部 > XINGYU 全局。
+3. 云端技能用 xingyu://skill/<key>/SKILL.md?room=&agent= 按需读取；把 effective bundle 安装到当前项目 Agent 目录即可。
 4. 已知 space_id 就带上；不知道就不带（搜索全部可读空间），不要为了拿 space_id 先扫目录。
 5. 默认 detail='auto'：Top1 返回完整片段、章节路径 ast_path、行号 lines、space_id、document_id/chunk_id 和 snippet_complete。
 6. 若 hits[0].snippet_complete=true，直接回答并标注标题 + ast_path + lines，不再调用 document_get。

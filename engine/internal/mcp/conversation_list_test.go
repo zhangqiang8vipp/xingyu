@@ -75,8 +75,8 @@ func TestConversationListDocsMentionBounds(t *testing.T) {
 		if tool.Name != "conversation_list" {
 			continue
 		}
-		if !strings.Contains(tool.Description, "project_id (uuid; invalid or zero is rejected with 400)") ||
-			!strings.Contains(tool.Description, "cursor at most 256 bytes; longer or malformed is 400 invalid cursor") {
+		if !toolDocContains(tool, "project_id (uuid; invalid or zero is rejected with 400)") ||
+			!toolDocContains(tool, "cursor at most 256 bytes; longer or malformed is 400 invalid cursor") {
 			t.Fatalf("conversation_list description missing bounds: %s", tool.Description)
 		}
 		if !strings.Contains(productManualMarkdown, "`project_id` (uuid; invalid or zero is rejected with 400)") ||
@@ -280,7 +280,7 @@ func TestConversationListToolAdvertisesFilters(t *testing.T) {
 		}
 	}
 	for _, want := range []string{"next_cursor", "for_agent", "unread", "archived", "announcement", "notify_muted", "member_count", "conversation_manage(action=get)"} {
-		if !strings.Contains(list.Description, want) {
+		if !toolDocContains(list, want) {
 			t.Fatalf("conversation_list description missing %q: %s", want, list.Description)
 		}
 	}
@@ -297,7 +297,7 @@ func TestConversationListToolAdvertisesFilters(t *testing.T) {
 	if _, ok := readProps["mention"]; !ok {
 		t.Fatal("room_read schema missing mention")
 	}
-	if !strings.Contains(read.Description, "mention=me") {
+	if !toolDocContains(read, "mention=me") {
 		t.Fatalf("room_read description should document mention=me: %q", read.Description)
 	}
 }

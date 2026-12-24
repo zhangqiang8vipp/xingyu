@@ -53,3 +53,51 @@ jobs:
         run: python -m py_compile engine/scripts/*.py
       - name: Run Python unit test suite
         run: python -m unittest discover -s engine/scripts -p "test_*.py" -v
+
+  live-db-gates:
+    name: Live DB Token & Stress Gates
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    services:
+      paradedb:
+        image: paradedb/paradedb@sha256:1dd713d6ea329e63ff60cff28c910162909aa59b4fc233b074bfeabd850fbf4c
+        env:
+          POSTGRES_USER: xingyu_migrator
+          POSTGRES_PASSWORD: xingyu_dev_pass
+          POSTGRES_DB: xingyu
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U xingyu_migrator -d xingyu"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    defaults:
+      run:
+        working-directory: engine
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: engine/go.mod
+          cache-dependency-path: engine/go.sum
+      - name: Token savings gate (conversation_read for_agent)
+        env:
+          XINGYU_LIVE_DB_TEST: "1"
+          DATABASE_MIGRATOR_URL: postgres://xingyu_migrator:xingyu_dev_pass@127.0.0.1:5432/xingyu?sslmode=disable
+          DATABASE_APP_URL: postgres://xingyu_app:xingyu_app_dev@127.0.0.1:5432/xingyu?sslmode=disable
+          DATABASE_WORKER_URL: postgres://xingyu_worker:xingyu_worker_dev@127.0.0.1:5432/xingyu?sslmode=disable
+          APP_DB_PASSWORD: xingyu_app_dev
+          WORKER_DB_PASSWORD: xingyu_worker_dev
+        run: go test ./internal/mcp -run TestConversationReadTokenSavingsLive -count=1 -v -timeout 180s
+      - name: Conversation stress gate (REST + MCP)
+        env:
+          XINGYU_LIVE_DB_TEST: "1"
+          DATABASE_MIGRATOR_URL: postgres://xingyu_migrator:xingyu_dev_pass@127.0.0.1:5432/xingyu?sslmode=disable
+          DATABASE_APP_URL: postgres://xingyu_app:xingyu_app_dev@127.0.0.1:5432/xingyu?sslmode=disable
+          DATABASE_WORKER_URL: postgres://xingyu_worker:xingyu_worker_dev@127.0.0.1:5432/xingyu?sslmode=disable
+          APP_DB_PASSWORD: xingyu_app_dev
+          WORKER_DB_PASSWORD: xingyu_worker_dev
+        run: go test ./internal/httpapi -run TestConversationStressLive -count=1 -v -timeout 240s

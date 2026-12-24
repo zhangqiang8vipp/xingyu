@@ -45,7 +45,7 @@ xingyu bootstrap-publish --scope personal --agent codex --file E:\tmp\xingyu-cod
 
 XINGYU MCP 服务端已直接暴露自举配置与云端技能：
 
-- 工具 `agent_bootstrap_get(room, agent, project_space_id?, include_layers?)`：服务端按 **个人 > 项目 > 组织内部 > XINGYU 全局** 解析文档、合并、去重，返回 `{effective, counts, sources, warnings}`；`effective` 可直接安装。
+- 工具 `agent_bootstrap_get(room, agent, project_space_id?, include_layers?, include_content?)`：服务端按 **个人 > 项目 > 组织内部 > XINGYU 全局** 解析文档、合并、去重，返回 `{effective, counts, sources, warnings}`。默认只返回轻量 manifest（key/version/description/source/hash，skills 带 `content_uri`），需要安装正文/config 时传 `include_content=true`（CLI `xingyu bootstrap --apply` 会自动传）。
 - 资源 `xingyu://bootstrap/current?room=&agent=&project_space_id=`：与工具相同，额外带 `layers`，支持 `resources/read`。
 - 资源 `xingyu://skill/<key>/SKILL.md?room=&agent=`：直接读取云端生效技能全文（`effective` 中已包含全部 skills/rules/mcp）；内置 `xingyu://skill/xingyu-knowledge/SKILL.md` 仍可用。
 - 内置技能 `xingyu-knowledge` 的最短路径已加入 `agent_bootstrap_get` 与上述资源入口，客户端读取该技能后无需再逐层扫配置文档。

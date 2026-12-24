@@ -8,7 +8,7 @@ const path = require("path");
 
 const PROD = "https://zhangwansen.click";
 const API = PROD + "/api/engine/api/v1";
-const OUT = "D:\\ai\\xingyu\\docs\\reviews\\evidence\\2026-12-23-desktop-chat-virt";
+const OUT = process.env.XINGYU_VIRT_OUT || path.join(__dirname, "..", "..", "docs", "reviews", "evidence", "2026-12-23-desktop-chat-virt");
 const DPORT = 9311;
 const pat = JSON.parse(fs.readFileSync(path.join(os.homedir(), ".xingyu", "config.json"), "utf8")).pat;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
