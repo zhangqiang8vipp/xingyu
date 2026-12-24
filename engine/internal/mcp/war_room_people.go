@@ -105,7 +105,10 @@ func (s *Server) RecordRoomPresence(ctx context.Context, pc *domain.PrincipalCon
 	if err := validateRoomKeyLength(room); err != nil {
 		return nil, err
 	}
-	if s.appPool == nil {
+	if pc == nil {
+		return nil, domain.NewError(http.StatusUnauthorized, domain.ErrUnauthorized, "unauthenticated", nil)
+	}
+	if s == nil || s.appPool == nil {
 		return map[string]any{"ok": true}, nil
 	}
 	if pc.ActorType != "user" {
@@ -136,9 +139,15 @@ func (s *Server) RecordRoomPresence(ctx context.Context, pc *domain.PrincipalCon
 }
 
 // RoomPeople lists project members, currently online humans and open human dispatches for a room.
+// A room bound to a project workspace follows the workspace ACL (§151): only the workspace owner
+// and active grantees may read its roster, presence and open dispatches; unbound rooms keep the
+// legacy tenant-wide behaviour.
 func (s *Server) RoomPeople(ctx context.Context, pc *domain.PrincipalContext, room string) (map[string]any, error) {
 	if err := validateRoomKeyLength(room); err != nil {
 		return nil, err
+	}
+	if pc == nil {
+		return nil, domain.NewError(http.StatusUnauthorized, domain.ErrUnauthorized, "unauthenticated", nil)
 	}
 	room = strings.TrimSpace(room)
 	out := map[string]any{
@@ -148,8 +157,11 @@ func (s *Server) RoomPeople(ctx context.Context, pc *domain.PrincipalContext, ro
 		"room_members":             []any{},
 		"pending_human_dispatches": []any{},
 	}
-	if s.appPool == nil {
+	if s == nil || s.appPool == nil {
 		return out, nil
+	}
+	if err := s.authorizeRoom(ctx, pc, room); err != nil {
+		return nil, err
 	}
 	now := time.Now().UTC()
 	err := s.appPool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
@@ -412,13 +424,9 @@ func (s *Server) InviteRoomMember(ctx context.Context, pc *domain.PrincipalConte
 
 // TransitionRoomTask transitions a War Room task message (dispatch/handoff/question)
 // across claim / complete / retry with row-level locking and SSE fan-out.
+// Argument validation (message id, action) and the nil-principal guard run before any pool or
+// database access (§151); the pool/actor checks come next and the transaction last.
 func (s *Server) TransitionRoomTask(ctx context.Context, pc *domain.PrincipalContext, messageID, action string) (map[string]any, error) {
-	if s.appPool == nil {
-		return nil, domain.NewError(http.StatusServiceUnavailable, domain.ErrInternal, "db unavailable", nil)
-	}
-	if pc.ActorType != "user" {
-		return nil, domain.NewError(http.StatusForbidden, domain.ErrForbiddenACL, "human account required", nil)
-	}
 	id, err := uuid.Parse(strings.TrimSpace(messageID))
 	if err != nil {
 		return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid message id", nil)
@@ -426,6 +434,15 @@ func (s *Server) TransitionRoomTask(ctx context.Context, pc *domain.PrincipalCon
 	action = strings.ToLower(strings.TrimSpace(action))
 	if action != "claim" && action != "complete" && action != "retry" {
 		return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "unsupported task action", nil)
+	}
+	if pc == nil {
+		return nil, domain.NewError(http.StatusUnauthorized, domain.ErrUnauthorized, "unauthenticated", nil)
+	}
+	if s == nil || s.appPool == nil {
+		return nil, domain.NewError(http.StatusServiceUnavailable, domain.ErrInternal, "db unavailable", nil)
+	}
+	if pc.ActorType != "user" {
+		return nil, domain.NewError(http.StatusForbidden, domain.ErrForbiddenACL, "human account required", nil)
 	}
 	var out map[string]any
 	err = s.appPool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
