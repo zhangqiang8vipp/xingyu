@@ -216,6 +216,23 @@ func validateContactLabels(alias, note, peerAddress *string) error {
 	return nil
 }
 
+// contactLabelText renders an optional label into the non-null column value
+// stored on insert paths (nil becomes the empty string).
+func contactLabelText(v *string) string {
+	if v == nil {
+		return ""
+	}
+	return *v
+}
+
+// contactAcceptedNeedsRefresh reports whether re-submitting an already
+// accepted contact should update the stored row. Any explicitly supplied field
+// counts, including an explicit empty alias/note (which clears the label),
+// while omitted fields leave the stored value untouched.
+func contactAcceptedNeedsRefresh(alias, note *string, starred bool, tags []string) bool {
+	return alias != nil || note != nil || starred || tags != nil
+}
+
 // validateContactTags normalizes contact tags (trim, preserve first spelling)
 // and rejects empty, overlong, duplicate, or excessive entries instead of
 // silently dropping them. A nil input stays nil so PATCH can distinguish
@@ -564,8 +581,8 @@ func (r *Router) createContactRequest(w http.ResponseWriter, req *http.Request, 
 		Email       string   `json:"email"`
 		PeerNodeID  string   `json:"peer_node_id"`
 		PeerAddress string   `json:"peer_address"`
-		Alias       string   `json:"alias"`
-		Note        string   `json:"note"`
+		Alias       *string  `json:"alias"`
+		Note        *string  `json:"note"`
 		Starred     bool     `json:"starred"`
 		Tags        []string `json:"tags"`
 	}
@@ -573,12 +590,14 @@ func (r *Router) createContactRequest(w http.ResponseWriter, req *http.Request, 
 		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid JSON", nil))
 		return
 	}
-	alias := strings.TrimSpace(in.Alias)
-	note := strings.TrimSpace(in.Note)
-	if err := validateContactLabels(&alias, &note, nil); err != nil {
+	alias := trimmedPtr(in.Alias)
+	note := trimmedPtr(in.Note)
+	if err := validateContactLabels(alias, note, nil); err != nil {
 		domain.WriteError(w, pc.RequestID, err)
 		return
 	}
+	aliasVal := contactLabelText(alias)
+	noteVal := contactLabelText(note)
 	tags, err := validateContactTags(in.Tags)
 	if err != nil {
 		domain.WriteError(w, pc.RequestID, err)
@@ -602,7 +621,7 @@ func (r *Router) createContactRequest(w http.ResponseWriter, req *http.Request, 
 				ON CONFLICT (tenant_id, owner_principal_id, LOWER(peer_node_id)) WHERE contact_principal_id IS NULL AND peer_node_id <> ''
 				DO UPDATE SET peer_address = EXCLUDED.peer_address, alias = EXCLUDED.alias, note = EXCLUDED.note, starred = EXCLUDED.starred, tags = EXCLUDED.tags, updated_at = NOW()
 				RETURNING id
-			`, pc.TenantID, me, peerNode, peerAddr, alias, note, in.Starred, tags).Scan(&cid)
+			`, pc.TenantID, me, peerNode, peerAddr, aliasVal, noteVal, in.Starred, tags).Scan(&cid)
 			return err
 		})
 		if err != nil {
@@ -650,9 +669,11 @@ func (r *Router) createContactRequest(w http.ResponseWriter, req *http.Request, 
 		`, pc.TenantID, me, target.ID).Scan(&myID, &existingStatus)
 		if qerr == nil && existingStatus == "accepted" {
 			finalStatus = "accepted"
-			if alias != "" || note != "" || in.Starred || in.Tags != nil {
+			if contactAcceptedNeedsRefresh(alias, note, in.Starred, in.Tags) {
+				// Explicit "" clears the stored label; omitted (NULL) keeps it,
+				// mirroring PATCH /contacts/{id}.
 				_, _ = tx.Exec(req.Context(), `
-					UPDATE user_contacts SET alias = COALESCE(NULLIF($2, ''), alias), note = COALESCE(NULLIF($3, ''), note), starred = $4, tags = COALESCE($5, tags), updated_at = NOW()
+					UPDATE user_contacts SET alias = COALESCE($2::text, alias), note = COALESCE($3::text, note), starred = $4, tags = COALESCE($5, tags), updated_at = NOW()
 					WHERE id = $1
 				`, myID, alias, note, in.Starred, tags)
 			}
@@ -663,9 +684,9 @@ func (r *Router) createContactRequest(w http.ResponseWriter, req *http.Request, 
 		finalStatus = mySt
 		if err := tx.QueryRow(req.Context(), `
 			INSERT INTO user_contacts (tenant_id, owner_principal_id, contact_principal_id, kind, status, alias, note, starred, tags)
-			VALUES ($1, $2, $3, 'human', $4, $5, $6, $7, $8)
+			VALUES ($1, $2, $3, 'human', $4, COALESCE($5::text, ''), COALESCE($6::text, ''), $7, $8)
 			ON CONFLICT (tenant_id, owner_principal_id, contact_principal_id) WHERE contact_principal_id IS NOT NULL
-			DO UPDATE SET status = EXCLUDED.status, alias = COALESCE(NULLIF(EXCLUDED.alias, ''), user_contacts.alias), note = EXCLUDED.note, starred = EXCLUDED.starred, tags = EXCLUDED.tags, updated_at = NOW()
+			DO UPDATE SET status = EXCLUDED.status, alias = COALESCE($5::text, user_contacts.alias), note = COALESCE($6::text, user_contacts.note), starred = EXCLUDED.starred, tags = EXCLUDED.tags, updated_at = NOW()
 			RETURNING id
 		`, pc.TenantID, me, target.ID, mySt, alias, note, in.Starred, tags).Scan(&myID); err != nil {
 			return err
@@ -675,7 +696,7 @@ func (r *Router) createContactRequest(w http.ResponseWriter, req *http.Request, 
 			VALUES ($1, $2, $3, 'human', $4, $5)
 			ON CONFLICT (tenant_id, owner_principal_id, contact_principal_id) WHERE contact_principal_id IS NOT NULL
 			DO UPDATE SET status = EXCLUDED.status, updated_at = NOW()
-		`, pc.TenantID, target.ID, me, peerSt, note); err != nil {
+		`, pc.TenantID, target.ID, me, peerSt, noteVal); err != nil {
 			return err
 		}
 		return nil

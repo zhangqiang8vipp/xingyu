@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -176,6 +177,89 @@ func TestTrimmedPtr(t *testing.T) {
 	got := trimmedPtr(func() *string { s := "  hi  "; return &s }())
 	if got == nil || *got != "hi" {
 		t.Fatalf("trimmedPtr = %v, want hi", got)
+	}
+}
+
+func TestContactLabelText(t *testing.T) {
+	if got := contactLabelText(nil); got != "" {
+		t.Errorf("contactLabelText(nil) = %q, want empty", got)
+	}
+	empty := ""
+	if got := contactLabelText(&empty); got != "" {
+		t.Errorf("contactLabelText(&\"\") = %q, want empty", got)
+	}
+	v := "  keep  "
+	if got := contactLabelText(&v); got != "  keep  " {
+		t.Errorf("contactLabelText = %q, want %q", got, "  keep  ")
+	}
+}
+
+func TestContactAcceptedNeedsRefresh(t *testing.T) {
+	empty := ""
+	alias := "A"
+	note := "N"
+	cases := []struct {
+		name    string
+		alias   *string
+		note    *string
+		starred bool
+		tags    []string
+		want    bool
+	}{
+		{"nothing supplied", nil, nil, false, nil, false},
+		{"explicit empty alias clears", &empty, nil, false, nil, true},
+		{"explicit empty note clears", nil, &empty, false, nil, true},
+		{"alias set", &alias, nil, false, nil, true},
+		{"note set", nil, &note, false, nil, true},
+		{"starred", nil, nil, true, nil, true},
+		{"empty tag list clears", nil, nil, false, []string{}, true},
+		{"tag list", nil, nil, false, []string{"core"}, true},
+	}
+	for _, tc := range cases {
+		if got := contactAcceptedNeedsRefresh(tc.alias, tc.note, tc.starred, tc.tags); got != tc.want {
+			t.Errorf("%s: got %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestCreateContactRequestRejectsBadLabelsBeforeDB(t *testing.T) {
+	pc := &domain.PrincipalContext{
+		RequestID: "r1",
+		TenantID:  uuid.New(),
+		ActorID:   uuid.New(),
+		Scopes:    map[string]bool{"knowledge:read": true},
+	}
+	cases := []struct {
+		name    string
+		body    string
+		wantMsg string
+	}{
+		{"malformed json", `{"handle":`, "invalid JSON"},
+		{"alias too long", `{"handle":"bob","alias":"` + strings.Repeat("a", contactAliasMaxRunes+1) + `"}`, "alias or note too long"},
+		{"note too long", `{"handle":"bob","note":"` + strings.Repeat("n", contactNoteMaxRunes+1) + `"}`, "alias or note too long"},
+		{"tag duplicate", `{"handle":"bob","tags":["Core","core"]}`, "duplicate tag: core"},
+	}
+	for _, tc := range cases {
+		r := &Router{}
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/contacts/requests", strings.NewReader(tc.body))
+		rec := httptest.NewRecorder()
+		r.createContactRequest(rec, req, pc)
+		if rec.Code != http.StatusBadRequest {
+			t.Errorf("%s: status = %d, want 400 (%s)", tc.name, rec.Code, rec.Body.String())
+			continue
+		}
+		var body struct {
+			Error struct {
+				Message string `json:"message"`
+			} `json:"error"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+			t.Errorf("%s: decode response: %v", tc.name, err)
+			continue
+		}
+		if body.Error.Message != tc.wantMsg {
+			t.Errorf("%s: message = %q, want %q", tc.name, body.Error.Message, tc.wantMsg)
+		}
 	}
 }
 
