@@ -133,6 +133,18 @@ class TestRelayCircuitBreaker(unittest.TestCase):
             self.assertEqual(cloud_r, {})
             self.assertEqual(removed, [])
 
+    def test_parse_cli_json_output_unwraps_event_array(self):
+        sample = """Note: Git Bash not detected.
+[
+  {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "<system-reminder>SECRET_MEM</system-reminder>"}]},
+  {"type": "result", "subtype": "success", "is_error": false, "result": "CRONLENS_DONE", "session_id": "sess-cb-99"}
+]
+"""
+        text, sid = relay.parse_cli_json_output(sample)
+        self.assertEqual(text, "CRONLENS_DONE")
+        self.assertEqual(sid, "sess-cb-99")
+        self.assertNotIn("SECRET_MEM", text)
+
 
 if __name__ == "__main__":
     unittest.main()

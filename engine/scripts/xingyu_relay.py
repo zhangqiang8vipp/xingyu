@@ -956,6 +956,19 @@ def parse_cli_json_output(stdout: str) -> tuple[str, str | None]:
 
 def _parse_cli_json_objects(stdout: str) -> list[dict]:
     objects: list[dict] = []
+    # 1) Whole-stdout JSON array (e.g. codebuddy --output-format json emits an event array).
+    if stdout:
+        a_s, a_e = stdout.find("["), stdout.rfind("]")
+        if a_s >= 0 and a_e > a_s:
+            try:
+                arr = json.loads(stdout[a_s : a_e + 1])
+                if isinstance(arr, list):
+                    dict_items = [x for x in arr if isinstance(x, dict)]
+                    if dict_items:
+                        return dict_items
+            except json.JSONDecodeError:
+                pass
+    # 2) Line-delimited JSON objects (NDJSON / stream-json).
     for line in (stdout or "").splitlines():
         line = line.strip()
         if line.startswith("{") and line.endswith("}"):
