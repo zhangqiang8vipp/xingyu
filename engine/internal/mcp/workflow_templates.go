@@ -214,26 +214,59 @@ func (s *Server) handleTemplateList(ctx context.Context, pc *domain.PrincipalCon
 	var custom []workflowtpl.View
 	if scope != "official" && s.appPool != nil && pc.TenantID != uuid.Nil {
 		err := s.appPool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
-			rows, err := tx.Query(ctx, `
-				SELECT `+workflowtpl.SelectColumns+`
-				WHERE t.tenant_id = $1 AND t.status = 'active'
-				  AND (t.visibility = 'org' OR t.owner_id = $2 OR $3::boolean)
-				ORDER BY t.updated_at DESC
-				LIMIT 500
-			`, pc.TenantID, me, isAdmin)
-			if err != nil {
-				return err
-			}
-			defer rows.Close()
-			for rows.Next() {
-				v, err := workflowtpl.ScanTemplateRow(rows, me.String())
+			// Page through every visible custom template with a keyset cursor instead of a
+			// single LIMIT 500 window, so tenants with more than 500 templates are no longer
+			// silently truncated before the in-memory scope/q/category filter and pagination.
+			var curUpdatedAt *time.Time
+			var curID uuid.UUID
+			for {
+				var rows pgx.Rows
+				var err error
+				if curUpdatedAt == nil {
+					rows, err = tx.Query(ctx, `
+						SELECT `+workflowtpl.SelectColumns+`
+						WHERE t.tenant_id = $1 AND t.status = 'active'
+						  AND (t.visibility = 'org' OR t.owner_id = $2 OR $3::boolean)
+						ORDER BY t.updated_at DESC, t.id DESC
+						LIMIT 500
+					`, pc.TenantID, me, isAdmin)
+				} else {
+					rows, err = tx.Query(ctx, `
+						SELECT `+workflowtpl.SelectColumns+`
+						WHERE t.tenant_id = $1 AND t.status = 'active'
+						  AND (t.visibility = 'org' OR t.owner_id = $2 OR $3::boolean)
+						  AND (t.updated_at, t.id) < ($4, $5)
+						ORDER BY t.updated_at DESC, t.id DESC
+						LIMIT 500
+					`, pc.TenantID, me, isAdmin, *curUpdatedAt, curID)
+				}
 				if err != nil {
 					return err
 				}
-				custom = append(custom, v)
-			}
-			if err := rows.Err(); err != nil {
-				return err
+				batch := 0
+				for rows.Next() {
+					v, err := workflowtpl.ScanTemplateRow(rows, me.String())
+					if err != nil {
+						rows.Close()
+						return err
+					}
+					custom = append(custom, v)
+					batch++
+					if v.UpdatedAt != nil {
+						t := *v.UpdatedAt
+						curUpdatedAt = &t
+					}
+					if id, perr := uuid.Parse(v.ID); perr == nil {
+						curID = id
+					}
+				}
+				rows.Close()
+				if err := rows.Err(); err != nil {
+					return err
+				}
+				if batch < 500 || curUpdatedAt == nil || curID == uuid.Nil {
+					break
+				}
 			}
 			ids := make([]string, 0, len(custom)+8)
 			for _, t := range workflowtpl.BuiltinTemplates() {

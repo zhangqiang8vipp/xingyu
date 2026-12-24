@@ -167,6 +167,57 @@ func parseMCPTargetNode(raw string) (string, error) {
 	return v, nil
 }
 
+// parseMCPBoundedToken validates an optional room_post metadata token (session, effort,
+// native_session_id, snapshot_sha, git_commit): trimmed, blank means "not provided". A
+// non-blank value must be at most maxBytes bytes and free of whitespace and control characters,
+// otherwise 400 "<name> must be at most <maxBytes> bytes without whitespace or control
+// characters" before any DB access.
+func parseMCPBoundedToken(name, raw string, maxBytes int) (string, error) {
+	v := strings.TrimSpace(raw)
+	if v == "" {
+		return "", nil
+	}
+	if badBoundToken(v, maxBytes) {
+		return "", domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, fmt.Sprintf("%s must be at most %d bytes without whitespace or control characters", name, maxBytes), nil)
+	}
+	return v, nil
+}
+
+// parseMCPTextNoControl validates an optional free-text room_post metadata value (session_title):
+// trimmed, blank means "not provided"; non-blank must be at most maxRunes runes with no control
+// characters (other than nothing — tabs/newlines are rejected), otherwise 400
+// "<name> must be at most <maxRunes> characters without control characters".
+func parseMCPTextNoControl(name, raw string, maxRunes int) (string, error) {
+	v := strings.TrimSpace(raw)
+	if v == "" {
+		return "", nil
+	}
+	if utf8.RuneCountInString(v) > maxRunes || strings.IndexFunc(v, unicode.IsControl) >= 0 {
+		return "", domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, fmt.Sprintf("%s must be at most %d characters without control characters", name, maxRunes), nil)
+	}
+	return v, nil
+}
+
+// parseMCPModel validates room_post's optional model tag with the same rule as the conversation
+// model setting: trimmed, blank means "not provided"; non-blank must be at most 64 bytes of
+// printable ASCII without spaces, otherwise 400 "model must be at most 64 characters" /
+// "model must be printable ASCII without spaces".
+func parseMCPModel(raw string) (string, error) {
+	v := strings.TrimSpace(raw)
+	if v == "" {
+		return "", nil
+	}
+	if len(v) > 64 {
+		return "", domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "model must be at most 64 characters", nil)
+	}
+	for i := 0; i < len(v); i++ {
+		if v[i] <= 0x20 || v[i] >= 0x7f {
+			return "", domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "model must be printable ASCII without spaces", nil)
+		}
+	}
+	return v, nil
+}
+
 // mcpReaderCursorMaxBytes bounds the resolved read-cursor key accepted by room_read's explicit
 // reader argument: "reader:"+name when unprefixed, otherwise the value verbatim (e.g.
 // "agent:claude", "user:<uuid>"). Longer values used to be silently byte-truncated.

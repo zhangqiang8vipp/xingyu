@@ -168,6 +168,34 @@ func (s *Server) handleRoomPost(ctx context.Context, pc *domain.PrincipalContext
 	if targetNodeErr != nil {
 		return nil, targetNodeErr
 	}
+	sessionTag, sessErr := parseMCPBoundedToken("session", in.Session, 128)
+	if sessErr != nil {
+		return nil, sessErr
+	}
+	sessionTitle, titleErr := parseMCPTextNoControl("session_title", in.SessionTitle, 200)
+	if titleErr != nil {
+		return nil, titleErr
+	}
+	nativeSessionID, nativeErr := parseMCPBoundedToken("native_session_id", in.NativeSessionID, 128)
+	if nativeErr != nil {
+		return nil, nativeErr
+	}
+	modelTag, mdlErr := parseMCPModel(in.Model)
+	if mdlErr != nil {
+		return nil, mdlErr
+	}
+	effortTag, effErr := parseMCPBoundedToken("effort", in.Effort, 32)
+	if effErr != nil {
+		return nil, effErr
+	}
+	snapshotSHA, shaErr := parseMCPBoundedToken("snapshot_sha", in.SnapshotSHA, 128)
+	if shaErr != nil {
+		return nil, shaErr
+	}
+	gitCommit, gcErr := parseMCPBoundedToken("git_commit", in.GitCommit, 128)
+	if gcErr != nil {
+		return nil, gcErr
+	}
 	kind := strings.ToLower(strings.TrimSpace(in.Kind))
 	if kind == "" {
 		if toAgent != "" || humanTarget != "" {
@@ -201,26 +229,26 @@ func (s *Server) handleRoomPost(ctx context.Context, pc *domain.PrincipalContext
 	if strings.TrimSpace(in.ReplyToID) != "" {
 		meta["reply_to_id"] = strings.TrimSpace(in.ReplyToID)
 	}
-	if sess := strings.TrimSpace(in.Session); sess != "" {
-		meta["session"] = sess
+	if sessionTag != "" {
+		meta["session"] = sessionTag
 	}
-	if st := strings.TrimSpace(in.SessionTitle); st != "" {
-		meta["session_title"] = st
+	if sessionTitle != "" {
+		meta["session_title"] = sessionTitle
 	}
-	if nsid := strings.TrimSpace(in.NativeSessionID); nsid != "" {
-		meta["native_session_id"] = nsid
+	if nativeSessionID != "" {
+		meta["native_session_id"] = nativeSessionID
 	}
 	if in.AutoAttach {
 		meta["auto_attach"] = true
 	}
-	if mdl := strings.TrimSpace(in.Model); mdl != "" {
-		meta["model"] = mdl
+	if modelTag != "" {
+		meta["model"] = modelTag
 	}
-	if eff := strings.TrimSpace(in.Effort); eff != "" {
-		meta["effort"] = eff
+	if effortTag != "" {
+		meta["effort"] = effortTag
 	}
-	if ssha := strings.TrimSpace(in.SnapshotSHA); ssha != "" {
-		meta["snapshot_sha"] = ssha
+	if snapshotSHA != "" {
+		meta["snapshot_sha"] = snapshotSHA
 	}
 	if in.TurnWatermark > 0 {
 		meta["turn_watermark"] = in.TurnWatermark
@@ -228,8 +256,8 @@ func (s *Server) handleRoomPost(ctx context.Context, pc *domain.PrincipalContext
 	if sid := strings.TrimSpace(in.SupersedesID); sid != "" {
 		meta["supersedes_id"] = sid
 	}
-	if gc := strings.TrimSpace(in.GitCommit); gc != "" {
-		meta["git_commit"] = gc
+	if gitCommit != "" {
+		meta["git_commit"] = gitCommit
 	}
 	if len(in.RejectedAlternatives) > 0 {
 		meta["rejected_alternatives"] = in.RejectedAlternatives

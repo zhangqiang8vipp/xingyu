@@ -43,6 +43,26 @@ type AuthorCredit struct {
 	DisplayName      string    `json:"display_name"`
 	Role             string    `json:"role"` // author | co_author | editor | ai_assisted
 	ContributionNote string    `json:"contribution_note,omitempty"`
+	// principalIDProvided records whether the JSON payload carried a principal_id key at all,
+	// so an explicit zero uuid can be rejected instead of being confused with an omitted field.
+	principalIDProvided bool
+}
+
+// UnmarshalJSON tracks whether principal_id was explicitly present in the payload.
+func (a *AuthorCredit) UnmarshalJSON(data []byte) error {
+	type plain AuthorCredit
+	aux := struct {
+		*plain
+		PrincipalID *uuid.UUID `json:"principal_id"`
+	}{plain: (*plain)(a)}
+	if err := json.Unmarshal(data, &aux); err != nil {
+		return err
+	}
+	if aux.PrincipalID != nil {
+		a.PrincipalID = *aux.PrincipalID
+		a.principalIDProvided = true
+	}
+	return nil
 }
 
 type Publication struct {
@@ -224,6 +244,9 @@ func NormalizePublishInput(in PublishInput) (PublishInput, error) {
 		copy(authors, in.Authors)
 		for i := range authors {
 			a := &authors[i]
+			if a.principalIDProvided && a.PrincipalID == uuid.Nil {
+				return in, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, fmt.Sprintf("authors[%d].principal_id must not be the zero uuid", i), nil)
+			}
 			a.DisplayName = strings.TrimSpace(a.DisplayName)
 			if a.DisplayName == "" {
 				return in, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, fmt.Sprintf("authors[%d].display_name is required", i), nil)
@@ -370,8 +393,9 @@ func (s *Service) Publish(ctx context.Context, pc *domain.PrincipalContext, in P
 			title, summary, md, snapHash,
 			authorsJSON, tags, pc.ActorID).Scan(&publishedAt); err != nil {
 			// A slug already used by another current, non-withdrawn publication on the same site
-			// violates uq_pub_site_slug_current; surface it as 409 instead of a raw 500.
-			return MapSlugConflict(err, in.Slug)
+			// (uq_pub_site_slug_current) or a concurrent publish racing MAX(revision)+1
+			// (publications_logical_publication_id_revision_key) is surfaced as 409, not a raw 500.
+			return MapPublishConflict(err, in.Slug)
 		}
 
 		// Index physically isolated public snapshot chunks (only for public visibility)

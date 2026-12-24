@@ -37,3 +37,37 @@ func MapSlugConflict(err error, slug string) error {
 	}
 	return err
 }
+
+// RevisionUniqueConstraint is the UNIQUE (logical_publication_id, revision) constraint on
+// publications. Two concurrent publishes of the same document can both read MAX(revision) and
+// race to insert revision N+1; the loser hits this constraint.
+const RevisionUniqueConstraint = "publications_logical_publication_id_revision_key"
+
+// IsRevisionUniqueViolation reports whether err is a PostgreSQL unique violation on
+// RevisionUniqueConstraint.
+func IsRevisionUniqueViolation(err error) bool {
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) {
+		return false
+	}
+	return pgErr.Code == "23505" && pgErr.ConstraintName == RevisionUniqueConstraint
+}
+
+// RevisionConflictErr is the retryable 409 Conflict returned when a concurrent publish raced
+// the revision number; nothing was committed and the caller can simply publish again.
+func RevisionConflictErr() error {
+	return domain.NewError(http.StatusConflict, domain.ErrConflict, "concurrent publish conflict, retry publish", nil)
+}
+
+// MapPublishConflict maps both known publications unique-index races to 409 conflicts: a
+// duplicate current slug first, then a concurrent revision allocation. Any other error is
+// returned unchanged.
+func MapPublishConflict(err error, slug string) error {
+	if IsSlugUniqueViolation(err) {
+		return SlugConflictErr(slug)
+	}
+	if IsRevisionUniqueViolation(err) {
+		return RevisionConflictErr()
+	}
+	return err
+}
