@@ -57,8 +57,9 @@ type RememberInput struct {
 	Content      map[string]any `json:"content"`
 	Confidence   float32        `json:"confidence"`
 	SourceType   string         `json:"source_type"`
-	SourceRef    string         `json:"source_ref"`
-	ValidUntil   *time.Time     `json:"valid_until,omitempty"`
+	SourceRef      string         `json:"source_ref"`
+	IdempotencyKey string         `json:"idempotency_key,omitempty"`
+	ValidUntil     *time.Time     `json:"valid_until,omitempty"`
 }
 
 type RememberResult struct {
@@ -101,7 +102,26 @@ func ValidateRememberInput(in *RememberInput) error {
 	default:
 		return domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "source_type must be one of user_explicit, agent_inferred, document_extract, task_event", nil)
 	}
+	in.IdempotencyKey = strings.TrimSpace(in.IdempotencyKey)
+	if len(in.IdempotencyKey) > maxIdempotencyKeyBytes {
+		return domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "idempotency_key must be at most 128 bytes without whitespace or control characters", nil)
+	}
+	for _, r := range in.IdempotencyKey {
+		if unicode.IsSpace(r) || unicode.IsControl(r) {
+			return domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "idempotency_key must be at most 128 bytes without whitespace or control characters", nil)
+		}
+	}
 	return nil
+}
+
+const maxIdempotencyKeyBytes = 128
+
+// idempotencySourceHash derives a stable, non-reversible tag stored in
+// agent_memories.source_hash so a retried remember with the same idempotency_key
+// replays the original memory instead of inserting another row. The raw key is
+// never persisted.
+func idempotencySourceHash(key string) string {
+	return "idem:" + security.SHA256Bytes([]byte(key))
 }
 
 // Remember writes a structured memory candidate (ALWAYS 'inferred' by default; NEVER auto-overwrites 'confirmed' facts).
@@ -122,9 +142,39 @@ func (s *Service) Remember(ctx context.Context, pc *domain.PrincipalContext, in 
 	}
 	contentHash := security.SHA256Bytes(contentBytes)
 	ownerID := pc.EffectiveUserID()
+	idemHash := ""
+	if in.IdempotencyKey != "" {
+		idemHash = idempotencySourceHash(in.IdempotencyKey)
+	}
 
 	var res RememberResult
 	err = s.pool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
+		// 0. Idempotency replay: same owner + idempotency_key (stored hashed in
+		// source_hash) returns the original memory even if the payload differs.
+		if idemHash != "" {
+			var existingID uuid.UUID
+			var existingEpistemic, existingLifecycle string
+			err := tx.QueryRow(ctx, `
+				SELECT id, epistemic_status, lifecycle_status
+				FROM agent_memories
+				WHERE owner_principal_id = $1 AND source_hash = $2
+				ORDER BY created_at ASC
+				LIMIT 1
+			`, ownerID, idemHash).Scan(&existingID, &existingEpistemic, &existingLifecycle)
+			if err == nil {
+				res = RememberResult{
+					MemoryID:        existingID,
+					EpistemicStatus: existingEpistemic,
+					LifecycleStatus: existingLifecycle,
+					Deduplicated:    true,
+				}
+				return nil
+			}
+			if !errors.Is(err, pgx.ErrNoRows) {
+				return err
+			}
+		}
+
 		// 1. Exact dedup on (canonical_key, content_hash)
 		var existingID uuid.UUID
 		var existingEpistemic, existingLifecycle string
@@ -167,15 +217,15 @@ func (s *Service) Remember(ctx context.Context, pc *domain.PrincipalContext, in 
 			INSERT INTO agent_memories (
 				id, tenant_id, owner_principal_id, agent_principal_id, memory_type,
 				epistemic_status, lifecycle_status, scope_type, scope_id, canonical_key,
-				content, content_hash, confidence, source_type, source_ref, valid_until
+				content, content_hash, confidence, source_type, source_ref, source_hash, valid_until
 			) VALUES (
 				$1, $2, $3, $4, $5,
 				'inferred', $6, $7, $8, $9,
-				$10, $11, $12, $13, NULLIF($14, ''), $15
+				$10, $11, $12, $13, NULLIF($14, ''), NULLIF($16, ''), $15
 			)
 		`, memID, pc.TenantID, ownerID, pc.ActorID, in.MemoryType,
 			lifecycle, in.ScopeType, in.ScopeID, in.CanonicalKey,
-			contentBytes, contentHash, in.Confidence, in.SourceType, in.SourceRef, in.ValidUntil)
+			contentBytes, contentHash, in.Confidence, in.SourceType, in.SourceRef, in.ValidUntil, idemHash)
 		if err != nil {
 			return err
 		}
