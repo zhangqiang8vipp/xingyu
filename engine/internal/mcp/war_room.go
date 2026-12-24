@@ -1083,6 +1083,7 @@ func (s *Server) handleRoomRead(ctx context.Context, pc *domain.PrincipalContext
 	nextCursor := ""
 	newestCursor := ""
 	remainingUnread := 0
+	remainingUnreadIDs := make([]string, 0)
 	unreadCursorInitialized := false
 	ascQuery := false
 
@@ -1336,8 +1337,7 @@ func (s *Server) handleRoomRead(ctx context.Context, pc *domain.PrincipalContext
 			}
 			if in.Unread || in.MarkRead {
 				unreadArgs := []any{room, forAgent, kindFilter, in.OnlyOpen, in.IncludeArchived, sessionFilter, newestID}
-				unreadSQL := `
-					SELECT COUNT(*) FROM agent_room_messages
+				unreadWhere := `
 					WHERE room = $1
 					  AND ($2 = '' OR LOWER(to_agent) = LOWER($2) OR to_agent = '' OR EXISTS (SELECT 1 FROM unnest(to_agents) ta WHERE LOWER(ta) = LOWER($2)))
 					  AND ($3 = '' OR kind = $3)
@@ -1349,12 +1349,24 @@ func (s *Server) handleRoomRead(ctx context.Context, pc *domain.PrincipalContext
 				if mentionPattern != "" {
 					if mentionHasArg {
 						unreadArgs = append(unreadArgs, mentionArg)
-						unreadSQL += fmt.Sprintf(" AND "+mentionPattern, len(unreadArgs))
+						unreadWhere += fmt.Sprintf(" AND "+mentionPattern, len(unreadArgs))
 					} else {
-						unreadSQL += " AND " + mentionPattern
+						unreadWhere += " AND " + mentionPattern
 					}
 				}
-				_ = tx.QueryRow(ctx, unreadSQL, unreadArgs...).Scan(&remainingUnread)
+				_ = tx.QueryRow(ctx, `SELECT COUNT(*) FROM agent_room_messages `+unreadWhere, unreadArgs...).Scan(&remainingUnread)
+				if remainingUnread > 0 {
+					urows, uerr := tx.Query(ctx, `SELECT id FROM agent_room_messages `+unreadWhere+` ORDER BY created_at ASC, id ASC LIMIT 50`, unreadArgs...)
+					if uerr == nil {
+						for urows.Next() {
+							var uid uuid.UUID
+							if urows.Scan(&uid) == nil {
+								remainingUnreadIDs = append(remainingUnreadIDs, uid.String())
+							}
+						}
+						urows.Close()
+					}
+				}
 			}
 		}
 
@@ -1415,8 +1427,8 @@ func (s *Server) handleRoomRead(ctx context.Context, pc *domain.PrincipalContext
 			lrows.Close()
 		}
 
-		// Load room-level open blockers summary so freshly spawned patrol/event sessions restore context in one call.
-		if ob, cnt, obErr := loadOpenBlockersTx(ctx, tx, pc.TenantID, room); obErr == nil {
+		// Load open blockers summary (scoped to forAgent when provided) so sessions restore context in one call.
+		if ob, cnt, obErr := loadOpenBlockersTx(ctx, tx, pc.TenantID, room, forAgent); obErr == nil {
 			openBlockers = ob
 			openBlockersCount = cnt
 		}
@@ -1527,6 +1539,7 @@ func (s *Server) handleRoomRead(ctx context.Context, pc *domain.PrincipalContext
 		"next_cursor":         nextCursor,
 		"has_more":            hasMore,
 		"unread_remaining":    remainingUnread,
+		"unread_ids":          remainingUnreadIDs,
 		"order":               map[bool]string{true: "asc", false: "desc"}[ascQuery],
 	}
 	if in.IncludeRelays {
@@ -1784,17 +1797,19 @@ func (s *Server) RelayHeartbeat(ctx context.Context, pc *domain.PrincipalContext
 	}, nil
 }
 
-// compactRoomMessages folds older non-compacted messages (keeping the latest keepRecent) into a single checkpoint summary.
+// compactRoomMessages folds older non-compacted messages per session (keeping the latest keepRecent per session)
+// into session-scoped checkpoint summaries so unrelated topics in the same room never bleed together.
 func (s *Server) compactRoomMessages(ctx context.Context, pc *domain.PrincipalContext, room string, keepRecent int) (int, error) {
 	if s.appPool == nil {
 		return 0, nil
 	}
 	type rawMsg struct {
-		ID   uuid.UUID
-		From string
-		To   string
-		Kind string
-		Body string
+		ID      uuid.UUID
+		Session string
+		From    string
+		To      string
+		Kind    string
+		Body    string
 	}
 	var all []rawMsg
 	err := s.appPool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
@@ -1802,11 +1817,11 @@ func (s *Server) compactRoomMessages(ctx context.Context, pc *domain.PrincipalCo
 			return aerr
 		}
 		rows, e := tx.Query(ctx, `
-			SELECT id, from_agent, to_agent, kind, body
+			SELECT id, from_agent, to_agent, kind, body, COALESCE(metadata->>'session', '')
 			FROM agent_room_messages
 			WHERE tenant_id = $1 AND room = $2 AND COALESCE((metadata->>'compacted')::boolean, FALSE) = FALSE
 			ORDER BY created_at ASC
-			LIMIT 100
+			LIMIT 200
 		`, pc.TenantID, room)
 		if e != nil {
 			return e
@@ -1814,7 +1829,7 @@ func (s *Server) compactRoomMessages(ctx context.Context, pc *domain.PrincipalCo
 		defer rows.Close()
 		for rows.Next() {
 			var m rawMsg
-			if rows.Scan(&m.ID, &m.From, &m.To, &m.Kind, &m.Body) == nil {
+			if rows.Scan(&m.ID, &m.From, &m.To, &m.Kind, &m.Body, &m.Session) == nil {
 				all = append(all, m)
 			}
 		}
@@ -1823,46 +1838,91 @@ func (s *Server) compactRoomMessages(ctx context.Context, pc *domain.PrincipalCo
 	if err != nil || len(all) <= keepRecent+1 {
 		return 0, err
 	}
-	toFold := all[:len(all)-keepRecent]
-	var lines []string
-	var foldIDs []uuid.UUID
-	for _, m := range toFold {
-		foldIDs = append(foldIDs, m.ID)
-		target := ""
-		if m.To != "" {
-			target = " -> @" + m.To
+	// Group by session so separate topics inside one room never mix inside a single checkpoint.
+	order := make([]string, 0, 4)
+	groups := make(map[string][]rawMsg)
+	for _, m := range all {
+		sess := strings.TrimSpace(m.Session)
+		if _, ok := groups[sess]; !ok {
+			order = append(order, sess)
 		}
-		lines = append(lines, fmt.Sprintf("- [%s] %s%s: %s", m.Kind, m.From, target, truncateRunes(m.Body, 180)))
+		groups[sess] = append(groups[sess], m)
 	}
-	summary := fmt.Sprintf("Checkpoint (%d messages compacted):\n%s", len(toFold), strings.Join(lines, "\n"))
-	if s.llmBaseURL != "" && s.llmAPIKey != "" {
-		if aiSum, lerr := s.summarizeRoomWithLLM(ctx, room, strings.Join(lines, "\n")); lerr == nil && strings.TrimSpace(aiSum) != "" {
-			summary = fmt.Sprintf("Checkpoint (%d messages compacted):\n%s", len(toFold), strings.TrimSpace(aiSum))
+	type foldBatch struct {
+		session string
+		ids     []uuid.UUID
+		summary string
+	}
+	batches := make([]foldBatch, 0, len(order))
+	totalFolded := 0
+	for _, sess := range order {
+		items := groups[sess]
+		if len(items) <= keepRecent+1 {
+			continue
 		}
+		toFold := items[:len(items)-keepRecent]
+		var lines []string
+		var foldIDs []uuid.UUID
+		for _, m := range toFold {
+			foldIDs = append(foldIDs, m.ID)
+			target := ""
+			if m.To != "" {
+				target = " -> @" + m.To
+			}
+			lines = append(lines, fmt.Sprintf("- [%s] %s%s: %s", m.Kind, m.From, target, truncateRunes(m.Body, 180)))
+		}
+		header := fmt.Sprintf("Checkpoint (%d messages compacted):", len(toFold))
+		if sess != "" {
+			header = fmt.Sprintf("Checkpoint [session=%s] (%d messages compacted):", sess, len(toFold))
+		}
+		summary := header + "\n" + strings.Join(lines, "\n")
+		if s.llmBaseURL != "" && s.llmAPIKey != "" {
+			scope := room
+			if sess != "" {
+				scope = room + " (session=" + sess + ")"
+			}
+			if aiSum, lerr := s.summarizeRoomWithLLM(ctx, scope, strings.Join(lines, "\n")); lerr == nil && strings.TrimSpace(aiSum) != "" {
+				summary = header + "\n" + strings.TrimSpace(aiSum)
+			}
+		}
+		batches = append(batches, foldBatch{session: sess, ids: foldIDs, summary: summary})
+		totalFolded += len(foldIDs)
+	}
+	if len(batches) == 0 {
+		return 0, nil
 	}
 	err = s.appPool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
 		if aerr := s.authorizeRoomTx(ctx, tx, pc, room); aerr != nil {
 			return aerr
 		}
-		for _, id := range foldIDs {
-			if _, uerr := tx.Exec(ctx, `
-				UPDATE agent_room_messages
-				SET status = 'done', metadata = metadata || '{"compacted":true}'::jsonb, updated_at = NOW()
-				WHERE tenant_id = $1 AND id = $2 AND room = $3
-			`, pc.TenantID, id, room); uerr != nil {
-				return uerr
+		for _, b := range batches {
+			for _, id := range b.ids {
+				if _, uerr := tx.Exec(ctx, `
+					UPDATE agent_room_messages
+					SET status = 'done', metadata = metadata || '{"compacted":true}'::jsonb, updated_at = NOW()
+					WHERE tenant_id = $1 AND id = $2 AND room = $3
+				`, pc.TenantID, id, room); uerr != nil {
+					return uerr
+				}
+			}
+			metaMap := map[string]any{"folded_count": len(b.ids)}
+			if b.session != "" {
+				metaMap["session"] = b.session
+			}
+			metaBytes, _ := json.Marshal(metaMap)
+			if _, e := tx.Exec(ctx, `
+				INSERT INTO agent_room_messages (tenant_id, room, from_agent, to_agent, kind, status, body, metadata, actor_id)
+				VALUES ($1, $2, 'xingyu-compactor', '', 'checkpoint', 'open', $3, $4::jsonb, $5)
+			`, pc.TenantID, room, b.summary, string(metaBytes), pc.ActorID); e != nil {
+				return e
 			}
 		}
-		_, e := tx.Exec(ctx, `
-			INSERT INTO agent_room_messages (tenant_id, room, from_agent, to_agent, kind, status, body, metadata, actor_id)
-			VALUES ($1, $2, 'xingyu-compactor', '', 'checkpoint', 'open', $3, $4::jsonb, $5)
-		`, pc.TenantID, room, summary, fmt.Sprintf(`{"folded_count":%d}`, len(foldIDs)), pc.ActorID)
-		return e
+		return nil
 	})
 	if err != nil {
 		return 0, err
 	}
-	return len(foldIDs), nil
+	return totalFolded, nil
 }
 
 func (s *Server) summarizeRoomWithLLM(ctx context.Context, room, transcript string) (string, error) {

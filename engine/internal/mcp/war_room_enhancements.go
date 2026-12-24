@@ -220,7 +220,8 @@ func loadLatestMessageIDTx(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, r
 }
 
 // loadOpenBlockersTx 返回房间内尚未闭环的 dispatch/handoff/question/review 摘要（最老优先，最多 10 条）与总数。
-func loadOpenBlockersTx(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, room string) ([]map[string]any, int, error) {
+// 当传入 forAgent 时，仅返回面向该 Agent 或广播的消息，避免把别人的 blocker 误当自己的待办。
+func loadOpenBlockersTx(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, room string, forAgent string) ([]map[string]any, int, error) {
 	var total int
 	if err := tx.QueryRow(ctx, `
 		SELECT COUNT(*) FROM agent_room_messages
@@ -229,7 +230,8 @@ func loadOpenBlockersTx(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, room
 		  AND status IN ('open', 'claimed')
 		  AND COALESCE((metadata->>'compacted')::boolean, FALSE) = FALSE
 		  AND COALESCE((metadata->>'retracted')::boolean, FALSE) = FALSE
-	`, tenantID, room).Scan(&total); err != nil {
+		  AND ($3 = '' OR LOWER(to_agent) = LOWER($3) OR to_agent = '' OR EXISTS (SELECT 1 FROM unnest(to_agents) ta WHERE LOWER(ta) = LOWER($3)))
+	`, tenantID, room, forAgent).Scan(&total); err != nil {
 		return []map[string]any{}, 0, err
 	}
 	out := make([]map[string]any, 0)
@@ -244,9 +246,10 @@ func loadOpenBlockersTx(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, room
 		  AND status IN ('open', 'claimed')
 		  AND COALESCE((metadata->>'compacted')::boolean, FALSE) = FALSE
 		  AND COALESCE((metadata->>'retracted')::boolean, FALSE) = FALSE
+		  AND ($3 = '' OR LOWER(to_agent) = LOWER($3) OR to_agent = '' OR EXISTS (SELECT 1 FROM unnest(to_agents) ta WHERE LOWER(ta) = LOWER($3)))
 		ORDER BY created_at ASC, id ASC
-		LIMIT $3
-	`, tenantID, room, roomOpenBlockersLimit)
+		LIMIT $4
+	`, tenantID, room, forAgent, roomOpenBlockersLimit)
 	if err != nil {
 		return out, total, err
 	}
