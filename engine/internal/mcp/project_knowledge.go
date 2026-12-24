@@ -71,6 +71,20 @@ func (p *projectKnowledge) hasKey(key string) bool {
 	return false
 }
 
+// projectSpaceIDs flattens the loaded space nodes into the id list used to scope
+// the document-count query to the tenant's spaces instead of scanning every
+// document row in the tenant.
+func projectSpaceIDs(nodes []projectSpaceNode) []uuid.UUID {
+	if len(nodes) == 0 {
+		return nil
+	}
+	ids := make([]uuid.UUID, 0, len(nodes))
+	for _, n := range nodes {
+		ids = append(ids, n.ID)
+	}
+	return ids
+}
+
 // loadProjectSpacesTx 读取租户下所有未删除的知识空间及其未删除文档数。
 func (s *Server) loadProjectSpacesTx(ctx context.Context, tx pgx.Tx) ([]projectSpaceNode, map[uuid.UUID]int, error) {
 	rows, err := tx.Query(ctx, `
@@ -99,11 +113,14 @@ func (s *Server) loadProjectSpacesTx(ctx context.Context, tx pgx.Tx) ([]projectS
 	rows.Close()
 
 	docs := map[uuid.UUID]int{}
+	if len(nodes) == 0 {
+		return nodes, docs, nil
+	}
 	drows, err := tx.Query(ctx, `
 		SELECT space_id, COUNT(*) FROM documents
-		WHERE deleted_at IS NULL
+		WHERE deleted_at IS NULL AND space_id = ANY($1::uuid[])
 		GROUP BY space_id
-	`)
+	`, projectSpaceIDs(nodes))
 	if err == nil {
 		for drows.Next() {
 			var sid uuid.UUID
