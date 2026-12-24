@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -146,7 +148,24 @@ func (s *Service) ListE2EEKeys(ctx context.Context, pc *domain.PrincipalContext,
 	return page.Keys, nil
 }
 
+// E2EE key registration caps. A principal may keep at most
+// E2EEKeyActiveMaxPerPrincipal active keys (rotating or revoking frees a slot)
+// and at most E2EEKeyTotalMaxPerPrincipal rows in any status, so repeated
+// register/revoke cycles cannot grow storage without bound.
+const (
+	E2EEKeyActiveMaxPerPrincipal = 32
+	E2EEKeyTotalMaxPerPrincipal  = 200
+)
+
 func (s *Service) RegisterE2EEKey(ctx context.Context, pc *domain.PrincipalContext, in RegisterE2EEKeyInput) (*E2EEKeyRecord, error) {
+	kid := strings.TrimSpace(in.KID)
+	if len(kid) > 128 {
+		return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "kid must be at most 128 bytes", nil)
+	}
+	label := strings.TrimSpace(in.Label)
+	if utf8.RuneCountInString(label) > 120 {
+		return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "label must be at most 120 characters", nil)
+	}
 	_, normPub, err := guomi.ParseSM2Public(in.PublicKey)
 	if err != nil {
 		return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid SM2 public key: "+err.Error(), nil)
@@ -155,11 +174,9 @@ func (s *Service) RegisterE2EEKey(ctx context.Context, pc *domain.PrincipalConte
 	if err != nil {
 		return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, err.Error(), nil)
 	}
-	kid := strings.TrimSpace(in.KID)
 	if kid == "" {
 		kid = "sm2-" + fp[:8]
 	}
-	label := strings.TrimSpace(in.Label)
 	if label == "" {
 		label = "主私钥"
 	}
@@ -173,6 +190,25 @@ func (s *Service) RegisterE2EEKey(ctx context.Context, pc *domain.PrincipalConte
 
 	var rec E2EEKeyRecord
 	err = s.pool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
+		// Serialize registrations per principal so concurrent calls cannot both
+		// pass the caps below and overshoot them.
+		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext('e2ee_keys:' || $1::text))`, pc.EffectiveUserID()); err != nil {
+			return err
+		}
+		var keyActive, keyTotal int
+		if err := tx.QueryRow(ctx, `
+			SELECT COUNT(*) FILTER (WHERE status = 'active' AND kid <> $2),
+			       COUNT(*) FILTER (WHERE kid <> $2)
+			FROM user_e2ee_keys WHERE principal_id = $1
+		`, pc.EffectiveUserID(), kid).Scan(&keyActive, &keyTotal); err != nil {
+			return err
+		}
+		if keyActive >= E2EEKeyActiveMaxPerPrincipal {
+			return domain.NewError(http.StatusConflict, domain.ErrConflict, fmt.Sprintf("active E2EE key limit reached (max %d); rotate or revoke a key first", E2EEKeyActiveMaxPerPrincipal), nil)
+		}
+		if keyTotal >= E2EEKeyTotalMaxPerPrincipal {
+			return domain.NewError(http.StatusConflict, domain.ErrConflict, fmt.Sprintf("E2EE key limit reached (max %d); reuse an existing kid", E2EEKeyTotalMaxPerPrincipal), nil)
+		}
 		return tx.QueryRow(ctx, `
 			INSERT INTO user_e2ee_keys (id, tenant_id, principal_id, kid, label, algorithm, public_key, fingerprint, encrypted_backup, status)
 			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'active')
