@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/xingyu/engine/internal/domain"
@@ -83,6 +84,63 @@ func parseMCPAgentHandle(param, raw string) (string, error) {
 		return "", domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, param+" must be an agent handle", nil)
 	}
 	return h, nil
+}
+
+// parseMCPRecipientHandles validates room_post / conversation_send explicit recipients
+// (to_agent string, to_agents array) with the agent handle rule: trimmed, lowercase, one
+// leading '@' stripped, at most 64 bytes, no whitespace; blank array items are skipped.
+// Anything else is rejected with 400 "to_agent must be an agent handle" /
+// "to_agents must be an agent handle" before any DB access.
+func parseMCPRecipientHandles(toAgent string, toAgents []string) (string, []string, error) {
+	one, err := parseMCPAgentHandle("to_agent", toAgent)
+	if err != nil {
+		return "", nil, err
+	}
+	list := make([]string, 0, len(toAgents))
+	for _, raw := range toAgents {
+		h, herr := parseMCPAgentHandle("to_agents", raw)
+		if herr != nil {
+			return "", nil, herr
+		}
+		if h != "" {
+			list = append(list, h)
+		}
+	}
+	return one, list, nil
+}
+
+// mcpReaderCursorMaxBytes bounds the resolved read-cursor key accepted by room_read's explicit
+// reader argument: "reader:"+name when unprefixed, otherwise the value verbatim (e.g.
+// "agent:claude", "user:<uuid>"). Longer values used to be silently byte-truncated.
+const mcpReaderCursorMaxBytes = 160
+
+// parseMCPReaderCursor validates room_read's optional explicit reader cursor name: trimmed;
+// blank means "use the default cursor". The resolved key (prefixed with "reader:" when it has no
+// ":") must be at most 160 bytes and must not contain whitespace or control characters;
+// anything else is 400 "reader must be a cursor name of at most 160 bytes without whitespace or
+// control characters" before any DB access.
+func parseMCPReaderCursor(raw string) (string, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return "", nil
+	}
+	key := raw
+	if !strings.Contains(key, ":") {
+		key = "reader:" + key
+	}
+	bad := len(key) > mcpReaderCursorMaxBytes
+	if !bad {
+		for _, r := range key {
+			if unicode.IsSpace(r) || unicode.IsControl(r) {
+				bad = true
+				break
+			}
+		}
+	}
+	if bad {
+		return "", domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "reader must be a cursor name of at most 160 bytes without whitespace or control characters", nil)
+	}
+	return raw, nil
 }
 
 // parseMCPLimit validates an optional limit argument strictly: omitted (nil) falls back to def;

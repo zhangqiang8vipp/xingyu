@@ -155,7 +155,11 @@ func (s *Server) handleRoomPost(ctx context.Context, pc *domain.PrincipalContext
 	if fromAgent == "" {
 		fromAgent = "agent"
 	}
-	toAgent, toAgents := resolveRoomRecipients(in.ToAgent, in.ToAgents, in.Broadcast)
+	toAgentIn, toAgentsIn, recipientsErr := parseMCPRecipientHandles(in.ToAgent, in.ToAgents)
+	if recipientsErr != nil {
+		return nil, recipientsErr
+	}
+	toAgent, toAgents := resolveRoomRecipients(toAgentIn, toAgentsIn, in.Broadcast)
 	humanTarget := strings.TrimSpace(strings.TrimPrefix(in.ToHuman, "@"))
 	kind := strings.ToLower(strings.TrimSpace(in.Kind))
 	if kind == "" {
@@ -736,7 +740,11 @@ func (s *Server) handleRoomRead(ctx context.Context, pc *domain.PrincipalContext
 	if claimForErr != nil {
 		return nil, claimForErr
 	}
-	readerKey := resolveRoomReaderKey(pc, forAgent, in.Reader)
+	readerName, readerErr := parseMCPReaderCursor(in.Reader)
+	if readerErr != nil {
+		return nil, readerErr
+	}
+	readerKey := resolveRoomReaderKey(pc, forAgent, readerName)
 	if s.appPool == nil {
 		return map[string]any{"room": "default", "messages": []any{}, "active_leases": []any{}, "reader": readerKey}, nil
 	}

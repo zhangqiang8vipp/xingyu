@@ -1528,6 +1528,28 @@ func parseConversationSearchSender(raw string) (string, error) {
 	return parseConversationAgentHandle("from_agent", raw)
 }
 
+// parseConversationRecipients validates explicit conversation message recipients (to_agent and
+// to_agents) with the same agent handle rule as for_agent: trimmed, lowercase, one leading '@'
+// stripped, at most 64 bytes, no whitespace; blank array items are dropped. Anything else is 400
+// "to_agent must be an agent handle" / "to_agents must be an agent handle".
+func parseConversationRecipients(toAgent string, toAgents []string) (string, []string, error) {
+	one, err := parseConversationAgentHandle("to_agent", toAgent)
+	if err != nil {
+		return "", nil, err
+	}
+	list := make([]string, 0, len(toAgents))
+	for _, raw := range toAgents {
+		h, herr := parseConversationAgentHandle("to_agents", raw)
+		if herr != nil {
+			return "", nil, herr
+		}
+		if h != "" {
+			list = append(list, h)
+		}
+	}
+	return one, list, nil
+}
+
 // parseConversationForAgent parses the optional for_agent view of the message list / task list:
 // an active agent handle (optional leading @, case-insensitive). Absent means the caller's human
 // view. Present-but-empty handles, oversized handles and handles with whitespace are 400 so a
@@ -2120,6 +2142,11 @@ func (r *Router) postConversationMessage(w http.ResponseWriter, req *http.Reques
 		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "status must be open, claimed, or done", nil))
 		return
 	}
+	toAgentIn, toAgentsIn, recipientsErr := parseConversationRecipients(in.ToAgent, in.ToAgents)
+	if recipientsErr != nil {
+		domain.WriteError(w, pc.RequestID, recipientsErr)
+		return
+	}
 	var created conversationMessage
 	var dedup *conversationMessage
 	autoDigest := false
@@ -2296,7 +2323,7 @@ func (r *Router) postConversationMessage(w http.ResponseWriter, req *http.Reques
 		for _, id := range extractHumanDisplayNameMentions(body, humanNameToIDs) {
 			addMentionUser(id)
 		}
-		toAgent, toAgents := resolveConversationRecipients(c.Kind, in.ToAgent, in.ToAgents, in.Broadcast, mentions, members)
+		toAgent, toAgents := resolveConversationRecipients(c.Kind, toAgentIn, toAgentsIn, in.Broadcast, mentions, members)
 		// Mentioned humans (or every active human member on @all, minus the sender) get an
 		// in-app notification after the message commits.
 		notifyTargets = excludeMutedNotifyTargets(conversationMentionNotifyTargets(pc.EffectiveUserID(), mentionUsers, mentionAllActive, humanIDs), mutedNotify)
