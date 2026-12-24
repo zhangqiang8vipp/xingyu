@@ -23,12 +23,49 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/xingyu/engine/internal/db"
 )
+
+// ErrWebPushInvalidInput marks caller-supplied subscription values that failed validation (HTTP 400).
+var ErrWebPushInvalidInput = errors.New("invalid web push subscription")
+
+// ErrWebPushEndpointTaken is returned when another principal already owns the same push endpoint.
+var ErrWebPushEndpointTaken = errors.New("push endpoint is already registered to another user")
+
+// ErrWebPushSubscriptionLimit is returned when a principal already holds the maximum number of
+// push subscriptions and tries to register yet another endpoint.
+var ErrWebPushSubscriptionLimit = errors.New("too many push subscriptions for this user")
+
+const (
+	// maxPushSubscriptionsPerPrincipal bounds stored subscriptions (and therefore per-event fanout
+	// amplification) that a single principal can register.
+	maxPushSubscriptionsPerPrincipal = 20
+	// maxPushDeliveriesPerEvent bounds the total number of outbound POSTs triggered by one SSE event.
+	maxPushDeliveriesPerEvent = 200
+	// pushSendConcurrency bounds how many deliveries run in parallel for one event.
+	pushSendConcurrency = 4
+	// pushPerDeliveryTimeout bounds one endpoint POST so a hung push service cannot starve peers.
+	pushPerDeliveryTimeout = 5 * time.Second
+	// pushBookkeepingTimeout bounds post-send DB updates/deletes after the send budget is spent.
+	pushBookkeepingTimeout = 5 * time.Second
+)
+
+// checkPushSubscriptionQuota enforces the per-principal subscription cap. Re-subscribing or
+// updating an endpoint the principal already owns stays allowed.
+func checkPushSubscriptionQuota(existingOwn, sameEndpoint int) error {
+	if sameEndpoint > 0 {
+		return nil
+	}
+	if existingOwn >= maxPushSubscriptionsPerPrincipal {
+		return ErrWebPushSubscriptionLimit
+	}
+	return nil
+}
 
 // WebPushService implements standard Web Push (RFC 8291 aes128gcm + RFC 8292 VAPID ES256)
 // using Go's standard library only. Used to alert phones/desktops when an approval gate opens
@@ -72,7 +109,7 @@ func NewWebPushService(pool *db.Pool, pubB64, privB64, subject string) *WebPushS
 	s := &WebPushService{
 		pool:       pool,
 		subject:    strings.TrimSpace(subject),
-		httpClient: &http.Client{Timeout: 8 * time.Second},
+		httpClient: newPushHTTPClient(false),
 	}
 	if s.subject == "" {
 		s.subject = "mailto:ops@zhangwansen.click"
@@ -116,6 +153,19 @@ func (s *WebPushService) PublicKey() string {
 	return s.pubKeyB64
 }
 
+func validatePushSubscriptionInput(endpoint string, allowLocal bool) error {
+	if len(endpoint) == 0 || len(endpoint) > 4096 {
+		return errors.New("push endpoint must be 1..4096 bytes")
+	}
+	for i := 0; i < len(endpoint); i++ {
+		if c := endpoint[i]; c <= 0x20 || c == 0x7f {
+			return errors.New("push endpoint must not contain whitespace or control characters")
+		}
+	}
+	_, err := ValidatePushEndpoint(endpoint, allowLocal)
+	return err
+}
+
 func decodeB64URL(raw string) ([]byte, error) {
 	trimmed := strings.TrimRight(strings.TrimSpace(raw), "=")
 	return base64.RawURLEncoding.DecodeString(trimmed)
@@ -150,7 +200,22 @@ func ValidatePushEndpoint(raw string, allowLocal bool) (*url.URL, error) {
 }
 
 func isDisallowedPushIP(ip net.IP) bool {
-	return ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified() || ip.IsMulticast()
+	if ip == nil {
+		return true
+	}
+	if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified() || ip.IsMulticast() || !ip.IsGlobalUnicast() {
+		return true
+	}
+	if v4 := ip.To4(); v4 != nil {
+		// Reject "this network", CGNAT (100.64/10), IETF protocol assignments (192.0.0/24),
+		// benchmarking (198.18/15) and reserved/broadcast space even if not flagged above.
+		if v4[0] == 0 || (v4[0] == 100 && v4[1] >= 64 && v4[1] <= 127) ||
+			(v4[0] == 192 && v4[1] == 0 && v4[2] == 0) ||
+			(v4[0] == 198 && (v4[1] == 18 || v4[1] == 19)) || v4[0] >= 240 {
+			return true
+		}
+	}
+	return false
 }
 
 func hkdfExtract(salt, ikm []byte) []byte {
@@ -261,27 +326,59 @@ func SignVAPIDHeader(priv *ecdsa.PrivateKey, pubB64, audience, subject string, n
 }
 
 func (s *WebPushService) UpsertSubscription(ctx context.Context, tenantID, principalID uuid.UUID, endpoint, p256dh, auth, ua string) (WebPushSubscription, error) {
-	if s == nil || s.pool == nil {
+	if s == nil {
 		return WebPushSubscription{}, errors.New("db unavailable")
 	}
-	if _, err := ValidatePushEndpoint(endpoint, s.allowLocal); err != nil {
-		return WebPushSubscription{}, err
+	if principalID == uuid.Nil {
+		return WebPushSubscription{}, fmt.Errorf("%w: principal is required", ErrWebPushInvalidInput)
 	}
+	endpoint = strings.TrimSpace(endpoint)
+	if err := validatePushSubscriptionInput(endpoint, s.allowLocal); err != nil {
+		return WebPushSubscription{}, fmt.Errorf("%w: %v", ErrWebPushInvalidInput, err)
+	}
+	p256dh = strings.TrimSpace(p256dh)
+	auth = strings.TrimSpace(auth)
 	if _, err := EncryptWebPushPayload([]byte("{}"), p256dh, auth); err != nil {
-		return WebPushSubscription{}, err
+		return WebPushSubscription{}, fmt.Errorf("%w: %v", ErrWebPushInvalidInput, err)
 	}
+	if s.pool == nil {
+		return WebPushSubscription{}, errors.New("db unavailable")
+	}
+	ua = truncatePushText(ua, 256)
 	var out WebPushSubscription
 	err := s.pool.WithTenantTx(ctx, tenantID, func(tx pgx.Tx) error {
-		return tx.QueryRow(ctx, `
+		var ownEndpoints, sameEndpoint int
+		if cerr := tx.QueryRow(ctx, `
+			SELECT count(*) FILTER (WHERE endpoint <> $3), count(*) FILTER (WHERE endpoint = $3)
+			FROM web_push_subscriptions
+			WHERE tenant_id = $1 AND principal_id = $2
+		`, tenantID, principalID, endpoint).Scan(&ownEndpoints, &sameEndpoint); cerr != nil {
+			return cerr
+		}
+		if qerr := checkPushSubscriptionQuota(ownEndpoints, sameEndpoint); qerr != nil {
+			return qerr
+		}
+		// An endpoint is a browser capability URL: never let another principal take over an
+		// existing row by re-subscribing the same endpoint. The WHERE guard makes the upsert a
+		// no-op (no RETURNING row) when the owner differs, which is surfaced as ErrWebPushEndpointTaken.
+		qerr := tx.QueryRow(ctx, `
 			INSERT INTO web_push_subscriptions (tenant_id, principal_id, endpoint, p256dh, auth, user_agent)
 			VALUES ($1, $2, $3, $4, $5, $6)
 			ON CONFLICT (tenant_id, endpoint)
-			DO UPDATE SET principal_id = EXCLUDED.principal_id, p256dh = EXCLUDED.p256dh, auth = EXCLUDED.auth, user_agent = EXCLUDED.user_agent
+			DO UPDATE SET p256dh = EXCLUDED.p256dh, auth = EXCLUDED.auth, user_agent = EXCLUDED.user_agent
+			WHERE web_push_subscriptions.principal_id = EXCLUDED.principal_id
 			RETURNING id, principal_id, endpoint, user_agent, created_at, last_used_at
-		`, tenantID, principalID, strings.TrimSpace(endpoint), strings.TrimSpace(p256dh), strings.TrimSpace(auth), strings.TrimSpace(ua)).
+		`, tenantID, principalID, endpoint, p256dh, auth, ua).
 			Scan(&out.ID, &out.PrincipalID, &out.Endpoint, &out.UserAgent, &out.CreatedAt, &out.LastUsedAt)
+		if errors.Is(qerr, pgx.ErrNoRows) {
+			return ErrWebPushEndpointTaken
+		}
+		return qerr
 	})
-	return out, err
+	if err != nil {
+		return WebPushSubscription{}, err
+	}
+	return out, nil
 }
 
 func (s *WebPushService) ListSubscriptions(ctx context.Context, tenantID, principalID uuid.UUID) ([]WebPushSubscription, error) {
@@ -326,66 +423,113 @@ func (s *WebPushService) DeleteSubscription(ctx context.Context, tenantID, princ
 	})
 }
 
+func pushString(v any) string {
+	if v == nil {
+		return ""
+	}
+	if s, ok := v.(string); ok {
+		return strings.TrimSpace(s)
+	}
+	return strings.TrimSpace(fmt.Sprint(v))
+}
+
+func truncatePushText(s string, maxRunes int) string {
+	s = strings.TrimSpace(s)
+	if maxRunes <= 0 {
+		return ""
+	}
+	r := []rune(s)
+	if len(r) <= maxRunes {
+		return s
+	}
+	return string(r[:maxRunes])
+}
+
+// BuildApprovalPushPayload converts a conversation.task gate_create SSE payload into a Web Push
+// notification. It fails closed: non-gate events, gate events missing conversation_id/gate_id,
+// and events without an explicit non-empty human recipient set produce no push at all (never a
+// tenant-wide blast, which would leak approval questions to unrelated members).
+func BuildApprovalPushPayload(eventType string, payload any, recipients map[uuid.UUID]struct{}) ([]uuid.UUID, []byte, bool) {
+	if eventType != "conversation.task" {
+		return nil, nil, false
+	}
+	m, ok := payload.(map[string]any)
+	if !ok {
+		return nil, nil, false
+	}
+	if strings.ToLower(pushString(m["action"])) != "gate_create" {
+		return nil, nil, false
+	}
+	convID := pushString(m["conversation_id"])
+	gateID := pushString(m["gate_id"])
+	if convID == "" || gateID == "" {
+		return nil, nil, false
+	}
+	ids := make([]uuid.UUID, 0, len(recipients))
+	for pid := range recipients {
+		if pid != uuid.Nil {
+			ids = append(ids, pid)
+		}
+	}
+	if len(ids) == 0 {
+		return nil, nil, false
+	}
+	body := truncatePushText(pushString(m["question"]), 200)
+	if body == "" {
+		body = "有新的审批请求待处理"
+	}
+	data := map[string]any{
+		"type":            "approval_gate",
+		"title":           "XINGYU 审批请求",
+		"body":            body,
+		"conversation_id": convID,
+		"gate_id":         gateID,
+	}
+	if room := pushString(m["room"]); room != "" {
+		data["room"] = room
+	}
+	if taskID := pushString(m["message_id"]); taskID != "" {
+		data["task_id"] = taskID
+	}
+	if opts, ok := m["options"]; ok && opts != nil {
+		data["options"] = opts
+	}
+	raw, err := json.Marshal(data)
+	if err != nil {
+		return nil, nil, false
+	}
+	return ids, raw, true
+}
+
 // HandleSSEEvent can be passed to SSEHub.SetBroadcastHook to push new approval cards asynchronously.
 func (s *WebPushService) HandleSSEEvent(tenantID uuid.UUID, eventType string, payload any, recipients map[uuid.UUID]struct{}) {
 	if !s.Enabled() || s.pool == nil {
 		return
 	}
-	if eventType != "conversation.task" {
+	ids, raw, ok := BuildApprovalPushPayload(eventType, payload, recipients)
+	if !ok || len(ids) == 0 {
 		return
-	}
-	m, ok := payload.(map[string]any)
-	if !ok {
-		return
-	}
-	if strings.ToLower(strings.TrimSpace(fmt.Sprint(m["action"]))) != "gate_create" {
-		return
-	}
-	data := map[string]any{
-		"type":            "approval_gate",
-		"title":           "XINGYU 审批请求",
-		"body":            strings.TrimSpace(fmt.Sprint(m["question"])),
-		"conversation_id": strings.TrimSpace(fmt.Sprint(m["conversation_id"])),
-		"room":            strings.TrimSpace(fmt.Sprint(m["room"])),
-		"gate_id":         strings.TrimSpace(fmt.Sprint(m["gate_id"])),
-		"task_id":         strings.TrimSpace(fmt.Sprint(m["message_id"])),
-		"options":         m["options"],
-	}
-	raw, err := json.Marshal(data)
-	if err != nil {
-		return
-	}
-	var recCopy []uuid.UUID
-	for pid := range recipients {
-		if pid != uuid.Nil {
-			recCopy = append(recCopy, pid)
-		}
 	}
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
-		_ = s.sendToTenant(ctx, tenantID, recCopy, raw)
+		_ = s.sendToTenant(ctx, tenantID, ids, raw)
 	}()
 }
 
 func (s *WebPushService) sendToTenant(ctx context.Context, tenantID uuid.UUID, principalIDs []uuid.UUID, payload []byte) error {
+	if len(principalIDs) == 0 {
+		return nil
+	}
 	var subs []WebPushSubscription
 	err := s.pool.WithTenantTx(ctx, tenantID, func(tx pgx.Tx) error {
-		var rows pgx.Rows
-		var qerr error
-		if len(principalIDs) > 0 {
-			rows, qerr = tx.Query(ctx, `
-				SELECT id, principal_id, endpoint, p256dh, auth
-				FROM web_push_subscriptions
-				WHERE tenant_id = $1 AND principal_id = ANY($2)
-			`, tenantID, principalIDs)
-		} else {
-			rows, qerr = tx.Query(ctx, `
-				SELECT id, principal_id, endpoint, p256dh, auth
-				FROM web_push_subscriptions
-				WHERE tenant_id = $1
-			`, tenantID)
-		}
+		rows, qerr := tx.Query(ctx, `
+			SELECT id, principal_id, endpoint, p256dh, auth
+			FROM web_push_subscriptions
+			WHERE tenant_id = $1 AND principal_id = ANY($2)
+			ORDER BY created_at ASC, id ASC
+			LIMIT $3
+		`, tenantID, principalIDs, maxPushDeliveriesPerEvent)
 		if qerr != nil {
 			return qerr
 		}
@@ -402,27 +546,77 @@ func (s *WebPushService) sendToTenant(ctx context.Context, tenantID uuid.UUID, p
 	if err != nil {
 		return err
 	}
-	for _, sub := range subs {
-		status, sendErr := s.SendOne(ctx, sub, payload)
-		if sendErr != nil {
-			slog.Warn("webpush send failed", "sub_id", sub.ID, "status", status, "err", sendErr)
+	if len(subs) >= maxPushDeliveriesPerEvent {
+		slog.Warn("webpush fanout truncated", "tenant_id", tenantID, "limit", maxPushDeliveriesPerEvent)
+	}
+	if len(subs) == 0 {
+		return nil
+	}
+	results := s.deliverPushBatch(ctx, subs, payload)
+	// Bookkeeping must still run after the shared send budget is spent (so stale 404/410
+	// endpoints are removed), therefore it is detached from ctx cancellation with its own deadline.
+	bookCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), pushBookkeepingTimeout)
+	defer cancel()
+	for _, res := range results {
+		sub := res.sub
+		if res.err != nil {
+			slog.Warn("webpush send failed", "sub_id", sub.ID, "status", res.status, "err", res.err)
 			continue
 		}
-		if status == http.StatusNotFound || status == http.StatusGone {
-			_ = s.pool.WithTenantTx(ctx, tenantID, func(tx pgx.Tx) error {
-				_, derr := tx.Exec(ctx, `DELETE FROM web_push_subscriptions WHERE tenant_id = $1 AND id = $2`, tenantID, sub.ID)
+		if res.status == http.StatusNotFound || res.status == http.StatusGone {
+			_ = s.pool.WithTenantTx(bookCtx, tenantID, func(tx pgx.Tx) error {
+				_, derr := tx.Exec(bookCtx, `DELETE FROM web_push_subscriptions WHERE tenant_id = $1 AND id = $2`, tenantID, sub.ID)
 				return derr
 			})
 			continue
 		}
-		if status >= 200 && status < 300 {
-			_ = s.pool.WithTenantTx(ctx, tenantID, func(tx pgx.Tx) error {
-				_, uerr := tx.Exec(ctx, `UPDATE web_push_subscriptions SET last_used_at = NOW() WHERE tenant_id = $1 AND id = $2`, tenantID, sub.ID)
+		if res.status >= 200 && res.status < 300 {
+			_ = s.pool.WithTenantTx(bookCtx, tenantID, func(tx pgx.Tx) error {
+				_, uerr := tx.Exec(bookCtx, `UPDATE web_push_subscriptions SET last_used_at = NOW() WHERE tenant_id = $1 AND id = $2`, tenantID, sub.ID)
 				return uerr
 			})
 		}
 	}
 	return nil
+}
+
+// pushDeliveryResult carries the outcome of one push attempt so DB bookkeeping can run after
+// all concurrent sends have finished.
+type pushDeliveryResult struct {
+	sub    WebPushSubscription
+	status int
+	err    error
+}
+
+// deliverPushBatch sends payload to subs with bounded concurrency and a per-delivery timeout.
+// A single slow or hung push service must not starve the rest of the fanout within the shared
+// event budget.
+func (s *WebPushService) deliverPushBatch(ctx context.Context, subs []WebPushSubscription, payload []byte) []pushDeliveryResult {
+	results := make([]pushDeliveryResult, len(subs))
+	if len(subs) == 0 {
+		return results
+	}
+	sem := make(chan struct{}, pushSendConcurrency)
+	var wg sync.WaitGroup
+	for i := range subs {
+		wg.Add(1)
+		go func(idx int, sub WebPushSubscription) {
+			defer wg.Done()
+			select {
+			case sem <- struct{}{}:
+			case <-ctx.Done():
+				results[idx] = pushDeliveryResult{sub: sub, err: ctx.Err()}
+				return
+			}
+			defer func() { <-sem }()
+			sctx, cancel := context.WithTimeout(ctx, pushPerDeliveryTimeout)
+			defer cancel()
+			status, err := s.SendOne(sctx, sub, payload)
+			results[idx] = pushDeliveryResult{sub: sub, status: status, err: err}
+		}(i, subs[i])
+	}
+	wg.Wait()
+	return results
 }
 
 // SendOne encrypts and POSTs one RFC 8291/8292 Web Push message.
@@ -438,12 +632,12 @@ func (s *WebPushService) SendOne(ctx context.Context, sub WebPushSubscription, p
 	if err != nil {
 		return 0, err
 	}
-	audience := u.Scheme + "://" + u.Host
+	audience := strings.ToLower(u.Scheme) + "://" + strings.ToLower(u.Host)
 	authHdr, err := SignVAPIDHeader(s.privKey, s.pubKeyB64, audience, s.subject, time.Now().UTC())
 	if err != nil {
 		return 0, err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, sub.Endpoint, bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u.String(), bytes.NewReader(body))
 	if err != nil {
 		return 0, err
 	}
@@ -452,11 +646,110 @@ func (s *WebPushService) SendOne(ctx context.Context, sub WebPushSubscription, p
 	req.Header.Set("Content-Type", "application/octet-stream")
 	req.Header.Set("TTL", "300")
 	req.Header.Set("Urgency", "high")
-	resp, err := s.httpClient.Do(req)
+	client := s.httpClient
+	switch {
+	case s.allowLocal:
+		client = newPushHTTPClient(true)
+	case client == nil:
+		client = newPushHTTPClient(false)
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		return 0, err
 	}
 	defer resp.Body.Close()
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1024))
 	return resp.StatusCode, nil
+}
+
+// refusePushRedirect blocks redirect following: a push service redirect must never receive the
+// VAPID Authorization header or encrypted payload on a different origin, and 3xx replies to a
+// push POST are treated as delivery failures.
+func refusePushRedirect(*http.Request, []*http.Request) error {
+	return http.ErrUseLastResponse
+}
+
+// newPushHTTPClient returns a client for outbound Web Push POSTs. Proxy is disabled (push
+// services must be reached directly) and the dialer re-validates the resolved IP against the
+// SSRF blocklist at connect time to defeat DNS rebinding.
+func newPushHTTPClient(allowLocal bool) *http.Client {
+	return &http.Client{
+		Timeout:       8 * time.Second,
+		Transport:     newPushTransport(allowLocal),
+		CheckRedirect: refusePushRedirect,
+	}
+}
+
+func newPushTransport(allowLocal bool) *http.Transport {
+	return &http.Transport{
+		Proxy:                 nil,
+		DialContext:           safePushDialContext(allowLocal),
+		ForceAttemptHTTP2:     true,
+		TLSHandshakeTimeout:   5 * time.Second,
+		ResponseHeaderTimeout: 6 * time.Second,
+		MaxIdleConns:          16,
+		IdleConnTimeout:       30 * time.Second,
+	}
+}
+
+func safePushDialContext(allowLocal bool) func(ctx context.Context, network, addr string) (net.Conn, error) {
+	dialer := &net.Dialer{Timeout: 5 * time.Second, KeepAlive: 30 * time.Second}
+	return func(ctx context.Context, network, addr string) (net.Conn, error) {
+		host, port, err := net.SplitHostPort(addr)
+		if err != nil {
+			return nil, err
+		}
+		if allowLocal {
+			return dialer.DialContext(ctx, network, addr)
+		}
+		ips, rerr := resolveAllowedPushIPs(ctx, host, func(ctx context.Context, h string) ([]net.IPAddr, error) {
+			return net.DefaultResolver.LookupIPAddr(ctx, h)
+		})
+		if rerr != nil {
+			return nil, rerr
+		}
+		var lastErr error
+		for _, ip := range ips {
+			conn, derr := dialer.DialContext(ctx, network, net.JoinHostPort(ip.IP.String(), port))
+			if derr == nil {
+				return conn, nil
+			}
+			lastErr = derr
+		}
+		if lastErr == nil {
+			lastErr = errors.New("no allowed push endpoint addresses")
+		}
+		return nil, lastErr
+	}
+}
+
+func resolveAllowedPushIPs(ctx context.Context, host string, lookup func(context.Context, string) ([]net.IPAddr, error)) ([]net.IPAddr, error) {
+	host = strings.ToLower(strings.TrimSpace(host))
+	if host == "" {
+		return nil, errors.New("empty push endpoint host")
+	}
+	if host == "localhost" || strings.HasSuffix(host, ".local") || strings.HasSuffix(host, ".internal") {
+		return nil, errors.New("push endpoint host disallowed")
+	}
+	if ip := net.ParseIP(host); ip != nil {
+		if isDisallowedPushIP(ip) {
+			return nil, errors.New("push endpoint IP disallowed")
+		}
+		return []net.IPAddr{{IP: ip}}, nil
+	}
+	addrs, err := lookup(ctx, host)
+	if err != nil {
+		return nil, fmt.Errorf("resolve push endpoint: %w", err)
+	}
+	out := make([]net.IPAddr, 0, len(addrs))
+	for _, a := range addrs {
+		if a.IP == nil || isDisallowedPushIP(a.IP) {
+			continue
+		}
+		out = append(out, a)
+	}
+	if len(out) == 0 {
+		return nil, errors.New("push endpoint resolves to disallowed address")
+	}
+	return out, nil
 }

@@ -821,6 +821,8 @@ func (s *Server) handleConversationTask(ctx context.Context, pc *domain.Principa
 			payload["gate_id"] = result["gate_id"]
 			payload["task_id"] = result["task_id"]
 			payload["status"] = "resolved"
+		} else if action == "gate_create" {
+			payload = enrichGateCreateEventPayload(payload, result, msgID.String(), eventKind, fmt.Sprint(result["status"]))
 		} else {
 			payload["message_id"] = msgID.String()
 			payload["kind"] = eventKind
@@ -829,4 +831,20 @@ func (s *Server) handleConversationTask(ctx context.Context, pc *domain.Principa
 		s.broadcastConversationEvent(ctx, pc, convID, "conversation.task", payload)
 	}
 	return result, nil
+}
+
+// enrichGateCreateEventPayload adds the decision-gate fields (gate_id, question, options) to a
+// conversation.task gate_create SSE payload so SSE consumers and the Web Push approval hook can
+// render the approval card without re-fetching the gate.
+func enrichGateCreateEventPayload(payload, result map[string]any, messageID, kind, status string) map[string]any {
+	payload["message_id"] = messageID
+	payload["task_id"] = messageID
+	payload["kind"] = kind
+	payload["status"] = status
+	for _, k := range []string{"gate_id", "question", "options"} {
+		if v, ok := result[k]; ok && v != nil {
+			payload[k] = v
+		}
+	}
+	return payload
 }
