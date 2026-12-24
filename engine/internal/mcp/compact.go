@@ -198,6 +198,35 @@ func compactDocSection(d *doc.Document, startLine, endLine, maxChars int) map[st
 	return out
 }
 
+// truncatedDocView is the mode=full document payload when max_chars is given: every Document
+// field is promoted flat, with content_markdown replaced by the bounded excerpt and truncation
+// metadata added.
+type truncatedDocView struct {
+	*doc.Document
+	ContentMarkdown string `json:"content_markdown"`
+	Truncated       bool   `json:"truncated"`
+	TotalChars      int    `json:"total_chars"`
+	MaxChars        int    `json:"max_chars"`
+}
+
+// truncatedDocViewOf bounds a full document read to maxChars runes (maxChars must be > 0).
+func truncatedDocViewOf(d *doc.Document, maxChars int) any {
+	if d == nil {
+		return nil
+	}
+	if maxChars <= 0 {
+		return d
+	}
+	content, truncated := limitRunes(d.ContentMarkdown, maxChars, 0)
+	return truncatedDocView{
+		Document:        d,
+		ContentMarkdown: content,
+		Truncated:       truncated,
+		TotalChars:      len([]rune(d.ContentMarkdown)),
+		MaxChars:        maxChars,
+	}
+}
+
 // limitRunes truncates s to maxChars runes (appending "…"). maxChars <= 0 means unlimited,
 // unless hardMax > 0 which acts as a clamp when a request exceeds it.
 func limitRunes(s string, maxChars, hardMax int) (string, bool) {

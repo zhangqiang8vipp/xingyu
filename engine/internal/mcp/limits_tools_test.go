@@ -905,12 +905,11 @@ func TestDocumentGetModeAndArgumentScoping(t *testing.T) {
 	}
 	for _, args := range []string{
 		`{"mode":"outline","max_chars":100}`,
-		`{"mode":"full","max_chars":100}`,
 		`{"mode":"history","max_chars":100}`,
 		`{"mode":"relations","max_chars":100}`,
 	} {
 		r := call(args)
-		if r.Error == nil || !strings.Contains(r.Error.Message, "max_chars is only valid with mode=hit or mode=section") {
+		if r.Error == nil || !strings.Contains(r.Error.Message, "max_chars is only valid with mode=hit, mode=section, or mode=full") {
 			t.Errorf("document_get %s: got %+v, want max_chars scoping error", args, r.Error)
 		}
 	}
