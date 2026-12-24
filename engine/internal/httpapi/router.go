@@ -758,11 +758,12 @@ func (r *Router) registerRoutes() {
 		domain.WriteJSON(w, http.StatusOK, res)
 	}))
 	r.mux.HandleFunc("POST /api/v1/blobs/upload-sessions", r.withAuth(func(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
-		var in struct {
-			Filename string `json:"filename"`
+		filename, err := parseBlobUploadFilename(req.Body)
+		if err != nil {
+			domain.WriteError(w, pc.RequestID, err)
+			return
 		}
-		_ = json.NewDecoder(req.Body).Decode(&in)
-		rec, err := r.svc.Blob.CreateUploadSession(req.Context(), pc, in.Filename)
+		rec, err := r.svc.Blob.CreateUploadSession(req.Context(), pc, filename)
 		if err != nil {
 			domain.WriteError(w, pc.RequestID, err)
 			return
