@@ -119,22 +119,31 @@ func (r *Router) handleA2A(w http.ResponseWriter, req *http.Request, pc *domain.
 			writeA2AError(w, rpc.ID, -32602, "invalid params")
 			return
 		}
-		body := extractA2AText(params.Message.Parts)
+		body := strings.TrimSpace(extractA2AText(params.Message.Parts))
 		if body == "" {
 			writeA2AError(w, rpc.ID, -32602, "message.parts must contain non-empty text")
+			return
+		}
+		if len(body) > a2aBodyMaxBytes {
+			writeA2AError(w, rpc.ID, -32602, "message text too long (max 64000 bytes)")
 			return
 		}
 		room := strings.TrimSpace(params.Message.ContextID)
 		if room == "" {
 			room = "a2a"
 		}
-		if len(room) > roomKeyMaxBytes {
-			writeA2AError(w, rpc.ID, -32602, "contextId too long")
+		if !validA2ARoomKey(room) {
+			writeA2AError(w, rpc.ID, -32602, "contextId must be a room key of at most 128 bytes without control characters")
 			return
 		}
 		toAgent := ""
 		if v, ok := params.Message.Metadata["to_agent"].(string); ok {
-			toAgent = strings.ToLower(strings.TrimPrefix(strings.TrimSpace(v), "@"))
+			normalized, valid := normalizeA2AToAgent(v)
+			if !valid {
+				writeA2AError(w, rpc.ID, -32602, "metadata.to_agent must be an agent handle")
+				return
+			}
+			toAgent = normalized
 		}
 		toAgents := []string{}
 		if toAgent != "" {
@@ -147,6 +156,9 @@ func (r *Router) handleA2A(w http.ResponseWriter, req *http.Request, pc *domain.
 		var taskID uuid.UUID
 		var createdAt time.Time
 		err := r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
+			if aerr := authorizeA2ARoomTx(req.Context(), tx, pc, room); aerr != nil {
+				return aerr
+			}
 			return tx.QueryRow(req.Context(), `
 				INSERT INTO agent_room_messages (tenant_id, room, from_agent, to_agent, to_agents, mentions, target_node, kind, status, body, metadata, actor_id)
 				VALUES ($1, $2, 'a2a', $3, $4, '{}', '', 'dispatch', 'open', $5, '{"source":"a2a"}'::jsonb, $6)
@@ -154,7 +166,7 @@ func (r *Router) handleA2A(w http.ResponseWriter, req *http.Request, pc *domain.
 			`, pc.TenantID, room, toAgent, toAgents, body, pc.ActorID).Scan(&taskID, &createdAt)
 		})
 		if err != nil {
-			writeA2AError(w, rpc.ID, -32000, err.Error())
+			writeA2ADBError(w, rpc.ID, err)
 			return
 		}
 		domain.WriteJSON(w, http.StatusOK, map[string]any{
@@ -191,18 +203,22 @@ func (r *Router) handleA2A(w http.ResponseWriter, req *http.Request, pc *domain.
 		var canceled bool
 		var updatedAt time.Time
 		qerr := r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
-			return tx.QueryRow(req.Context(), `
-				SELECT room, status, body, COALESCE((metadata->>'canceled')::boolean, FALSE), updated_at
+			if err := tx.QueryRow(req.Context(), `
+				SELECT room, status, body, LOWER(COALESCE(metadata->>'canceled', '')) IN ('true', 't', '1', 'yes', 'on'), updated_at
 				FROM agent_room_messages
 				WHERE tenant_id = $1 AND id = $2
-			`, pc.TenantID, taskID).Scan(&room, &status, &body, &canceled, &updatedAt)
+				  AND kind = 'dispatch' AND from_agent = 'a2a' AND COALESCE(metadata->>'source', '') = 'a2a'
+			`, pc.TenantID, taskID).Scan(&room, &status, &body, &canceled, &updatedAt); err != nil {
+				return err
+			}
+			return authorizeA2ARoomTx(req.Context(), tx, pc, room)
 		})
 		if errors.Is(qerr, pgx.ErrNoRows) {
 			writeA2AError(w, rpc.ID, -32004, "task not found")
 			return
 		}
 		if qerr != nil {
-			writeA2AError(w, rpc.ID, -32000, qerr.Error())
+			writeA2ADBError(w, rpc.ID, qerr)
 			return
 		}
 		domain.WriteJSON(w, http.StatusOK, map[string]any{
@@ -242,14 +258,25 @@ func (r *Router) handleA2A(w http.ResponseWriter, req *http.Request, pc *domain.
 		}
 		var room string
 		qerr := r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
-			err := tx.QueryRow(req.Context(), `
+			if err := tx.QueryRow(req.Context(), `
+				SELECT room FROM agent_room_messages
+				WHERE tenant_id = $1 AND id = $2
+				  AND kind = 'dispatch' AND from_agent = 'a2a' AND COALESCE(metadata->>'source', '') = 'a2a'
+				  AND status IN ('open', 'blocked', 'claimed')
+				FOR UPDATE
+			`, pc.TenantID, taskID).Scan(&room); err != nil {
+				return err
+			}
+			if aerr := authorizeA2ARoomTx(req.Context(), tx, pc, room); aerr != nil {
+				return aerr
+			}
+			_, err := tx.Exec(req.Context(), `
 				UPDATE agent_room_messages
 				SET status = 'failed',
 				    metadata = COALESCE(metadata, '{}'::jsonb) || '{"canceled": true}'::jsonb,
 				    updated_at = NOW()
 				WHERE tenant_id = $1 AND id = $2 AND status IN ('open', 'blocked', 'claimed')
-				RETURNING room
-			`, pc.TenantID, taskID).Scan(&room)
+			`, pc.TenantID, taskID)
 			return err
 		})
 		if errors.Is(qerr, pgx.ErrNoRows) {
@@ -257,7 +284,7 @@ func (r *Router) handleA2A(w http.ResponseWriter, req *http.Request, pc *domain.
 			return
 		}
 		if qerr != nil {
-			writeA2AError(w, rpc.ID, -32000, qerr.Error())
+			writeA2ADBError(w, rpc.ID, qerr)
 			return
 		}
 		domain.WriteJSON(w, http.StatusOK, map[string]any{
