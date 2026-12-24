@@ -389,3 +389,312 @@ func refreshTaskGateStateTx(ctx context.Context, tx pgx.Tx, tenantID, taskID uui
 		  AND m.kind IN ('dispatch', 'handoff', 'question')`, tenantID, taskID)
 	return err
 }
+
+// ---------------------------------------------------------------------------
+// Shared orchestration helpers (used by MCP handlers and REST handlers alike)
+// ---------------------------------------------------------------------------
+
+// ReclaimStaleTasksTx is the exported lease sweep used by both MCP and REST callers.
+func ReclaimStaleTasksTx(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID) (int, error) {
+	return reclaimStaleTasksTx(ctx, tx, tenantID)
+}
+
+// TaskLeaseSeconds validates an optional lease override (30..86400, default 900).
+func TaskLeaseSeconds(v *int) (int, error) { return taskLeaseSeconds(v) }
+
+// ParseTaskMessageIDs validates an explicit batch claim list (1..50 task uuids).
+func ParseTaskMessageIDs(raw []string) ([]uuid.UUID, error) { return parseTaskMessageIDs(raw) }
+
+// parseTaskMessageIDs validates an explicit batch claim list (1..50 task uuids).
+func parseTaskMessageIDs(raw []string) ([]uuid.UUID, error) {
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	if len(raw) > 50 {
+		return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "message_ids accepts at most 50 task ids", nil)
+	}
+	out := make([]uuid.UUID, 0, len(raw))
+	seen := map[uuid.UUID]bool{}
+	for _, item := range raw {
+		id, err := uuid.Parse(strings.TrimSpace(item))
+		if err != nil || id == uuid.Nil {
+			return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "message_ids must contain task message uuids", nil)
+		}
+		if seen[id] {
+			continue
+		}
+		seen[id] = true
+		out = append(out, id)
+	}
+	return out, nil
+}
+
+// ClaimTaskTx claims one open task inside an existing transaction: it supersedes any
+// stray active attempt, creates a fresh dispatch attempt with leaseSec and stamps the
+// task card as claimed. The stored agent is the claiming agent handle, or the human
+// principal id when claimed by a human.
+func ClaimTaskTx(ctx context.Context, tx pgx.Tx, tenantID, convID, taskID, humanID uuid.UUID, displayName, agent, mode string, leaseSec int) (map[string]any, error) {
+	assignee := strings.TrimSpace(agent)
+	if assignee == "" {
+		assignee = humanID.String()
+	}
+	dispatchID, attemptNo, expires, err := createDispatchAttemptTx(ctx, tx, tenantID, taskID, &convID, assignee, "", mode, leaseSec)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := tx.Exec(ctx, conversationTaskClaimSQL, tenantID, humanID.String(), displayName, taskID, convID, dispatchID.String(), leaseSec); err != nil {
+		return nil, err
+	}
+	return map[string]any{
+		"message_id":       taskID.String(),
+		"status":           "claimed",
+		"agent":            assignee,
+		"dispatch_id":      dispatchID.String(),
+		"attempt_no":       attemptNo,
+		"lease_seconds":    leaseSec,
+		"lease_expires_at": expires.UTC().Format(time.RFC3339),
+	}, nil
+}
+
+// ClaimNextOpenTasksTx drains the open queue of a conversation inside one transaction.
+//   - explicitIDs non-empty: claims exactly those tasks (all must be open; otherwise 409).
+//   - explicitIDs empty: claims up to limit oldest open tasks addressed to agent (or
+//     broadcast), using FOR UPDATE SKIP LOCKED so concurrent agents never claim the same card.
+func ClaimNextOpenTasksTx(ctx context.Context, tx pgx.Tx, tenantID, convID uuid.UUID, agent string, limit int, humanID uuid.UUID, displayName string, leaseSec int, explicitIDs []uuid.UUID) ([]map[string]any, error) {
+	agent = strings.ToLower(strings.TrimSpace(agent))
+	var ids []uuid.UUID
+	if len(explicitIDs) > 0 {
+		rows, err := tx.Query(ctx, `
+			SELECT id FROM agent_room_messages
+			WHERE tenant_id = $1 AND conversation_id = $2
+			  AND kind IN ('dispatch', 'handoff', 'question')
+			  AND COALESCE((metadata->>'retracted')::boolean, FALSE) = FALSE
+			  AND id = ANY($3::uuid[])
+			ORDER BY created_at ASC, id ASC
+			FOR UPDATE`, tenantID, convID, explicitIDs)
+		if err != nil {
+			return nil, err
+		}
+		seen := map[uuid.UUID]bool{}
+		for rows.Next() {
+			var id uuid.UUID
+			if err := rows.Scan(&id); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			ids = append(ids, id)
+			seen[id] = true
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		rows.Close()
+		var missing []string
+		for _, want := range explicitIDs {
+			if !seen[want] {
+				missing = append(missing, want.String())
+			}
+		}
+		if len(missing) > 0 {
+			return nil, domain.NewError(http.StatusConflict, domain.ErrConflict,
+				"one or more tasks are not open: "+strings.Join(missing, ", "),
+				map[string]any{"not_open": missing})
+		}
+	} else {
+		args := []any{tenantID, convID}
+		filter := ""
+		if agent != "" {
+			n := fmt.Sprintf("$%d", len(args)+1)
+			filter = fmt.Sprintf(` AND ((COALESCE(to_agent,'')='' AND cardinality(to_agents)=0) OR LOWER(to_agent)=%[1]s OR EXISTS (SELECT 1 FROM unnest(to_agents) a WHERE LOWER(a)=%[1]s) OR EXISTS (SELECT 1 FROM unnest(mentions) mm WHERE LOWER(mm)=%[1]s))`, n)
+			args = append(args, agent)
+		}
+		args = append(args, limit)
+		rows, err := tx.Query(ctx, fmt.Sprintf(`
+			SELECT id FROM agent_room_messages
+			WHERE tenant_id = $1 AND conversation_id = $2
+			  AND kind IN ('dispatch', 'handoff', 'question')
+			  AND status = 'open'
+			  AND COALESCE((metadata->>'retracted')::boolean, FALSE) = FALSE%s
+			ORDER BY created_at ASC, id ASC
+			FOR UPDATE SKIP LOCKED
+			LIMIT $%d`, filter, len(args)), args...)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var id uuid.UUID
+			if err := rows.Scan(&id); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			ids = append(ids, id)
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		rows.Close()
+	}
+	claimed := make([]map[string]any, 0, len(ids))
+	for _, id := range ids {
+		item, err := ClaimTaskTx(ctx, tx, tenantID, convID, id, humanID, displayName, agent, "claim", leaseSec)
+		if err != nil {
+			return nil, err
+		}
+		claimed = append(claimed, item)
+	}
+	return claimed, nil
+}
+
+// TaskStatsTx collects scheduling KPIs for the task cards of one conversation:
+// queue depth by status, gate/dispatch counters, completion latency (avg/p50/p95 over
+// succeeded dispatches) and recent throughput.
+func TaskStatsTx(ctx context.Context, tx pgx.Tx, tenantID, convID uuid.UUID) (map[string]any, error) {
+	var open, blocked, claimed, done, failed, total, retries int
+	var oldestOpen *time.Time
+	if err := tx.QueryRow(ctx, `
+		SELECT
+		  COUNT(*) FILTER (WHERE status = 'open'),
+		  COUNT(*) FILTER (WHERE status = 'blocked'),
+		  COUNT(*) FILTER (WHERE status = 'claimed'),
+		  COUNT(*) FILTER (WHERE status = 'done'),
+		  COUNT(*) FILTER (WHERE status = 'failed'),
+		  COUNT(*),
+		  COALESCE(SUM(COALESCE((metadata->>'retry_count')::int, 0)), 0),
+		  MIN(created_at) FILTER (WHERE status = 'open')
+		FROM agent_room_messages
+		WHERE tenant_id = $1 AND conversation_id = $2
+		  AND kind IN ('dispatch', 'handoff', 'question')
+		  AND COALESCE((metadata->>'retracted')::boolean, FALSE) = FALSE`, tenantID, convID).
+		Scan(&open, &blocked, &claimed, &done, &failed, &total, &retries, &oldestOpen); err != nil {
+		return nil, err
+	}
+	var active, expiring, abandoned, succeeded, failedDispatch, doneLastHour int
+	var avgSec, p50Sec, p95Sec *float64
+	if err := tx.QueryRow(ctx, `
+		SELECT
+		  COUNT(*) FILTER (WHERE d.status = 'active'),
+		  COUNT(*) FILTER (WHERE d.status = 'active' AND d.lease_expires_at < NOW() + INTERVAL '120 seconds'),
+		  COUNT(*) FILTER (WHERE d.status = 'abandoned'),
+		  COUNT(*) FILTER (WHERE d.status = 'succeeded'),
+		  COUNT(*) FILTER (WHERE d.status = 'failed'),
+		  COUNT(*) FILTER (WHERE d.status = 'succeeded' AND d.finished_at >= NOW() - INTERVAL '1 hour'),
+		  AVG(EXTRACT(EPOCH FROM (d.finished_at - d.created_at))) FILTER (WHERE d.status = 'succeeded'),
+		  PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY EXTRACT(EPOCH FROM (d.finished_at - d.created_at))) FILTER (WHERE d.status = 'succeeded'),
+		  PERCENTILE_CONT(0.95) WITHIN GROUP (ORDER BY EXTRACT(EPOCH FROM (d.finished_at - d.created_at))) FILTER (WHERE d.status = 'succeeded')
+		FROM agent_task_dispatches d
+		WHERE d.tenant_id = $1 AND d.task_id IN (
+		  SELECT id FROM agent_room_messages
+		  WHERE tenant_id = $1 AND conversation_id = $2 AND kind IN ('dispatch', 'handoff', 'question'))`, tenantID, convID).
+		Scan(&active, &expiring, &abandoned, &succeeded, &failedDispatch, &doneLastHour, &avgSec, &p50Sec, &p95Sec); err != nil {
+		return nil, err
+	}
+	var openGates, resolvedGates int
+	if err := tx.QueryRow(ctx, `
+		SELECT COUNT(*) FILTER (WHERE g.status = 'open'), COUNT(*) FILTER (WHERE g.status = 'resolved')
+		FROM agent_task_gates g
+		JOIN agent_room_messages m ON m.id = g.task_id AND m.tenant_id = g.tenant_id
+		WHERE g.tenant_id = $1 AND m.conversation_id = $2`, tenantID, convID).Scan(&openGates, &resolvedGates); err != nil {
+		return nil, err
+	}
+	oldestAge := int64(0)
+	if oldestOpen != nil {
+		oldestAge = int64(time.Since(*oldestOpen).Seconds())
+		if oldestAge < 0 {
+			oldestAge = 0
+		}
+	}
+	round := func(v *float64) any {
+		if v == nil {
+			return nil
+		}
+		return float64(int64(*v*1000+0.5)) / 1000
+	}
+	tasks := map[string]any{
+		"open": open, "blocked": blocked, "claimed": claimed, "done": done, "failed": failed, "total": total,
+		"backlog": open + blocked, "retry_count_total": retries, "oldest_open_age_seconds": oldestAge,
+	}
+	dispatches := map[string]any{
+		"active": active, "lease_expiring_soon": expiring, "abandoned": abandoned,
+		"succeeded": succeeded, "failed": failedDispatch, "succeeded_last_hour": doneLastHour,
+		"avg_dispatch_seconds": round(avgSec), "p50_dispatch_seconds": round(p50Sec), "p95_dispatch_seconds": round(p95Sec),
+	}
+	gates := map[string]any{"open": openGates, "resolved": resolvedGates}
+	kpis := map[string]any{
+		"backlog":                 open + blocked,
+		"oldest_open_age_seconds": oldestAge,
+		"throughput_last_hour":    doneLastHour,
+		"avg_dispatch_seconds":    round(avgSec),
+		"p95_dispatch_seconds":    round(p95Sec),
+		"lease_reclaims":          abandoned,
+		"lease_expiring_soon":     expiring,
+	}
+	return map[string]any{
+		"conversation_id": convID.String(),
+		"action":          "stats",
+		"tasks":           tasks,
+		"dispatches":      dispatches,
+		"gates":           gates,
+		"kpis":            kpis,
+		"generated_at":    time.Now().UTC().Format(time.RFC3339),
+	}, nil
+}
+
+// ListTaskDispatchesTx returns the dispatch attempt history of a conversation (optionally
+// narrowed to one task), newest first. It backs the audit trail for worker_done disputes
+// and stale-dispatch debugging.
+func ListTaskDispatchesTx(ctx context.Context, tx pgx.Tx, tenantID, convID, taskID uuid.UUID, limit int) ([]map[string]any, error) {
+	args := []any{tenantID, convID}
+	filter := ""
+	if taskID != uuid.Nil {
+		filter = " AND d.task_id = $3"
+		args = append(args, taskID)
+	}
+	args = append(args, limit)
+	rows, err := tx.Query(ctx, fmt.Sprintf(`
+		SELECT d.id, d.task_id, d.attempt_no, d.mode, d.agent, d.node_id, d.status, COALESCE(d.outcome, ''),
+		       d.lease_seconds, d.lease_expires_at, d.created_at, d.finished_at
+		FROM agent_task_dispatches d
+		WHERE d.tenant_id = $1 AND d.task_id IN (
+		  SELECT id FROM agent_room_messages
+		  WHERE tenant_id = $1 AND conversation_id = $2 AND kind IN ('dispatch', 'handoff', 'question'))%s
+		ORDER BY d.created_at DESC, d.id DESC
+		LIMIT $%d`, filter, len(args)), args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := make([]map[string]any, 0)
+	for rows.Next() {
+		var id, task uuid.UUID
+		var attempt, leaseSec int
+		var mode, agent, nodeID, status, outcome string
+		var leaseExpires, createdAt time.Time
+		var finishedAt *time.Time
+		if err := rows.Scan(&id, &task, &attempt, &mode, &agent, &nodeID, &status, &outcome, &leaseSec, &leaseExpires, &createdAt, &finishedAt); err != nil {
+			return nil, err
+		}
+		item := map[string]any{
+			"dispatch_id":      id.String(),
+			"task_id":          task.String(),
+			"attempt_no":       attempt,
+			"mode":             mode,
+			"agent":            agent,
+			"node_id":          nodeID,
+			"status":           status,
+			"outcome":          outcome,
+			"lease_seconds":    leaseSec,
+			"lease_expires_at": leaseExpires.UTC().Format(time.RFC3339),
+			"created_at":       createdAt.UTC().Format(time.RFC3339),
+		}
+		if finishedAt != nil {
+			item["finished_at"] = finishedAt.UTC().Format(time.RFC3339)
+		}
+		items = append(items, item)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}

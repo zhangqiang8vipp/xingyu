@@ -93,6 +93,7 @@ func (s *Server) handleConversationTask(ctx context.Context, pc *domain.Principa
 		Room           string   `json:"room"`
 		Action         string   `json:"action"`
 		MessageID      string   `json:"message_id"`
+		MessageIDs     []string `json:"message_ids"`
 		Status         string   `json:"status"`
 		ForAgent       string   `json:"for_agent"`
 		Before         string   `json:"before"`
@@ -113,9 +114,9 @@ func (s *Server) handleConversationTask(ctx context.Context, pc *domain.Principa
 		action = "list"
 	}
 	switch action {
-	case "list", "claim", "complete", "fail", "retry", "gate_create", "gate_resolve", "reclaim":
+	case "list", "claim", "complete", "fail", "retry", "gate_create", "gate_resolve", "reclaim", "stats", "dispatches":
 	default:
-		return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "unsupported task action (list|claim|complete|fail|retry|gate_create|gate_resolve|reclaim)", nil)
+		return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "unsupported task action (list|claim|complete|fail|retry|gate_create|gate_resolve|reclaim|stats|dispatches)", nil)
 	}
 	status := strings.ToLower(strings.TrimSpace(in.Status))
 	if action == "list" && status != "" && !isValidTaskStatus(status) {
@@ -164,12 +165,40 @@ func (s *Server) handleConversationTask(ctx context.Context, pc *domain.Principa
 		return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "conversation_id or room is required", nil)
 	}
 	msgID := uuid.Nil
-	if action != "list" && action != "reclaim" && action != "gate_resolve" {
+	if action != "list" && action != "reclaim" && action != "gate_resolve" && action != "stats" && action != "dispatches" && action != "claim" {
 		id, err := uuid.Parse(strings.TrimSpace(in.MessageID))
 		if err != nil || id == uuid.Nil {
 			return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "message_id must be a uuid", nil)
 		}
 		msgID = id
+	}
+	if action == "claim" {
+		if rawID := strings.TrimSpace(in.MessageID); rawID != "" {
+			id, err := uuid.Parse(rawID)
+			if err != nil || id == uuid.Nil {
+				return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "message_id must be a uuid", nil)
+			}
+			msgID = id
+		}
+	}
+	if action == "dispatches" && strings.TrimSpace(in.MessageID) != "" {
+		id, err := uuid.Parse(strings.TrimSpace(in.MessageID))
+		if err != nil || id == uuid.Nil {
+			return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "message_id must be a uuid", nil)
+		}
+		msgID = id
+	}
+	explicitIDs, idsErr := parseTaskMessageIDs(in.MessageIDs)
+	if idsErr != nil {
+		return nil, idsErr
+	}
+	if len(explicitIDs) > 0 {
+		if action != "claim" {
+			return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "message_ids is only supported with action=claim", nil)
+		}
+		if msgID != uuid.Nil {
+			return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "pass either message_id or message_ids, not both", nil)
+		}
 	}
 	gateID := uuid.Nil
 	if action == "gate_resolve" {
@@ -185,6 +214,14 @@ func (s *Server) handleConversationTask(ctx context.Context, pc *domain.Principa
 			return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "limit must be between 1 and 200", nil)
 		}
 		limit = *in.Limit
+	}
+	batchClaim := action == "claim" && msgID == uuid.Nil
+	claimLimit := 1
+	if action == "claim" && in.Limit != nil {
+		if *in.Limit < 1 || *in.Limit > 50 {
+			return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "claim limit must be between 1 and 50", nil)
+		}
+		claimLimit = *in.Limit
 	}
 	beforeID := uuid.Nil
 	if action == "list" {
@@ -206,6 +243,7 @@ func (s *Server) handleConversationTask(ctx context.Context, pc *domain.Principa
 	result := map[string]any{}
 	eventKind := ""
 	var eventAt time.Time
+	var batchItems []map[string]any
 	err := s.appPool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
 		// Lazy lease sweep: expired dispatch attempts are abandoned and their tasks reopened.
 		reclaimed, rerr := reclaimStaleTasksTx(ctx, tx, pc.TenantID)
@@ -249,6 +287,53 @@ func (s *Server) handleConversationTask(ctx context.Context, pc *domain.Principa
 		}
 		if action == "reclaim" {
 			result = map[string]any{"conversation_id": convID.String(), "room": room, "action": "reclaim", "reclaimed": reclaimed}
+			return nil
+		}
+		if action == "stats" {
+			stats, serr := TaskStatsTx(ctx, tx, pc.TenantID, convID)
+			if serr != nil {
+				return serr
+			}
+			stats["room"] = room
+			stats["reclaimed"] = reclaimed
+			result = stats
+			return nil
+		}
+		if action == "dispatches" {
+			items, derr := ListTaskDispatchesTx(ctx, tx, pc.TenantID, convID, msgID, limit)
+			if derr != nil {
+				return derr
+			}
+			out := map[string]any{
+				"conversation_id": convID.String(), "room": room, "action": "dispatches",
+				"dispatches": items, "total": len(items), "limit": limit,
+				"hint": "Dispatch attempts are newest first; pass message_id to narrow to one task card.",
+			}
+			if msgID != uuid.Nil {
+				out["task_id"] = msgID.String()
+			}
+			result = out
+			return nil
+		}
+		if batchClaim {
+			displayName := ""
+			_ = tx.QueryRow(ctx, `SELECT display_name FROM principals WHERE id=$1`, pc.EffectiveUserID()).Scan(&displayName)
+			if displayName == "" {
+				displayName = pc.EffectiveUserID().String()
+			}
+			claimed, cerr := ClaimNextOpenTasksTx(ctx, tx, pc.TenantID, convID, agent, claimLimit, pc.EffectiveUserID(), displayName, leaseSec, explicitIDs)
+			if cerr != nil {
+				return cerr
+			}
+			if _, uerr := tx.Exec(ctx, `UPDATE agent_conversations SET updated_at=NOW() WHERE id=$1 AND tenant_id=$2`, convID, pc.TenantID); uerr != nil {
+				return uerr
+			}
+			batchItems = claimed
+			result = map[string]any{
+				"conversation_id": convID.String(), "room": room, "action": "claim",
+				"claimed": len(claimed), "tasks": claimed, "lease_seconds": leaseSec, "reclaimed": reclaimed,
+				"hint": "Batch claim: without message_id/message_ids it drains up to limit oldest open tasks addressed to for_agent (or broadcast) using SKIP LOCKED; pass message_ids[] to claim specific tasks atomically.",
+			}
 			return nil
 		}
 		if action == "gate_resolve" {
@@ -523,7 +608,18 @@ func (s *Server) handleConversationTask(ctx context.Context, pc *domain.Principa
 	if err != nil {
 		return nil, err
 	}
-	if action != "list" && action != "reclaim" {
+	if batchClaim {
+		now := time.Now().UTC().Format(time.RFC3339)
+		for _, it := range batchItems {
+			payload := map[string]any{
+				"conversation_id": convID.String(), "room": result["room"], "message_id": it["message_id"],
+				"status": "claimed", "action": "claim", "at": now,
+			}
+			s.broadcastConversationEvent(ctx, pc, convID, "conversation.task", payload)
+		}
+		return result, nil
+	}
+	if action != "list" && action != "reclaim" && action != "stats" && action != "dispatches" {
 		// Lifecycle webhook mirrors REST; SSE frames stay scoped to active human members.
 		payload := map[string]any{
 			"conversation_id": convID.String(), "room": result["room"], "action": action, "at": eventAt,

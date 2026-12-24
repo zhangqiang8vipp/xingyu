@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -19,6 +20,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/xingyu/engine/internal/domain"
+	"github.com/xingyu/engine/internal/mcp"
 )
 
 type agentProfileRow struct {
@@ -3248,6 +3250,199 @@ func (r *Router) failConversationTask(w http.ResponseWriter, req *http.Request, 
 
 func (r *Router) retryConversationTask(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
 	r.conversationTaskAction(w, req, pc, "retry")
+}
+
+// batchClaimConversationTasks implements POST /api/v1/conversations/{id}/tasks/claim.
+// Body: {"message_ids": [uuid...] (optional, 1..50 explicit open tasks), "limit": N
+// (optional, 1..50, default 1 when auto-draining), "for_agent": handle (optional, filters
+// broadcast/addressed open tasks and is recorded as the dispatch assignee),
+// "lease_seconds": 30..86400 (default 900)}. Without message_ids it drains the oldest open
+// tasks with FOR UPDATE SKIP LOCKED so parallel workers never double-claim.
+func (r *Router) batchClaimConversationTasks(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
+	w.Header().Set("Cache-Control", "no-store")
+	if !r.requireFeature(w, req, pc, FeatureConvTasks) {
+		return
+	}
+	if !r.tenantReadOK(w, pc, "knowledge:read") {
+		return
+	}
+	if !pc.HasProfile("writer") {
+		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusForbidden, domain.ErrScopeInsufficient, "writer profile required", nil))
+		return
+	}
+	var in struct {
+		MessageIDs   []string `json:"message_ids"`
+		ForAgent     string   `json:"for_agent"`
+		Limit        *int     `json:"limit"`
+		LeaseSeconds *int     `json:"lease_seconds"`
+	}
+	if req.Body != nil {
+		dec := json.NewDecoder(http.MaxBytesReader(w, req.Body, 1<<20))
+		if err := dec.Decode(&in); err != nil && !errors.Is(err, io.EOF) {
+			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid request body", nil))
+			return
+		}
+	}
+	explicitIDs, idsErr := mcp.ParseTaskMessageIDs(in.MessageIDs)
+	if idsErr != nil {
+		domain.WriteError(w, pc.RequestID, idsErr)
+		return
+	}
+	forAgent, forErr := parseConversationForAgent(in.ForAgent)
+	if forErr != nil {
+		domain.WriteError(w, pc.RequestID, forErr)
+		return
+	}
+	limit := 1
+	if in.Limit != nil {
+		if *in.Limit < 1 || *in.Limit > 50 {
+			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "limit must be between 1 and 50", nil))
+			return
+		}
+		limit = *in.Limit
+	}
+	leaseSec, leaseErr := mcp.TaskLeaseSeconds(in.LeaseSeconds)
+	if leaseErr != nil {
+		domain.WriteError(w, pc.RequestID, leaseErr)
+		return
+	}
+	var convID uuid.UUID
+	var convRoom string
+	claimed := make([]map[string]any, 0)
+	var reclaimed int
+	err := r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
+		c, err := r.requireConversationMember(req, tx, pc, req.PathValue("id"))
+		if err != nil {
+			return err
+		}
+		convID, convRoom = c.ID, c.Room
+		if reclaimed, err = mcp.ReclaimStaleTasksTx(req.Context(), tx, pc.TenantID); err != nil {
+			return err
+		}
+		displayName := ""
+		_ = tx.QueryRow(req.Context(), `SELECT display_name FROM principals WHERE id = $1`, pc.EffectiveUserID()).Scan(&displayName)
+		if displayName == "" {
+			displayName = pc.EffectiveUserID().String()
+		}
+		claimed, err = mcp.ClaimNextOpenTasksTx(req.Context(), tx, pc.TenantID, c.ID, forAgent, limit, pc.EffectiveUserID(), displayName, leaseSec, explicitIDs)
+		if err != nil {
+			return err
+		}
+		if len(claimed) > 0 {
+			if _, uerr := tx.Exec(req.Context(), `UPDATE agent_conversations SET updated_at = NOW() WHERE id = $1 AND tenant_id = $2`, c.ID, pc.TenantID); uerr != nil {
+				return uerr
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		domain.WriteError(w, pc.RequestID, err)
+		return
+	}
+	for _, it := range claimed {
+		r.broadcastConversationEvent(req.Context(), pc.TenantID, convID, "conversation.task", map[string]any{
+			"conversation_id": convID.String(),
+			"room":            convRoom,
+			"message_id":      it["message_id"],
+			"status":          "claimed",
+			"action":          "claim",
+			"at":              time.Now().UTC().Format(time.RFC3339),
+		})
+	}
+	domain.WriteJSON(w, http.StatusOK, map[string]any{
+		"data": claimed, "tasks": claimed, "claimed": len(claimed),
+		"lease_seconds": leaseSec, "reclaimed": reclaimed,
+	})
+}
+
+// conversationTaskStats implements GET /api/v1/conversations/{id}/tasks/stats: scheduling
+// KPIs (queue depth by status, backlog, oldest open age, dispatch latency avg/p50/p95,
+// throughput last hour, lease reclaims, expiring leases, gate counters).
+func (r *Router) conversationTaskStats(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
+	w.Header().Set("Cache-Control", "no-store")
+	if !r.requireFeature(w, req, pc, FeatureConvTasks) {
+		return
+	}
+	if !r.tenantReadOK(w, pc, "knowledge:read") {
+		return
+	}
+	var out map[string]any
+	err := r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
+		c, err := r.requireConversationMember(req, tx, pc, req.PathValue("id"))
+		if err != nil {
+			return err
+		}
+		if _, err := mcp.ReclaimStaleTasksTx(req.Context(), tx, pc.TenantID); err != nil {
+			return err
+		}
+		stats, err := mcp.TaskStatsTx(req.Context(), tx, pc.TenantID, c.ID)
+		if err != nil {
+			return err
+		}
+		stats["room"] = c.Room
+		out = stats
+		return nil
+	})
+	if err != nil {
+		domain.WriteError(w, pc.RequestID, err)
+		return
+	}
+	domain.WriteJSON(w, http.StatusOK, out)
+}
+
+// conversationTaskDispatches implements GET /api/v1/conversations/{id}/tasks/{messageID}/dispatches:
+// the dispatch attempt history of one task card, newest first (limit 1..200 default 50).
+func (r *Router) conversationTaskDispatches(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
+	w.Header().Set("Cache-Control", "no-store")
+	if !r.requireFeature(w, req, pc, FeatureConvTasks) {
+		return
+	}
+	if !r.tenantReadOK(w, pc, "knowledge:read") {
+		return
+	}
+	msgID, err := uuid.Parse(strings.TrimSpace(req.PathValue("messageID")))
+	if err != nil || msgID == uuid.Nil {
+		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid message id", nil))
+		return
+	}
+	limit, limErr := parseConversationTaskLimit(req.URL.Query().Get("limit"))
+	if limErr != nil {
+		domain.WriteError(w, pc.RequestID, limErr)
+		return
+	}
+	items := make([]map[string]any, 0)
+	err = r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
+		c, err := r.requireConversationMember(req, tx, pc, req.PathValue("id"))
+		if err != nil {
+			return err
+		}
+		var kind string
+		serr := tx.QueryRow(req.Context(), `
+			SELECT kind FROM agent_room_messages
+			WHERE tenant_id = $1 AND conversation_id = $2 AND id = $3
+		`, pc.TenantID, c.ID, msgID).Scan(&kind)
+		if errors.Is(serr, pgx.ErrNoRows) {
+			return domain.NewError(http.StatusNotFound, domain.ErrNotFound, "message not found", nil)
+		}
+		if serr != nil {
+			return serr
+		}
+		if !conversationTaskKinds[kind] {
+			return domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "message is not a task card", nil)
+		}
+		if _, err := mcp.ReclaimStaleTasksTx(req.Context(), tx, pc.TenantID); err != nil {
+			return err
+		}
+		items, err = mcp.ListTaskDispatchesTx(req.Context(), tx, pc.TenantID, c.ID, msgID, limit)
+		return err
+	})
+	if err != nil {
+		domain.WriteError(w, pc.RequestID, err)
+		return
+	}
+	domain.WriteJSON(w, http.StatusOK, map[string]any{
+		"data": items, "dispatches": items, "task_id": msgID.String(), "total": len(items), "limit": limit,
+	})
 }
 
 func (r *Router) conversationMarkRead(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {

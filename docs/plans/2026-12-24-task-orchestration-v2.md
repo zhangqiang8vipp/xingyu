@@ -1,7 +1,7 @@
 # Task Orchestration v2（对标 ORCA 编排，超越项落地）
 
 日期：2026-12-24
-范围：仅后端（engine / MCP / REST / 迁移 0035）。桌面端 UI 不在本次范围。
+范围：仅后端（engine / MCP / REST / 迁移 0036）。桌面端 UI 不在本次范围。
 
 ## 目标
 把 XINGYU「小黑板 / 作战室」从“可认领的留言板”升级为多智能体任务编排底座，功能面上对齐并超过 ORCA 的 orchestration（ORCA 该能力仍标 Experimental、本地单团队）：
@@ -27,4 +27,11 @@
 
 ## 后续（未在本次提交）
 - 调度 KPI（队列积压、claim→done 延迟、reclaim 次数）与批量认领。
-- 在真实 PG18 上执行迁移 0035 并做端到端联调。
+- 在真实 PG18 上执行迁移 0036 并做端到端联调。
+
+## 第二批（同日，速度与可观测性补齐）
+- **批量认领（一次往返填满队列）**：`conversation_task(action='claim')` 不带 `message_id` 时自动认领最多 `limit`（1..50，默认 1）条最老的 `open` 任务（只认领发给 `for_agent` 或广播的卡），`FOR UPDATE SKIP LOCKED` 保证并发 agent 不会重复认领；也支持 `message_ids[]`（1..50）原子认领指定任务。REST：`POST /api/v1/conversations/{id}/tasks/claim`。相比 ORCA 逐条 dispatch，队列排空从 N 次往返降为 1 次。
+- **调度 KPI**：`conversation_task(action='stats')` / `GET /api/v1/conversations/{id}/tasks/stats` 返回按状态任务计数、backlog、最老 open 任务年龄、dispatch 延迟 avg/p50/p95、近 1 小时吞吐、租约回收次数、120 秒内将过期租约数、open/resolved 决策门数。
+- **Dispatch 历史**：`conversation_task(action='dispatches', message_id?)` / `GET /api/v1/conversations/{id}/tasks/{messageID}/dispatches` 返回每次尝试的 agent、node、mode、attempt_no、outcome、租约与起止时间，用于 stale dispatch 审计与 worker_done 争议追溯。
+- 以上逻辑抽成 MCP 包内共享函数（`ClaimTaskTx` / `ClaimNextOpenTasksTx` / `TaskStatsTx` / `ListTaskDispatchesTx` / `ReclaimStaleTasksTx`），MCP 与 REST 共用同一套 SQL，避免双实现漂移。
+- 测试新增 `TestParseTaskMessageIDs`、`TestConversationTaskBatchAndStatsValidation`；`go build ./...` 与 `go test ./... -count=1` 全绿。

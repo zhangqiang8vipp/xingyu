@@ -203,3 +203,72 @@ func TestConversationTaskGateValidation(t *testing.T) {
 		t.Fatalf("reclaim action should reach db guard: %q", msg)
 	}
 }
+func TestParseTaskMessageIDs(t *testing.T) {
+	a, b := uuid.New(), uuid.New()
+	got, err := parseTaskMessageIDs([]string{a.String(), " " + strings.ToUpper(b.String()) + " ", a.String()})
+	if err != nil {
+		t.Fatalf("unexpected err: %v", err)
+	}
+	if len(got) != 2 || got[0] != a || got[1] != b {
+		t.Fatalf("dedupe order wrong: %v", got)
+	}
+	if nilIDs, err := parseTaskMessageIDs(nil); err != nil || len(nilIDs) != 0 {
+		t.Fatalf("nil ids -> %v, %v", nilIDs, err)
+	}
+	if _, err := parseTaskMessageIDs([]string{"bad"}); err == nil {
+		t.Fatal("bad uuid accepted")
+	}
+	if _, err := parseTaskMessageIDs([]string{uuid.Nil.String()}); err == nil {
+		t.Fatal("nil uuid accepted")
+	}
+	many := make([]string, 51)
+	for i := range many {
+		many[i] = uuid.NewString()
+	}
+	if _, err := parseTaskMessageIDs(many); err == nil {
+		t.Fatal("51 ids accepted, want error")
+	}
+}
+
+func TestConversationTaskBatchAndStatsValidation(t *testing.T) {
+	srv := newTaskTestServer(t)
+	pc := newTaskTestPC()
+	call := func(args string) string {
+		resp := srv.Dispatch(context.Background(), pc, RPCRequest{
+			JSONRPC: "2.0", ID: []byte("1"), Method: "tools/call",
+			Params: []byte(`{"name":"conversation_task","arguments":` + args + `}`),
+		})
+		if resp.Error != nil {
+			return resp.Error.Message
+		}
+		return ""
+	}
+	if msg := call(`{"room":"r1","action":"list","message_ids":["` + uuid.NewString() + `"]}`); !strings.Contains(msg, "message_ids is only supported with action=claim") {
+		t.Fatalf("message_ids on list: %q", msg)
+	}
+	id := uuid.NewString()
+	if msg := call(`{"room":"r1","action":"claim","message_id":"` + id + `","message_ids":["` + id + `"]}`); !strings.Contains(msg, "not both") {
+		t.Fatalf("both single and batch ids: %q", msg)
+	}
+	if msg := call(`{"room":"r1","action":"claim","message_id":"not-a-uuid"}`); !strings.Contains(msg, "message_id must be a uuid") {
+		t.Fatalf("bad claim message_id: %q", msg)
+	}
+	if msg := call(`{"room":"r1","action":"claim","limit":51}`); !strings.Contains(msg, "claim limit must be between 1 and 50") {
+		t.Fatalf("claim limit 51: %q", msg)
+	}
+	if msg := call(`{"room":"r1","action":"claim","message_ids":["bad"]}`); !strings.Contains(msg, "message_ids must contain task message uuids") {
+		t.Fatalf("bad batch ids: %q", msg)
+	}
+	if msg := call(`{"room":"r1","action":"claim"}`); !strings.Contains(msg, "db unavailable") {
+		t.Fatalf("auto batch claim should reach db guard: %q", msg)
+	}
+	if msg := call(`{"room":"r1","action":"stats"}`); !strings.Contains(msg, "db unavailable") {
+		t.Fatalf("stats should reach db guard: %q", msg)
+	}
+	if msg := call(`{"room":"r1","action":"dispatches","message_id":"bad"}`); !strings.Contains(msg, "message_id must be a uuid") {
+		t.Fatalf("bad dispatches message_id: %q", msg)
+	}
+	if msg := call(`{"room":"r1","action":"dispatches"}`); !strings.Contains(msg, "db unavailable") {
+		t.Fatalf("dispatches should reach db guard: %q", msg)
+	}
+}
