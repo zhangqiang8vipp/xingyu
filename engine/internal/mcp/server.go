@@ -41,6 +41,8 @@ type rawTextResponse string
 var mcpWarRoomToolSet = map[string]bool{
 	"room_read":      true,
 	"room_post":      true,
+	"room_wait":      true,
+	"room_close":     true,
 	"room_rewind":    true,
 	"room_lease":     true,
 	"context_pack":   true,
@@ -162,9 +164,10 @@ type Server struct {
 	llmBaseURL    string
 	llmAPIKey     string
 	llmModel      string
-	appPool       *db.Pool
-	features      map[string]bool
-	tools         []ToolDef
+	appPool          *db.Pool
+	features         map[string]bool
+	tools            []ToolDef
+	waitPollInterval time.Duration
 }
 
 func (s *Server) SetDB(pool *db.Pool) {
@@ -459,6 +462,7 @@ func (s *Server) Dispatch(ctx context.Context, pc *domain.PrincipalContext, req 
 					{"uri": "xingyu://skill/xingyu-knowledge/manifest.json", "name": "XINGYU Knowledge Skill Manifest", "description": "Machine-readable skill manifest for client auto-install.", "mimeType": "application/json", "icons": xingyuServerIcons()},
 					{"uri": "xingyu://bootstrap/current", "name": "Effective Agent Bootstrap Config (personal > project > org > XINGYU global)", "description": "Merged MCP, rules and skills bundle from the four cloud bootstrap layers; supports ?room=&agent=&project_space_id=.", "mimeType": "application/json"},
 					{"uri": "xingyu://guide/product-manual", "name": "XINGYU Product Manual & Workflow Playbook (Read Once)", "mimeType": "text/markdown"},
+					warRoomWatchAppResourceEntry(),
 					{"uri": "xingyu://tools/catalog", "name": "Available MCP Tools Catalog (Lightweight; Read Before Loading Optional Toolsets)", "mimeType": "application/json"},
 					{"uri": "xingyu://spaces/tree", "name": "Readable Knowledge Spaces Tree", "mimeType": "application/json"},
 					{"uri": "xingyu://memories/confirmed", "name": "Scoped Long-Term Memories", "mimeType": "application/json"},
@@ -479,6 +483,9 @@ func (s *Server) Dispatch(ctx context.Context, pc *domain.PrincipalContext, req 
 			URI string `json:"uri"`
 		}
 		_ = json.Unmarshal(req.Params, &p)
+		if p.URI == warRoomWatchAppURI {
+			return s.readWarRoomWatchAppResource(req.ID)
+		}
 		if resp, ok := s.readDynamicResource(ctx, pc, req.ID, p.URI); ok {
 			return resp
 		}
@@ -1535,6 +1542,12 @@ func (s *Server) callTool(ctx context.Context, pc *domain.PrincipalContext, name
 
 	case "room_read":
 		return s.handleRoomRead(ctx, pc, raw)
+
+	case "room_wait":
+		return s.handleRoomWait(ctx, pc, raw)
+
+	case "room_close":
+		return s.handleRoomClose(ctx, pc, raw)
 
 	case "room_lease":
 		return s.handleRoomLease(ctx, pc, raw)

@@ -153,6 +153,11 @@ func (r *Router) registerExtendedRoutes() {
 			if !r.requireFeature(w, req, pc, FeatureConvSSE) {
 				return
 			}
+			roomFilter, agentFilter, filterErr := parseSSEStreamFilter(req)
+			if filterErr != nil {
+				domain.WriteError(w, pc.RequestID, filterErr)
+				return
+			}
 			flusher, ok := w.(http.Flusher)
 			if !ok {
 				domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusInternalServerError, domain.ErrInternal, "SSE unsupported", nil))
@@ -168,7 +173,13 @@ func (r *Router) registerExtendedRoutes() {
 			r.metrics.ActiveSSEStreams.Add(1)
 			defer r.metrics.ActiveSSEStreams.Add(-1)
 
-			fmt.Fprintf(w, "event: connected\ndata: {\"tenant_id\":\"%s\",\"actor_id\":\"%s\"}\n\n", pc.TenantID, pc.ActorID)
+			connPayload, _ := json.Marshal(map[string]string{
+				"tenant_id": pc.TenantID.String(),
+				"actor_id":  pc.ActorID.String(),
+				"room":      roomFilter,
+				"for_agent": agentFilter,
+			})
+			fmt.Fprintf(w, "event: connected\ndata: %s\n\n", connPayload)
 			flusher.Flush()
 
 			ticker := time.NewTicker(25 * time.Second)
@@ -183,6 +194,9 @@ func (r *Router) registerExtendedRoutes() {
 				case msg, open := <-ch:
 					if !open {
 						return
+					}
+					if !sseEventMatchesFilter(msg, roomFilter, agentFilter) {
+						continue
 					}
 					fmt.Fprintf(w, "event: message\ndata: %s\n\n", string(msg))
 					flusher.Flush()

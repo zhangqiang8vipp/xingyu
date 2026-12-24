@@ -42,6 +42,13 @@ func TestResolveRoomRecipients(t *testing.T) {
 			wantList:  []string{},
 		},
 		{
+			name:     "comma and whitespace strings split and lowercased",
+			toAgent:  " @agy-app, WorkBuddy-App ",
+			toAgents: []string{"doubao-app,  agy-app", "codex  claude"},
+			wantStr:  "agy-app,workbuddy-app,doubao-app,codex,claude",
+			wantList: []string{"agy-app", "workbuddy-app", "doubao-app", "codex", "claude"},
+		},
+		{
 			name:     "no recipient means broadcast",
 			wantStr:  "",
 			wantList: []string{},

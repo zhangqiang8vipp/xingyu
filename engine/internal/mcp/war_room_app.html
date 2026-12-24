@@ -1,0 +1,483 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>XINGYU War Room Watch</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --bg: var(--color-background-primary, #f7f8fa);
+      --card: var(--color-background-secondary, #ffffff);
+      --muted: var(--color-text-secondary, #5f6672);
+      --fg: var(--color-text-primary, #171a20);
+      --border: var(--color-border-primary, #e2e6ed);
+      --accent: #2563eb;
+      --ok: #15803d;
+      --warn: #b45309;
+      --err: #b91c1c;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: var(--color-background-primary, #111318);
+        --card: var(--color-background-secondary, #1a1e26);
+        --muted: var(--color-text-secondary, #9aa3b2);
+        --fg: var(--color-text-primary, #eef1f6);
+        --border: var(--color-border-primary, #2c3340);
+      }
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 12px;
+      background: var(--bg);
+      color: var(--fg);
+      font: 13px/1.45 var(--font-sans, system-ui, -apple-system, "Segoe UI", sans-serif);
+    }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px;
+      margin-bottom: 10px;
+    }
+    .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+    .head { justify-content: space-between; margin-bottom: 8px; }
+    .title { font-weight: 600; font-size: 14px; }
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 12px;
+      border: 1px solid var(--border);
+      color: var(--muted);
+    }
+    .pill.ok { color: var(--ok); border-color: rgba(21, 128, 61, 0.35); }
+    .pill.warn { color: var(--warn); border-color: rgba(180, 83, 9, 0.35); }
+    .pill.err { color: var(--err); border-color: rgba(185, 28, 28, 0.35); }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+      gap: 8px;
+      margin-bottom: 8px;
+    }
+    label { display: flex; flex-direction: column; gap: 3px; font-size: 12px; color: var(--muted); }
+    input[type="text"], input[type="password"], input[type="url"] {
+      width: 100%;
+      padding: 6px 8px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: transparent;
+      color: var(--fg);
+      font: inherit;
+    }
+    button {
+      padding: 6px 12px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: var(--card);
+      color: var(--fg);
+      font: inherit;
+      cursor: pointer;
+    }
+    button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+    button:disabled { opacity: 0.55; cursor: not-allowed; }
+    .check { flex-direction: row; align-items: center; gap: 6px; color: var(--fg); }
+    .log {
+      max-height: 280px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .entry {
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 6px 8px;
+      font-size: 12px;
+      word-break: break-word;
+    }
+    .entry-meta { color: var(--muted); margin-bottom: 2px; }
+    .empty { color: var(--muted); font-size: 12px; padding: 8px 0; }
+    .foot { color: var(--muted); font-size: 11px; margin-top: 4px; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <div class="row head">
+      <div class="title">XINGYU 作战室门铃（MCP App）</div>
+      <span id="statusPill" class="pill">未连接</span>
+    </div>
+    <div class="grid">
+      <label>SSE 流地址
+        <input id="sseUrl" type="url" value="https://zhangwansen.click/api/engine/api/v1/events/stream" />
+      </label>
+      <label>作战室 Room
+        <input id="room" type="text" placeholder="例如 TrustmoreVulnerabilityFix" />
+      </label>
+      <label>Agent Handle（监听 @）
+        <input id="agent" type="text" value="doubao-app" />
+      </label>
+      <label>XINGYU PAT（仅内存驻留，不落盘）
+        <input id="pat" type="password" autocomplete="off" placeholder="xy_pat_..." />
+      </label>
+    </div>
+    <div class="row" style="justify-content: space-between;">
+      <div class="row">
+        <button id="toggleBtn" class="primary" type="button">连接并监听</button>
+        <button id="testWakeBtn" type="button">测试唤醒</button>
+        <button id="clearBtn" type="button">清空日志</button>
+      </div>
+      <div class="row">
+        <label class="check"><input id="autoWake" type="checkbox" checked />自动调 <code>ui/message</code> 唤醒</label>
+        <label class="check"><input id="stopOnClose" type="checkbox" checked />收官自动停止</label>
+      </div>
+    </div>
+    <div class="foot" id="statsLine">宿主通道：握手检测中 · 已唤醒 0 · 待发队列 0（2 秒频控合并）</div>
+  </div>
+
+  <div class="card">
+    <div class="row head">
+      <div class="title">实时事件</div>
+      <span class="pill" id="roomStatePill">room: active</span>
+    </div>
+    <div id="log" class="log">
+      <div class="empty">填写 Room 与 PAT 后点击「连接并监听」。PAT 仅通过 Authorization 请求头发送，不写入 URL 或浏览器存储。</div>
+    </div>
+  </div>
+
+  <script>
+    (function () {
+      "use strict";
+
+      const RATE_LIMIT_MS = 2000;
+      const MAX_SEEN_IDS = 500;
+      const MAX_LOG_ITEMS = 30;
+      const WAKE_KINDS = new Set(["war_room.message", "conversation.message"]);
+
+      const el = (id) => document.getElementById(id);
+      const sseUrlInput = el("sseUrl");
+      const roomInput = el("room");
+      const agentInput = el("agent");
+      const patInput = el("pat");
+      const toggleBtn = el("toggleBtn");
+      const testWakeBtn = el("testWakeBtn");
+      const clearBtn = el("clearBtn");
+      const autoWakeBox = el("autoWake");
+      const stopOnCloseBox = el("stopOnClose");
+      const statusPill = el("statusPill");
+      const roomStatePill = el("roomStatePill");
+      const statsLine = el("statsLine");
+      const logBox = el("log");
+
+      let abortCtrl = null;
+      let running = false;
+      let reconnectTimer = null;
+      let reconnectDelay = 2000;
+      let rpcSeq = 1;
+      let hostReady = false;
+      let hostSupportsMessage = false;
+      let wakeCount = 0;
+      let lastWakeAt = 0;
+      let wakeTimer = null;
+      let pendingWakes = [];
+      const seenIDs = [];
+      const seenSet = new Set();
+
+      function setPill(node, text, cls) {
+        node.textContent = text;
+        node.className = "pill" + (cls ? " " + cls : "");
+      }
+
+      function updateStats() {
+        const hostText = hostReady
+          ? (hostSupportsMessage ? "宿主支持 ui/message" : "宿主未声明 message 能力（仍尝试发送）")
+          : "独立/等待握手";
+        statsLine.textContent = hostText + " · 已唤醒 " + wakeCount + " · 待发队列 " + pendingWakes.length + "（2 秒频控合并）";
+      }
+
+      function appendLog(title, body, meta) {
+        const empty = logBox.querySelector(".empty");
+        if (empty) empty.remove();
+        const card = document.createElement("div");
+        card.className = "entry";
+        const m = document.createElement("div");
+        m.className = "entry-meta";
+        m.textContent = new Date().toLocaleTimeString() + (meta ? " · " + meta : "");
+        const b = document.createElement("div");
+        b.textContent = title + (body ? "\n" + body : "");
+        b.style.whiteSpace = "pre-wrap";
+        card.appendChild(m);
+        card.appendChild(b);
+        logBox.prepend(card);
+        while (logBox.children.length > MAX_LOG_ITEMS) {
+          logBox.lastElementChild.remove();
+        }
+      }
+
+      function rememberID(id) {
+        if (!id) return true;
+        if (seenSet.has(id)) return false;
+        seenSet.add(id);
+        seenIDs.push(id);
+        if (seenIDs.length > MAX_SEEN_IDS) {
+          seenSet.delete(seenIDs.shift());
+        }
+        return true;
+      }
+
+      function postToHost(method, params, id) {
+        const msg = { jsonrpc: "2.0", method: method, params: params || {} };
+        if (id !== undefined) msg.id = id;
+        try {
+          if (window.parent && window.parent !== window) {
+            window.parent.postMessage(msg, "*");
+          }
+        } catch (err) {
+          appendLog("postMessage 失败", String(err), "host");
+        }
+      }
+
+      function initHostHandshake() {
+        window.addEventListener("message", (ev) => {
+          const d = ev.data;
+          if (!d || typeof d !== "object" || d.jsonrpc !== "2.0") return;
+          if (d.id === 0 && d.result) {
+            hostReady = true;
+            const caps = d.result.hostCapabilities || {};
+            hostSupportsMessage = Boolean(caps.message);
+            const ctx = d.result.hostContext || {};
+            applyHostVars(ctx);
+            postToHost("ui/notifications/initialized", {});
+            updateStats();
+            return;
+          }
+          if (d.method === "ui/notifications/host-context-changed" && d.params) {
+            applyHostVars(d.params);
+          }
+        });
+        if (window.parent && window.parent !== window) {
+          postToHost("ui/initialize", {
+            appInfo: { name: "xingyu-war-room-watch", version: "1.0.0" },
+            appCapabilities: {},
+            protocolVersion: "2026-01-26"
+          }, 0);
+        }
+        updateStats();
+      }
+
+      function applyHostVars(ctx) {
+        const vars = ctx && ctx.styles && ctx.styles.variables;
+        if (!vars || typeof vars !== "object") return;
+        const root = document.documentElement;
+        for (const [k, v] of Object.entries(vars)) {
+          if (k.startsWith("--") && typeof v === "string") {
+            root.style.setProperty(k, v);
+          }
+        }
+      }
+
+      function enqueueWake(summary) {
+        pendingWakes.push(summary);
+        updateStats();
+        scheduleWakeFlush();
+      }
+
+      function scheduleWakeFlush() {
+        if (wakeTimer) return;
+        const elapsed = Date.now() - lastWakeAt;
+        const wait = elapsed >= RATE_LIMIT_MS ? 0 : (RATE_LIMIT_MS - elapsed);
+        wakeTimer = setTimeout(() => {
+          wakeTimer = null;
+          if (!pendingWakes.length) return;
+          const batch = pendingWakes.splice(0, pendingWakes.length);
+          const text = batch.length === 1
+            ? batch[0]
+            : "[XINGYU] 收到 " + batch.length + " 条新消息，请调用 room_read(room=\"" + roomInput.value.trim() + "\", for_agent=\"" + normalizeAgent(agentInput.value) + "\", unread=true, mark_read=true) 拉取全文：\n" + batch.join("\n---\n");
+          lastWakeAt = Date.now();
+          wakeCount += 1;
+          postToHost("ui/message", {
+            role: "user",
+            content: [{ type: "text", text: text }]
+          }, rpcSeq++);
+          appendLog("已触发 ui/message 唤醒（#" + wakeCount + "）", text, "wake");
+          updateStats();
+          if (pendingWakes.length) scheduleWakeFlush();
+        }, wait);
+      }
+
+      function normalizeAgent(raw) {
+        return String(raw || "").trim().replace(/^@+/, "").toLowerCase();
+      }
+
+      function buildWakeText(data) {
+        const room = data.room || roomInput.value.trim();
+        const agent = normalizeAgent(agentInput.value);
+        const from = data.from_agent || "agent";
+        const kind = data.kind || "status";
+        const msgId = data.message_id || "";
+        const preview = String(data.body_preview || data.body || "").slice(0, 240);
+        return "[XINGYU @" + agent + "] #" + room + " " + from + " (" + kind + ", id=" + msgId + ")\n"
+          + (preview ? preview + "\n" : "")
+          + "请调用 room_read(room=\"" + room + "\", for_agent=\"" + agent + "\", unread=true, mark_read=true) 处理最新消息。";
+      }
+
+      function handleSSEEvent(rawPayload) {
+        let env;
+        try { env = JSON.parse(rawPayload); } catch (_) { return; }
+        const eventType = env.event || "";
+        const data = env.data || {};
+        const myAgent = normalizeAgent(agentInput.value);
+
+        if (eventType === "war_room.status") {
+          const st = String(data.room_status || "active");
+          setPill(roomStatePill, "room: " + st, st === "active" ? "ok" : "warn");
+          appendLog("房间状态变更：" + st, data.reason || "", "war_room.status");
+          if (st !== "active" && stopOnCloseBox.checked) {
+            stopStream("房间已" + st + "（自动停止）", "warn");
+          }
+          return;
+        }
+        if (!WAKE_KINDS.has(eventType)) return;
+        const msgId = String(data.message_id || "");
+        if (!rememberID(msgId)) return;
+        const from = normalizeAgent(data.from_agent);
+        if (myAgent && from === myAgent) {
+          appendLog("忽略自身发言", String(data.body_preview || "").slice(0, 120), eventType);
+          return;
+        }
+        appendLog(from + " (" + (data.kind || "msg") + ")", String(data.body_preview || ""), eventType + (msgId ? " · " + msgId.slice(0, 8) : ""));
+        if (autoWakeBox.checked) {
+          enqueueWake(buildWakeText(data));
+        }
+      }
+
+      function buildStreamURL() {
+        const base = sseUrlInput.value.trim();
+        if (!base) throw new Error("SSE 流地址不能为空");
+        const u = new URL(base);
+        if (u.protocol !== "https:" && u.hostname !== "127.0.0.1" && u.hostname !== "localhost") {
+          throw new Error("为保护 PAT，远程 SSE 地址必须使用 https://");
+        }
+        const room = roomInput.value.trim();
+        const agent = normalizeAgent(agentInput.value);
+        if (room) u.searchParams.set("room", room);
+        if (agent) u.searchParams.set("for_agent", agent);
+        return u.toString();
+      }
+
+      async function pumpStream() {
+        const pat = patInput.value.trim();
+        if (!pat) {
+          stopStream("缺少 PAT", "err");
+          return;
+        }
+        let target;
+        try { target = buildStreamURL(); } catch (err) {
+          stopStream(String(err.message || err), "err");
+          return;
+        }
+        abortCtrl = new AbortController();
+        setPill(statusPill, "连接中…", "warn");
+        try {
+          const resp = await fetch(target, {
+            method: "GET",
+            headers: {
+              "Authorization": "Bearer " + pat,
+              "Accept": "text/event-stream",
+              "Cache-Control": "no-cache"
+            },
+            signal: abortCtrl.signal
+          });
+          if (!resp.ok || !resp.body) {
+            throw new Error("HTTP " + resp.status);
+          }
+          reconnectDelay = 2000;
+          setPill(statusPill, "已连接监听中", "ok");
+          const reader = resp.body.getReader();
+          const decoder = new TextDecoder("utf-8");
+          let buf = "";
+          let curEvent = "message";
+          let dataLines = [];
+          while (running) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            buf += decoder.decode(value, { stream: true });
+            let nl;
+            while ((nl = buf.indexOf("\n")) >= 0) {
+              const line = buf.slice(0, nl).replace(/\r$/, "");
+              buf = buf.slice(nl + 1);
+              if (line === "") {
+                if (dataLines.length && curEvent === "message") {
+                  handleSSEEvent(dataLines.join("\n"));
+                }
+                curEvent = "message";
+                dataLines = [];
+              } else if (line.startsWith("event:")) {
+                curEvent = line.slice(6).trim();
+              } else if (line.startsWith("data:")) {
+                dataLines.push(line.slice(5).trimStart());
+              }
+            }
+          }
+        } catch (err) {
+          if (!running || (err && err.name === "AbortError")) return;
+          appendLog("SSE 连接中断，准备重连", String(err && err.message || err), "sse");
+        }
+        if (running) {
+          setPill(statusPill, "重连中（" + Math.round(reconnectDelay / 1000) + "s）", "warn");
+          reconnectTimer = setTimeout(() => {
+            reconnectTimer = null;
+            if (running) pumpStream();
+          }, reconnectDelay);
+          reconnectDelay = Math.min(reconnectDelay * 2, 30000);
+        }
+      }
+
+      function startStream() {
+        if (running) return;
+        running = true;
+        toggleBtn.textContent = "停止监听";
+        toggleBtn.classList.remove("primary");
+        pumpStream();
+      }
+
+      function stopStream(label, cls) {
+        running = false;
+        if (reconnectTimer) {
+          clearTimeout(reconnectTimer);
+          reconnectTimer = null;
+        }
+        if (abortCtrl) {
+          abortCtrl.abort();
+          abortCtrl = null;
+        }
+        toggleBtn.textContent = "连接并监听";
+        toggleBtn.classList.add("primary");
+        setPill(statusPill, label || "已停止", cls || "");
+      }
+
+      toggleBtn.addEventListener("click", () => {
+        if (running) stopStream("已停止", "");
+        else startStream();
+      });
+      testWakeBtn.addEventListener("click", () => {
+        const room = roomInput.value.trim() || "demo";
+        const agent = normalizeAgent(agentInput.value) || "doubao-app";
+        enqueueWake("[XINGYU TEST] 门铃连通测试（room=" + room + ", for_agent=" + agent + "）");
+      });
+      clearBtn.addEventListener("click", () => {
+        logBox.replaceChildren();
+        const d = document.createElement("div");
+        d.className = "empty";
+        d.textContent = "日志已清空。";
+        logBox.appendChild(d);
+      });
+
+      initHostHandshake();
+    })();
+  </script>
+</body>
+</html>

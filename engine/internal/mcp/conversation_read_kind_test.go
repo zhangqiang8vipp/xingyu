@@ -25,7 +25,7 @@ func TestHandleRoomReadKindValidation(t *testing.T) {
 	}
 	for _, bad := range []string{"bogus", "task", "dm", "all"} {
 		r := call(`{"room":"r1","kind":"` + bad + `"}`)
-		if r.Error == nil || !strings.Contains(r.Error.Message, "kind must be chat, handoff, decision, question, status, review, dispatch, result, or checkpoint") {
+		if r.Error == nil || !strings.Contains(r.Error.Message, "kind must be chat, handoff, decision, question, status, review, dispatch, result, checkpoint, or close") {
 			t.Fatalf("expected kind validation error for %q, got %+v", bad, r.Error)
 		}
 	}
@@ -63,11 +63,11 @@ func TestRoomReadAndConversationReadAdvertiseKindAndOnlyOpen(t *testing.T) {
 		props, _ := td.InputSchema["properties"].(map[string]any)
 		kindProp, _ := props["kind"].(map[string]any)
 		enumVals, _ := kindProp["enum"].([]string)
-		if len(enumVals) != len(conversationSearchMessageKinds) {
-			t.Fatalf("%s kind enum = %v, want %d values", name, enumVals, len(conversationSearchMessageKinds))
+		if len(enumVals) != len(conversationSearchMessageKinds)+1 {
+			t.Fatalf("%s kind enum = %v, want %d values", name, enumVals, len(conversationSearchMessageKinds)+1)
 		}
 		for _, v := range enumVals {
-			if !conversationSearchMessageKinds[v] {
+			if v != "close" && !conversationSearchMessageKinds[v] {
 				t.Fatalf("%s kind enum contains unsupported %q", name, v)
 			}
 		}

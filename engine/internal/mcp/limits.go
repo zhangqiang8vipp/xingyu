@@ -96,27 +96,75 @@ func validMCPAgentHandle(h string) bool {
 	return strings.IndexFunc(h, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) < 0
 }
 
-// parseMCPRecipientHandles validates room_post / conversation_send explicit recipients
-// (to_agent string, to_agents array) with the agent handle rule: trimmed, lowercase, one
-// leading '@' stripped, at most 64 bytes, no whitespace; blank array items are skipped.
-// Anything else is rejected with 400 "to_agent must be an agent handle" /
-// "to_agents must be an agent handle" before any DB access.
+// mcpMaxRecipients bounds the deduplicated recipient list accepted by room_post / conversation_send.
+const mcpMaxRecipients = 50
+
+// splitMCPRecipientTokens splits a single or comma/whitespace-separated recipient string into
+// normalized lowercase agent handles (one leading '@' stripped). Blank input returns nil.
+// Control characters (other than whitespace separators \t/\r/\n), bare '@', handles > 64 bytes,
+// or non-blank strings that yield zero handles (e.g. ",") fail with 400 "<param> must be an agent handle".
+func splitMCPRecipientTokens(param, raw string) ([]string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return nil, nil
+	}
+	for _, r := range trimmed {
+		if unicode.IsControl(r) && !unicode.IsSpace(r) {
+			return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, param+" must be an agent handle", nil)
+		}
+	}
+	parts := strings.FieldsFunc(trimmed, func(r rune) bool {
+		return r == ',' || r == '，' || unicode.IsSpace(r)
+	})
+	if len(parts) == 0 {
+		return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, param+" must be an agent handle", nil)
+	}
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		h := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(p), "@"))
+		if !validMCPAgentHandle(h) {
+			return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, param+" must be an agent handle", nil)
+		}
+		out = append(out, h)
+	}
+	return out, nil
+}
+
+// parseMCPRecipientHandles validates and normalizes room_post / conversation_send explicit
+// recipients (to_agent string, to_agents array): comma/whitespace-separated values are split,
+// trimmed, stripped of one leading '@', lowercased and deduplicated into a canonical slice.
+// Malformed tokens, bare '@', non-whitespace control characters, handles > 64 bytes, or > 50
+// unique recipients are rejected with 400 before any DB access.
 func parseMCPRecipientHandles(toAgent string, toAgents []string) (string, []string, error) {
-	one, err := parseMCPAgentHandle("to_agent", toAgent)
+	merged := make([]string, 0, len(toAgents)+1)
+	seen := make(map[string]bool, len(toAgents)+1)
+	appendUnique := func(tokens []string) {
+		for _, tok := range tokens {
+			if !seen[tok] {
+				seen[tok] = true
+				merged = append(merged, tok)
+			}
+		}
+	}
+	oneTokens, err := splitMCPRecipientTokens("to_agent", toAgent)
 	if err != nil {
 		return "", nil, err
 	}
-	list := make([]string, 0, len(toAgents))
+	appendUnique(oneTokens)
 	for _, raw := range toAgents {
-		h, herr := parseMCPAgentHandle("to_agents", raw)
-		if herr != nil {
-			return "", nil, herr
+		tokens, terr := splitMCPRecipientTokens("to_agents", raw)
+		if terr != nil {
+			return "", nil, terr
 		}
-		if h != "" {
-			list = append(list, h)
-		}
+		appendUnique(tokens)
 	}
-	return one, list, nil
+	if len(merged) > mcpMaxRecipients {
+		return "", nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, fmt.Sprintf("to_agents must contain at most %d unique recipients", mcpMaxRecipients), nil)
+	}
+	if len(merged) == 0 {
+		return "", []string{}, nil
+	}
+	return strings.Join(merged, ","), merged, nil
 }
 
 // mcpToHumanMaxBytes bounds room_post's optional to_human human assignee (email or handle).

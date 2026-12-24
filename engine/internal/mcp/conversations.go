@@ -189,20 +189,22 @@ func (s *Server) announceHumanConversationRead(ctx context.Context, pc *domain.P
 // conversations share the exact read-cursor, addressing filter and unread-increment logic.
 func (s *Server) handleConversationRead(ctx context.Context, pc *domain.PrincipalContext, raw json.RawMessage) (any, error) {
 	var in struct {
-		ConversationID string `json:"conversation_id"`
-		Room           string `json:"room"`
-		ForAgent       string `json:"for_agent"`
-		Mention        string `json:"mention"`
-		Kind           string `json:"kind"`
-		OnlyOpen       bool   `json:"only_open"`
-		Unread         bool   `json:"unread"`
-		After          string `json:"after"`
-		Before         string `json:"before"`
-		MarkRead       bool   `json:"mark_read"`
-		Limit          *int   `json:"limit"`
-		Compact        bool   `json:"compact"`
-		Full           bool   `json:"full"`
-		MaxBodyChars   *int   `json:"max_body_chars"`
+		ConversationID string   `json:"conversation_id"`
+		Room           string   `json:"room"`
+		ForAgent       string   `json:"for_agent"`
+		Mention        string   `json:"mention"`
+		Kind           string   `json:"kind"`
+		OnlyOpen       bool     `json:"only_open"`
+		Unread         bool     `json:"unread"`
+		After          string   `json:"after"`
+		Before         string   `json:"before"`
+		MarkRead       bool     `json:"mark_read"`
+		Limit          *int     `json:"limit"`
+		Compact        bool     `json:"compact"`
+		Full           *bool    `json:"full"`
+		MaxBodyChars   *int     `json:"max_body_chars"`
+		IncludeRelays  bool     `json:"include_relays"`
+		MessageIDs     []string `json:"message_ids"`
 	}
 	if err := json.Unmarshal(raw, &in); err != nil {
 		return nil, err
@@ -225,7 +227,14 @@ func (s *Server) handleConversationRead(ctx context.Context, pc *domain.Principa
 	forwardMap := map[string]any{
 		"room": room, "for_agent": in.ForAgent, "mention": in.Mention,
 		"kind": in.Kind, "only_open": in.OnlyOpen, "unread": in.Unread, "after": in.After, "before": in.Before,
-		"mark_read": in.MarkRead, "limit": in.Limit, "compact": in.Compact, "full": in.Full, "max_body_chars": maxBody,
+		"mark_read": in.MarkRead, "limit": in.Limit, "compact": in.Compact, "max_body_chars": maxBody,
+		"include_relays": in.IncludeRelays,
+	}
+	if in.Full != nil {
+		forwardMap["full"] = *in.Full
+	}
+	if len(in.MessageIDs) > 0 {
+		forwardMap["message_ids"] = in.MessageIDs
 	}
 	if forAgent != "" {
 		forwardMap["reader"] = "agent:" + forAgent

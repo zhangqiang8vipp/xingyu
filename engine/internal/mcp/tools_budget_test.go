@@ -18,8 +18,8 @@ func TestCoreToolDescriptionsStayWithinTokenBudget(t *testing.T) {
 		coreCount++
 		descBytes += len(d.Description)
 	}
-	if coreCount != 11 {
-		t.Fatalf("core tool count = %d, want 11", coreCount)
+	if coreCount != 12 {
+		t.Fatalf("core tool count = %d, want 12", coreCount)
 	}
 	if descBytes > 6000 {
 		t.Fatalf("core tool descriptions = %d bytes, want <= 6000 (slim them or move detail to product-manual)", descBytes)

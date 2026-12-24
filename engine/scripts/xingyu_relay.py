@@ -33,6 +33,7 @@ import subprocess
 import sys
 import threading
 import time
+import uuid
 from typing import Any
 import urllib.error
 import urllib.request
@@ -56,6 +57,7 @@ _CHINESE_CHAR_RE = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\u3000-\
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import xingyu_sessions as xy_sess  # noqa: E402
 import xingyu_context_sync as xy_ctx  # noqa: E402
+import xingyu_adapters as xy_adapters  # noqa: E402
 import xingyu_rewind as xy_rewind  # noqa: E402
 import xingyu_stream as xy_stream  # noqa: E402
 
@@ -74,6 +76,7 @@ OFFICIAL_AGENTS = {
     "opencode": [r"D:\dev\npm\opencode.cmd"],
     "qwen": ["qwen"],
     "kimi": ["kimi"],
+    "codebuddy": ["codebuddy"],
     "hermes": ["hermes"],
     "openclaw": ["openclaw"],
 }
@@ -136,6 +139,10 @@ def resolve_node_exe() -> str:
 
 
 def resolve_agent_argv0(agent: str) -> list[str]:
+    if a == "codebuddy":
+        cb_bin = xy_adapters.find_codebuddy_cli()
+        if cb_bin:
+            return [cb_bin]
     argv = list(OFFICIAL_AGENTS.get(agent, [agent]))
     if agent == "claude-us" and len(argv) >= 2:
         override = os.environ.get("CLAUDE_US_CLI", "").strip()
@@ -380,6 +387,16 @@ def probe_agent(agent: str) -> tuple[bool, str]:
             return True, f"ready (wsl:{wsl_distro})"
         return False, "CLI not installed"
 
+    if a == "codebuddy":
+        cb_bin = xy_adapters.find_codebuddy_cli()
+        if not cb_bin:
+            return False, "codebuddy CLI not found (install WorkBuddy or set WORKBUDDY_CODEBUDDY_CLI)"
+        wb_cfg = xy_adapters.workbuddy_mcp_config_path()
+        if wb_cfg.is_file():
+            return True, f"ready ({wb_cfg.name} aligned)"
+        if (Path.home() / ".codebuddy").is_dir():
+            return True, "ready (~/.codebuddy; desktop mcp.json not found)"
+        return True, "ready (CLI found)"
     if a == "claude-us":
         cli_path = Path(os.environ.get("CLAUDE_US_CLI", "").strip() or CLAUDE_US_DEFAULT_CLI)
         if not cli_path.exists():
@@ -779,6 +796,15 @@ def build_official_cli_cmd(
             if fork_session:
                 cmd += ["--fork-session"]
         return cmd
+    if agent == "codebuddy":
+        return xy_adapters.build_codebuddy_dispatch_cmd(
+            prompt,
+            cli_path=base[0],
+            bg=False,
+            model=m,
+            channels=["server:xingyu"] if os.environ.get("CODEBUDDY_ENABLE_CHANNELS") == "1" else None,
+            print_mode=True,
+        )
     if agent == "hermes":
         if shutil.which("hermes"):
             return ["hermes", "chat", "-q", prompt, "--format", "stream-json"]
@@ -1122,24 +1148,54 @@ def send_heartbeat(
         resp.read()
 
 
-def mcp_call(url: str, pat: str, tool_name: str, arguments: dict) -> dict:
+def _is_retryable_mcp_error(exc: Exception) -> bool:
+    """判断 MCP 调用异常是否属于可退避重试的瞬态连接/后端抖动。"""
+    if isinstance(exc, urllib.error.HTTPError):
+        return exc.code in (429, 502, 503, 504)
+    if isinstance(exc, (urllib.error.URLError, TimeoutError, OSError)):
+        return True
+    msg = str(exc).upper()
+    return any(tok in msg for tok in ("HELPER_UNAVAILABLE", "DB UNAVAILABLE", "TEMPORARILY UNAVAILABLE", "BAD GATEWAY", "GATEWAY TIMEOUT"))
+
+
+def mcp_call(url: str, pat: str, tool_name: str, arguments: dict, max_attempts: int = 3) -> dict:
+    # 写操作（room_post / conversation_send）仅在携带幂等键 client_msg_id 时才对瞬态异常自动重试，防止重复发帖。
+    can_retry = tool_name not in ("room_post", "conversation_send") or bool(str(arguments.get("client_msg_id") or "").strip())
+    attempts = max(1, max_attempts) if can_retry else 1
     payload = {
         "jsonrpc": "2.0",
         "id": int(time.time() * 1000) % 1_000_000,
         "method": "tools/call",
         "params": {"name": tool_name, "arguments": arguments},
     }
-    req = urllib.request.Request(
-        url,
-        data=json.dumps(payload).encode("utf-8"),
-        headers={"Authorization": f"Bearer {pat}", "Content-Type": "application/json", "User-Agent": UA},
-        method="POST",
-    )
-    with urllib.request.urlopen(req, timeout=20) as resp:
-        data = json.loads(resp.read().decode("utf-8", "replace"))
-    if "error" in data:
-        raise RuntimeError(f"MCP error: {data['error']}")
-    return json.loads(data["result"]["content"][0]["text"])
+    body = json.dumps(payload).encode("utf-8")
+    last_exc: Exception | None = None
+    for attempt in range(attempts):
+        req = urllib.request.Request(
+            url,
+            data=body,
+            headers={"Authorization": f"Bearer {pat}", "Content-Type": "application/json", "User-Agent": UA},
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=20) as resp:
+                data = json.loads(resp.read().decode("utf-8", "replace"))
+            if "error" in data:
+                err = RuntimeError(f"MCP error: {data['error']}")
+                if attempt + 1 < attempts and _is_retryable_mcp_error(err):
+                    last_exc = err
+                    time.sleep(min(2.0 * (2 ** attempt), 8.0))
+                    continue
+                raise err
+            return json.loads(data["result"]["content"][0]["text"])
+        except Exception as exc:
+            last_exc = exc
+            if attempt + 1 < attempts and _is_retryable_mcp_error(exc):
+                time.sleep(min(2.0 * (2 ** attempt), 8.0))
+                continue
+            raise
+    assert last_exc is not None
+    raise last_exc
 
 
 def sanitize_slug(s: str) -> str:
@@ -1717,6 +1773,7 @@ def execute_dispatch(
         post_payload["turn_watermark"] = turn_wm
     if result.get("session_id"):
         post_payload["native_session_id"] = result["session_id"]
+    post_payload["client_msg_id"] = f"relay-{mid}-{uuid.uuid4().hex[:12]}"
 
     posted = mcp_call(url, pat, "room_post", post_payload)
     _auto_record_dispatch(

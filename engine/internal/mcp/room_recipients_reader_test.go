@@ -12,18 +12,37 @@ import (
 )
 
 func TestParseMCPRecipientHandles(t *testing.T) {
-	one, many, err := parseMCPRecipientHandles(" @Claude ", []string{"Codex", "@claude", "", "  ", "agy-app"})
+	one, many, err := parseMCPRecipientHandles(" @Claude, agy-app ", []string{"Codex, @claude", "", "  ", "workbuddy-app  doubao-app", "AGY-APP"})
 	if err != nil {
 		t.Fatalf("valid recipients rejected: %v", err)
 	}
-	if one != "claude" {
-		t.Fatalf("to_agent = %q, want claude", one)
+	wantList := []string{"claude", "agy-app", "codex", "workbuddy-app", "doubao-app"}
+	if one != strings.Join(wantList, ",") {
+		t.Fatalf("to_agent = %q, want %q", one, strings.Join(wantList, ","))
 	}
-	if len(many) != 3 || many[0] != "codex" || many[1] != "claude" || many[2] != "agy-app" {
-		t.Fatalf("to_agents = %#v, want [codex claude agy-app] (dedupe happens in resolveRoomRecipients)", many)
+	if len(many) != len(wantList) {
+		t.Fatalf("to_agents = %#v, want %#v", many, wantList)
+	}
+	for i := range wantList {
+		if many[i] != wantList[i] {
+			t.Fatalf("to_agents[%d] = %q, want %q (%#v)", i, many[i], wantList[i], many)
+		}
 	}
 	if one, many, err := parseMCPRecipientHandles("", nil); err != nil || one != "" || len(many) != 0 {
 		t.Fatalf("empty recipients = (%q, %#v, %v), want empty", one, many, err)
+	}
+	if _, _, err := parseMCPRecipientHandles(",", nil); err == nil {
+		t.Fatal("comma-only to_agent must be rejected")
+	}
+	if _, _, err := parseMCPRecipientHandles("", []string{"a\x01b"}); err == nil {
+		t.Fatal("control character in to_agents must be rejected")
+	}
+	tooMany := make([]string, mcpMaxRecipients+1)
+	for i := range tooMany {
+		tooMany[i] = "agent-" + strings.Repeat("x", i%3+1) + string(rune('a'+(i%26))) + string(rune('0'+(i/26)))
+	}
+	if _, _, err := parseMCPRecipientHandles("", tooMany); err == nil || !strings.Contains(err.Error(), "at most 50") {
+		t.Fatalf("too many recipients err = %v, want at most 50", err)
 	}
 }
 
@@ -36,13 +55,15 @@ func TestRoomPostRecipientHandleValidation(t *testing.T) {
 		args string
 		want string
 	}{
-		{"to_agent whitespace", `{"room":"r1","body":"hi","to_agent":"a b"}`, "to_agent must be an agent handle"},
+		{"to_agent control char", `{"room":"r1","body":"hi","to_agent":"a\u0001b"}`, "to_agent must be an agent handle"},
 		{"to_agent bare at", `{"room":"r1","body":"hi","to_agent":"@"}`, "to_agent must be an agent handle"},
+		{"to_agent comma only", `{"room":"r1","body":"hi","to_agent":" , , "}`, "to_agent must be an agent handle"},
 		{"to_agent overlong", `{"room":"r1","body":"hi","to_agent":"` + over + `"}`, "to_agent must be an agent handle"},
-		{"to_agents whitespace", `{"room":"r1","body":"hi","to_agents":["ok","a b"]}`, "to_agents must be an agent handle"},
+		{"to_agents control char", `{"room":"r1","body":"hi","to_agents":["ok","a\u0001b"]}`, "to_agents must be an agent handle"},
 		{"to_agents bare at", `{"room":"r1","body":"hi","to_agents":["@"]}`, "to_agents must be an agent handle"},
+		{"to_agents bare at after comma", `{"room":"r1","body":"hi","to_agents":["agy-app, @"]}`, "to_agents must be an agent handle"},
 		{"to_agents overlong", `{"room":"r1","body":"hi","to_agents":["` + over + `"]}`, "to_agents must be an agent handle"},
-		{"to_agent before to_agents", `{"room":"r1","body":"hi","to_agent":"a b","to_agents":["@"]}`, "to_agent must be an agent handle"},
+		{"to_agent before to_agents", `{"room":"r1","body":"hi","to_agent":"a\u0001b","to_agents":["@"]}`, "to_agent must be an agent handle"},
 	}
 	for _, tc := range cases {
 		resp := srv.Dispatch(context.Background(), pc, RPCRequest{JSONRPC: "2.0", ID: []byte("1"), Method: "tools/call", Params: []byte(`{"name":"room_post","arguments":` + tc.args + `}`)})
@@ -52,7 +73,7 @@ func TestRoomPostRecipientHandleValidation(t *testing.T) {
 	}
 	// conversation_send forwards to room_post, so it rejects bad recipients the same way.
 	for _, args := range []string{
-		`{"room":"r1","body":"hi","to_agent":"a b"}`,
+		`{"room":"r1","body":"hi","to_agent":"a\u0001b"}`,
 		`{"room":"r1","body":"hi","to_agents":["@"]}`,
 	} {
 		resp := srv.Dispatch(context.Background(), pc, RPCRequest{JSONRPC: "2.0", ID: []byte("1"), Method: "tools/call", Params: []byte(`{"name":"conversation_send","arguments":` + args + `}`)})
@@ -60,11 +81,17 @@ func TestRoomPostRecipientHandleValidation(t *testing.T) {
 			t.Errorf("conversation_send %s: got %+v, want agent handle 400", args, resp.Error)
 		}
 	}
-	// Valid handles (any case, optional @) pass validation and stop at the nil pool guard.
+	// Valid single, comma-separated, and whitespace-separated handles pass validation and stop at the nil pool guard.
 	for _, tool := range []string{"room_post", "conversation_send"} {
-		resp := srv.Dispatch(context.Background(), pc, RPCRequest{JSONRPC: "2.0", ID: []byte("1"), Method: "tools/call", Params: []byte(`{"name":"` + tool + `","arguments":{"room":"r1","body":"hi","to_agent":"@Claude","to_agents":["Codex"]}}`)})
-		if resp.Error == nil || !strings.Contains(resp.Error.Message, "db unavailable") {
-			t.Errorf("%s valid recipients: got %+v, want db unavailable", tool, resp.Error)
+		for _, args := range []string{
+			`{"room":"r1","body":"hi","to_agent":"@Claude","to_agents":["Codex"]}`,
+			`{"room":"r1","body":"hi","to_agent":"agy-app, workbuddy-app"}`,
+			`{"room":"r1","body":"hi","to_agents":["agy-app, workbuddy-app","doubao-app"]}`,
+		} {
+			resp := srv.Dispatch(context.Background(), pc, RPCRequest{JSONRPC: "2.0", ID: []byte("1"), Method: "tools/call", Params: []byte(`{"name":"` + tool + `","arguments":` + args + `}`)})
+			if resp.Error == nil || !strings.Contains(resp.Error.Message, "db unavailable") {
+				t.Errorf("%s %s valid recipients: got %+v, want db unavailable", tool, args, resp.Error)
+			}
 		}
 	}
 }
@@ -133,7 +160,7 @@ func TestRoomRecipientReaderDescriptions(t *testing.T) {
 	}
 	for _, p := range []string{
 		"explicit `reader` must be a cursor name",
-		"Optional `to_agent` (one handle) and `to_agents` (array of handles) follow the same rule",
+		"Optional `to_agent` (single or comma/whitespace-separated handles) and `to_agents` (array of handles, comma/whitespace-separated items allowed) are auto-split, trimmed, lowercased, and deduplicated",
 		"`to_agent` and `to_agents` follow the same handle rule and are lowercased",
 	} {
 		if !strings.Contains(productManualMarkdown, p) {

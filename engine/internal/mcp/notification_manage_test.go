@@ -16,11 +16,11 @@ func TestNotificationManageToolAdvertisedInRoomsToolset(t *testing.T) {
 	srv := NewServer(nil, nil, nil, nil, nil, nil, nil, nil)
 	pc := &domain.PrincipalContext{ToolProfiles: []string{"reader", "writer", "publisher", "admin"}}
 
-	// Stays opt-in: not part of the 11 default core tools.
+	// Stays opt-in: not part of the 12 default core tools.
 	def := srv.Dispatch(context.Background(), pc, RPCRequest{JSONRPC: "2.0", ID: []byte("1"), Method: "tools/list"})
 	coreTools := def.Result.(map[string]any)["tools"].([]ToolDef)
-	if len(coreTools) != 11 {
-		t.Fatalf("expected 11 default core tools, got %d", len(coreTools))
+	if len(coreTools) != 12 {
+		t.Fatalf("expected 12 default core tools, got %d", len(coreTools))
 	}
 	for _, td := range coreTools {
 		if td.Name == "notification_manage" {

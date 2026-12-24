@@ -6,7 +6,6 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -109,10 +108,13 @@ func (w *WebhookService) DeliverEvent(ctx context.Context, env domain.EventEnvel
 		return err
 	}
 
-	body, _ := json.Marshal(env)
 	ts := strconv.FormatInt(time.Now().UTC().Unix(), 10)
 
 	for _, h := range hooks {
+		body, merr := formatWebhookBody(h.url, env)
+		if merr != nil {
+			continue
+		}
 		sig := ComputeHMACSignature(h.secret, ts, body)
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, h.url, bytes.NewReader(body))
 		if err != nil {

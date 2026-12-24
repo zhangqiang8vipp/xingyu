@@ -16,8 +16,8 @@ func TestConversationSearchToolAdvertisedInRoomsToolset(t *testing.T) {
 	// Default core set stays at 11 and does not include conversation_search.
 	def := srv.Dispatch(context.Background(), pc, RPCRequest{JSONRPC: "2.0", ID: []byte("1"), Method: "tools/list"})
 	coreTools := def.Result.(map[string]any)["tools"].([]ToolDef)
-	if len(coreTools) != 11 {
-		t.Fatalf("expected 11 core tools, got %d", len(coreTools))
+	if len(coreTools) != 12 {
+		t.Fatalf("expected 12 core tools, got %d", len(coreTools))
 	}
 	for _, td := range coreTools {
 		if td.Name == "conversation_search" {
@@ -27,8 +27,8 @@ func TestConversationSearchToolAdvertisedInRoomsToolset(t *testing.T) {
 
 	resp := srv.Dispatch(WithToolset(context.Background(), "rooms"), pc, RPCRequest{JSONRPC: "2.0", ID: []byte("2"), Method: "tools/list"})
 	tools := resp.Result.(map[string]any)["tools"].([]ToolDef)
-	if len(tools) != 6 {
-		t.Fatalf("expected 6 rooms toolset tools, got %d", len(tools))
+	if len(tools) != 7 {
+		t.Fatalf("expected 7 rooms toolset tools, got %d", len(tools))
 	}
 	var search *ToolDef
 	for i := range tools {
