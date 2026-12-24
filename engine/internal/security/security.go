@@ -77,7 +77,28 @@ func SHA256Bytes(b []byte) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// IsBlockedIP returns true for loopback, private, link-local, multicast, or unspecified IPs.
+// blockedIPPrefixes covers special-purpose ranges that netip's semantic predicates do not
+// classify as private/loopback: "this network", CGNAT (shared with cloud metadata endpoints on
+// some providers), IETF protocol assignments (incl. 192.0.0.0/24 and NAT64 discovery), benchmark
+// networks, 6to4 relay anycast, reserved/broadcast space, documentation ranges, discard-only,
+// Teredo, NAT64 (both well-known and local-use), and deprecated 6to4.
+var blockedIPPrefixes = []netip.Prefix{
+	netip.MustParsePrefix("0.0.0.0/8"),
+	netip.MustParsePrefix("100.64.0.0/10"),
+	netip.MustParsePrefix("192.0.0.0/24"),
+	netip.MustParsePrefix("192.88.99.0/24"),
+	netip.MustParsePrefix("198.18.0.0/15"),
+	netip.MustParsePrefix("240.0.0.0/4"),
+	netip.MustParsePrefix("100::/64"),
+	netip.MustParsePrefix("2001::/32"),
+	netip.MustParsePrefix("2001:db8::/32"),
+	netip.MustParsePrefix("2002::/16"),
+	netip.MustParsePrefix("64:ff9b::/96"),
+	netip.MustParsePrefix("64:ff9b:1::/48"),
+}
+
+// IsBlockedIP returns true for loopback, private, link-local, multicast, unspecified, and other
+// special-purpose IP ranges that must never be reachable from server-side outbound requests.
 func IsBlockedIP(ip net.IP) bool {
 	if ip == nil {
 		return true
@@ -87,13 +108,21 @@ func IsBlockedIP(ip net.IP) bool {
 		return true
 	}
 	addr = addr.Unmap()
-	return addr.IsLoopback() ||
+	if addr.IsLoopback() ||
 		addr.IsPrivate() ||
 		addr.IsLinkLocalUnicast() ||
 		addr.IsLinkLocalMulticast() ||
 		addr.IsMulticast() ||
 		addr.IsUnspecified() ||
-		addr.IsInterfaceLocalMulticast()
+		addr.IsInterfaceLocalMulticast() {
+		return true
+	}
+	for _, p := range blockedIPPrefixes {
+		if p.Contains(addr) {
+			return true
+		}
+	}
+	return false
 }
 
 // ValidateExternalURL checks scheme and host before making outbound requests.
@@ -106,11 +135,20 @@ func ValidateExternalURL(rawURL string) (*url.URL, error) {
 		return nil, domain.NewError(http.StatusUnprocessableEntity, domain.ErrSSRFBlocked, "only http/https URLs are allowed", nil)
 	}
 	host := u.Hostname()
-	if host == "" || strings.EqualFold(host, "localhost") || strings.HasSuffix(strings.ToLower(host), ".local") {
+	normHost := strings.TrimSuffix(strings.ToLower(host), ".")
+	if normHost == "" || normHost == "localhost" ||
+		strings.HasSuffix(normHost, ".localhost") ||
+		strings.HasSuffix(normHost, ".local") ||
+		strings.HasSuffix(normHost, ".internal") {
 		return nil, domain.NewError(http.StatusUnprocessableEntity, domain.ErrSSRFBlocked, "local hostnames are blocked", nil)
 	}
 	if ip := net.ParseIP(host); ip != nil {
 		if IsBlockedIP(ip) {
+			return nil, domain.NewError(http.StatusUnprocessableEntity, domain.ErrSSRFBlocked, "private or loopback IP is blocked", nil)
+		}
+	} else if addr, err := netip.ParseAddr(host); err == nil {
+		// IPv6 literals with a zone (e.g. [fe80::1%25eth0]); zones are never valid for remote hosts.
+		if addr.Zone() != "" || IsBlockedIP(net.IP(addr.WithZone("").AsSlice())) {
 			return nil, domain.NewError(http.StatusUnprocessableEntity, domain.ErrSSRFBlocked, "private or loopback IP is blocked", nil)
 		}
 	} else if ip, ok := parseLegacyIPv4(host); ok && IsBlockedIP(ip) {
@@ -202,12 +240,29 @@ func NewSSRFSafeClient(timeout time.Duration) *http.Client {
 			if len(ips) == 0 {
 				return nil, domain.NewError(http.StatusUnprocessableEntity, domain.ErrSSRFBlocked, "host resolved to no IPs", nil)
 			}
+			// Validate every resolved address before dialing any of them so a hostname with mixed
+			// public/private answers can never be used to reach an internal target.
 			for _, ipAddr := range ips {
 				if IsBlockedIP(ipAddr.IP) {
 					return nil, domain.NewError(http.StatusUnprocessableEntity, domain.ErrSSRFBlocked, "blocked SSRF target IP", nil)
 				}
 			}
-			return dialer.DialContext(ctx, network, net.JoinHostPort(ips[0].IP.String(), port))
+			// Dial the already-validated IPs in resolver order; never re-resolve here.
+			var lastErr error
+			for _, ipAddr := range ips {
+				conn, err := dialer.DialContext(ctx, network, net.JoinHostPort(ipAddr.IP.String(), port))
+				if err == nil {
+					return conn, nil
+				}
+				lastErr = err
+				if ctx.Err() != nil {
+					break
+				}
+			}
+			if lastErr == nil {
+				lastErr = domain.NewError(http.StatusUnprocessableEntity, domain.ErrSSRFBlocked, "host resolved to no IPs", nil)
+			}
+			return nil, lastErr
 		},
 	}
 	return &http.Client{
