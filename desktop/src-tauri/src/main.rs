@@ -126,8 +126,6 @@ struct Inner {
     clis: Option<Vec<CliDto>>,
     local_models: serde_json::Value,
     default_models: serde_json::Value,
-    clis_at: Option<Instant>,
-    probing: bool,
     autostart: Option<bool>,
     started: Option<Instant>,
 }
@@ -803,12 +801,14 @@ fn open_studio_view(view: String) -> Result<String, String> {
 
 fn probe_clis() -> (Vec<CliDto>, serde_json::Value, serde_json::Value) {
     let empty_obj = serde_json::json!({});
-    let (py, args) = match resolve_script("agents") {
+    let (py, mut args) = match resolve_script("agents") {
         Ok(v) => v,
         Err(e) => {
             return (vec![CliDto { name: "probe".into(), ok: false, note: e }], empty_obj.clone(), empty_obj);
         }
     };
+    // 桌面端只做轻量本地探测：禁止调用 wsl.exe，避免 45 秒/手动刷新时把 WSL 虚拟机拉起来吃掉约 1 GB 内存。
+    args.push("--no-wsl".into());
     let mut cmd = Command::new(&py);
     cmd.args(&args)
         .stdin(Stdio::null())
@@ -1843,34 +1843,11 @@ fn pick_folder(initial: Option<String>) -> Option<String> {
 
 #[tauri::command]
 fn get_state(state: State<'_, AppState>) -> StateDto {
-    // 刷新子进程状态 + 判断是否需要后台重探 CLI（绝不阻塞本命令）
-    let need_probe = {
-        let mut inner = state.0.lock().unwrap();
-        let _ = child_running(&mut inner);
-        let stale = inner
-            .clis_at
-            .map(|t| t.elapsed().as_secs() > 45)
-            .unwrap_or(true);
-        if (inner.clis.is_none() || stale) && !inner.probing {
-            inner.probing = true;
-            true
-        } else {
-            false
-        }
-    };
-    if need_probe {
-        let arc = state.0.clone();
-        std::thread::spawn(move || {
-            let (clis, local_models, default_models) = probe_clis();
-            if let Ok(mut inner) = arc.lock() {
-                inner.clis = Some(clis);
-                inner.local_models = local_models;
-                inner.default_models = default_models;
-                inner.clis_at = Some(Instant::now());
-                inner.probing = false;
-            }
-        });
-    }
+    // 每次轮询只刷新子进程状态；CLI 探测只在启动时和用户手动“重新探测”时执行，
+    // 不再按 45 秒过期自动重探（否则 15 秒 UI 轮询会反复拉起 Python/WSL 探测进程）。
+    let mut inner = state.0.lock().unwrap();
+    let _ = child_running(&mut inner);
+    drop(inner);
 
     let cfg = read_config();
     let (runner, engine_ready) = describe_runner();
@@ -1937,8 +1914,6 @@ fn refresh_clis(state: State<'_, AppState>) -> Vec<CliDto> {
         inner.clis = Some(clis.clone());
         inner.local_models = local_models;
         inner.default_models = default_models;
-        inner.clis_at = Some(Instant::now());
-        inner.probing = false;
     }
     clis
 }
@@ -2114,8 +2089,6 @@ fn main() {
         clis: None,
         local_models: serde_json::json!({}),
         default_models: serde_json::json!({}),
-        clis_at: None,
-        probing: false,
         autostart: None,
         started: None,
     })));
@@ -2168,21 +2141,18 @@ fn main() {
                 }
             }
 
-            // 启动时：缓存开机自启状态 + 立即探测本机 CLI 与真实模型 + 自动拉起 relay
+            // 启动时：缓存开机自启状态 + 轻量探测本机 CLI/模型（--no-wsl）+ 自动拉起 relay
             let st = state_for_setup.clone();
             std::thread::spawn(move || {
                 let enabled = autostart_enabled();
                 if let Ok(mut inner) = st.0.lock() {
                     inner.autostart = Some(enabled);
-                    inner.probing = true;
                 }
                 let (clis, local_models, default_models) = probe_clis();
                 if let Ok(mut inner) = st.0.lock() {
                     inner.clis = Some(clis);
                     inner.local_models = local_models;
                     inner.default_models = default_models;
-                    inner.clis_at = Some(Instant::now());
-                    inner.probing = false;
                 }
                 if let Err(e) = spawn_relay(&st) {
                     push_log(&st.0, format!("[node] 自动启动跳过：{e}"));

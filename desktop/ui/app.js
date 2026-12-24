@@ -197,11 +197,7 @@
 
     async refreshNative() {
       try {
-        let st = await Bridge.getState();
-        if (Bridge.isDesktop() && !Bridge.isDemoMode() && (!Array.isArray(st.clis) || !st.clis.length)) {
-          await Bridge.refreshClis().catch(() => null);
-          st = await Bridge.getState();
-        }
+        const st = await Bridge.getState();
         App.localState = st;
         if (root.XYIcons && typeof root.XYIcons.setRealModels === "function") {
           root.XYIcons.setRealModels(st.local_models, st.default_models, Bridge.isDesktop() && !Bridge.isDemoMode());

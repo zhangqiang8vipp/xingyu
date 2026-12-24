@@ -391,7 +391,7 @@ def detect_local_models(cfg: dict | None = None) -> dict[str, list[str]]:
 
 def cmd_agents(args: argparse.Namespace) -> int:
     cfg = load_config()
-    active, report = xy_relay.probe_available_agents(None)
+    active, report = xy_relay.probe_available_agents(None, skip_wsl=bool(getattr(args, "no_wsl", False)))
     custom = xy_relay.load_custom_agents()
     print(json.dumps({
         "custom_registry_path": str(xy_relay.CUSTOM_AGENTS_PATH),
@@ -1354,6 +1354,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_up.set_defaults(func=cmd_up)
 
     p_ag = sub.add_parser("agents", help="List all built-in + ~/.xingyu/agents.json pluggable CLI adapters and their live probe status")
+    p_ag.add_argument("--no-wsl", action="store_true", help="Skip wsl.exe probes so Windows UI polling does not wake the WSL VM")
     p_ag.set_defaults(func=cmd_agents)
 
     p_st = sub.add_parser("status", help="Show local CLI probe + cloud War Room overview")

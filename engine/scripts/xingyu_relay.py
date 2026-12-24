@@ -370,8 +370,12 @@ def is_acp_agent(agent: str) -> bool:
     return proto == "acp"
 
 
-def probe_agent(agent: str) -> tuple[bool, str]:
-    """Dynamically check whether a native or custom pluggable CLI is actually installed and ready."""
+def probe_agent(agent: str, *, skip_wsl: bool = False) -> tuple[bool, str]:
+    """Dynamically check whether a native or custom pluggable CLI is actually installed and ready.
+
+    When ``skip_wsl`` is true, Windows-side lightweight probes never spawn ``wsl.exe``;
+    WSL-only agents are reported as skipped so frequent UI polls cannot wake the WSL VM.
+    """
     a = agent.strip().lower()
     custom = load_custom_agents()
     if a in custom:
@@ -393,6 +397,8 @@ def probe_agent(agent: str) -> tuple[bool, str]:
     if a == "hermes":
         if shutil.which("hermes"):
             return True, "ready"
+        if skip_wsl:
+            return False, "CLI not installed (WSL probe skipped)"
         wsl_distro = _detect_wsl_hermes()
         if wsl_distro:
             return True, f"ready (wsl:{wsl_distro})"
@@ -400,6 +406,8 @@ def probe_agent(agent: str) -> tuple[bool, str]:
     if a == "openclaw":
         if shutil.which("openclaw"):
             return True, "ready"
+        if skip_wsl:
+            return False, "CLI not installed (WSL probe skipped)"
         wsl_distro = _detect_wsl_openclaw()
         if wsl_distro:
             return True, f"ready (wsl:{wsl_distro})"
@@ -471,7 +479,12 @@ def probe_agent(agent: str) -> tuple[bool, str]:
     return True, "ready"
 
 
-def probe_available_agents(requested: list[str] | None = None, *, skip_probe: bool = False) -> tuple[list[str], dict[str, str]]:
+def probe_available_agents(
+    requested: list[str] | None = None,
+    *,
+    skip_probe: bool = False,
+    skip_wsl: bool = False,
+) -> tuple[list[str], dict[str, str]]:
     """Return (active_agents, status_map) dynamically across built-in + ~/.xingyu/agents.json adapters."""
     all_known = list(OFFICIAL_AGENTS.keys())
     for k in load_custom_agents().keys():
@@ -483,7 +496,7 @@ def probe_available_agents(requested: list[str] | None = None, *, skip_probe: bo
     active: list[str] = []
     report: dict[str, str] = {}
     for a in candidates:
-        ok, reason = probe_agent(a)
+        ok, reason = probe_agent(a, skip_wsl=True) if skip_wsl else probe_agent(a)
         report[a] = reason
         if ok:
             active.append(a)
