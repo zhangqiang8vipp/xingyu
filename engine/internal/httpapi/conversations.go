@@ -51,6 +51,8 @@ func (r *Router) tenantReadOK(w http.ResponseWriter, pc *domain.PrincipalContext
 // listAgents merges declared agent profiles, live relay registrations and historical
 // message senders so the Agent 台 can show the caller's own agents and the rest of the
 // organization's agents (workspace-visible profiles owned by other members + shared relay nodes).
+// Profiles and relays go through loadMergedAgentsAndRelays with listAgentsLoadLimits so both
+// streams are capped by a probe row and report truncation instead of reading the whole tenant.
 func (r *Router) listAgents(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
 	if !r.tenantReadOK(w, pc, "knowledge:read") {
 		return
@@ -63,7 +65,10 @@ func (r *Router) listAgents(w http.ResponseWriter, req *http.Request, pc *domain
 		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "scope must be all, mine, or org", nil))
 		return
 	}
-	myID := strings.ToLower(pc.EffectiveUserID().String())
+	if r.svc.AppPool == nil {
+		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusServiceUnavailable, domain.ErrInternal, "db unavailable", nil))
+		return
+	}
 	byHandle := map[string]*agentProfileRow{}
 	order := make([]string, 0)
 	put := func(row *agentProfileRow) *agentProfileRow {
@@ -78,92 +83,17 @@ func (r *Router) listAgents(w http.ResponseWriter, req *http.Request, pc *domain
 		order = append(order, key)
 		return row
 	}
+	profilesTruncated := false
+	relaysTruncated := false
 	err := r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
-		q, err := tx.Query(req.Context(), `
-			SELECT a.id, a.handle, a.display_name, a.avatar_url, a.runtime_kind, a.capabilities, a.visibility, a.status,
-			       COALESCE(a.owner_principal_id::text, ''), COALESCE(p.display_name, '')
-			FROM agent_profiles a
-			LEFT JOIN principals p ON p.id = a.owner_principal_id
-			WHERE a.tenant_id = $1 AND a.status = 'active'
-			  AND (a.visibility = 'workspace' OR a.owner_principal_id IS NULL OR LOWER(a.owner_principal_id::text) = $2)
-			ORDER BY a.display_name, a.handle
-		`, pc.TenantID, myID)
+		agents, _, profilesCut, relaysCut, err := r.loadMergedAgentsAndRelays(req.Context(), tx, pc, listAgentsLoadLimits)
 		if err != nil {
 			return err
 		}
-		for q.Next() {
-			var a agentProfileRow
-			var caps []byte
-			if err := q.Scan(&a.ID, &a.Handle, &a.DisplayName, &a.AvatarURL, &a.RuntimeKind, &caps, &a.Visibility, &a.Status, &a.OwnerPrincipalID, &a.OwnerName); err != nil {
-				q.Close()
-				return err
-			}
-			_ = json.Unmarshal(caps, &a.Capabilities)
-			a.Source = "profile"
-			if a.OwnerPrincipalID != "" && strings.EqualFold(a.OwnerPrincipalID, myID) {
-				a.Scope = "mine"
-			} else {
-				a.Scope = "org"
-			}
-			put(&a)
-		}
-		q.Close()
-		if err := q.Err(); err != nil {
-			return err
-		}
-
-		nq, err := tx.Query(req.Context(), `
-			SELECT node_id, agents, rooms, status, last_seen_at
-			FROM agent_relay_nodes
-			WHERE tenant_id = $1
-			ORDER BY last_seen_at DESC
-		`, pc.TenantID)
-		if err != nil {
-			return err
-		}
-		type nodeAg struct {
-			nodeID string
-			agents []string
-			rooms  []string
-			online bool
-			seen   time.Time
-		}
-		nodes := make([]nodeAg, 0)
-		for nq.Next() {
-			var n nodeAg
-			var status string
-			if err := nq.Scan(&n.nodeID, &n.agents, &n.rooms, &status, &n.seen); err != nil {
-				nq.Close()
-				return err
-			}
-			n.online = status == "online" && time.Since(n.seen) < 5*time.Minute
-			nodes = append(nodes, n)
-		}
-		nq.Close()
-		if err := nq.Err(); err != nil {
-			return err
-		}
-		for _, n := range nodes {
-			for _, raw := range n.agents {
-				h := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(raw), "@"))
-				if h == "" {
-					continue
-				}
-				key := strings.ToLower(h)
-				row, ok := byHandle[key]
-				if !ok {
-					row = put(&agentProfileRow{
-						Handle: h, DisplayName: h, RuntimeKind: "relay",
-						Visibility: "workspace", Status: "active", Source: "relay",
-					})
-				}
-				row.Online = row.Online || n.online
-				row.Nodes = appendUnique(row.Nodes, n.nodeID)
-				row.Rooms = appendUnique(row.Rooms, n.rooms...)
-				if n.online {
-					row.LastSeenAt = n.seen.UTC().Format(time.RFC3339)
-				}
-			}
+		profilesTruncated = profilesCut
+		relaysTruncated = relaysCut
+		for _, a := range agents {
+			put(a)
 		}
 
 		hq, err := tx.Query(req.Context(), `
@@ -225,10 +155,12 @@ func (r *Router) listAgents(w http.ResponseWriter, req *http.Request, pc *domain
 		return strings.ToLower(out[i].DisplayName) < strings.ToLower(out[j].DisplayName)
 	})
 	domain.WriteJSON(w, http.StatusOK, map[string]any{
-		"data":   out,
-		"total":  len(out),
-		"counts": counts,
-		"scope":  scopeFilter,
+		"data":               out,
+		"total":              len(out),
+		"counts":             counts,
+		"scope":              scopeFilter,
+		"profiles_truncated": profilesTruncated,
+		"relays_truncated":   relaysTruncated,
 	})
 }
 
@@ -3481,11 +3413,12 @@ func (r *Router) addConversationMembers(w http.ResponseWriter, req *http.Request
 		domain.WriteError(w, pc.RequestID, err)
 		return
 	}
+	membersPayload := make([]map[string]any, 0, len(clean))
+	for _, m := range clean {
+		membersPayload = append(membersPayload, map[string]any{"member_type": m.Type, "member_id": m.ID, "role": "member"})
+	}
+	r.broadcastConversationEvent(req.Context(), pc.TenantID, convID, "conversation.member", conversationMemberPayload(convID, "added", membersPayload, pc.EffectiveUserID()))
 	if r.svc.SSE != nil {
-		membersPayload := make([]map[string]any, 0, len(clean))
-		for _, m := range clean {
-			membersPayload = append(membersPayload, map[string]any{"member_type": m.Type, "member_id": m.ID, "role": "member"})
-		}
 		r.broadcastConversationEvent(req.Context(), pc.TenantID, convID, "conversation.updated", map[string]any{
 			"conversation_id": convID.String(),
 			"added_members":   membersPayload,
@@ -3559,9 +3492,11 @@ func (r *Router) removeConversationMember(w http.ResponseWriter, req *http.Reque
 		domain.WriteError(w, pc.RequestID, err)
 		return
 	}
+	removedMember := map[string]any{"member_type": typ, "member_id": memberID}
+	r.broadcastConversationEventToRecipients(req.Context(), pc.TenantID, convID, "conversation.member", conversationMemberPayload(convID, "removed", []map[string]any{removedMember}, pc.EffectiveUserID()), recipients)
 	r.broadcastConversationEventToRecipients(req.Context(), pc.TenantID, convID, "conversation.updated", map[string]any{
 		"conversation_id": convID.String(),
-		"removed_member":  map[string]any{"member_type": typ, "member_id": memberID},
+		"removed_member":  removedMember,
 	}, recipients)
 	domain.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "removed": memberID})
 }
@@ -4240,6 +4175,7 @@ func (r *Router) leaveConversation(w http.ResponseWriter, req *http.Request, pc 
 		domain.WriteError(w, pc.RequestID, err)
 		return
 	}
+	r.broadcastConversationEventToRecipients(req.Context(), pc.TenantID, convID, "conversation.member", conversationMemberPayload(convID, "left", []map[string]any{{"member_type": "human", "member_id": actor}}, pc.EffectiveUserID()), recipients)
 	r.broadcastConversationEventToRecipients(req.Context(), pc.TenantID, convID, "conversation.updated", map[string]any{
 		"conversation_id": convID.String(),
 		"left":            true,

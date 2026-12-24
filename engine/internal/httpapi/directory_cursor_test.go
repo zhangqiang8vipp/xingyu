@@ -163,7 +163,7 @@ func TestHumanDirectoryCursorWireGuard(t *testing.T) {
 		want   int
 	}{
 		{`parseHumanDirectoryCursor(req.URL.Query().Get("cursor"))`, 1},
-		{`"next_cursor":   humansNextCursor`, 1},
+		{`"next_cursor":             humansNextCursor`, 1},
 		{"humanPage.humans, humanPage.hasMore, humanPage.nextCursor", 1},
 	} {
 		if got := strings.Count(ctext, check.needle); got != check.want {

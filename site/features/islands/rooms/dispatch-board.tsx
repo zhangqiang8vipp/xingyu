@@ -13,6 +13,7 @@ type BoardCard = {
   assignee?: string;
   title: string;
   host: string;
+  offline?: boolean;
   session?: string;
   model?: string;
   ago: string;
@@ -99,16 +100,22 @@ export default function DispatchBoard({ data, fleet, zh, t, onOpenAgent }: Props
 
     for (const ag of fleet) {
       const { lastUser, lastAgent } = lastOf(ag.agent);
+      const offline = ag.state === "offline";
+      const taskTitle = ag.openQuestion?.body
+        ? preview(ag.openQuestion.body, 90)
+        : lastUser || lastAgent || ag.activeTitle || "";
+      // 离线只是设备状态，不应盖住真正的任务标题/最后进展。
       const title =
-        ag.openQuestion?.body
-          ? preview(ag.openQuestion.body, 90)
-          : ag.currentHeadline || ag.activeTitle || lastAgent || t("等待新的派单", "Waiting for a task");
+        !offline && ag.currentHeadline
+          ? ag.currentHeadline
+          : taskTitle || t("等待新的派单", "Waiting for a task");
       const card: BoardCard = {
         key: `agent:${ag.agent}`,
         kind: "agent",
         agent: ag.agent,
         title,
         host: ag.primaryNode || ag.devices[0]?.nodeId || "",
+        offline,
         session: ag.activeSession,
         model: ag.latestModel,
         ago: ag.liveStream
@@ -253,6 +260,11 @@ export default function DispatchBoard({ data, fleet, zh, t, onOpenAgent }: Props
                         </strong>
                         {card.kind === "human" && card.agent && (
                           <small className="rm-dispatch-from">@{card.agent}</small>
+                        )}
+                        {card.kind === "agent" && card.offline && (
+                          <span className="rm-dispatch-offline" title={t("当前设备离线", "Device offline")}>
+                            {t("离线", "Offline")}
+                          </span>
                         )}
                         {card.kind === "agent" && card.host && (
                           <span className="rm-dispatch-host">{card.host}</span>

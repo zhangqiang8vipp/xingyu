@@ -92,6 +92,27 @@ func validateRoomJSONBody(raw json.RawMessage) error {
 	return err
 }
 
+// roomListLooseScanSQL lists the distinct room names in a tenant without walking
+// every message index entry: each recursive step asks the (tenant_id, room)
+// portion of idx_agent_room_msg_room_created for the smallest room greater than
+// the previous one, so the work scales with the number of rooms, not messages.
+const roomListLooseScanSQL = `
+	WITH RECURSIVE room_list AS (
+		SELECT MIN(room) AS room
+		FROM agent_room_messages
+		WHERE tenant_id = $1
+		UNION ALL
+		SELECT (
+			SELECT MIN(m.room)
+			FROM agent_room_messages m
+			WHERE m.tenant_id = $1 AND m.room > room_list.room
+		)
+		FROM room_list
+		WHERE room_list.room IS NOT NULL
+	)
+	SELECT COALESCE(ARRAY(SELECT room FROM room_list WHERE room IS NOT NULL ORDER BY room), ARRAY[]::text[])
+`
+
 // roomActivity 汇总已离线项目和在线项目的近期动态。读路径与 MCP 的单房间领取操作分离。
 // 支持 before=<message id> 向更早消息游标分页，并返回当前用户每个房间的阅读游标与未读数。
 func (r *Router) roomActivity(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
@@ -119,9 +140,7 @@ func (r *Router) roomActivity(w http.ResponseWriter, req *http.Request, pc *doma
 	hasMore := false
 	nextCursor := ""
 	err = r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
-		if err := tx.QueryRow(req.Context(), `
-			SELECT ARRAY(SELECT DISTINCT room FROM agent_room_messages WHERE tenant_id = $1 ORDER BY room)
-		`, pc.TenantID).Scan(&rooms); err != nil {
+		if err := tx.QueryRow(req.Context(), roomListLooseScanSQL, pc.TenantID).Scan(&rooms); err != nil {
 			return err
 		}
 		where := []string{

@@ -98,9 +98,12 @@ func tenantMemberMatchesQuery(v tenantMemberView, q string) bool {
 		strings.Contains(strings.ToLower(v.PrincipalID.String()), q)
 }
 
-// tenantMemberListSQL returns every principal connected to the tenant (via credentials, ACL
-// grants, organization membership, or an explicit tenant_members row), with its implicit base
-// role and any explicit override. $1 = tenant_id.
+// tenantMemberListSQL builds every principal connected to the tenant (via credentials, ACL
+// grants, organization membership, or an explicit tenant_members row) with its implicit base
+// role, any explicit override, and the effective role used for ordering (owner 4, admin 3,
+// member 2, readonly 1, other 0, mirroring auth.TenantRoleRank). $1 = tenant_id, $2 = escaped
+// ILIKE pattern ('' disables the q filter). The final CTE visible applies the q filter so
+// callers append COUNT and keyset page queries against it.
 const tenantMemberListSQL = `
 WITH base AS (
 	SELECT c.principal_id AS pid, 'owner' AS role, 1 AS prio, 0 AS rk
@@ -163,17 +166,61 @@ people AS (
 	SELECT pid FROM best
 	UNION
 	SELECT tm.principal_id AS pid FROM tenant_members tm WHERE tm.tenant_id = $1
+),
+members AS (
+	SELECT p.id,
+	       p.display_name,
+	       COALESCE(p.email, '') AS email,
+	       COALESCE(p.handle, '') AS handle,
+	       COALESCE(b.base_role, '') AS base_role,
+	       COALESCE(tm.role, '') AS override_role,
+	       COALESCE(tm.status, '') AS override_status,
+	       tm.created_at,
+	       tm.updated_at,
+	       CASE
+	         WHEN BTRIM(COALESCE(tm.role, '')) = '' THEN
+	           CASE LOWER(BTRIM(COALESCE(b.base_role, '')))
+	             WHEN 'owner' THEN 'owner'
+	             WHEN 'admin' THEN 'admin'
+	             WHEN 'member' THEN 'member'
+	             WHEN 'editor' THEN 'member'
+	             WHEN 'publisher' THEN 'member'
+	             WHEN 'commenter' THEN 'member'
+	             WHEN 'readonly' THEN 'readonly'
+	             WHEN 'viewer' THEN 'readonly'
+	             ELSE ''
+	           END
+	         ELSE
+	           CASE LOWER(BTRIM(tm.role))
+	             WHEN 'owner' THEN 'owner'
+	             WHEN 'admin' THEN 'admin'
+	             WHEN 'readonly' THEN 'readonly'
+	             WHEN 'viewer' THEN 'readonly'
+	             ELSE 'member'
+	           END
+	       END AS effective_role
+	FROM people
+	JOIN principals p ON p.id = people.pid
+	LEFT JOIN best b ON b.pid = people.pid
+	LEFT JOIN tenant_members tm ON tm.tenant_id = $1 AND tm.principal_id = people.pid
+),
+visible AS (
+	SELECT m.*,
+	       CASE m.effective_role
+	         WHEN 'owner' THEN 4
+	         WHEN 'admin' THEN 3
+	         WHEN 'member' THEN 2
+	         WHEN 'readonly' THEN 1
+	         ELSE 0
+	       END AS role_rank
+	FROM members m
+	WHERE $2 = ''
+	   OR m.display_name ILIKE $2 ESCAPE '\'
+	   OR m.email ILIKE $2 ESCAPE '\'
+	   OR m.handle ILIKE $2 ESCAPE '\'
+	   OR m.id::text ILIKE $2 ESCAPE '\'
 )
-SELECT p.id, p.display_name, COALESCE(p.email, ''), COALESCE(p.handle, ''),
-       COALESCE(b.base_role, ''),
-       COALESCE(tm.role, ''), COALESCE(tm.status, ''),
-       tm.created_at, tm.updated_at
-FROM people
-JOIN principals p ON p.id = people.pid
-LEFT JOIN best b ON b.pid = people.pid
-LEFT JOIN tenant_members tm ON tm.tenant_id = $1 AND tm.principal_id = people.pid
 `
-
 // listTenantMembers serves GET /api/v1/tenant/members (admin:manage only).
 func (r *Router) listTenantMembers(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
 	w.Header().Set("Cache-Control", "no-store")
@@ -190,48 +237,31 @@ func (r *Router) listTenantMembers(w http.ResponseWriter, req *http.Request, pc 
 		domain.WriteError(w, pc.RequestID, qerr)
 		return
 	}
-	if r.svc.AdminPool == nil {
-		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusServiceUnavailable, domain.ErrInternal, "db unavailable", nil))
-		return
-	}
-	rows, err := r.svc.AdminPool.Query(req.Context(), tenantMemberListSQL, pc.TenantID)
+	limit, err := parseBoundedLimit(req.URL.Query().Get("limit"), tenantMemberListDefaultLimit, tenantMemberListMaxLimit)
 	if err != nil {
 		domain.WriteError(w, pc.RequestID, err)
 		return
 	}
-	defer rows.Close()
-	views := make([]tenantMemberView, 0)
-	for rows.Next() {
-		var (
-			v                                tenantMemberView
-			baseRole, overrideRole, ovStatus string
-			createdAt, updatedAt             *time.Time
-		)
-		if err := rows.Scan(&v.PrincipalID, &v.DisplayName, &v.Email, &v.Handle, &baseRole, &overrideRole, &ovStatus, &createdAt, &updatedAt); err != nil {
-			domain.WriteError(w, pc.RequestID, err)
-			return
-		}
-		role, status := applyTenantMemberOverride(baseRole, overrideRole, ovStatus)
-		v.Role = role
-		v.BaseRole = auth.NormalizeTenantRole(baseRole)
-		v.Override = strings.TrimSpace(overrideRole) != ""
-		v.Status = status
-		v.Scopes = tenantMemberViewScopes(role, status)
-		if v.Override {
-			v.CreatedAt = createdAt
-			v.UpdatedAt = updatedAt
-		}
-		if !tenantMemberMatchesQuery(v, q) {
-			continue
-		}
-		views = append(views, v)
-	}
-	if err := rows.Err(); err != nil {
+	cursor, err := parseTenantMemberListCursor(req.URL.Query().Get("cursor"))
+	if err != nil {
 		domain.WriteError(w, pc.RequestID, err)
 		return
 	}
-	sortTenantMemberViews(views)
-	domain.WriteJSON(w, http.StatusOK, map[string]any{"data": views, "total": len(views)})
+	if r.svc.AdminPool == nil {
+		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusServiceUnavailable, domain.ErrInternal, "db unavailable", nil))
+		return
+	}
+	page, total, err := r.queryTenantMembers(req.Context(), pc.TenantID, tenantMemberSearchPattern(q), limit, cursor)
+	if err != nil {
+		domain.WriteError(w, pc.RequestID, err)
+		return
+	}
+	domain.WriteJSON(w, http.StatusOK, map[string]any{
+		"data":        page.views,
+		"total":       total,
+		"has_more":    page.hasMore,
+		"next_cursor": page.nextCursor,
+	})
 }
 
 type tenantMemberInput struct {

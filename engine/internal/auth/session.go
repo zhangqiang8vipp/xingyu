@@ -260,25 +260,74 @@ type PATSummary struct {
 	CreatedAt    time.Time  `json:"created_at"`
 }
 
-func (s *Service) ListPATs(ctx context.Context, pc *domain.PrincipalContext) ([]PATSummary, error) {
+const (
+	// PATListDefaultLimit and PATListMaxLimit bound GET /api/v1/pats.
+	PATListDefaultLimit = 50
+	PATListMaxLimit     = 200
+)
+
+// PATListOptions selects one keyset page of active PATs ordered by
+// (created_at DESC, id DESC). Limit must be within [1, PATListMaxLimit].
+type PATListOptions struct {
+	Limit    int
+	BeforeAt time.Time
+	BeforeID uuid.UUID
+}
+
+// PATPage is one keyset page of PATs plus the caller's total for the tenant.
+type PATPage struct {
+	PATs    []PATSummary
+	HasMore bool
+	Total   int64
+}
+
+// ListPATsPage returns one keyset page of the caller's active PATs in the
+// current tenant ordered by (created_at DESC, id DESC) together with the total
+// count. ListPATs used to return every PAT at once.
+func (s *Service) ListPATsPage(ctx context.Context, pc *domain.PrincipalContext, opts PATListOptions) (*PATPage, error) {
+	limit := opts.Limit
+	if limit <= 0 || limit > PATListMaxLimit {
+		limit = PATListDefaultLimit
+	}
+	hasBefore := opts.BeforeID != uuid.Nil
+	page := &PATPage{PATs: []PATSummary{}}
+	const ownerFilter = `principal_id = $1 AND tenant_id = $2 AND credential_type = 'pat' AND revoked_at IS NULL`
 	rows, err := s.adminPool.Query(ctx, `
 		SELECT id, label, scopes, tool_profiles, last_used_at, expires_at, created_at
 		FROM principal_credentials
-		WHERE principal_id = $1 AND tenant_id = $2 AND credential_type = 'pat' AND revoked_at IS NULL
-		ORDER BY created_at DESC
-	`, pc.EffectiveUserID(), pc.TenantID)
+		WHERE `+ownerFilter+`
+		  AND (NOT $3::boolean
+		       OR created_at < $4
+		       OR (created_at = $4 AND id < $5))
+		ORDER BY created_at DESC, id DESC
+		LIMIT $6
+	`, pc.EffectiveUserID(), pc.TenantID, hasBefore, opts.BeforeAt, opts.BeforeID, limit+1)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	var out []PATSummary
 	for rows.Next() {
 		var p PATSummary
-		if rows.Scan(&p.ID, &p.Label, &p.Scopes, &p.ToolProfiles, &p.LastUsedAt, &p.ExpiresAt, &p.CreatedAt) == nil {
-			out = append(out, p)
+		if err := rows.Scan(&p.ID, &p.Label, &p.Scopes, &p.ToolProfiles, &p.LastUsedAt, &p.ExpiresAt, &p.CreatedAt); err != nil {
+			rows.Close()
+			return nil, err
 		}
+		if len(page.PATs) == limit {
+			page.HasMore = true
+			break
+		}
+		page.PATs = append(page.PATs, p)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, err
+	}
+	rows.Close()
+	if err := s.adminPool.QueryRow(ctx, `
+		SELECT COUNT(*) FROM principal_credentials
+		WHERE `+ownerFilter, pc.EffectiveUserID(), pc.TenantID).Scan(&page.Total); err != nil {
+		return nil, err
+	}
+	return page, nil
 }
 
 type ACLGrantSummary struct {
@@ -293,31 +342,81 @@ type ACLGrantSummary struct {
 	CreatedAt    time.Time  `json:"created_at"`
 }
 
-func (s *Service) ListResourceACL(ctx context.Context, pc *domain.PrincipalContext, resourceType string, resourceID uuid.UUID) ([]ACLGrantSummary, error) {
+const (
+	// ACLGrantListDefaultLimit and ACLGrantListMaxLimit bound the keyset-paginated
+	// ACL grant list (GET /api/v1/spaces/{id}/acl).
+	ACLGrantListDefaultLimit = 50
+	ACLGrantListMaxLimit     = 200
+)
+
+// ACLGrantListOptions selects one keyset page of active ACL grants ordered by
+// (created_at DESC, id DESC). Limit must be within [1, ACLGrantListMaxLimit].
+type ACLGrantListOptions struct {
+	Limit    int
+	BeforeAt time.Time
+	BeforeID uuid.UUID
+}
+
+// ACLGrantPage is one keyset page of ACL grants plus the total count for the resource.
+type ACLGrantPage struct {
+	Grants  []ACLGrantSummary
+	HasMore bool
+	Total   int64
+}
+
+// ListResourceACLPage returns one keyset page of active ACL grants on a
+// resource ordered by (created_at DESC, id DESC). Space ACLs still require
+// admin authorization before any query runs. ListResourceACL used to return
+// every grant at once; it is now keyset paginated.
+func (s *Service) ListResourceACLPage(ctx context.Context, pc *domain.PrincipalContext, resourceType string, resourceID uuid.UUID, opts ACLGrantListOptions) (*ACLGrantPage, error) {
 	if resourceType == "space" {
 		if _, err := s.AuthorizeSpace(ctx, pc, resourceID, "admin"); err != nil {
 			return nil, err
 		}
 	}
-	var out []ACLGrantSummary
+	limit := opts.Limit
+	if limit <= 0 || limit > ACLGrantListMaxLimit {
+		limit = ACLGrantListDefaultLimit
+	}
+	hasBefore := opts.BeforeID != uuid.Nil
+	page := &ACLGrantPage{Grants: []ACLGrantSummary{}}
+	const resourceFilter = `resource_type = $1 AND resource_id = $2 AND grant_status = 'active' AND revoked_at IS NULL`
 	err := s.appPool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `
 			SELECT id, subject_type, subject_id, resource_type, resource_id, role, effect, grant_source, created_at
 			FROM acl_grants
-			WHERE resource_type = $1 AND resource_id = $2 AND grant_status = 'active' AND revoked_at IS NULL
-			ORDER BY created_at DESC
-		`, resourceType, resourceID)
+			WHERE `+resourceFilter+`
+			  AND (NOT $3::boolean
+			       OR created_at < $4
+			       OR (created_at = $4 AND id < $5))
+			ORDER BY created_at DESC, id DESC
+			LIMIT $6
+		`, resourceType, resourceID, hasBefore, opts.BeforeAt, opts.BeforeID, limit+1)
 		if err != nil {
 			return err
 		}
 		defer rows.Close()
 		for rows.Next() {
 			var g ACLGrantSummary
-			if rows.Scan(&g.ID, &g.SubjectType, &g.SubjectID, &g.ResourceType, &g.ResourceID, &g.Role, &g.Effect, &g.GrantSource, &g.CreatedAt) == nil {
-				out = append(out, g)
+			if err := rows.Scan(&g.ID, &g.SubjectType, &g.SubjectID, &g.ResourceType, &g.ResourceID, &g.Role, &g.Effect, &g.GrantSource, &g.CreatedAt); err != nil {
+				return err
 			}
+			if len(page.Grants) == limit {
+				page.HasMore = true
+				break
+			}
+			page.Grants = append(page.Grants, g)
 		}
-		return rows.Err()
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		rows.Close()
+		return tx.QueryRow(ctx, `
+			SELECT COUNT(*) FROM acl_grants
+			WHERE `+resourceFilter, resourceType, resourceID).Scan(&page.Total)
 	})
-	return out, err
+	if err != nil {
+		return nil, err
+	}
+	return page, nil
 }

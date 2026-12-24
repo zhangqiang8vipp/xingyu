@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -37,49 +39,133 @@ type RegisterE2EEKeyInput struct {
 	EncryptedBackup string `json:"encrypted_backup,omitempty"`
 }
 
-func (s *Service) ListE2EEKeys(ctx context.Context, pc *domain.PrincipalContext, scope string) ([]E2EEKeyRecord, error) {
-	out := make([]E2EEKeyRecord, 0)
+// E2EE key listing limits bound GET /api/v1/e2ee/keys. The endpoint used to
+// return every key in one response; it now serves keyset pages ordered by
+// ((principal_id = caller) DESC, created_at DESC, id DESC).
+const (
+	E2EEKeyListDefaultLimit = 100
+	E2EEKeyListMaxLimit     = 200
+)
+
+// E2EEKeyListOptions selects one keyset page of E2EE keys. Scope "tenant"
+// lists every principal's active keys with the caller's keys first; any other
+// scope lists the caller's own keys in every status. BeforeOwn/BeforeAt/
+// BeforeID form the keyset position and are ignored unless BeforeID is set.
+type E2EEKeyListOptions struct {
+	Scope     string
+	Limit     int
+	BeforeOwn bool
+	BeforeAt  time.Time
+	BeforeID  uuid.UUID
+}
+
+// E2EEKeyPage is one keyset page of E2EE keys plus the caller-visible total.
+type E2EEKeyPage struct {
+	Keys    []E2EEKeyRecord
+	HasMore bool
+	Total   int64
+}
+
+// ListE2EEKeysPage returns one keyset page of E2EE keys together with the
+// total count matching the same scope.
+func (s *Service) ListE2EEKeysPage(ctx context.Context, pc *domain.PrincipalContext, opts E2EEKeyListOptions) (*E2EEKeyPage, error) {
+	limit := opts.Limit
+	if limit <= 0 || limit > E2EEKeyListMaxLimit {
+		limit = E2EEKeyListDefaultLimit
+	}
+	hasBefore := opts.BeforeID != uuid.Nil
+	caller := pc.EffectiveUserID()
+	page := &E2EEKeyPage{Keys: []E2EEKeyRecord{}}
 	err := s.pool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
-		var rows pgx.Rows
-		var qErr error
-		if scope == "tenant" {
+		var (
+			rows pgx.Rows
+			qErr error
+		)
+		if opts.Scope == "tenant" {
 			rows, qErr = tx.Query(ctx, `
 				SELECT id, principal_id, kid, label, algorithm, public_key, fingerprint,
 				       CASE WHEN principal_id = $1 THEN encrypted_backup ELSE '' END,
 				       status, created_at, rotated_at, revoked_at
 				FROM user_e2ee_keys
 				WHERE status = 'active'
-				ORDER BY (principal_id = $1) DESC, created_at DESC
-			`, pc.EffectiveUserID())
+				  AND (NOT $2::boolean
+				       OR ((principal_id = $1), created_at, id) < ($3::boolean, $4::timestamptz, $5::uuid))
+				ORDER BY (principal_id = $1) DESC, created_at DESC, id DESC
+				LIMIT $6
+			`, caller, hasBefore, opts.BeforeOwn, opts.BeforeAt, opts.BeforeID, limit+1)
 		} else {
 			rows, qErr = tx.Query(ctx, `
 				SELECT id, principal_id, kid, label, algorithm, public_key, fingerprint,
 				       encrypted_backup, status, created_at, rotated_at, revoked_at
 				FROM user_e2ee_keys
 				WHERE principal_id = $1
-				ORDER BY created_at DESC
-			`, pc.EffectiveUserID())
+				  AND (NOT $2::boolean
+				       OR (created_at, id) < ($3::timestamptz, $4::uuid))
+				ORDER BY created_at DESC, id DESC
+				LIMIT $5
+			`, caller, hasBefore, opts.BeforeAt, opts.BeforeID, limit+1)
 		}
 		if qErr != nil {
 			return qErr
 		}
-		defer rows.Close()
 		for rows.Next() {
 			var r E2EEKeyRecord
 			if err := rows.Scan(
 				&r.ID, &r.PrincipalID, &r.KID, &r.Label, &r.Algorithm, &r.PublicKey, &r.Fingerprint,
 				&r.EncryptedBackup, &r.Status, &r.CreatedAt, &r.RotatedAt, &r.RevokedAt,
 			); err != nil {
+				rows.Close()
 				return err
 			}
-			out = append(out, r)
+			if len(page.Keys) == limit {
+				page.HasMore = true
+				break
+			}
+			page.Keys = append(page.Keys, r)
 		}
-		return rows.Err()
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		if opts.Scope == "tenant" {
+			return tx.QueryRow(ctx, `SELECT COUNT(*) FROM user_e2ee_keys WHERE status = 'active'`).Scan(&page.Total)
+		}
+		return tx.QueryRow(ctx, `SELECT COUNT(*) FROM user_e2ee_keys WHERE principal_id = $1`, caller).Scan(&page.Total)
 	})
-	return out, err
+	if err != nil {
+		return nil, err
+	}
+	return page, nil
 }
 
+// ListE2EEKeys returns at most one max-sized page of E2EE keys for internal
+// callers (MCP key resolution). HTTP listing uses ListE2EEKeysPage.
+func (s *Service) ListE2EEKeys(ctx context.Context, pc *domain.PrincipalContext, scope string) ([]E2EEKeyRecord, error) {
+	page, err := s.ListE2EEKeysPage(ctx, pc, E2EEKeyListOptions{Scope: scope, Limit: E2EEKeyListMaxLimit})
+	if err != nil {
+		return nil, err
+	}
+	return page.Keys, nil
+}
+
+// E2EE key registration caps. A principal may keep at most
+// E2EEKeyActiveMaxPerPrincipal active keys (rotating or revoking frees a slot)
+// and at most E2EEKeyTotalMaxPerPrincipal rows in any status, so repeated
+// register/revoke cycles cannot grow storage without bound.
+const (
+	E2EEKeyActiveMaxPerPrincipal = 32
+	E2EEKeyTotalMaxPerPrincipal  = 200
+)
+
 func (s *Service) RegisterE2EEKey(ctx context.Context, pc *domain.PrincipalContext, in RegisterE2EEKeyInput) (*E2EEKeyRecord, error) {
+	kid := strings.TrimSpace(in.KID)
+	if len(kid) > 128 {
+		return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "kid must be at most 128 bytes", nil)
+	}
+	label := strings.TrimSpace(in.Label)
+	if utf8.RuneCountInString(label) > 120 {
+		return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "label must be at most 120 characters", nil)
+	}
 	_, normPub, err := guomi.ParseSM2Public(in.PublicKey)
 	if err != nil {
 		return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid SM2 public key: "+err.Error(), nil)
@@ -88,11 +174,9 @@ func (s *Service) RegisterE2EEKey(ctx context.Context, pc *domain.PrincipalConte
 	if err != nil {
 		return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, err.Error(), nil)
 	}
-	kid := strings.TrimSpace(in.KID)
 	if kid == "" {
 		kid = "sm2-" + fp[:8]
 	}
-	label := strings.TrimSpace(in.Label)
 	if label == "" {
 		label = "主私钥"
 	}
@@ -106,6 +190,25 @@ func (s *Service) RegisterE2EEKey(ctx context.Context, pc *domain.PrincipalConte
 
 	var rec E2EEKeyRecord
 	err = s.pool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
+		// Serialize registrations per principal so concurrent calls cannot both
+		// pass the caps below and overshoot them.
+		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext('e2ee_keys:' || $1::text))`, pc.EffectiveUserID()); err != nil {
+			return err
+		}
+		var keyActive, keyTotal int
+		if err := tx.QueryRow(ctx, `
+			SELECT COUNT(*) FILTER (WHERE status = 'active' AND kid <> $2),
+			       COUNT(*) FILTER (WHERE kid <> $2)
+			FROM user_e2ee_keys WHERE principal_id = $1
+		`, pc.EffectiveUserID(), kid).Scan(&keyActive, &keyTotal); err != nil {
+			return err
+		}
+		if keyActive >= E2EEKeyActiveMaxPerPrincipal {
+			return domain.NewError(http.StatusConflict, domain.ErrConflict, fmt.Sprintf("active E2EE key limit reached (max %d); rotate or revoke a key first", E2EEKeyActiveMaxPerPrincipal), nil)
+		}
+		if keyTotal >= E2EEKeyTotalMaxPerPrincipal {
+			return domain.NewError(http.StatusConflict, domain.ErrConflict, fmt.Sprintf("E2EE key limit reached (max %d); reuse an existing kid", E2EEKeyTotalMaxPerPrincipal), nil)
+		}
 		return tx.QueryRow(ctx, `
 			INSERT INTO user_e2ee_keys (id, tenant_id, principal_id, kid, label, algorithm, public_key, fingerprint, encrypted_backup, status)
 			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'active')

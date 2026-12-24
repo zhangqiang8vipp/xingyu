@@ -263,7 +263,11 @@ func validateContactTags(tags []string) ([]string, error) {
 	return out, nil
 }
 
-func (r *Router) loadMergedAgentsAndRelays(ctx context.Context, tx pgx.Tx, pc *domain.PrincipalContext) ([]*agentProfileRow, []directoryRelayOverview, error) {
+// loadMergedAgentsAndRelays merges agent profiles and relay registrations into
+// one deduplicated list. limits caps each query with a probe row (LIMIT max+1);
+// a zero field keeps the stream unbounded. The returned truncated flags report
+// whether a probe row was dropped, so callers can surface partial results.
+func (r *Router) loadMergedAgentsAndRelays(ctx context.Context, tx pgx.Tx, pc *domain.PrincipalContext, limits agentLoadLimits) ([]*agentProfileRow, []directoryRelayOverview, bool, bool, error) {
 	myID := strings.ToLower(pc.EffectiveUserID().String())
 	byHandle := map[string]*agentProfileRow{}
 	order := make([]string, 0)
@@ -279,24 +283,33 @@ func (r *Router) loadMergedAgentsAndRelays(ctx context.Context, tx pgx.Tx, pc *d
 		order = append(order, key)
 		return row
 	}
-	q, err := tx.Query(ctx, `
+	profilesSQL := `
 		SELECT a.id, a.handle, a.display_name, a.avatar_url, a.runtime_kind, a.capabilities, a.visibility, a.status,
 		       COALESCE(a.owner_principal_id::text, ''), COALESCE(p.display_name, '')
 		FROM agent_profiles a
 		LEFT JOIN principals p ON p.id = a.owner_principal_id
 		WHERE a.tenant_id = $1 AND a.status = 'active'
 		  AND (a.visibility = 'workspace' OR a.owner_principal_id IS NULL OR LOWER(a.owner_principal_id::text) = $2)
-		ORDER BY a.display_name, a.handle
-	`, pc.TenantID, myID)
-	if err != nil {
-		return nil, nil, err
+		ORDER BY a.display_name, a.handle`
+	profileArgs := []any{pc.TenantID, myID}
+	if limits.profiles > 0 {
+		profilesSQL += "\n\t\tLIMIT $3"
+		profileArgs = append(profileArgs, limits.profiles+1)
 	}
+	q, err := tx.Query(ctx, profilesSQL, profileArgs...)
+	if err != nil {
+		return nil, nil, false, false, err
+	}
+	profileBudget := agentLoadBudget{max: limits.profiles}
 	for q.Next() {
+		if !profileBudget.accept() {
+			break
+		}
 		var a agentProfileRow
 		var caps []byte
 		if err := q.Scan(&a.ID, &a.Handle, &a.DisplayName, &a.AvatarURL, &a.RuntimeKind, &caps, &a.Visibility, &a.Status, &a.OwnerPrincipalID, &a.OwnerName); err != nil {
 			q.Close()
-			return nil, nil, err
+			return nil, nil, false, false, err
 		}
 		_ = json.Unmarshal(caps, &a.Capabilities)
 		a.Source = "profile"
@@ -309,25 +322,34 @@ func (r *Router) loadMergedAgentsAndRelays(ctx context.Context, tx pgx.Tx, pc *d
 	}
 	q.Close()
 	if err := q.Err(); err != nil {
-		return nil, nil, err
+		return nil, nil, false, false, err
 	}
 
-	nq, err := tx.Query(ctx, `
+	relaysSQL := `
 		SELECT node_id, agents, rooms, status, COALESCE(worktree_mode, FALSE), last_seen_at
 		FROM agent_relay_nodes
 		WHERE tenant_id = $1
-		ORDER BY last_seen_at DESC
-	`, pc.TenantID)
+		ORDER BY last_seen_at DESC`
+	relayArgs := []any{pc.TenantID}
+	if limits.relays > 0 {
+		relaysSQL += "\n\t\tLIMIT $2"
+		relayArgs = append(relayArgs, limits.relays+1)
+	}
+	nq, err := tx.Query(ctx, relaysSQL, relayArgs...)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, false, false, err
 	}
 	relays := make([]directoryRelayOverview, 0)
+	relayBudget := agentLoadBudget{max: limits.relays}
 	for nq.Next() {
+		if !relayBudget.accept() {
+			break
+		}
 		var n directoryRelayOverview
 		var seen time.Time
 		if err := nq.Scan(&n.NodeID, &n.Agents, &n.Rooms, &n.Status, &n.WorktreeMode, &seen); err != nil {
 			nq.Close()
-			return nil, nil, err
+			return nil, nil, false, false, err
 		}
 		n.Online = n.Status == "online" && time.Since(seen) < 5*time.Minute
 		n.LastSeenAt = seen.UTC().Format(time.RFC3339)
@@ -341,7 +363,7 @@ func (r *Router) loadMergedAgentsAndRelays(ctx context.Context, tx pgx.Tx, pc *d
 	}
 	nq.Close()
 	if err := nq.Err(); err != nil {
-		return nil, nil, err
+		return nil, nil, false, false, err
 	}
 
 	for _, n := range relays {
@@ -383,7 +405,7 @@ func (r *Router) loadMergedAgentsAndRelays(ctx context.Context, tx pgx.Tx, pc *d
 		}
 		return strings.ToLower(agents[i].DisplayName) < strings.ToLower(agents[j].DisplayName)
 	})
-	return agents, relays, nil
+	return agents, relays, profileBudget.truncated, relayBudget.truncated, nil
 }
 
 func toAgentSummary(a *agentProfileRow) contactAgentSummary {
@@ -401,16 +423,17 @@ func toAgentSummary(a *agentProfileRow) contactAgentSummary {
 	}
 }
 
-func (r *Router) loadHumanPresence(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID) (map[string]struct {
+// humanPresenceEntry is one row of agent_room_presence keyed by principal id.
+type humanPresenceEntry struct {
 	online bool
 	room   string
 	seenAt string
-}, error) {
-	out := map[string]struct {
-		online bool
-		room   string
-		seenAt string
-	}{}
+}
+
+// loadHumanPresence loads every presence row in the tenant. Callers that render
+// a bounded set of principals should prefer loadHumanPresenceFor.
+func (r *Router) loadHumanPresence(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID) (map[string]humanPresenceEntry, error) {
+	out := map[string]humanPresenceEntry{}
 	rows, err := tx.Query(ctx, `
 		SELECT principal_id::text, COALESCE(room, ''), status, last_seen_at
 		FROM agent_room_presence
@@ -429,11 +452,42 @@ func (r *Router) loadHumanPresence(ctx context.Context, tx pgx.Tx, tenantID uuid
 		if err := rows.Scan(&pid, &room, &status, &seen); err != nil {
 			return nil, err
 		}
-		out[strings.ToLower(pid)] = struct {
-			online bool
-			room   string
-			seenAt string
-		}{
+		out[strings.ToLower(pid)] = humanPresenceEntry{
+			online: status == "online" && time.Since(seen) < 5*time.Minute,
+			room:   room,
+			seenAt: seen.UTC().Format(time.RFC3339),
+		}
+	}
+	return out, rows.Err()
+}
+
+// loadHumanPresenceFor restricts the presence lookup to the principals the
+// caller is about to render (for example one human directory page), so the
+// query never scans the whole tenant. An empty id set skips the query.
+func (r *Router) loadHumanPresenceFor(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, principalIDs []uuid.UUID) (map[string]humanPresenceEntry, error) {
+	out := map[string]humanPresenceEntry{}
+	if len(principalIDs) == 0 {
+		return out, nil
+	}
+	rows, err := tx.Query(ctx, `
+		SELECT principal_id::text, COALESCE(room, ''), status, last_seen_at
+		FROM agent_room_presence
+		WHERE tenant_id = $1 AND principal_id = ANY($2::uuid[])
+	`, tenantID, principalIDs)
+	if err != nil {
+		if isUndefinedTableErr(err) {
+			return out, nil
+		}
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var pid, room, status string
+		var seen time.Time
+		if err := rows.Scan(&pid, &room, &status, &seen); err != nil {
+			return nil, err
+		}
+		out[strings.ToLower(pid)] = humanPresenceEntry{
 			online: status == "online" && time.Since(seen) < 5*time.Minute,
 			room:   room,
 			seenAt: seen.UTC().Format(time.RFC3339),
@@ -447,128 +501,93 @@ func (r *Router) listContacts(w http.ResponseWriter, req *http.Request, pc *doma
 	if !r.tenantReadOK(w, pc, "knowledge:read") {
 		return
 	}
+	query, err := parseContactListQuery(req.URL.Query())
+	if err != nil {
+		domain.WriteError(w, pc.RequestID, err)
+		return
+	}
+	if r.svc.AppPool == nil {
+		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusServiceUnavailable, domain.ErrInternal, "db unavailable", nil))
+		return
+	}
 	me := pc.EffectiveUserID()
-	friends := make([]contactRow, 0)
-	incoming := make([]contactRow, 0)
-	outgoing := make([]contactRow, 0)
-	devices := make([]contactRow, 0)
-	starred := 0
-
-	err := r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
-		agents, relays, err := r.loadMergedAgentsAndRelays(req.Context(), tx, pc)
-		if err != nil {
-			return err
-		}
-		agentsByOwner := map[string][]contactAgentSummary{}
-		for _, a := range agents {
-			if a.OwnerPrincipalID != "" {
-				k := strings.ToLower(a.OwnerPrincipalID)
-				agentsByOwner[k] = append(agentsByOwner[k], toAgentSummary(a))
-			}
-		}
-		relayByNode := map[string]directoryRelayOverview{}
-		for _, rel := range relays {
-			relayByNode[strings.ToLower(rel.NodeID)] = rel
-		}
-		presence, err := r.loadHumanPresence(req.Context(), tx, pc.TenantID)
-		if err != nil {
-			return err
-		}
-
-		rows, err := tx.Query(req.Context(), `
-			SELECT c.id, c.kind, c.status, COALESCE(c.contact_principal_id::text, ''),
-			       COALESCE(p.display_name, ''), COALESCE(p.handle, ''), COALESCE(p.email, ''),
-			       c.peer_node_id, c.peer_address, c.alias, c.note, c.starred, c.tags,
-			       c.created_at, c.updated_at
-			FROM user_contacts c
-			LEFT JOIN principals p ON p.id = c.contact_principal_id
-			WHERE c.tenant_id = $1 AND c.owner_principal_id = $2
-			ORDER BY c.starred DESC, c.updated_at DESC
-		`, pc.TenantID, me)
-		if err != nil {
-			if isUndefinedTableErr(err) {
-				return nil
-			}
-			return err
-		}
-		defer rows.Close()
-		for rows.Next() {
-			var cr contactRow
-			var createdAt, updatedAt time.Time
-			if err := rows.Scan(&cr.ID, &cr.Kind, &cr.Status, &cr.ContactPrincipalID,
-				&cr.DisplayName, &cr.Handle, &cr.Email,
-				&cr.PeerNodeID, &cr.PeerAddress, &cr.Alias, &cr.Note, &cr.Starred, &cr.Tags,
-				&createdAt, &updatedAt); err != nil {
+	var (
+		pages           []*contactListPage
+		pageBySection   = map[string]*contactListPage{}
+		agentsTruncated bool
+		relaysTruncated bool
+	)
+	err = r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
+		section := query.section
+		if section != "" {
+			p, err := r.queryContactSection(req.Context(), tx, pc.TenantID, me, section, query.limit, query.cursor)
+			if err != nil {
 				return err
 			}
-			cr.CreatedAt = createdAt.UTC().Format(time.RFC3339)
-			cr.UpdatedAt = updatedAt.UTC().Format(time.RFC3339)
-			cr.Agents = []contactAgentSummary{}
-			if cr.Kind == "device" {
-				if cr.DisplayName == "" {
-					cr.DisplayName = cr.Alias
+			pageBySection[section] = &p
+			pages = append(pages, &p)
+		} else {
+			// Legacy aggregate mode: every section keeps its full response key
+			// but is capped at contactListMaxLimit rows; counts come from SQL.
+			for _, sec := range contactListSections {
+				p, err := r.queryContactSection(req.Context(), tx, pc.TenantID, me, sec, contactListMaxLimit, nil)
+				if err != nil {
+					return err
 				}
-				if cr.DisplayName == "" {
-					cr.DisplayName = cr.PeerNodeID
-				}
-				if rel, ok := relayByNode[strings.ToLower(cr.PeerNodeID)]; ok {
-					cr.Online = rel.Online
-					cr.LastSeenAt = rel.LastSeenAt
-					if len(rel.Rooms) > 0 {
-						cr.LastRoom = rel.Rooms[0]
-					}
-					for _, h := range rel.Agents {
-						cr.Agents = append(cr.Agents, contactAgentSummary{Handle: h, DisplayName: h, RuntimeKind: "relay", Online: rel.Online, Nodes: []string{rel.NodeID}, Scope: "org"})
-					}
-				}
-				devices = append(devices, cr)
-				continue
-			}
-			if cr.DisplayName == "" {
-				cr.DisplayName = cr.Handle
-			}
-			pk := strings.ToLower(cr.ContactPrincipalID)
-			if pr, ok := presence[pk]; ok {
-				cr.Online = pr.online
-				cr.LastRoom = pr.room
-				cr.LastSeenAt = pr.seenAt
-			}
-			if ags, ok := agentsByOwner[pk]; ok {
-				cr.Agents = ags
-			}
-			switch cr.Status {
-			case "pending_incoming":
-				incoming = append(incoming, cr)
-			case "pending_outgoing":
-				outgoing = append(outgoing, cr)
-			case "accepted":
-				if cr.Starred {
-					starred++
-				}
-				friends = append(friends, cr)
+				pageBySection[sec] = &p
+				pages = append(pages, &p)
 			}
 		}
-		return rows.Err()
+		enr, aTrunc, rTrunc, err := r.buildContactEnricher(req.Context(), tx, pc, pages)
+		if err != nil {
+			return err
+		}
+		agentsTruncated, relaysTruncated = aTrunc, rTrunc
+		applyContactEnrichment(pages, enr)
+		return nil
 	})
 	if err != nil {
 		domain.WriteError(w, pc.RequestID, err)
 		return
 	}
+	if query.section != "" {
+		p := pageBySection[query.section]
+		domain.WriteJSON(w, http.StatusOK, map[string]any{
+			"data":             p.rows,
+			"total":            p.total,
+			"has_more":         p.hasMore,
+			"next_cursor":      p.nextCursor,
+			"agents_truncated": agentsTruncated,
+			"relays_truncated": relaysTruncated,
+		})
+		return
+	}
+	friends := pageBySection[contactSectionFriends]
+	incoming := pageBySection[contactSectionIncoming]
+	outgoing := pageBySection[contactSectionOutgoing]
+	devices := pageBySection[contactSectionDevices]
 	domain.WriteJSON(w, http.StatusOK, map[string]any{
-		"friends":           friends,
-		"incoming_requests": incoming,
-		"outgoing_requests": outgoing,
-		"devices":           devices,
+		"friends":           friends.rows,
+		"incoming_requests": incoming.rows,
+		"outgoing_requests": outgoing.rows,
+		"devices":           devices.rows,
 		"counts": map[string]int{
-			"friends":  len(friends),
-			"starred":  starred,
-			"incoming": len(incoming),
-			"outgoing": len(outgoing),
-			"devices":  len(devices),
+			"friends":  friends.total,
+			"starred":  friends.starred,
+			"incoming": incoming.total,
+			"outgoing": outgoing.total,
+			"devices":  devices.total,
 		},
+		"truncated": map[string]bool{
+			"friends":  friends.hasMore,
+			"incoming": incoming.hasMore,
+			"outgoing": outgoing.hasMore,
+			"devices":  devices.hasMore,
+		},
+		"agents_truncated": agentsTruncated,
+		"relays_truncated": relaysTruncated,
 	})
 }
-
 func (r *Router) createContactRequest(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
 	w.Header().Set("Cache-Control", "no-store")
 	if !r.tenantReadOK(w, pc, "knowledge:read") {
@@ -937,14 +956,21 @@ func (r *Router) directoryOverview(w http.ResponseWriter, req *http.Request, pc 
 		return
 	}
 	dirHumans, humansHasMore, humansNextCursor := humanPage.humans, humanPage.hasMore, humanPage.nextCursor
+	humanIDs := make([]uuid.UUID, 0, len(dirHumans))
+	for _, dh := range dirHumans {
+		humanIDs = append(humanIDs, dh.ID)
+	}
 
 	orgs := make([]directoryOrgOverview, 0)
+	orgTreeTruncated := false
+	agentsTruncated := false
+	relaysTruncated := false
 	humans := make([]directoryHumanOverview, 0, len(dirHumans))
 	agentsOut := make([]*agentProfileRow, 0)
 	relaysOut := make([]directoryRelayOverview, 0)
 
 	err = r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
-		agentsOut, relaysOut, err = r.loadMergedAgentsAndRelays(req.Context(), tx, pc)
+		agentsOut, relaysOut, agentsTruncated, relaysTruncated, err = r.loadMergedAgentsAndRelays(req.Context(), tx, pc, directoryOverviewAgentLoadLimits)
 		if err != nil {
 			return err
 		}
@@ -955,12 +981,14 @@ func (r *Router) directoryOverview(w http.ResponseWriter, req *http.Request, pc 
 				agentsByOwner[k] = append(agentsByOwner[k], toAgentSummary(a))
 			}
 		}
-		presence, err := r.loadHumanPresence(req.Context(), tx, pc.TenantID)
+		presence, err := r.loadHumanPresenceFor(req.Context(), tx, pc.TenantID, humanIDs)
 		if err != nil {
 			return err
 		}
 
 		// Load caller's contact annotations (graceful if migration 0027 hasn't been applied yet).
+		// Only annotations for the humans on this page are ever read, so the
+		// query is scoped to humanIDs instead of loading every contact row.
 		type cAnn struct {
 			id      string
 			status  string
@@ -968,22 +996,25 @@ func (r *Router) directoryOverview(w http.ResponseWriter, req *http.Request, pc 
 			starred bool
 		}
 		contactMap := map[string]cAnn{}
-		cq, err := tx.Query(req.Context(), `
-			SELECT id::text, contact_principal_id::text, status, alias, starred
-			FROM user_contacts
-			WHERE tenant_id = $1 AND owner_principal_id = $2 AND contact_principal_id IS NOT NULL
-		`, pc.TenantID, me)
-		if err == nil {
-			for cq.Next() {
-				var pid string
-				var ann cAnn
-				if cq.Scan(&ann.id, &pid, &ann.status, &ann.alias, &ann.starred) == nil {
-					contactMap[strings.ToLower(pid)] = ann
+		if len(humanIDs) > 0 {
+			cq, err := tx.Query(req.Context(), `
+				SELECT id::text, contact_principal_id::text, status, alias, starred
+				FROM user_contacts
+				WHERE tenant_id = $1 AND owner_principal_id = $2 AND contact_principal_id IS NOT NULL
+				  AND contact_principal_id = ANY($3::uuid[])
+			`, pc.TenantID, me, humanIDs)
+			if err == nil {
+				for cq.Next() {
+					var pid string
+					var ann cAnn
+					if cq.Scan(&ann.id, &pid, &ann.status, &ann.alias, &ann.starred) == nil {
+						contactMap[strings.ToLower(pid)] = ann
+					}
 				}
+				cq.Close()
+			} else if !isUndefinedTableErr(err) {
+				return err
 			}
-			cq.Close()
-		} else if !isUndefinedTableErr(err) {
-			return err
 		}
 
 		humanByID := map[string]*directoryHumanOverview{}
@@ -1029,12 +1060,14 @@ func (r *Router) directoryOverview(w http.ResponseWriter, req *http.Request, pc 
 		}
 
 		// Load organizations, units, teams, and members.
+		orgBudget := newOrgTreeRowBudget(directoryOverviewOrgTreeMax)
 		oq, err := tx.Query(req.Context(), `
 			SELECT id::text, name, slug, COALESCE(description, '')
 			FROM organizations
 			WHERE tenant_id = $1
-			ORDER BY created_at ASC
-		`, pc.TenantID)
+			ORDER BY created_at ASC, id ASC
+			LIMIT $2
+		`, pc.TenantID, directoryOverviewOrgTreeMax+1)
 		if err != nil {
 			if isUndefinedTableErr(err) {
 				return nil
@@ -1043,6 +1076,9 @@ func (r *Router) directoryOverview(w http.ResponseWriter, req *http.Request, pc 
 		}
 		orgIdx := map[string]int{}
 		for oq.Next() {
+			if !orgBudget.accept() {
+				break
+			}
 			var o directoryOrgOverview
 			if oq.Scan(&o.ID, &o.Name, &o.Slug, &o.Description) == nil {
 				o.Units = []directoryOrgUnit{}
@@ -1055,14 +1091,19 @@ func (r *Router) directoryOverview(w http.ResponseWriter, req *http.Request, pc 
 		oq.Close()
 
 		unitNameByID := map[string]string{}
+		unitBudget := newOrgTreeRowBudget(directoryOverviewOrgTreeMax)
 		uq, err := tx.Query(req.Context(), `
 			SELECT id::text, organization_id::text, parent_unit_id::text, name, COALESCE(description, '')
 			FROM organization_units
 			WHERE tenant_id = $1
-			ORDER BY created_at ASC
-		`, pc.TenantID)
+			ORDER BY created_at ASC, id ASC
+			LIMIT $2
+		`, pc.TenantID, directoryOverviewOrgTreeMax+1)
 		if err == nil {
 			for uq.Next() {
+				if !unitBudget.accept() {
+					break
+				}
 				var u directoryOrgUnit
 				var oid string
 				if uq.Scan(&u.ID, &oid, &u.ParentUnitID, &u.Name, &u.Description) == nil {
@@ -1076,14 +1117,19 @@ func (r *Router) directoryOverview(w http.ResponseWriter, req *http.Request, pc 
 		}
 
 		teamNameByID := map[string]string{}
+		teamBudget := newOrgTreeRowBudget(directoryOverviewOrgTreeMax)
 		tq, err := tx.Query(req.Context(), `
 			SELECT id::text, organization_id::text, unit_id::text, name, COALESCE(description, '')
 			FROM organization_teams
 			WHERE tenant_id = $1
-			ORDER BY created_at ASC
-		`, pc.TenantID)
+			ORDER BY created_at ASC, id ASC
+			LIMIT $2
+		`, pc.TenantID, directoryOverviewOrgTreeMax+1)
 		if err == nil {
 			for tq.Next() {
+				if !teamBudget.accept() {
+					break
+				}
 				var t directoryOrgTeam
 				var oid string
 				if tq.Scan(&t.ID, &oid, &t.UnitID, &t.Name, &t.Description) == nil {
@@ -1096,14 +1142,19 @@ func (r *Router) directoryOverview(w http.ResponseWriter, req *http.Request, pc 
 			tq.Close()
 		}
 
+		memberBudget := newOrgTreeRowBudget(directoryOverviewOrgTreeMax)
 		mq, err := tx.Query(req.Context(), `
 			SELECT id::text, organization_id::text, unit_id::text, team_id::text, email, display_name, role, status
 			FROM organization_members
 			WHERE tenant_id = $1
-			ORDER BY created_at ASC
-		`, pc.TenantID)
+			ORDER BY created_at ASC, id ASC
+			LIMIT $2
+		`, pc.TenantID, directoryOverviewOrgTreeMax+1)
 		if err == nil {
 			for mq.Next() {
+				if !memberBudget.accept() {
+					break
+				}
 				var m directoryOrgMember
 				var oid string
 				if mq.Scan(&m.ID, &oid, &m.UnitID, &m.TeamID, &m.Email, &m.DisplayName, &m.Role, &m.Status) == nil {
@@ -1134,6 +1185,7 @@ func (r *Router) directoryOverview(w http.ResponseWriter, req *http.Request, pc 
 			}
 			mq.Close()
 		}
+		orgTreeTruncated = orgBudget.truncated || unitBudget.truncated || teamBudget.truncated || memberBudget.truncated
 		_ = humanByID
 		return nil
 	})
@@ -1168,13 +1220,16 @@ func (r *Router) directoryOverview(w http.ResponseWriter, req *http.Request, pc 
 		}
 	}
 	domain.WriteJSON(w, http.StatusOK, map[string]any{
-		"me_id":         me.String(),
-		"organizations": orgs,
-		"humans":        humans,
-		"agents":        agentsOut,
-		"relays":        relaysOut,
-		"has_more":      humansHasMore,
-		"next_cursor":   humansNextCursor,
+		"me_id":                   me.String(),
+		"organizations":           orgs,
+		"organizations_truncated": orgTreeTruncated,
+		"agents_truncated":        agentsTruncated,
+		"relays_truncated":        relaysTruncated,
+		"humans":                  humans,
+		"agents":                  agentsOut,
+		"relays":                  relaysOut,
+		"has_more":                humansHasMore,
+		"next_cursor":             humansNextCursor,
 		"counts": map[string]int{
 			"organizations": len(orgs),
 			"humans":        len(humans),

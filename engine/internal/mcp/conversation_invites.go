@@ -410,9 +410,11 @@ func (s *Server) conversationManageDecideJoinRequest(ctx context.Context, pc *do
 		return nil, err
 	}
 	if approve {
+		memberPayload := map[string]any{"member_type": "human", "member_id": targetUser, "role": "member"}
+		s.broadcastConversationEvent(ctx, pc, convID, "conversation.member", conversationMemberEventPayload(convID, "joined", []map[string]any{memberPayload}, pc.EffectiveUserID()))
 		s.broadcastConversationEvent(ctx, pc, convID, "conversation.updated", map[string]any{
 			"conversation_id": convID.String(),
-			"member":          map[string]any{"member_type": "human", "member_id": targetUser, "role": "member"},
+			"member":          memberPayload,
 		})
 	}
 	return map[string]any{

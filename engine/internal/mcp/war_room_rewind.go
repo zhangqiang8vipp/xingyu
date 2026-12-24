@@ -63,16 +63,27 @@ func slugifyRoomSQL(room string) string {
 	return res
 }
 
+// Bounds applied by room_rewind before any DB access or message scan:
+//   - rewindMaxRetractMessages caps how many messages one rewind_to / retract_one call may
+//     retract; a larger rewind is rejected with 400 instead of loading an unbounded id array
+//     and writing one giant checkpoint row;
+//   - rewindReasonMaxChars caps the optional free-text reason stored on the checkpoint card;
+//   - rewindBatchIDMaxBytes caps the restore batch_id (generated ids look like "rw-1a2b3c4d").
+const (
+	rewindMaxRetractMessages = 2000
+	rewindReasonMaxChars     = 500
+	rewindBatchIDMaxBytes    = 64
+)
+
 // HandleRoomRewind 实现多端协作“检查点撤回 / 时间旅行回退”与一键恢复：
 //   - rewind_to  : 保留 to_message_id，将同房间同会话其后全部消息软作废，并联动回滚文档/下发本地 Relay 快照恢复单；
 //   - retract_one: 撤回单条消息及挂靠其上的未闭合子消息；
 //   - restore    : 按 batch_id 一键撤销回退（恢复被作废消息与文档版本）。
+//
+// 纯参数校验（room/session/reason/batch_id/action/mode）先于数据库可用性检查执行，畸形输入一律 400。
 func (s *Server) HandleRoomRewind(ctx context.Context, pc *domain.PrincipalContext, raw json.RawMessage) (any, error) {
 	if !pc.HasProfile("writer") {
 		return nil, domain.NewError(http.StatusForbidden, domain.ErrScopeInsufficient, "writer profile required", nil)
-	}
-	if s.appPool == nil {
-		return nil, domain.NewError(http.StatusServiceUnavailable, domain.ErrInternal, "db unavailable", nil)
 	}
 	var in RewindRequest
 	if err := json.Unmarshal(raw, &in); err != nil {
@@ -81,6 +92,16 @@ func (s *Server) HandleRoomRewind(ctx context.Context, pc *domain.PrincipalConte
 	if err := validateRoomKeyLength(in.Room); err != nil {
 		return nil, err
 	}
+	sessArg, err := parseMCPBoundedToken("session", in.Session, 128)
+	if err != nil {
+		return nil, err
+	}
+	reasonArg, err := parseMCPTextNoControl("reason", in.Reason, rewindReasonMaxChars)
+	if err != nil {
+		return nil, err
+	}
+	in.Session = sessArg
+	in.Reason = reasonArg
 	action := strings.ToLower(strings.TrimSpace(in.Action))
 	if action == "" {
 		if strings.TrimSpace(in.BatchID) != "" && strings.TrimSpace(in.ToMessageID) == "" && strings.TrimSpace(in.RetractID) == "" {
@@ -91,6 +112,9 @@ func (s *Server) HandleRoomRewind(ctx context.Context, pc *domain.PrincipalConte
 			action = "rewind_to"
 		}
 	}
+	if action != "rewind_to" && action != "retract_one" && action != "restore" {
+		return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "action must be rewind_to, retract_one, or restore", nil)
+	}
 	mode := strings.ToLower(strings.TrimSpace(in.Mode))
 	switch mode {
 	case "", "full":
@@ -99,12 +123,22 @@ func (s *Server) HandleRoomRewind(ctx context.Context, pc *domain.PrincipalConte
 	default:
 		return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "mode must be full, messages_and_docs, or messages", nil)
 	}
-
+	batchArg := strings.TrimSpace(in.BatchID)
 	if action == "restore" {
-		return s.handleRoomRewindRestore(ctx, pc, strings.TrimSpace(in.BatchID), strings.TrimSpace(in.Room))
+		if batchArg == "" {
+			return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "batch_id is required for action=restore", nil)
+		}
+		if badBoundToken(batchArg, rewindBatchIDMaxBytes) {
+			return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "batch_id must be at most 64 bytes without whitespace or control characters", nil)
+		}
+	} else if batchArg != "" && badBoundToken(batchArg, rewindBatchIDMaxBytes) {
+		return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "batch_id must be at most 64 bytes without whitespace or control characters", nil)
 	}
-	if action != "rewind_to" && action != "retract_one" {
-		return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "action must be rewind_to, retract_one, or restore", nil)
+	if s.appPool == nil {
+		return nil, domain.NewError(http.StatusServiceUnavailable, domain.ErrInternal, "db unavailable", nil)
+	}
+	if action == "restore" {
+		return s.handleRoomRewindRestore(ctx, pc, batchArg, strings.TrimSpace(in.Room))
 	}
 
 	anchorRaw := strings.TrimSpace(in.ToMessageID)
@@ -189,8 +223,9 @@ func (s *Server) HandleRoomRewind(ctx context.Context, pc *domain.PrincipalConte
 				  AND COALESCE((metadata->>'compacted')::boolean, FALSE) = FALSE
 				  AND COALESCE((metadata->>'retracted')::boolean, FALSE) = FALSE
 				  AND COALESCE((metadata->>'rewind_event')::boolean, FALSE) = FALSE
-				ORDER BY created_at ASC
-			`, room, sess, cutoffTime)
+				ORDER BY created_at ASC, id ASC
+				LIMIT $4
+			`, room, sess, cutoffTime, rewindMaxRetractMessages+1)
 			if rerr != nil {
 				return rerr
 			}
@@ -248,7 +283,9 @@ func (s *Server) HandleRoomRewind(ctx context.Context, pc *domain.PrincipalConte
 				  AND (id = $2 OR metadata->>'reply_to_id' = $3)
 				  AND COALESCE((metadata->>'retracted')::boolean, FALSE) = FALSE
 				  AND COALESCE((metadata->>'rewind_event')::boolean, FALSE) = FALSE
-			`, room, anchorID, anchorID.String())
+				ORDER BY created_at ASC, id ASC
+				LIMIT $4
+			`, room, anchorID, anchorID.String(), rewindMaxRetractMessages+1)
 			if rerr != nil {
 				return rerr
 			}
@@ -267,6 +304,9 @@ func (s *Server) HandleRoomRewind(ctx context.Context, pc *domain.PrincipalConte
 			rows.Close()
 		}
 
+		if len(retractIDs) > rewindMaxRetractMessages {
+			return domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, fmt.Sprintf("too many messages to rewind (max %d); choose a later checkpoint or narrow the session", rewindMaxRetractMessages), nil)
+		}
 		if len(retractIDs) > 0 {
 			if _, uerr := tx.Exec(ctx, rewindRetractUpdateSQL, retractIDs, batchID, mode, anchorID.String()); uerr != nil {
 				return uerr

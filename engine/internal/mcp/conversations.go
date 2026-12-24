@@ -103,6 +103,26 @@ func conversationRecipientIDsTx(ctx context.Context, tx pgx.Tx, tenantID, convID
 	return out, rows.Err()
 }
 
+// conversationMemberEventPayload builds the conversation.member SSE payload for membership
+// changes triggered through MCP tools (same shape as the REST helper).
+func conversationMemberEventPayload(convID uuid.UUID, action string, members []map[string]any, actor uuid.UUID) map[string]any {
+	if convID == uuid.Nil || action == "" {
+		return nil
+	}
+	if members == nil {
+		members = []map[string]any{}
+	}
+	payload := map[string]any{
+		"conversation_id": convID.String(),
+		"action":          action,
+		"members":         members,
+	}
+	if actor != uuid.Nil {
+		payload["actor_principal_id"] = actor.String()
+	}
+	return payload
+}
+
 // broadcastConversationEvent fans a conversation event out only to the conversation's active
 // human members (fail-closed on lookup errors) so private DMs and groups stay private.
 func (s *Server) broadcastConversationEvent(ctx context.Context, pc *domain.PrincipalContext, convID uuid.UUID, eventType string, payload map[string]any) {

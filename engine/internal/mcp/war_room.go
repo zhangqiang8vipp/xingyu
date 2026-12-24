@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"sort"
 	"strings"
 	"time"
 
@@ -1372,6 +1373,43 @@ const (
 	relayRoomsMetaMaxBytes = 64 * 1024
 )
 
+// relayOnlineTTL matches the 90-second freshness window used by room roster queries.
+const relayOnlineTTL = 90 * time.Second
+
+// agentStatusChange is one agent online/offline transition caused by a relay heartbeat.
+type agentStatusChange struct {
+	Agent  string
+	Status string // "online" or "offline"
+}
+
+// relayAgentStatusChanges computes agent.status transitions for a relay node heartbeat.
+// prevOnline is the node's fresh online agent set before the heartbeat, nextOnline is its
+// online set after, and onlineElsewhere holds agents still served by another fresh online node.
+// Agents that remain online elsewhere are not reported offline, and agents already online on
+// this node are not re-announced. Output is sorted by agent handle for deterministic events.
+func relayAgentStatusChanges(prevOnline, nextOnline, onlineElsewhere map[string]bool) []agentStatusChange {
+	changes := make([]agentStatusChange, 0)
+	for agent := range nextOnline {
+		if prevOnline[agent] || onlineElsewhere[agent] {
+			continue
+		}
+		changes = append(changes, agentStatusChange{Agent: agent, Status: "online"})
+	}
+	for agent := range prevOnline {
+		if nextOnline[agent] || onlineElsewhere[agent] {
+			continue
+		}
+		changes = append(changes, agentStatusChange{Agent: agent, Status: "offline"})
+	}
+	sort.Slice(changes, func(i, j int) bool {
+		if changes[i].Agent != changes[j].Agent {
+			return changes[i].Agent < changes[j].Agent
+		}
+		return changes[i].Status < changes[j].Status
+	})
+	return changes
+}
+
 // RelayHeartbeat registers or refreshes an active local relay machine's online status, mounted rooms, Git freshness, and CLI agents.
 func (s *Server) RelayHeartbeat(ctx context.Context, pc *domain.PrincipalContext, nodeID string, rooms, agents []string, roomsMeta map[string]any, worktreeMode, safeMode bool, status string) (map[string]any, error) {
 	nid := strings.TrimSpace(nodeID)
@@ -1410,15 +1448,87 @@ func (s *Server) RelayHeartbeat(ctx context.Context, pc *domain.PrincipalContext
 		return nil, domain.NewError(http.StatusServiceUnavailable, domain.ErrInternal, "db unavailable", nil)
 	}
 	var seen time.Time
+	var statusChanges []agentStatusChange
 	err := s.appPool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
-		return tx.QueryRow(ctx, `
+		prevOnline := make(map[string]bool)
+		var prevAgents []string
+		var prevStatus string
+		var prevFresh bool
+		perr := tx.QueryRow(ctx, `
+			SELECT agents, status, (last_seen_at > NOW() - INTERVAL '90 seconds')
+			FROM agent_relay_nodes
+			WHERE tenant_id = $1 AND node_id = $2
+			FOR UPDATE
+		`, pc.TenantID, nid).Scan(&prevAgents, &prevStatus, &prevFresh)
+		if perr != nil && !errors.Is(perr, pgx.ErrNoRows) {
+			return perr
+		}
+		if perr == nil && prevStatus == "online" && prevFresh {
+			for _, a := range prevAgents {
+				if key := strings.ToLower(strings.TrimSpace(a)); key != "" {
+					prevOnline[key] = true
+				}
+			}
+		}
+		if err := tx.QueryRow(ctx, `
 			INSERT INTO agent_relay_nodes (tenant_id, node_id, rooms, agents, rooms_meta, worktree_mode, safe_mode, status, last_seen_at)
 			VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7, $8, NOW())
 			ON CONFLICT (tenant_id, node_id) DO UPDATE
 			SET rooms = EXCLUDED.rooms, agents = EXCLUDED.agents, rooms_meta = EXCLUDED.rooms_meta,
 			    worktree_mode = EXCLUDED.worktree_mode, safe_mode = EXCLUDED.safe_mode, status = EXCLUDED.status, last_seen_at = NOW()
 			RETURNING last_seen_at
-		`, pc.TenantID, nid, normRooms, normAgents, string(metaJSON), worktreeMode, safeMode, st).Scan(&seen)
+		`, pc.TenantID, nid, normRooms, normAgents, string(metaJSON), worktreeMode, safeMode, st).Scan(&seen); err != nil {
+			return err
+		}
+		nextOnline := make(map[string]bool)
+		if st == "online" {
+			for _, a := range normAgents {
+				nextOnline[a] = true
+			}
+		}
+		candidates := make([]string, 0)
+		seenCandidate := make(map[string]bool)
+		for a := range nextOnline {
+			if !prevOnline[a] && !seenCandidate[a] {
+				seenCandidate[a] = true
+				candidates = append(candidates, a)
+			}
+		}
+		for a := range prevOnline {
+			if !nextOnline[a] && !seenCandidate[a] {
+				seenCandidate[a] = true
+				candidates = append(candidates, a)
+			}
+		}
+		onlineElsewhere := make(map[string]bool)
+		if len(candidates) > 0 {
+			rows, qerr := tx.Query(ctx, `
+				SELECT DISTINCT LOWER(a)
+				FROM agent_relay_nodes, LATERAL unnest(agents) AS a
+				WHERE tenant_id = $1 AND node_id <> $2
+				  AND status = 'online' AND last_seen_at > NOW() - INTERVAL '90 seconds'
+				  AND LOWER(a) = ANY($3)
+			`, pc.TenantID, nid, candidates)
+			if qerr != nil {
+				return qerr
+			}
+			for rows.Next() {
+				var a string
+				if serr := rows.Scan(&a); serr != nil {
+					rows.Close()
+					return serr
+				}
+				onlineElsewhere[a] = true
+			}
+			if rerr := rows.Err(); rerr != nil {
+				rows.Close()
+				return rerr
+			}
+			rows.Close()
+		}
+		sort.Strings(candidates)
+		statusChanges = relayAgentStatusChanges(prevOnline, nextOnline, onlineElsewhere)
+		return nil
 	})
 	if err != nil {
 		return nil, err
@@ -1429,6 +1539,14 @@ func (s *Server) RelayHeartbeat(ctx context.Context, pc *domain.PrincipalContext
 			"status":  st,
 			"rooms":   normRooms,
 		})
+		for _, ch := range statusChanges {
+			s.sse.Broadcast(pc.TenantID, "agent.status", map[string]any{
+				"agent":        ch.Agent,
+				"status":       ch.Status,
+				"node_id":      nid,
+				"last_seen_at": seen.UTC().Format(time.RFC3339),
+			})
+		}
 	}
 	return map[string]any{
 		"node_id":      nid,

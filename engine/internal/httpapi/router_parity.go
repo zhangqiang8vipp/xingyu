@@ -581,35 +581,7 @@ func (r *Router) registerParityRoutes() {
 	// ============================================================
 	// 5. Categories CRUD
 	// ============================================================
-	r.mux.HandleFunc("GET /api/v1/categories", r.withAuth(func(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
-		type catRow struct {
-			ID          uuid.UUID `json:"id"`
-			Slug        string    `json:"slug"`
-			Name        string    `json:"name"`
-			Description string    `json:"description"`
-			SortOrder   int       `json:"sort_order"`
-		}
-		out := []catRow{}
-		err := r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
-			rows, err := tx.Query(req.Context(), `SELECT id, slug, name, description, sort_order FROM categories ORDER BY sort_order ASC, created_at ASC`)
-			if err != nil {
-				return err
-			}
-			defer rows.Close()
-			for rows.Next() {
-				var c catRow
-				if rows.Scan(&c.ID, &c.Slug, &c.Name, &c.Description, &c.SortOrder) == nil {
-					out = append(out, c)
-				}
-			}
-			return rows.Err()
-		})
-		if err != nil {
-			domain.WriteError(w, pc.RequestID, err)
-			return
-		}
-		domain.WriteJSON(w, http.StatusOK, map[string]any{"categories": out})
-	}))
+	r.mux.HandleFunc("GET /api/v1/categories", r.withAuth(r.listCategories))
 
 	r.mux.HandleFunc("POST /api/v1/categories", r.withAuth(func(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
 		name, slug, description, perr := parseCategoryCreate(req.Body)

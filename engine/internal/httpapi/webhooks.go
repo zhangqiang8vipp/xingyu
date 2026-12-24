@@ -70,6 +70,52 @@ func decodeUpdateWebhookRequest(r io.Reader) (events.UpdateWebhookInput, error) 
 	}, nil
 }
 
+// webhookListQuery is the parsed query string of GET /api/v1/webhooks.
+type webhookListQuery struct {
+	Limit    int
+	BeforeAt *time.Time
+	BeforeID *uuid.UUID
+}
+
+// parseWebhookListQuery parses limit (default 50, 1..200; invalid or out-of-range values are a
+// 400) and the opaque keyset cursor (invalid cursor is a 400).
+func parseWebhookListQuery(q url.Values) (webhookListQuery, error) {
+	out := webhookListQuery{Limit: events.WebhookListDefaultLimit}
+	limit, err := parseBoundedLimit(q.Get("limit"), events.WebhookListDefaultLimit, events.WebhookListMaxLimit)
+	if err != nil {
+		return out, err
+	}
+	out.Limit = limit
+	if raw := strings.TrimSpace(q.Get("cursor")); raw != "" {
+		at, id, ok := events.DecodeNotificationCursor(raw)
+		if !ok {
+			return out, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid cursor", nil)
+		}
+		out.BeforeAt = &at
+		out.BeforeID = &id
+	}
+	return out, nil
+}
+
+// webhookListResponse shapes a webhook page into the JSON body of GET /api/v1/webhooks.
+func webhookListResponse(page *events.WebhookPage) map[string]any {
+	list := page.Webhooks
+	if list == nil {
+		list = []events.Webhook{}
+	}
+	nextCursor := ""
+	if page.HasMore && len(list) > 0 {
+		last := list[len(list)-1]
+		nextCursor = encodeNotificationCursor(last.CreatedAt, last.ID)
+	}
+	return map[string]any{
+		"webhooks":    list,
+		"total":       page.Total,
+		"has_more":    page.HasMore,
+		"next_cursor": nextCursor,
+	}
+}
+
 // webhookDeliveryListQuery is the parsed query string of GET /api/v1/webhooks/{id}/deliveries.
 type webhookDeliveryListQuery struct {
 	Status   string
@@ -209,12 +255,21 @@ func (r *Router) listWebhooks(w http.ResponseWriter, req *http.Request, pc *doma
 	if !requireWebhookAdmin(w, pc) {
 		return
 	}
-	hooks, err := r.svc.Webhooks.ListWebhooks(req.Context(), pc)
+	q, err := parseWebhookListQuery(req.URL.Query())
 	if err != nil {
 		domain.WriteError(w, pc.RequestID, err)
 		return
 	}
-	domain.WriteJSON(w, http.StatusOK, map[string]any{"webhooks": hooks, "total": len(hooks)})
+	page, err := r.svc.Webhooks.ListWebhooks(req.Context(), pc, events.WebhookListOptions{
+		Limit:    q.Limit,
+		BeforeAt: q.BeforeAt,
+		BeforeID: q.BeforeID,
+	})
+	if err != nil {
+		domain.WriteError(w, pc.RequestID, err)
+		return
+	}
+	domain.WriteJSON(w, http.StatusOK, webhookListResponse(page))
 }
 
 // getWebhook handles GET /api/v1/webhooks/{id}.
