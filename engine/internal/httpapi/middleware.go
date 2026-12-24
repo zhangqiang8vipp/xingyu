@@ -458,6 +458,86 @@ func applySecurityHeaders(w http.ResponseWriter) {
 	w.Header().Set("Permissions-Policy", "geolocation=(), microphone=(), camera=()")
 }
 
+// defaultMaxMutationBodyBytes is the generic ceiling applied to request bodies of
+// mutating REST routes that do not carry large content payloads. Handlers remain
+// free to enforce tighter per-field or per-route limits (e.g. 64 KiB for small JSON
+// writes); this ceiling guarantees no unauthenticated or authenticated mutation can
+// stream an unbounded body into JSON decoding or database writes.
+const defaultMaxMutationBodyBytes = 1 << 20
+
+func isMutationMethod(method string) bool {
+	switch method {
+	case http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete:
+		return true
+	}
+	return false
+}
+
+// mutationBodyExempt reports whether a mutating request targets an endpoint whose
+// payload legitimately exceeds defaultMaxMutationBodyBytes (document/page/blob
+// content, bulk ingest, batch E2EE payloads, MCP JSON-RPC which enforces its own
+// 4 MiB cap). Those routes keep their handler-level limits.
+func mutationBodyExempt(method, rawPath string) bool {
+	p := strings.TrimRight(rawPath, "/")
+	if p == "/mcp" || p == "/mcp/public" {
+		return true
+	}
+	segs := strings.Split(strings.TrimPrefix(p, "/"), "/")
+	switch method {
+	case http.MethodPut:
+		if len(segs) == 5 && segs[0] == "api" && segs[1] == "v1" && segs[2] == "blobs" && segs[4] == "content" {
+			return true
+		}
+		if len(segs) == 4 && segs[0] == "api" && segs[1] == "v1" && segs[2] == "pages" {
+			return true
+		}
+	case http.MethodPost:
+		if len(segs) == 3 && segs[0] == "api" && segs[1] == "v1" &&
+			(segs[2] == "documents" || segs[2] == "artifacts" || segs[2] == "templates") {
+			return true
+		}
+		if len(segs) == 4 && segs[0] == "api" && segs[1] == "v1" {
+			switch segs[2] {
+			case "ingest":
+				return segs[3] == "obsidian"
+			case "registry":
+				return segs[3] == "components"
+			case "e2ee":
+				return segs[3] == "chunks" || segs[3] == "embed" || segs[3] == "rotate-batch"
+			}
+		}
+		if len(segs) == 5 && segs[0] == "api" && segs[1] == "v1" && segs[2] == "documents" && segs[4] == "patch" {
+			return true
+		}
+		if len(segs) == 4 && segs[0] == "public" && segs[1] == "v1" && segs[2] == "views" {
+			return true
+		}
+	case http.MethodPatch:
+		if len(segs) == 4 && segs[0] == "api" && segs[1] == "v1" && segs[2] == "documents" {
+			return true
+		}
+	}
+	return false
+}
+
+// applyMutationBodyLimit caps mutating request bodies at defaultMaxMutationBodyBytes.
+// Declared Content-Length over the cap is rejected immediately with 413; unknown or
+// chunked lengths are bounded by http.MaxBytesReader so decoders fail closed.
+func (r *Router) applyMutationBodyLimit(out http.ResponseWriter, req *http.Request, reqID string) bool {
+	if !isMutationMethod(req.Method) || mutationBodyExempt(req.Method, req.URL.Path) {
+		return true
+	}
+	if req.ContentLength > defaultMaxMutationBodyBytes {
+		domain.WriteError(out, reqID, domain.NewError(http.StatusRequestEntityTooLarge, domain.ErrBadRequest,
+			fmt.Sprintf("request body must be at most %d bytes", defaultMaxMutationBodyBytes), nil))
+		return false
+	}
+	if req.Body != nil {
+		req.Body = http.MaxBytesReader(out, req.Body, defaultMaxMutationBodyBytes)
+	}
+	return true
+}
+
 func recoverPanic(w http.ResponseWriter, reqID string, metrics *Metrics) {
 	if rec := recover(); rec != nil {
 		metrics.PanicsRecovered.Add(1)

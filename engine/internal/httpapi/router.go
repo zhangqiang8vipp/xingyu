@@ -158,7 +158,9 @@ func (r *Router) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		out.Header().Set("Cache-Control", "public, max-age=30, stale-while-revalidate=300")
 	}
 	start := time.Now()
-	r.mux.ServeHTTP(out, req)
+	if r.applyMutationBodyLimit(out, req, reqID) {
+		r.mux.ServeHTTP(out, req)
+	}
 	dur := time.Since(start)
 	r.metrics.ObserveHTTP(sw.status, dur)
 	r.metrics.ObserveRoute(req.Method, req.Pattern, sw.status, dur)
