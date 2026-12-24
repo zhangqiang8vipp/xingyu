@@ -294,32 +294,33 @@ func (s *Server) RoomPeople(ctx context.Context, pc *domain.PrincipalContext, ro
 
 // InviteRoomMember grants an existing Xingyu account access to the room's bound project workspace.
 // When the room is not bound yet, the caller's own workspace (preferring the one named like the
-// room) is bound automatically so the invite flow works in one step.
+// room) is bound automatically so the invite flow works in one step. The room key, principal,
+// email and role are validated before any database or pool access (§150).
 func (s *Server) InviteRoomMember(ctx context.Context, pc *domain.PrincipalContext, room, email, role string) (map[string]any, error) {
 	if err := validateRoomKeyLength(room); err != nil {
 		return nil, err
 	}
-	if s.appPool == nil {
+	if pc == nil {
+		return nil, domain.NewError(http.StatusUnauthorized, domain.ErrUnauthorized, "unauthenticated", nil)
+	}
+	room = normalizeRoom(room)
+	email, err := normalizeInviteEmail(email)
+	if err != nil {
+		return nil, err
+	}
+	role, err = normalizeInviteRole(role)
+	if err != nil {
+		return nil, err
+	}
+	if s == nil || s.appPool == nil {
 		return nil, domain.NewError(http.StatusServiceUnavailable, domain.ErrInternal, "db unavailable", nil)
 	}
 	if pc.ActorType != "user" {
 		return nil, domain.NewError(http.StatusForbidden, domain.ErrForbiddenACL, "human account required", nil)
 	}
-	room = normalizeRoom(room)
-	email = strings.ToLower(strings.TrimSpace(email))
-	if email == "" || !strings.Contains(email, "@") {
-		return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "valid email is required", nil)
-	}
-	switch role {
-	case "admin", "editor", "viewer":
-	case "", "member":
-		role = "editor"
-	default:
-		return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "role must be admin, editor, or viewer", nil)
-	}
 
 	var result map[string]any
-	err := s.appPool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
+	err = s.appPool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
 		wsID, err := s.roomWorkspaceTx(ctx, tx, room)
 		if err != nil {
 			return err
