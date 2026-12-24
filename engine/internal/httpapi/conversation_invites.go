@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -113,13 +114,55 @@ func (r *Router) createConversationInvite(w http.ResponseWriter, req *http.Reque
 	domain.WriteJSON(w, http.StatusCreated, map[string]any{"ok": true, "invite": out})
 }
 
+const (
+	conversationInvitesDefaultLimit      = 50
+	conversationJoinRequestsDefaultLimit = 100
+	conversationListPageMaxLimit         = 100
+)
+
+// conversationListPage is the parsed paging argument shared by the invite list and the
+// join-request list: a strict limit plus an optional opaque (created_at, id) keyset cursor
+// using the same encoding as notification/webhook delivery pages.
+type conversationListPage struct {
+	Limit    int
+	BeforeAt *time.Time
+	BeforeID *uuid.UUID
+}
+
+// parseConversationListPage validates limit (1..max, default def) and cursor before any DB
+// access: an explicit out-of-range or non-numeric limit is 400 "limit must be between 1 and
+// <max>", a malformed cursor is 400 "invalid cursor".
+func parseConversationListPage(q url.Values, def, max int) (conversationListPage, error) {
+	var out conversationListPage
+	limit, err := parseBoundedLimit(q.Get("limit"), def, max)
+	if err != nil {
+		return out, err
+	}
+	out.Limit = limit
+	if raw := strings.TrimSpace(q.Get("cursor")); raw != "" {
+		at, id, ok := decodeNotificationCursor(raw)
+		if !ok {
+			return out, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid cursor", nil)
+		}
+		out.BeforeAt, out.BeforeID = &at, &id
+	}
+	return out, nil
+}
+
 func (r *Router) listConversationInvites(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
 	w.Header().Set("Cache-Control", "no-store")
 	if !r.tenantReadOK(w, pc, "knowledge:read") {
 		return
 	}
+	page, err := parseConversationListPage(req.URL.Query(), conversationInvitesDefaultLimit, conversationListPageMaxLimit)
+	if err != nil {
+		domain.WriteError(w, pc.RequestID, err)
+		return
+	}
 	var list []conversationInviteRow
-	err := r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
+	hasMore := false
+	convID := ""
+	err = r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
 		c, err := r.requireConversationMember(req, tx, pc, req.PathValue("id"))
 		if err != nil {
 			return err
@@ -130,19 +173,25 @@ func (r *Router) listConversationInvites(w http.ResponseWriter, req *http.Reques
 		if !c.canManageGroup() {
 			return domain.NewError(http.StatusForbidden, domain.ErrForbiddenACL, "only group owner or admin can view invites", nil)
 		}
+		convID = c.ID.String()
 		rows, err := tx.Query(req.Context(), `
 			SELECT id, conversation_id, token, requires_approval, expires_at, max_uses, uses, revoked_at, created_at
 			FROM agent_conversation_invites
 			WHERE tenant_id = $1 AND conversation_id = $2
-			ORDER BY created_at DESC
-			LIMIT 50
-		`, pc.TenantID, c.ID)
+			  AND ($3::timestamptz IS NULL OR (created_at, id) < ($3, $4::uuid))
+			ORDER BY created_at DESC, id DESC
+			LIMIT $5
+		`, pc.TenantID, c.ID, page.BeforeAt, page.BeforeID, page.Limit+1)
 		if err != nil {
 			return err
 		}
 		defer rows.Close()
 		list = []conversationInviteRow{}
 		for rows.Next() {
+			if len(list) >= page.Limit {
+				hasMore = true
+				break
+			}
 			var it conversationInviteRow
 			if err := rows.Scan(&it.ID, &it.ConversationID, &it.Token, &it.RequiresApproval, &it.ExpiresAt, &it.MaxUses, &it.Uses, &it.RevokedAt, &it.CreatedAt); err != nil {
 				return err
@@ -156,7 +205,19 @@ func (r *Router) listConversationInvites(w http.ResponseWriter, req *http.Reques
 		domain.WriteError(w, pc.RequestID, err)
 		return
 	}
-	domain.WriteJSON(w, http.StatusOK, map[string]any{"data": list})
+	nextCursor := ""
+	if hasMore && len(list) > 0 {
+		last := list[len(list)-1]
+		nextCursor = encodeNotificationCursor(last.CreatedAt, last.ID)
+	}
+	domain.WriteJSON(w, http.StatusOK, map[string]any{
+		"data":            list,
+		"conversation_id": convID,
+		"count":           len(list),
+		"limit":           page.Limit,
+		"has_more":        hasMore,
+		"next_cursor":     nextCursor,
+	})
 }
 
 func (r *Router) revokeConversationInvite(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
@@ -441,8 +502,17 @@ func (r *Router) listConversationJoinRequests(w http.ResponseWriter, req *http.R
 		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid status", nil))
 		return
 	}
+	page, err := parseConversationListPage(req.URL.Query(), conversationJoinRequestsDefaultLimit, conversationListPageMaxLimit)
+	if err != nil {
+		domain.WriteError(w, pc.RequestID, err)
+		return
+	}
 	var list []joinRequestRow
-	err := r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
+	hasMore := false
+	var lastCreated time.Time
+	var lastID uuid.UUID
+	convID := ""
+	err = r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
 		c, err := r.requireConversationMember(req, tx, pc, req.PathValue("id"))
 		if err != nil {
 			return err
@@ -453,21 +523,27 @@ func (r *Router) listConversationJoinRequests(w http.ResponseWriter, req *http.R
 		if !c.canManageGroup() {
 			return domain.NewError(http.StatusForbidden, domain.ErrForbiddenACL, "only group owner or admin can view join requests", nil)
 		}
+		convID = c.ID.String()
 		rows, err := tx.Query(req.Context(), `
 			SELECT j.id, j.user_id, COALESCE(p.display_name, ''), j.status, COALESCE(j.invite_id::text, ''),
 			       j.created_at, j.decided_at, COALESCE(j.decided_by::text, '')
 			FROM agent_conversation_join_requests j
 			LEFT JOIN principals p ON p.id = j.user_id
 			WHERE j.tenant_id = $1 AND j.conversation_id = $2 AND ($3 = 'all' OR j.status = $3)
-			ORDER BY j.created_at DESC
-			LIMIT 100
-		`, pc.TenantID, c.ID, status)
+			  AND ($4::timestamptz IS NULL OR (j.created_at, j.id) < ($4, $5::uuid))
+			ORDER BY j.created_at DESC, j.id DESC
+			LIMIT $6
+		`, pc.TenantID, c.ID, status, page.BeforeAt, page.BeforeID, page.Limit+1)
 		if err != nil {
 			return err
 		}
 		defer rows.Close()
 		list = []joinRequestRow{}
 		for rows.Next() {
+			if len(list) >= page.Limit {
+				hasMore = true
+				break
+			}
 			var it joinRequestRow
 			var created time.Time
 			var decided *time.Time
@@ -479,6 +555,10 @@ func (r *Router) listConversationJoinRequests(w http.ResponseWriter, req *http.R
 				s := decided.UTC().Format(time.RFC3339)
 				it.DecidedAt = &s
 			}
+			lastCreated = created
+			if id, perr := uuid.Parse(it.ID); perr == nil {
+				lastID = id
+			}
 			list = append(list, it)
 		}
 		return rows.Err()
@@ -487,7 +567,18 @@ func (r *Router) listConversationJoinRequests(w http.ResponseWriter, req *http.R
 		domain.WriteError(w, pc.RequestID, err)
 		return
 	}
-	domain.WriteJSON(w, http.StatusOK, map[string]any{"data": list})
+	nextCursor := ""
+	if hasMore && len(list) > 0 && lastID != uuid.Nil {
+		nextCursor = encodeNotificationCursor(lastCreated, lastID)
+	}
+	domain.WriteJSON(w, http.StatusOK, map[string]any{
+		"data":            list,
+		"conversation_id": convID,
+		"count":           len(list),
+		"limit":           page.Limit,
+		"has_more":        hasMore,
+		"next_cursor":     nextCursor,
+	})
 }
 
 func (r *Router) decideConversationJoinRequest(approve bool) func(http.ResponseWriter, *http.Request, *domain.PrincipalContext) {

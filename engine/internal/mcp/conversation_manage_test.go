@@ -50,7 +50,7 @@ func TestConversationManageToolAdvertisedInRoomsToolset(t *testing.T) {
 	if strings.Join(enumVals, ",") != "create,add_members,remove_member,rename,update_member,update_settings,leave,transfer_owner,dissolve,set_preferences,edit_message,retract_message,create_invite,list_invites,revoke_invite,list_join_requests,approve_join_request,reject_join_request,pin_message,unpin_message,list_events,get,digest,mark_unread" {
 		t.Fatalf("conversation_manage action enum = %v", actionProp["enum"])
 	}
-	for _, prop := range []string{"space_id", "message_id", "body", "reason", "announcement", "description", "avatar_url", "model", "auto_digest", "muted_all", "muted_all_until", "slow_mode_seconds", "archived", "invite_id", "request_id", "requires_approval", "expires_in_seconds", "max_uses", "status", "before", "limit"} {
+	for _, prop := range []string{"space_id", "message_id", "body", "reason", "announcement", "description", "avatar_url", "model", "auto_digest", "muted_all", "muted_all_until", "slow_mode_seconds", "archived", "invite_id", "request_id", "requires_approval", "expires_in_seconds", "max_uses", "status", "before", "cursor", "limit"} {
 		if _, ok := props[prop]; !ok {
 			t.Fatalf("conversation_manage schema missing %q", prop)
 		}

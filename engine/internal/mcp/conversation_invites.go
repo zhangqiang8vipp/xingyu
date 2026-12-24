@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"time"
@@ -12,6 +13,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/xingyu/engine/internal/domain"
+	"github.com/xingyu/engine/internal/events"
 )
 
 // Group invites and join requests through MCP conversation_manage. These mirror the REST
@@ -22,7 +24,36 @@ import (
 const (
 	conversationInviteMaxTTLSeconds = 2592000 // 30 days, same cap as REST
 	conversationInviteMaxUses       = 10000
+	// Paging caps for list_invites / list_join_requests (same as REST: invites default 50,
+	// join requests default 100, both max 100).
+	conversationInvitesDefaultLimit      = 50
+	conversationJoinRequestsDefaultLimit = 100
+	conversationInviteListMaxLimit       = 100
 )
+
+// parseConversationInviteListArgs validates list_invites / list_join_requests paging without
+// touching the database: an explicit limit outside 1..max (or non-integer) is 400, and cursor
+// must decode as the opaque (created_at, id) token returned as next_cursor (same encoding as
+// REST and notifications, so cursors interoperate).
+func parseConversationInviteListArgs(rawLimit *int, rawCursor string, def, max int) (int, *time.Time, *uuid.UUID, error) {
+	limit := def
+	if rawLimit != nil {
+		if *rawLimit < 1 || *rawLimit > max {
+			return 0, nil, nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, fmt.Sprintf("limit must be between 1 and %d", max), nil)
+		}
+		limit = *rawLimit
+	}
+	var beforeAt *time.Time
+	var beforeID *uuid.UUID
+	if c := strings.TrimSpace(rawCursor); c != "" {
+		at, id, ok := events.DecodeNotificationCursor(c)
+		if !ok {
+			return 0, nil, nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid cursor", nil)
+		}
+		beforeAt, beforeID = &at, &id
+	}
+	return limit, beforeAt, beforeID, nil
+}
 
 // validateConversationInviteOptions validates create_invite arguments without touching the
 // database so malformed calls fail with a deterministic 400 even when the DB is unavailable.
@@ -141,12 +172,17 @@ func (s *Server) conversationManageCreateInvite(ctx context.Context, pc *domain.
 }
 
 // conversationManageListInvites mirrors GET /api/v1/conversations/{id}/invites.
-func (s *Server) conversationManageListInvites(ctx context.Context, pc *domain.PrincipalContext, rawConvID, room, agent string) (any, error) {
+func (s *Server) conversationManageListInvites(ctx context.Context, pc *domain.PrincipalContext, rawConvID, room, agent string, rawLimit *int, rawCursor string) (any, error) {
+	limit, beforeAt, beforeID, err := parseConversationInviteListArgs(rawLimit, rawCursor, conversationInvitesDefaultLimit, conversationInviteListMaxLimit)
+	if err != nil {
+		return nil, err
+	}
 	convID, err := s.resolveManageTargetID(ctx, pc, rawConvID, room)
 	if err != nil {
 		return nil, err
 	}
 	invites := make([]conversationInviteView, 0)
+	hasMore := false
 	var target conversationManageTarget
 	err = s.appPool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
 		t, err := loadConversationManageTarget(ctx, tx, pc.TenantID, convID, pc.EffectiveUserID(), agent)
@@ -161,14 +197,19 @@ func (s *Server) conversationManageListInvites(ctx context.Context, pc *domain.P
 			SELECT id, conversation_id, token, requires_approval, expires_at, max_uses, uses, revoked_at, created_at
 			FROM agent_conversation_invites
 			WHERE tenant_id = $1 AND conversation_id = $2
-			ORDER BY created_at DESC
-			LIMIT 50
-		`, pc.TenantID, t.ID)
+			  AND ($3::timestamptz IS NULL OR (created_at, id) < ($3, $4::uuid))
+			ORDER BY created_at DESC, id DESC
+			LIMIT $5
+		`, pc.TenantID, t.ID, beforeAt, beforeID, limit+1)
 		if err != nil {
 			return err
 		}
 		defer rows.Close()
 		for rows.Next() {
+			if len(invites) >= limit {
+				hasMore = true
+				break
+			}
 			var it conversationInviteView
 			if err := rows.Scan(&it.ID, &it.ConversationID, &it.Token, &it.RequiresApproval, &it.ExpiresAt, &it.MaxUses, &it.Uses, &it.RevokedAt, &it.CreatedAt); err != nil {
 				return err
@@ -181,7 +222,12 @@ func (s *Server) conversationManageListInvites(ctx context.Context, pc *domain.P
 	if err != nil {
 		return nil, err
 	}
-	return map[string]any{"conversation_id": target.ID.String(), "room": target.Room, "invites": invites, "count": len(invites)}, nil
+	nextCursor := ""
+	if hasMore && len(invites) > 0 {
+		last := invites[len(invites)-1]
+		nextCursor = events.EncodeNotificationCursor(last.CreatedAt, last.ID)
+	}
+	return map[string]any{"conversation_id": target.ID.String(), "room": target.Room, "invites": invites, "count": len(invites), "limit": limit, "has_more": hasMore, "next_cursor": nextCursor}, nil
 }
 
 // conversationManageRevokeInvite mirrors DELETE /api/v1/conversations/{id}/invites/{inviteID}.
@@ -218,12 +264,19 @@ func (s *Server) conversationManageRevokeInvite(ctx context.Context, pc *domain.
 }
 
 // conversationManageListJoinRequests mirrors GET /api/v1/conversations/{id}/join-requests.
-func (s *Server) conversationManageListJoinRequests(ctx context.Context, pc *domain.PrincipalContext, rawConvID, room, agent, status string) (any, error) {
+func (s *Server) conversationManageListJoinRequests(ctx context.Context, pc *domain.PrincipalContext, rawConvID, room, agent, status string, rawLimit *int, rawCursor string) (any, error) {
+	limit, beforeAt, beforeID, err := parseConversationInviteListArgs(rawLimit, rawCursor, conversationJoinRequestsDefaultLimit, conversationInviteListMaxLimit)
+	if err != nil {
+		return nil, err
+	}
 	convID, err := s.resolveManageTargetID(ctx, pc, rawConvID, room)
 	if err != nil {
 		return nil, err
 	}
 	requests := make([]conversationJoinRequestView, 0)
+	hasMore := false
+	var lastCreated time.Time
+	var lastID uuid.UUID
 	var target conversationManageTarget
 	err = s.appPool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
 		t, err := loadConversationManageTarget(ctx, tx, pc.TenantID, convID, pc.EffectiveUserID(), agent)
@@ -240,14 +293,19 @@ func (s *Server) conversationManageListJoinRequests(ctx context.Context, pc *dom
 			FROM agent_conversation_join_requests j
 			LEFT JOIN principals p ON p.id = j.user_id
 			WHERE j.tenant_id = $1 AND j.conversation_id = $2 AND ($3 = 'all' OR j.status = $3)
-			ORDER BY j.created_at DESC
-			LIMIT 100
-		`, pc.TenantID, t.ID, status)
+			  AND ($4::timestamptz IS NULL OR (j.created_at, j.id) < ($4, $5::uuid))
+			ORDER BY j.created_at DESC, j.id DESC
+			LIMIT $6
+		`, pc.TenantID, t.ID, status, beforeAt, beforeID, limit+1)
 		if err != nil {
 			return err
 		}
 		defer rows.Close()
 		for rows.Next() {
+			if len(requests) >= limit {
+				hasMore = true
+				break
+			}
 			var it conversationJoinRequestView
 			var created time.Time
 			var decided *time.Time
@@ -259,6 +317,10 @@ func (s *Server) conversationManageListJoinRequests(ctx context.Context, pc *dom
 				s := decided.UTC().Format(time.RFC3339)
 				it.DecidedAt = &s
 			}
+			lastCreated = created
+			if id, perr := uuid.Parse(it.ID); perr == nil {
+				lastID = id
+			}
 			requests = append(requests, it)
 		}
 		return rows.Err()
@@ -266,7 +328,11 @@ func (s *Server) conversationManageListJoinRequests(ctx context.Context, pc *dom
 	if err != nil {
 		return nil, err
 	}
-	return map[string]any{"conversation_id": target.ID.String(), "room": target.Room, "status": status, "join_requests": requests, "count": len(requests)}, nil
+	nextCursor := ""
+	if hasMore && len(requests) > 0 && lastID != uuid.Nil {
+		nextCursor = events.EncodeNotificationCursor(lastCreated, lastID)
+	}
+	return map[string]any{"conversation_id": target.ID.String(), "room": target.Room, "status": status, "join_requests": requests, "count": len(requests), "limit": limit, "has_more": hasMore, "next_cursor": nextCursor}, nil
 }
 
 // conversationManageDecideJoinRequest mirrors POST /api/v1/conversations/{id}/join-requests/{requestID}/approve
