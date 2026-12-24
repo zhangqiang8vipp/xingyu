@@ -126,11 +126,11 @@ func TestToolSurfaceGovernanceAndDiscovery(t *testing.T) {
 	pc := &domain.PrincipalContext{ToolProfiles: []string{"reader", "writer", "publisher", "admin"}}
 	bg := context.Background()
 
-	// Total surface <= 45, every non-core toolset <= 8, core = 11, names unique/dot-free, annotations complete.
+	// Total surface <= 46, every non-core toolset <= 8, core = 12, names unique/dot-free, annotations complete.
 	allResp := srv.Dispatch(WithToolset(bg, "all"), pc, RPCRequest{JSONRPC: "2.0", ID: []byte("1"), Method: "tools/list"})
 	allTools := allResp.Result.(map[string]any)["tools"].([]ToolDef)
-	if len(allTools) != 45 {
-		t.Fatalf("expected 45 total tools, got %d", len(allTools))
+	if len(allTools) != 46 {
+		t.Fatalf("expected 46 total tools, got %d", len(allTools))
 	}
 	seen := map[string]bool{}
 	perToolset := map[string]int{}
@@ -158,8 +158,8 @@ func TestToolSurfaceGovernanceAndDiscovery(t *testing.T) {
 	if perToolset["core"] != 12 {
 		t.Fatalf("core toolset must be 12, got %d", perToolset["core"])
 	}
-	if perToolset["templates"] != 6 {
-		t.Fatalf("templates toolset must be 6, got %d", perToolset["templates"])
+	if perToolset["templates"] != 7 {
+		t.Fatalf("templates toolset must be 7, got %d", perToolset["templates"])
 	}
 	if perToolset["rooms"] != 7 {
 		t.Fatalf("rooms toolset must be 7, got %d", perToolset["rooms"])

@@ -129,6 +129,33 @@ func workflowTemplateTools() []ToolDef {
 				"required":   []string{"id"},
 			},
 		},
+		{
+			Name:    "template_run",
+			Title:   "将工作流模板运行为任务卡 DAG（Workflow Run）",
+			Profile: "writer",
+			Toolset: "templates",
+			Description: "Use to instantiate a workflow template into durable task cards (agent_room_messages kind=dispatch) inside a conversation you belong to, forming a dependency DAG. " +
+				"action=start (default): template_id (builtin id or custom uuid) + conversation_id or room + optional variables (missing required variables return missing_variables) + optional idempotency_key (<=128 chars, no whitespace/control chars; same tenant+key replays and returns the existing run with idempotent=true). " +
+				"Steps run in order: a step without depends_on depends on the previous step (step 0 starts open), depends_on:[] starts open in parallel, explicit depends_on indexes must refer to earlier steps; each step's agent is routed as a pool directive (@all/@idle/@claude/@codex...) or static handle; a step with gate_question (optional gate_options) is created blocked behind a decision gate (gate_id). " +
+				"action=get: run_id -> steps with status/depends_on/gate_id plus derived run status (running|succeeded|failed|canceled), counts (open/blocked/claimed/done/failed), done_steps/failed_steps. " +
+				"action=list: conversation_id or room, optional limit 1..50 (default 20) + before=run uuid keyset cursor -> newest-first runs with has_more/next_cursor. " +
+				"action=cancel: run_id -> cancels an unfinished run: active dispatches settle failed(workflow_canceled), open gates resolve canceled, and unfinished task cards become failed; canceling a finished or already canceled run is 409/returns the canceled run.",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"action":          map[string]any{"type": "string", "enum": []any{"start", "get", "list", "cancel"}},
+					"template_id":     map[string]any{"type": "string"},
+					"id":              map[string]any{"type": "string"},
+					"run_id":          map[string]any{"type": "string"},
+					"conversation_id": map[string]any{"type": "string"},
+					"room":            map[string]any{"type": "string"},
+					"variables":       map[string]any{"type": "object", "additionalProperties": map[string]any{"type": "string"}},
+					"idempotency_key": map[string]any{"type": "string"},
+					"limit":           map[string]any{"type": "integer"},
+					"before":          map[string]any{"type": "string"},
+				},
+			},
+		},
 	}
 }
 

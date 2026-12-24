@@ -1543,6 +1543,9 @@ func (s *Server) callTool(ctx context.Context, pc *domain.PrincipalContext, name
 	case "template_delete":
 		return s.handleTemplateDelete(ctx, pc, raw)
 
+	case "template_run":
+		return s.handleTemplateRun(ctx, pc, raw)
+
 	case "room_post":
 		return s.handleRoomPost(ctx, pc, raw)
 

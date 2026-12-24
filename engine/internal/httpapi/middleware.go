@@ -568,6 +568,8 @@ func compactMutationRoute(method, rawPath string) bool {
 		return false
 	case "workflow-templates":
 		return method == http.MethodPost || method == http.MethodPatch || method == http.MethodDelete
+	case "workflow-runs":
+		return method == http.MethodPost && len(segs) == 5 && segs[4] == "cancel"
 	case "conversations":
 		if len(segs) == 3 {
 			return method == http.MethodPost

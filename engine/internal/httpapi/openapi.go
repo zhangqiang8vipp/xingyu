@@ -76,7 +76,11 @@ func OpenAPISpec(baseURL string) map[string]any {
 				"patch":  p("patch", "Update a custom workflow template (owner or admin)", "agents", true)["patch"],
 				"delete": p("delete", "Soft-disable a custom workflow template (owner or admin)", "agents", true)["delete"],
 			},
-			"/api/v1/workflow-templates/{id}/apply": p("post", "Render a workflow template with variables (missing declared variables return 400 + missing_variables) and record a usage row; optional conversation_id binds the usage to a conversation the caller belongs to", "agents", true),
+			"/api/v1/workflow-templates/{id}/apply":    p("post", "Render a workflow template with variables (missing declared variables return 400 + missing_variables) and record a usage row; optional conversation_id binds the usage to a conversation the caller belongs to", "agents", true),
+			"/api/v1/workflow-templates/{id}/runs":     p("post", "Start a workflow run: materialize the template's steps as chained task cards (depends_on DAG, pool/agent routing, optional decision gates) in a conversation you belong to; body {conversation_id|room, variables?, idempotency_key?}; returns the run with steps and 201 (idempotent replay returns 200 + idempotent=true)", "agents", true),
+			"/api/v1/workflow-runs/{runID}":            p("get", "Read one workflow run with step task cards, counts and derived status (running|succeeded|failed|canceled)", "agents", true),
+			"/api/v1/workflow-runs/{runID}/cancel":     p("post", "Cancel an unfinished workflow run: active dispatches settle failed(workflow_canceled), open gates resolve canceled, unfinished task cards become failed", "agents", true),
+			"/api/v1/conversations/{id}/workflow-runs": p("get", "List workflow runs bound to a conversation newest first (limit 1..50 default 20, before=<run_id> keyset cursor; returns runs/has_more/next_cursor)", "agents", true),
 			"/api/v1/features/{name}": map[string]any{
 				"put":    p("put", "Upsert tenant/user feature-flag override (admin scope)", "agents", true)["put"],
 				"delete": p("delete", "Delete tenant/user feature-flag override (admin scope)", "agents", true)["delete"],
