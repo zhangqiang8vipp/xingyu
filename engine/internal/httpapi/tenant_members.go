@@ -1,10 +1,8 @@
 package httpapi
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"sort"
 	"strings"
@@ -243,8 +241,8 @@ type tenantMemberInput struct {
 
 func decodeTenantMemberInput(req *http.Request) (tenantMemberInput, error) {
 	var in tenantMemberInput
-	if err := json.NewDecoder(io.LimitReader(req.Body, 16*1024)).Decode(&in); err != nil {
-		return in, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid JSON", nil)
+	if err := decodeRequiredJSONBody(req.Body, 16*1024, &in); err != nil {
+		return in, err
 	}
 	return in, nil
 }

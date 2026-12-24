@@ -85,8 +85,8 @@ func (r *Router) registerExtendedRoutes() {
 			TenantID string `json:"tenant_id"`
 			Slug     string `json:"slug"`
 		}
-		if err := json.NewDecoder(io.LimitReader(req.Body, 16*1024)).Decode(&in); err != nil {
-			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid JSON", nil))
+		if err := decodeRequiredJSONBody(req.Body, 16*1024, &in); err != nil {
+			domain.WriteError(w, pc.RequestID, err)
 			return
 		}
 		var token string
@@ -717,8 +717,8 @@ func (r *Router) registerExtendedRoutes() {
 				Question string          `json:"question"`
 				Context  *rag.AskContext `json:"context,omitempty"`
 			}
-			if err := json.NewDecoder(io.LimitReader(req.Body, 256<<10)).Decode(&in); err != nil {
-				domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid JSON", nil))
+			if err := decodeRequiredJSONBody(req.Body, 256<<10, &in); err != nil {
+				domain.WriteError(w, pc.RequestID, err)
 				return
 			}
 			msg, err := r.svc.Chat.AskWithContext(req.Context(), pc, id, in.Question, in.Context)
@@ -738,8 +738,8 @@ func (r *Router) registerExtendedRoutes() {
 				Question string          `json:"question"`
 				Context  *rag.AskContext `json:"context,omitempty"`
 			}
-			if err := json.NewDecoder(io.LimitReader(req.Body, 256<<10)).Decode(&in); err != nil {
-				domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid JSON", nil))
+			if err := decodeRequiredJSONBody(req.Body, 256<<10, &in); err != nil {
+				domain.WriteError(w, pc.RequestID, err)
 				return
 			}
 			flusher, ok := w.(http.Flusher)
@@ -792,8 +792,8 @@ func (r *Router) registerExtendedRoutes() {
 				SelectionText string `json:"selection_text,omitempty"`
 				FocusOnly     bool   `json:"focus_only,omitempty"`
 			}
-			if err := json.NewDecoder(io.LimitReader(req.Body, 128<<10)).Decode(&in); err != nil {
-				domain.WriteError(w, "", domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid JSON", nil))
+			if err := decodeRequiredJSONBody(req.Body, 128<<10, &in); err != nil {
+				domain.WriteError(w, "", err)
 				return
 			}
 			if len([]rune(strings.TrimSpace(in.Question))) > 1000 {

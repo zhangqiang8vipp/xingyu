@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"strings"
@@ -40,7 +41,7 @@ func decodeOptionalJSONBody(r io.Reader, maxBytes int64, dst any) error {
 	}
 	raw, err := io.ReadAll(io.LimitReader(r, maxBytes+1))
 	if err != nil {
-		return domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid JSON", nil)
+		return jsonBodyReadError(err)
 	}
 	if int64(len(raw)) > maxBytes {
 		return domain.NewError(http.StatusRequestEntityTooLarge, domain.ErrBadRequest, "request body too large", nil)
@@ -54,6 +55,18 @@ func decodeOptionalJSONBody(r io.Reader, maxBytes int64, dst any) error {
 	return nil
 }
 
+// jsonBodyReadError maps a failed body read to the matching API error. When the
+// body is wrapped in http.MaxBytesReader (the router-level mutation cap) an
+// oversized body surfaces as *http.MaxBytesError and must be reported as 413,
+// not mislabeled as malformed JSON.
+func jsonBodyReadError(err error) error {
+	var maxErr *http.MaxBytesError
+	if errors.As(err, &maxErr) {
+		return domain.NewError(http.StatusRequestEntityTooLarge, domain.ErrBadRequest, "request body too large", nil)
+	}
+	return domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid JSON", nil)
+}
+
 // decodeRequiredJSONBody decodes a mandatory JSON body. It differs from
 // decodeOptionalJSONBody only in that an empty or whitespace-only body is
 // rejected with 400 `invalid JSON`, matching handlers that historically fed
@@ -65,7 +78,7 @@ func decodeRequiredJSONBody(r io.Reader, maxBytes int64, dst any) error {
 	}
 	raw, err := io.ReadAll(io.LimitReader(r, maxBytes+1))
 	if err != nil {
-		return domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid JSON", nil)
+		return jsonBodyReadError(err)
 	}
 	if int64(len(raw)) > maxBytes {
 		return domain.NewError(http.StatusRequestEntityTooLarge, domain.ErrBadRequest, "request body too large", nil)

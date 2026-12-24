@@ -3,7 +3,6 @@ package httpapi
 import (
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"strconv"
 	"strings"
@@ -256,8 +255,8 @@ func (r *Router) roomMarkRead(w http.ResponseWriter, req *http.Request, pc *doma
 		Room      string `json:"room"`
 		MessageID string `json:"message_id"`
 	}
-	if err := json.NewDecoder(io.LimitReader(req.Body, 16*1024)).Decode(&in); err != nil {
-		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid JSON", nil))
+	if err := decodeRequiredJSONBody(req.Body, 16*1024, &in); err != nil {
+		domain.WriteError(w, pc.RequestID, err)
 		return
 	}
 	room, roomErr := parseRoomQueryParam(in.Room)

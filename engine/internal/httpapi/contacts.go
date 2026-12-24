@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"io"
 	"net/http"
 	"sort"
 	"strings"
@@ -586,8 +585,8 @@ func (r *Router) createContactRequest(w http.ResponseWriter, req *http.Request, 
 		Starred     bool     `json:"starred"`
 		Tags        []string `json:"tags"`
 	}
-	if err := json.NewDecoder(io.LimitReader(req.Body, 16*1024)).Decode(&in); err != nil {
-		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid JSON", nil))
+	if err := decodeRequiredJSONBody(req.Body, 16*1024, &in); err != nil {
+		domain.WriteError(w, pc.RequestID, err)
 		return
 	}
 	alias := trimmedPtr(in.Alias)
@@ -815,8 +814,8 @@ func (r *Router) updateContact(w http.ResponseWriter, req *http.Request, pc *dom
 		PeerAddress *string  `json:"peer_address"`
 		Tags        []string `json:"tags"`
 	}
-	if err := json.NewDecoder(io.LimitReader(req.Body, 16*1024)).Decode(&in); err != nil {
-		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid JSON", nil))
+	if err := decodeRequiredJSONBody(req.Body, 16*1024, &in); err != nil {
+		domain.WriteError(w, pc.RequestID, err)
 		return
 	}
 	me := pc.EffectiveUserID()

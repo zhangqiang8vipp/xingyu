@@ -524,8 +524,8 @@ func (r *Router) registerRoutes() {
 	}))
 	r.mux.HandleFunc("POST /api/v1/war-room/stream", r.withAuth(func(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
 		var raw json.RawMessage
-		if err := json.NewDecoder(io.LimitReader(req.Body, 256*1024)).Decode(&raw); err != nil {
-			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid JSON", nil))
+		if err := decodeRequiredJSONBody(req.Body, 256*1024, &raw); err != nil {
+			domain.WriteError(w, pc.RequestID, err)
 			return
 		}
 		if err := validateRoomJSONBody(raw); err != nil {
@@ -579,8 +579,8 @@ func (r *Router) registerRoutes() {
 			Email string `json:"email"`
 			Role  string `json:"role"`
 		}
-		if err := json.NewDecoder(io.LimitReader(req.Body, 32*1024)).Decode(&in); err != nil {
-			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid JSON", nil))
+		if err := decodeRequiredJSONBody(req.Body, 32*1024, &in); err != nil {
+			domain.WriteError(w, pc.RequestID, err)
 			return
 		}
 		room, roomErr := parseRoomQueryParam(in.Room)
@@ -599,8 +599,8 @@ func (r *Router) registerRoutes() {
 		var in struct {
 			MessageID string `json:"message_id"`
 		}
-		if err := json.NewDecoder(io.LimitReader(req.Body, 16*1024)).Decode(&in); err != nil {
-			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid JSON", nil))
+		if err := decodeRequiredJSONBody(req.Body, 16*1024, &in); err != nil {
+			domain.WriteError(w, pc.RequestID, err)
 			return
 		}
 		res, err := r.svc.MCP.ClaimRoomMessage(req.Context(), pc, in.MessageID)

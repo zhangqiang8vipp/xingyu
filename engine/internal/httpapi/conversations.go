@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -300,8 +299,8 @@ func (r *Router) createAgentProfile(w http.ResponseWriter, req *http.Request, pc
 		return
 	}
 	var in agentProfileInput
-	if err := json.NewDecoder(io.LimitReader(req.Body, 1<<20)).Decode(&in); err != nil {
-		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid JSON", nil))
+	if err := decodeRequiredJSONBody(req.Body, 1<<20, &in); err != nil {
+		domain.WriteError(w, pc.RequestID, err)
 		return
 	}
 	handle := normalizeAgentHandle(in.Handle)
@@ -373,8 +372,8 @@ func (r *Router) updateAgentProfile(w http.ResponseWriter, req *http.Request, pc
 		return
 	}
 	var in agentProfilePatch
-	if err := json.NewDecoder(io.LimitReader(req.Body, 1<<20)).Decode(&in); err != nil {
-		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid JSON", nil))
+	if err := decodeRequiredJSONBody(req.Body, 1<<20, &in); err != nil {
+		domain.WriteError(w, pc.RequestID, err)
 		return
 	}
 	handle := normalizeAgentHandle(req.PathValue("handle"))
@@ -958,8 +957,8 @@ func (r *Router) createConversation(w http.ResponseWriter, req *http.Request, pc
 		return
 	}
 	var in createConversationRequest
-	if err := json.NewDecoder(io.LimitReader(req.Body, 64*1024)).Decode(&in); err != nil {
-		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid JSON", nil))
+	if err := decodeRequiredJSONBody(req.Body, 64*1024, &in); err != nil {
+		domain.WriteError(w, pc.RequestID, err)
 		return
 	}
 	in.Kind = strings.ToLower(strings.TrimSpace(in.Kind))
@@ -2203,8 +2202,8 @@ func (r *Router) postConversationMessage(w http.ResponseWriter, req *http.Reques
 		return
 	}
 	var in postConversationMessageRequest
-	if err := json.NewDecoder(io.LimitReader(req.Body, 256*1024)).Decode(&in); err != nil {
-		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid JSON", nil))
+	if err := decodeRequiredJSONBody(req.Body, 256*1024, &in); err != nil {
+		domain.WriteError(w, pc.RequestID, err)
 		return
 	}
 	body := strings.TrimSpace(in.Body)
@@ -2703,8 +2702,8 @@ func (r *Router) editConversationMessage(w http.ResponseWriter, req *http.Reques
 	var in struct {
 		Body string `json:"body"`
 	}
-	if err := json.NewDecoder(io.LimitReader(req.Body, 256*1024)).Decode(&in); err != nil {
-		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid JSON", nil))
+	if err := decodeRequiredJSONBody(req.Body, 256*1024, &in); err != nil {
+		domain.WriteError(w, pc.RequestID, err)
 		return
 	}
 	body, nerr := normalizeEditedMessageBody(in.Body)
@@ -3416,8 +3415,8 @@ func (r *Router) addConversationMembers(w http.ResponseWriter, req *http.Request
 		return
 	}
 	var in conversationMembersRequest
-	if err := json.NewDecoder(io.LimitReader(req.Body, 32*1024)).Decode(&in); err != nil {
-		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid JSON", nil))
+	if err := decodeRequiredJSONBody(req.Body, 32*1024, &in); err != nil {
+		domain.WriteError(w, pc.RequestID, err)
 		return
 	}
 	if len(in.Members) == 0 && strings.TrimSpace(in.MemberID) != "" {
@@ -3597,8 +3596,8 @@ func (r *Router) changeConversationMemberRole(w http.ResponseWriter, req *http.R
 		Muted      *bool   `json:"muted"`
 		MutedUntil *string `json:"muted_until"`
 	}
-	if err := json.NewDecoder(io.LimitReader(req.Body, 4*1024)).Decode(&in); err != nil {
-		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid JSON", nil))
+	if err := decodeRequiredJSONBody(req.Body, 4*1024, &in); err != nil {
+		domain.WriteError(w, pc.RequestID, err)
 		return
 	}
 	if in.Role == nil && in.Muted == nil && in.MutedUntil == nil {
@@ -3758,8 +3757,8 @@ func (r *Router) renameConversation(w http.ResponseWriter, req *http.Request, pc
 		SlowModeSeconds *int    `json:"slow_mode_seconds"`
 		Archived        *bool   `json:"archived"`
 	}
-	if err := json.NewDecoder(io.LimitReader(req.Body, 16*1024)).Decode(&in); err != nil {
-		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid JSON", nil))
+	if err := decodeRequiredJSONBody(req.Body, 16*1024, &in); err != nil {
+		domain.WriteError(w, pc.RequestID, err)
 		return
 	}
 	if in.Title == nil && in.AutoDigest == nil && in.Announcement == nil && in.Description == nil && in.AvatarURL == nil && in.Model == nil && in.OrganizationID == nil && in.MutedAll == nil && in.MutedAllUntil == nil && in.SlowModeSeconds == nil && in.Archived == nil {
@@ -4117,8 +4116,8 @@ func (r *Router) transferConversationOwner(w http.ResponseWriter, req *http.Requ
 	var in struct {
 		MemberID string `json:"member_id"`
 	}
-	if err := json.NewDecoder(io.LimitReader(req.Body, 4*1024)).Decode(&in); err != nil {
-		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid JSON", nil))
+	if err := decodeRequiredJSONBody(req.Body, 4*1024, &in); err != nil {
+		domain.WriteError(w, pc.RequestID, err)
 		return
 	}
 	if strings.TrimSpace(in.MemberID) == "" {

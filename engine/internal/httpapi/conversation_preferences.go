@@ -1,7 +1,6 @@
 package httpapi
 
 import (
-	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -31,8 +30,8 @@ type conversationPreferences struct {
 // malformed requests fail deterministically with 400.
 func parseConversationPreferences(body io.Reader) (*conversationPreferencesInput, error) {
 	var in conversationPreferencesInput
-	if err := json.NewDecoder(io.LimitReader(body, 4*1024)).Decode(&in); err != nil {
-		return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid JSON", nil)
+	if err := decodeRequiredJSONBody(body, 4*1024, &in); err != nil {
+		return nil, err
 	}
 	if in.Pinned == nil && in.NotifyMuted == nil {
 		return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "pinned or notify_muted is required", nil)
