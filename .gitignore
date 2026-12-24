@@ -30,3 +30,18 @@ AGENTS.md
 GEMINI.md
 .claude/settings.local.json
 engine/scripts/__pycache__/
+
+# Local UI prototype exports (root-level design drafts, keep untracked)
+/Flow*.png
+/Meridian*.png
+/Nexus*.png
+/Relay*.png
+/Stellar*.png
+/XINGYU-*.png
+/XINGYU-*.html
+/xingyu-*-demo/
+/xingyu-demo/
+/xingyu-relay-v7/
+
+# Local review draft
+/docs/reviews/2026-12-22-article-retrieval-upgrade-audit.md
