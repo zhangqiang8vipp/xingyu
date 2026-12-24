@@ -71,7 +71,7 @@ func TestConversationTaskValidationWithoutDB(t *testing.T) {
 		{"no selector", `{}`, "conversation_id or room is required"},
 		{"bad conversation id", `{"conversation_id":"nope"}`, "conversation_id must be a uuid"},
 		{"nil conversation id", `{"conversation_id":"00000000-0000-0000-0000-000000000000"}`, "conversation_id must be a uuid"},
-		{"unknown action", `{"room":"r1","action":"explode"}`, "unsupported task action (list|claim|complete|fail|retry|gate_create|gate_resolve|reclaim|stats|dispatches)"},
+		{"unknown action", `{"room":"r1","action":"explode"}`, "unsupported task action (list|claim|complete|fail|retry|gate_create|gate_resolve|reclaim|stats|dispatches|update|cancel)"},
 		{"bad status", `{"room":"r1","status":"closed"}`, "invalid status (open|blocked|claimed|done|failed)"},
 		{"claim bad message", `{"room":"r1","action":"claim","message_id":"bad"}`, "message_id must be a uuid"},
 		{"complete bad message", `{"conversation_id":"` + uuid.NewString() + `","action":"complete","message_id":"bad"}`, "message_id must be a uuid"},

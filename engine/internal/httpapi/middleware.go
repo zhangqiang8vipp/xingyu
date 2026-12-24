@@ -607,7 +607,7 @@ func compactMutationRoute(method, rawPath string) bool {
 				}
 				if method == http.MethodPost {
 					switch segs[6] {
-					case "retract", "pin", "claim", "complete", "retry":
+					case "retract", "pin", "claim", "retry", "update", "cancel":
 						return true
 					}
 				}

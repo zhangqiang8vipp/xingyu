@@ -148,6 +148,8 @@ func (s *Server) handleRoomPost(ctx context.Context, pc *domain.PrincipalContext
 		ClientMsgID          string         `json:"client_msg_id"`
 		DependsOn            []string       `json:"depends_on"`
 		LeaseSeconds         *int           `json:"lease_seconds"`
+		Priority             *int           `json:"priority"`
+		DueAt                string         `json:"due_at"`
 	}
 	if err := json.Unmarshal(raw, &in); err != nil {
 		return nil, err
@@ -256,9 +258,26 @@ func (s *Server) handleRoomPost(ctx context.Context, pc *domain.PrincipalContext
 	if _, leaseErr := taskLeaseSeconds(in.LeaseSeconds); leaseErr != nil {
 		return nil, leaseErr
 	}
+	taskPriority, hasTaskPriority, prioErr := NormalizeTaskPriority(in.Priority)
+	if prioErr != nil {
+		return nil, prioErr
+	}
+	taskDueAt, dueErr := NormalizeTaskDueAt(in.DueAt)
+	if dueErr != nil {
+		return nil, dueErr
+	}
+	if (hasTaskPriority || taskDueAt != "") && !isTaskKind(kind) {
+		return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "priority and due_at are only supported for dispatch, handoff, or question task cards", nil)
+	}
 	meta := in.Metadata
 	if meta == nil {
 		meta = map[string]any{}
+	}
+	if hasTaskPriority {
+		meta["priority"] = taskPriority
+	}
+	if taskDueAt != "" {
+		meta["due_at"] = taskDueAt
 	}
 	if strings.TrimSpace(in.ReplyToID) != "" {
 		meta["reply_to_id"] = strings.TrimSpace(in.ReplyToID)
@@ -839,6 +858,12 @@ func (s *Server) handleRoomPost(ctx context.Context, pc *domain.PrincipalContext
 		}
 	}
 	s.notifyRoomWaiters(room)
+	if hasTaskPriority {
+		out["priority"] = taskPriority
+	}
+	if taskDueAt != "" {
+		out["due_at"] = taskDueAt
+	}
 	if convID != uuid.Nil {
 		out["conversation_id"] = convID.String()
 		if len(storedMentions) > 0 {

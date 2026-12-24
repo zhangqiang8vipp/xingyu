@@ -288,6 +288,9 @@ func resolvePoolDirectivesTx(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID,
 // the partial index idx_agent_task_dispatches_lease and runs lazily at the start of
 // every task read/claim, so no background worker is required for crash recovery.
 func reclaimStaleTasksTx(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID) (int, error) {
+	// Exponential backoff: attempt 1 -> 5s, attempt 2 -> 15s, later -> 60s (mirrors
+	// TaskLeaseRetryBackoffSeconds). retry_after_epoch is compared with EXTRACT(EPOCH)
+	// by the claim query so reopened tasks are not immediately re-claimed.
 	var n int
 	err := tx.QueryRow(ctx, `
 		WITH abandoned AS (
@@ -295,18 +298,29 @@ func reclaimStaleTasksTx(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID) (in
 			SET status = 'abandoned', outcome = 'lease_expired', finished_at = NOW()
 			WHERE tenant_id = $1 AND status = 'active' AND lease_expires_at < NOW()
 			RETURNING task_id
+		), targets AS (
+			SELECT m.id,
+			       COALESCE((m.metadata->>'retry_count')::int, 0) + 1 AS new_retry,
+			       CASE WHEN COALESCE((m.metadata->>'retry_count')::int, 0) <= 0 THEN 5
+			            WHEN COALESCE((m.metadata->>'retry_count')::int, 0) = 1 THEN 15
+			            ELSE 60 END AS backoff
+			FROM agent_room_messages m
+			WHERE m.tenant_id = $1 AND m.status = 'claimed' AND m.id IN (SELECT task_id FROM abandoned)
 		), bumped AS (
 			UPDATE agent_room_messages m
-			SET status = CASE WHEN COALESCE((m.metadata->>'retry_count')::int, 0) + 1 >= $2 THEN 'failed' ELSE 'open' END,
+			SET status = CASE WHEN t.new_retry >= $2 THEN 'failed' ELSE 'open' END,
 			    claimed_by_node = '',
 			    claimed_at = NULL,
 			    updated_at = NOW(),
-			    metadata = ((COALESCE(m.metadata, '{}'::jsonb) - 'claimed_by_human' - 'claimed_by_name' - 'claimed_at' - 'dispatch_id')
+			    metadata = ((COALESCE(m.metadata, '{}'::jsonb) - 'claimed_by_human' - 'claimed_by_name' - 'claimed_at' - 'dispatch_id' - 'lease_seconds' - 'lease_expires_at')
 			        || jsonb_build_object(
-			            'retry_count', COALESCE((m.metadata->>'retry_count')::int, 0) + 1,
+			            'retry_count', t.new_retry,
 			            'reclaimed_at', NOW()::text,
-			            'last_error', 'lease_expired'))
-			WHERE m.tenant_id = $1 AND m.status = 'claimed' AND m.id IN (SELECT task_id FROM abandoned)
+			            'last_error', 'lease_expired',
+			            'retry_backoff_seconds', t.backoff,
+			            'retry_after_epoch', (EXTRACT(EPOCH FROM NOW())::bigint + t.backoff)::text))
+			FROM targets t
+			WHERE m.tenant_id = $1 AND m.id = t.id
 			RETURNING m.id
 		)
 		SELECT COUNT(*) FROM bumped`, tenantID, maxTaskRetries).Scan(&n)
@@ -516,8 +530,15 @@ func ClaimNextOpenTasksTx(ctx context.Context, tx pgx.Tx, tenantID, convID uuid.
 			WHERE tenant_id = $1 AND conversation_id = $2
 			  AND kind IN ('dispatch', 'handoff', 'question')
 			  AND status = 'open'
-			  AND COALESCE((metadata->>'retracted')::boolean, FALSE) = FALSE%s
-			ORDER BY created_at ASC, id ASC
+			  AND COALESCE((metadata->>'retracted')::boolean, FALSE) = FALSE
+			  AND (CASE WHEN COALESCE(metadata->>'retry_after_epoch','') ~ '^[0-9]+$'
+			            THEN (metadata->>'retry_after_epoch')::bigint ELSE 0 END) <= EXTRACT(EPOCH FROM NOW())::bigint%s
+			ORDER BY
+			  CASE WHEN COALESCE(metadata->>'priority','') ~ '^[1-5]$' THEN (metadata->>'priority')::int ELSE 3 END DESC,
+			  CASE WHEN COALESCE(metadata->>'due_at','') = '' THEN 1 ELSE 0 END ASC,
+			  CASE WHEN COALESCE(metadata->>'due_at','') ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$'
+			       THEN metadata->>'due_at' END ASC NULLS LAST,
+			  created_at ASC, id ASC
 			FOR UPDATE SKIP LOCKED
 			LIMIT $%d`, filter, len(args)), args...)
 		if err != nil {
@@ -599,6 +620,101 @@ func TaskStatsTx(ctx context.Context, tx pgx.Tx, tenantID, convID uuid.UUID) (ma
 		WHERE g.tenant_id = $1 AND m.conversation_id = $2`, tenantID, convID).Scan(&openGates, &resolvedGates); err != nil {
 		return nil, err
 	}
+	// Deadline pressure: open/blocked/claimed cards whose canonical UTC due_at is past.
+	var overdue int
+	if err := tx.QueryRow(ctx, `
+		SELECT COUNT(*) FROM agent_room_messages
+		WHERE tenant_id = $1 AND conversation_id = $2
+		  AND kind IN ('dispatch', 'handoff', 'question')
+		  AND status IN ('open', 'blocked', 'claimed')
+		  AND COALESCE((metadata->>'retracted')::boolean, FALSE) = FALSE
+		  AND COALESCE(metadata->>'due_at','') ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$'
+		  AND metadata->>'due_at' < to_char(NOW() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"')`, tenantID, convID).Scan(&overdue); err != nil {
+		return nil, err
+	}
+	priorityCounts := map[string]int{"1": 0, "2": 0, "3": 0, "4": 0, "5": 0}
+	prows, perr := tx.Query(ctx, `
+		SELECT CASE WHEN COALESCE(metadata->>'priority','') ~ '^[1-5]$' THEN (metadata->>'priority')::int ELSE 3 END AS p,
+		       COUNT(*)
+		FROM agent_room_messages
+		WHERE tenant_id = $1 AND conversation_id = $2
+		  AND kind IN ('dispatch', 'handoff', 'question')
+		  AND status IN ('open', 'blocked', 'claimed')
+		  AND COALESCE((metadata->>'retracted')::boolean, FALSE) = FALSE
+		GROUP BY 1`, tenantID, convID)
+	if perr != nil {
+		return nil, perr
+	}
+	for prows.Next() {
+		var p, c int
+		if serr := prows.Scan(&p, &c); serr != nil {
+			prows.Close()
+			return nil, serr
+		}
+		priorityCounts[fmt.Sprintf("%d", p)] = c
+	}
+	if rerr := prows.Err(); rerr != nil {
+		prows.Close()
+		return nil, rerr
+	}
+	prows.Close()
+	// Usage / cost roll-up reported by workers on task completion.
+	var usageIn, usageOut int64
+	var usageCost, usageDuration float64
+	var usageTasks int
+	if err := tx.QueryRow(ctx, `
+		WITH u AS (
+			SELECT
+			  CASE WHEN COALESCE(metadata->'usage'->>'input_tokens','') ~ '^[0-9]+$' THEN (metadata->'usage'->>'input_tokens')::bigint ELSE 0 END AS input_tokens,
+			  CASE WHEN COALESCE(metadata->'usage'->>'output_tokens','') ~ '^[0-9]+$' THEN (metadata->'usage'->>'output_tokens')::bigint ELSE 0 END AS output_tokens,
+			  CASE WHEN COALESCE(metadata->'usage'->>'cost_usd','') ~ '^[0-9]+(\.[0-9]+)?$' THEN (metadata->'usage'->>'cost_usd')::float8 ELSE 0 END AS cost_usd,
+			  CASE WHEN COALESCE(metadata->'usage'->>'duration_seconds','') ~ '^[0-9]+(\.[0-9]+)?$' THEN (metadata->'usage'->>'duration_seconds')::float8 ELSE 0 END AS duration_seconds
+			FROM agent_room_messages
+			WHERE tenant_id = $1 AND conversation_id = $2
+			  AND kind IN ('dispatch', 'handoff', 'question')
+			  AND metadata ? 'usage'
+		)
+		SELECT COALESCE(SUM(input_tokens),0)::bigint, COALESCE(SUM(output_tokens),0)::bigint,
+		       COALESCE(SUM(cost_usd),0)::float8, COALESCE(SUM(duration_seconds),0)::float8, COUNT(*)
+		FROM u`, tenantID, convID).Scan(&usageIn, &usageOut, &usageCost, &usageDuration, &usageTasks); err != nil {
+		return nil, err
+	}
+	usageByAgent := make([]map[string]any, 0)
+	uarows, uaerr := tx.Query(ctx, `
+		SELECT COALESCE(NULLIF(to_agent,''), NULLIF(metadata->>'claimed_by_name',''), 'unassigned') AS agent,
+		       COALESCE(SUM(CASE WHEN COALESCE(metadata->'usage'->>'input_tokens','') ~ '^[0-9]+$' THEN (metadata->'usage'->>'input_tokens')::bigint ELSE 0 END),0)::bigint,
+		       COALESCE(SUM(CASE WHEN COALESCE(metadata->'usage'->>'output_tokens','') ~ '^[0-9]+$' THEN (metadata->'usage'->>'output_tokens')::bigint ELSE 0 END),0)::bigint,
+		       COALESCE(SUM(CASE WHEN COALESCE(metadata->'usage'->>'cost_usd','') ~ '^[0-9]+(\.[0-9]+)?$' THEN (metadata->'usage'->>'cost_usd')::float8 ELSE 0 END),0)::float8,
+		       COUNT(*)
+		FROM agent_room_messages
+		WHERE tenant_id = $1 AND conversation_id = $2
+		  AND kind IN ('dispatch', 'handoff', 'question')
+		  AND metadata ? 'usage'
+		GROUP BY 1
+		ORDER BY 2 DESC, 1 ASC
+		LIMIT 20`, tenantID, convID)
+	if uaerr != nil {
+		return nil, uaerr
+	}
+	for uarows.Next() {
+		var agent string
+		var inTok, outTok int64
+		var cost float64
+		var tasks int
+		if serr := uarows.Scan(&agent, &inTok, &outTok, &cost, &tasks); serr != nil {
+			uarows.Close()
+			return nil, serr
+		}
+		usageByAgent = append(usageByAgent, map[string]any{
+			"agent": agent, "input_tokens": inTok, "output_tokens": outTok,
+			"total_tokens": inTok + outTok, "cost_usd": roundTaskFloat(cost, 6), "tasks": tasks,
+		})
+	}
+	if rerr := uarows.Err(); rerr != nil {
+		uarows.Close()
+		return nil, rerr
+	}
+	uarows.Close()
 	oldestAge := int64(0)
 	if oldestOpen != nil {
 		oldestAge = int64(time.Since(*oldestOpen).Seconds())
@@ -614,7 +730,8 @@ func TaskStatsTx(ctx context.Context, tx pgx.Tx, tenantID, convID uuid.UUID) (ma
 	}
 	tasks := map[string]any{
 		"open": open, "blocked": blocked, "claimed": claimed, "done": done, "failed": failed, "total": total,
-		"backlog": open + blocked, "retry_count_total": retries, "oldest_open_age_seconds": oldestAge,
+		"backlog": open + blocked, "overdue": overdue, "priority": priorityCounts,
+		"retry_count_total": retries, "oldest_open_age_seconds": oldestAge,
 	}
 	dispatches := map[string]any{
 		"active": active, "lease_expiring_soon": expiring, "abandoned": abandoned,
@@ -622,6 +739,11 @@ func TaskStatsTx(ctx context.Context, tx pgx.Tx, tenantID, convID uuid.UUID) (ma
 		"avg_dispatch_seconds": round(avgSec), "p50_dispatch_seconds": round(p50Sec), "p95_dispatch_seconds": round(p95Sec),
 	}
 	gates := map[string]any{"open": openGates, "resolved": resolvedGates}
+	usage := map[string]any{
+		"input_tokens": usageIn, "output_tokens": usageOut, "total_tokens": usageIn + usageOut,
+		"cost_usd": roundTaskFloat(usageCost, 6), "duration_seconds": roundTaskFloat(usageDuration, 3),
+		"tasks_with_usage": usageTasks, "by_agent": usageByAgent,
+	}
 	kpis := map[string]any{
 		"backlog":                 open + blocked,
 		"oldest_open_age_seconds": oldestAge,
@@ -630,6 +752,9 @@ func TaskStatsTx(ctx context.Context, tx pgx.Tx, tenantID, convID uuid.UUID) (ma
 		"p95_dispatch_seconds":    round(p95Sec),
 		"lease_reclaims":          abandoned,
 		"lease_expiring_soon":     expiring,
+		"overdue":                 overdue,
+		"total_cost_usd":          roundTaskFloat(usageCost, 6),
+		"total_tokens":            usageIn + usageOut,
 	}
 	return map[string]any{
 		"conversation_id": convID.String(),
@@ -637,9 +762,21 @@ func TaskStatsTx(ctx context.Context, tx pgx.Tx, tenantID, convID uuid.UUID) (ma
 		"tasks":           tasks,
 		"dispatches":      dispatches,
 		"gates":           gates,
+		"usage":           usage,
 		"kpis":            kpis,
 		"generated_at":    time.Now().UTC().Format(time.RFC3339),
 	}, nil
+}
+
+func roundTaskFloat(v float64, places int) float64 {
+	pow := 1.0
+	for i := 0; i < places; i++ {
+		pow *= 10
+	}
+	if v < 0 {
+		return -float64(int64(-v*pow+0.5)) / pow
+	}
+	return float64(int64(v*pow+0.5)) / pow
 }
 
 // ListTaskDispatchesTx returns the dispatch attempt history of a conversation (optionally

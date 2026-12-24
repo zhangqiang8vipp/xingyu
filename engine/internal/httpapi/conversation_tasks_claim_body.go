@@ -16,6 +16,7 @@ type conversationTasksClaimBody struct {
 	ForAgent     string   `json:"for_agent"`
 	Limit        *int     `json:"limit"`
 	LeaseSeconds *int     `json:"lease_seconds"`
+	WaitSeconds  *int     `json:"wait_seconds"`
 }
 
 // decodeConversationTasksClaimBody reads the optional batch-claim body through the shared

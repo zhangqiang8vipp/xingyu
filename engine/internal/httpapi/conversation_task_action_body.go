@@ -11,22 +11,28 @@ import (
 )
 
 // conversationTaskActionBodyMaxBytes bounds the optional JSON body accepted by the REST
-// single-task transition endpoints (POST /api/v1/conversations/{id}/messages/{messageID}/
-// claim|complete|fail|retry), mirroring the REST batch claim body limit.
-const conversationTaskActionBodyMaxBytes = 64 << 10
+// single-task endpoints (POST /api/v1/conversations/{id}/messages/{messageID}/
+// claim|complete|fail|retry|update|cancel), mirroring the REST batch claim body limit.
+const conversationTaskActionBodyMaxBytes = 256 << 10
 
 // conversationTaskActionMaxOutcomeRunes mirrors conversation_task's outcome bound so REST
 // and MCP callers get identical validation.
 const conversationTaskActionMaxOutcomeRunes = 500
 
-// conversationTaskActionBody is the optional JSON body for one REST single-task transition.
+// conversationTaskActionBody is the optional JSON body for one REST single-task action.
 // It mirrors the MCP conversation_task parameters (lease_seconds on claim, dispatch_id and
-// outcome on complete, outcome on fail) so a worker driving tasks over REST gets the same
-// lease override, stale-dispatch protection and failure reason recording as MCP callers.
+// outcome on complete, outcome on fail, priority/due_at on update, handoff/usage bundle on
+// complete/fail) so a worker driving tasks over REST gets the same lease override,
+// stale-dispatch protection, scheduling controls, handoff bundle and failure recording as
+// MCP callers.
 type conversationTaskActionBody struct {
-	DispatchID   string `json:"dispatch_id"`
-	Outcome      string `json:"outcome"`
-	LeaseSeconds *int   `json:"lease_seconds"`
+	DispatchID   string           `json:"dispatch_id"`
+	Outcome      string           `json:"outcome"`
+	LeaseSeconds *int             `json:"lease_seconds"`
+	Priority     *int             `json:"priority"`
+	DueAt        *string          `json:"due_at"`
+	Handoff      *mcp.TaskHandoff `json:"handoff"`
+	Usage        *mcp.TaskUsage   `json:"usage"`
 }
 
 // parsedConversationTaskAction is the validated, normalized optional body.
@@ -36,6 +42,12 @@ type parsedConversationTaskAction struct {
 	Outcome       string
 	LeaseSeconds  int
 	LeaseOverride bool
+	Priority      int
+	HasPriority   bool
+	DueAt         string
+	HasDueAt      bool
+	Handoff       map[string]any
+	Usage         map[string]any
 }
 
 func conversationTaskActionErr(msg string) error {
@@ -46,8 +58,8 @@ func conversationTaskActionErr(msg string) error {
 // before any DB access. An empty body keeps the historical defaults (15-minute lease,
 // outcome succeeded/failed). Fields are only accepted by the action that uses them:
 // dispatch_id only with complete, outcome only with complete or fail, lease_seconds only
-// with claim. Bad values return 400 with the same wording as MCP conversation_task where
-// the two share a field.
+// with claim, priority/due_at only with update, handoff only with complete, usage only with
+// complete or fail. Bad values return 400 with the same wording as MCP conversation_task.
 func validateConversationTaskActionBody(action string, in conversationTaskActionBody) (parsedConversationTaskAction, error) {
 	defLease, _ := mcp.TaskLeaseSeconds(nil)
 	out := parsedConversationTaskAction{LeaseSeconds: defLease}
@@ -79,6 +91,49 @@ func validateConversationTaskActionBody(action string, in conversationTaskAction
 			return out, err
 		}
 		out.LeaseSeconds, out.LeaseOverride = sec, true
+	}
+	if in.Priority != nil {
+		if action != "update" {
+			return out, conversationTaskActionErr("priority is only supported with action=update")
+		}
+		p, has, err := mcp.NormalizeTaskPriority(in.Priority)
+		if err != nil {
+			return out, err
+		}
+		out.Priority, out.HasPriority = p, has
+	}
+	if in.DueAt != nil {
+		if action != "update" {
+			return out, conversationTaskActionErr("due_at is only supported with action=update")
+		}
+		norm, err := mcp.NormalizeTaskDueAt(*in.DueAt)
+		if err != nil {
+			return out, err
+		}
+		out.DueAt, out.HasDueAt = norm, true
+	}
+	if action == "update" && !out.HasPriority && !out.HasDueAt {
+		return out, conversationTaskActionErr("update requires priority and/or due_at")
+	}
+	if in.Handoff != nil {
+		if action != "complete" {
+			return out, conversationTaskActionErr("handoff is only supported with action=complete")
+		}
+		norm, err := mcp.NormalizeTaskHandoff(*in.Handoff)
+		if err != nil {
+			return out, err
+		}
+		out.Handoff = norm
+	}
+	if in.Usage != nil {
+		if action != "complete" && action != "fail" {
+			return out, conversationTaskActionErr("usage is only supported with action=complete or action=fail")
+		}
+		norm, err := mcp.NormalizeTaskUsage(*in.Usage)
+		if err != nil {
+			return out, err
+		}
+		out.Usage = norm
 	}
 	return out, nil
 }

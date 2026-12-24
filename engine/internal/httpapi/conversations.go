@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"net/http"
 	"net/url"
 	"sort"
@@ -516,32 +517,38 @@ type conversationRow struct {
 }
 
 type conversationMessage struct {
-	ID             uuid.UUID `json:"id"`
-	ConversationID uuid.UUID `json:"conversation_id"`
-	Room           string    `json:"room"`
-	Kind           string    `json:"kind"`
-	Status         string    `json:"status"`
-	From           string    `json:"from_agent"`
-	SenderID       string    `json:"sender_id,omitempty"`
-	To             string    `json:"to_agent,omitempty"`
-	ToAgents       []string  `json:"to_agents,omitempty"`
-	Broadcast      bool      `json:"broadcast,omitempty"`
-	Mentions       []string  `json:"mentions,omitempty"`
-	ClientMsgID    string    `json:"client_msg_id,omitempty"`
-	Body           string    `json:"body"`
-	TargetNode     string    `json:"target_node,omitempty"`
-	ClaimedBy      string    `json:"claimed_by_node,omitempty"`
-	At             time.Time `json:"at"`
-	ReplyTo        *string   `json:"reply_to_id,omitempty"`
-	References     []string  `json:"references,omitempty"`
-	Sources        []string  `json:"sources,omitempty"`
-	Session        *string   `json:"session,omitempty"`
-	Title          *string   `json:"session_title,omitempty"`
-	Model          *string   `json:"model,omitempty"`
-	Effort         *string   `json:"effort,omitempty"`
-	Retracted      bool      `json:"retracted,omitempty"`
-	EditedAt       string    `json:"edited_at,omitempty"`
-	EditCount      int       `json:"edit_count,omitempty"`
+	ID             uuid.UUID       `json:"id"`
+	ConversationID uuid.UUID       `json:"conversation_id"`
+	Room           string          `json:"room"`
+	Kind           string          `json:"kind"`
+	Status         string          `json:"status"`
+	From           string          `json:"from_agent"`
+	SenderID       string          `json:"sender_id,omitempty"`
+	To             string          `json:"to_agent,omitempty"`
+	ToAgents       []string        `json:"to_agents,omitempty"`
+	Broadcast      bool            `json:"broadcast,omitempty"`
+	Mentions       []string        `json:"mentions,omitempty"`
+	ClientMsgID    string          `json:"client_msg_id,omitempty"`
+	Body           string          `json:"body"`
+	TargetNode     string          `json:"target_node,omitempty"`
+	ClaimedBy      string          `json:"claimed_by_node,omitempty"`
+	At             time.Time       `json:"at"`
+	ReplyTo        *string         `json:"reply_to_id,omitempty"`
+	References     []string        `json:"references,omitempty"`
+	Sources        []string        `json:"sources,omitempty"`
+	Session        *string         `json:"session,omitempty"`
+	Title          *string         `json:"session_title,omitempty"`
+	Model          *string         `json:"model,omitempty"`
+	Effort         *string         `json:"effort,omitempty"`
+	Retracted      bool            `json:"retracted,omitempty"`
+	EditedAt       string          `json:"edited_at,omitempty"`
+	EditCount      int             `json:"edit_count,omitempty"`
+	Priority       int             `json:"priority,omitempty"`
+	DueAt          string          `json:"due_at,omitempty"`
+	Overdue        bool            `json:"overdue,omitempty"`
+	Handoff        json.RawMessage `json:"handoff,omitempty"`
+	Usage          json.RawMessage `json:"usage,omitempty"`
+	Canceled       bool            `json:"canceled,omitempty"`
 }
 
 // validConversationAgentHandle reports whether h (already trimmed, '@'-stripped and
@@ -1231,16 +1238,33 @@ const conversationMessageCols = `
 	ARRAY(SELECT jsonb_array_elements_text(COALESCE(metadata->'references', '[]'::jsonb))),
 	ARRAY(SELECT jsonb_array_elements_text(COALESCE(metadata->'sources', '[]'::jsonb))),
 	COALESCE(client_msg_id, ''),
-	COALESCE(metadata->>'edited_at', ''), COALESCE((metadata->>'edit_count')::int, 0)`
+	COALESCE(metadata->>'edited_at', ''), COALESCE((metadata->>'edit_count')::int, 0),
+	CASE WHEN kind IN ('dispatch','handoff','question') THEN (CASE WHEN COALESCE(metadata->>'priority','') ~ '^[1-5]$' THEN (metadata->>'priority')::int ELSE 3 END) ELSE 0 END,
+	CASE WHEN kind IN ('dispatch','handoff','question') THEN COALESCE(metadata->>'due_at','') ELSE '' END,
+	metadata->'handoff', metadata->'usage',
+	COALESCE((metadata->>'canceled')::boolean, FALSE)`
 
 func scanConversationMessage(row pgx.Row) (conversationMessage, error) {
 	var m conversationMessage
+	var handoffRaw, usageRaw []byte
 	err := row.Scan(&m.ID, &m.ConversationID, &m.Room, &m.Kind, &m.Status, &m.From, &m.SenderID, &m.To, &m.ToAgents, &m.Mentions, &m.Body,
 		&m.TargetNode, &m.ClaimedBy, &m.At, &m.ReplyTo, &m.Session, &m.Title, &m.Model, &m.Effort, &m.Retracted,
-		&m.References, &m.Sources, &m.ClientMsgID, &m.EditedAt, &m.EditCount)
+		&m.References, &m.Sources, &m.ClientMsgID, &m.EditedAt, &m.EditCount,
+		&m.Priority, &m.DueAt, &handoffRaw, &usageRaw, &m.Canceled)
 	if err == nil {
 		if m.To == "" && len(m.ToAgents) == 0 {
 			m.Broadcast = true
+		}
+		if len(handoffRaw) > 0 {
+			m.Handoff = json.RawMessage(append([]byte(nil), handoffRaw...))
+		}
+		if len(usageRaw) > 0 {
+			m.Usage = json.RawMessage(append([]byte(nil), usageRaw...))
+		}
+		if m.DueAt != "" && (m.Status == "open" || m.Status == "blocked" || m.Status == "claimed") {
+			if t, perr := time.Parse(time.RFC3339, m.DueAt); perr == nil && t.Before(time.Now().UTC()) {
+				m.Overdue = true
+			}
 		}
 	}
 	return m, err
@@ -1858,6 +1882,8 @@ type postConversationMessageRequest struct {
 	References  []string `json:"references"`
 	Sources     []string `json:"sources"`
 	ClientMsgID string   `json:"client_msg_id"`
+	Priority    *int     `json:"priority"`
+	DueAt       string   `json:"due_at"`
 }
 
 var conversationMessageKinds = map[string]bool{
@@ -2175,6 +2201,22 @@ func (r *Router) postConversationMessage(w http.ResponseWriter, req *http.Reques
 		domain.WriteError(w, pc.RequestID, recipientsErr)
 		return
 	}
+	// P2 scheduling controls: priority (1..5) and due_at (RFC3339) are only valid on task
+	// cards so chat/status messages cannot silently carry scheduling metadata.
+	taskPriority, hasTaskPriority, prioErr := mcp.NormalizeTaskPriority(in.Priority)
+	if prioErr != nil {
+		domain.WriteError(w, pc.RequestID, prioErr)
+		return
+	}
+	taskDueAt, dueErr := mcp.NormalizeTaskDueAt(in.DueAt)
+	if dueErr != nil {
+		domain.WriteError(w, pc.RequestID, dueErr)
+		return
+	}
+	if (hasTaskPriority || taskDueAt != "") && kind != "dispatch" && kind != "handoff" && kind != "question" {
+		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "priority and due_at are only supported for dispatch, handoff, or question task cards", nil))
+		return
+	}
 	var created conversationMessage
 	var dedup *conversationMessage
 	autoDigest := false
@@ -2405,6 +2447,12 @@ func (r *Router) postConversationMessage(w http.ResponseWriter, req *http.Reques
 		}
 		if len(sources) > 0 {
 			meta["sources"] = sources
+		}
+		if hasTaskPriority {
+			meta["priority"] = taskPriority
+		}
+		if taskDueAt != "" {
+			meta["due_at"] = taskDueAt
 		}
 		metaJSON, _ := json.Marshal(meta)
 		if toAgents == nil {
@@ -3052,13 +3100,13 @@ func (r *Router) conversationTaskAction(w http.ResponseWriter, req *http.Request
 			return err
 		}
 		var kind, status string
-		var retracted bool
+		var retracted, canceled bool
 		err = tx.QueryRow(req.Context(), `
-			SELECT kind, status, COALESCE((metadata->>'retracted')::boolean, FALSE)
+			SELECT kind, status, COALESCE((metadata->>'retracted')::boolean, FALSE), COALESCE((metadata->>'canceled')::boolean, FALSE)
 			FROM agent_room_messages
 			WHERE tenant_id = $1 AND conversation_id = $2 AND id = $3
 			FOR UPDATE
-		`, pc.TenantID, c.ID, msgID).Scan(&kind, &status, &retracted)
+		`, pc.TenantID, c.ID, msgID).Scan(&kind, &status, &retracted, &canceled)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return domain.NewError(http.StatusNotFound, domain.ErrNotFound, "message not found", nil)
 		}
@@ -3068,7 +3116,19 @@ func (r *Router) conversationTaskAction(w http.ResponseWriter, req *http.Request
 		if retracted || !conversationTaskKinds[kind] {
 			return domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "message is not a task card", nil)
 		}
+		idempotentCancel := false
 		switch action {
+		case "update":
+			if status == "done" {
+				return domain.NewError(http.StatusConflict, domain.ErrConflict, "task is already done", nil)
+			}
+		case "cancel":
+			if status == "done" {
+				return domain.NewError(http.StatusConflict, domain.ErrConflict, "task is already done", nil)
+			}
+			if status == "failed" && canceled {
+				idempotentCancel = true
+			}
 		case "claim":
 			if status == "claimed" {
 				return domain.NewError(http.StatusConflict, domain.ErrConflict, "task is already claimed", nil)
@@ -3104,11 +3164,64 @@ func (r *Router) conversationTaskAction(w http.ResponseWriter, req *http.Request
 			return domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "unsupported task action", nil)
 		}
 		displayName := ""
-		_ = tx.QueryRow(req.Context(), `SELECT display_name FROM principals WHERE id = $1`, pc.EffectiveUserID()).Scan(&displayName)
+		if !idempotentCancel {
+			_ = tx.QueryRow(req.Context(), `SELECT display_name FROM principals WHERE id = $1`, pc.EffectiveUserID()).Scan(&displayName)
+		}
 		if displayName == "" {
 			displayName = pc.EffectiveUserID().String()
 		}
 		switch action {
+		case "update":
+			metaExpr := "COALESCE(metadata, '{}'::jsonb)"
+			args := []any{pc.TenantID, msgID}
+			builds := make([]string, 0, 2)
+			if act.HasPriority {
+				args = append(args, act.Priority)
+				builds = append(builds, fmt.Sprintf("'priority', $%d::int", len(args)))
+				extra["priority"] = act.Priority
+			}
+			if act.HasDueAt && act.DueAt != "" {
+				args = append(args, act.DueAt)
+				builds = append(builds, fmt.Sprintf("'due_at', $%d::text", len(args)))
+				extra["due_at"] = act.DueAt
+			}
+			if act.HasDueAt && act.DueAt == "" {
+				metaExpr = "(" + metaExpr + " - 'due_at')"
+				extra["due_at"] = ""
+			}
+			if len(builds) > 0 {
+				metaExpr = "COALESCE(metadata, '{}'::jsonb) || jsonb_build_object(" + strings.Join(builds, ", ") + ")"
+			}
+			_, err = tx.Exec(req.Context(), `UPDATE agent_room_messages SET updated_at = NOW(), metadata = `+metaExpr+` WHERE tenant_id = $1 AND id = $2`, args...)
+		case "cancel":
+			if idempotentCancel {
+				extra["canceled"] = true
+				extra["idempotent"] = true
+				break
+			}
+			if _, cerr := tx.Exec(req.Context(), `
+				UPDATE agent_task_dispatches
+				SET status = 'released', outcome = 'canceled', finished_at = NOW()
+				WHERE tenant_id = $1 AND task_id = $2 AND status = 'active'
+			`, pc.TenantID, msgID); cerr != nil {
+				return cerr
+			}
+			if _, cerr := tx.Exec(req.Context(), `
+				UPDATE agent_task_gates
+				SET status = 'resolved', resolution = 'canceled', resolved_by = $3, resolved_at = NOW()
+				WHERE tenant_id = $1 AND task_id = $2 AND status = 'open'
+			`, pc.TenantID, msgID, pc.EffectiveUserID()); cerr != nil {
+				return cerr
+			}
+			_, err = tx.Exec(req.Context(), `
+				UPDATE agent_room_messages
+				SET status = 'failed', updated_at = NOW(), claimed_by_node = '', claimed_at = NULL,
+				    metadata = ((COALESCE(metadata, '{}'::jsonb) - 'claimed_by_human' - 'claimed_by_name' - 'claimed_at' - 'dispatch_id' - 'lease_seconds' - 'lease_expires_at' - 'retry_after_epoch' - 'retry_backoff_seconds')
+				      || jsonb_build_object('canceled', true, 'canceled_by_human', $2::text, 'canceled_at', NOW()::text, 'last_error', 'canceled'))
+				WHERE tenant_id = $1 AND id = $3
+			`, pc.TenantID, pc.EffectiveUserID().String(), msgID)
+			extra["canceled"] = true
+			extra["outcome"] = "canceled"
 		case "claim":
 			if _, derr := tx.Exec(req.Context(), `
 				UPDATE agent_task_dispatches
@@ -3132,7 +3245,7 @@ func (r *Router) conversationTaskAction(w http.ResponseWriter, req *http.Request
 			_, err = tx.Exec(req.Context(), `
 				UPDATE agent_room_messages
 				SET status = 'claimed', updated_at = NOW(), claimed_by_node = '',
-				    metadata = ((COALESCE(metadata, '{}'::jsonb) - 'completed_by_human' - 'completed_by_name' - 'completed_at' - 'last_error')
+				    metadata = ((COALESCE(metadata, '{}'::jsonb) - 'completed_by_human' - 'completed_by_name' - 'completed_at' - 'last_error' - 'retry_after_epoch' - 'retry_backoff_seconds')
 				      || jsonb_build_object(
 				        'claimed_by_human', $2::text, 'claimed_by_name', $3::text, 'claimed_at', NOW()::text,
 				        'dispatch_id', $5::text, 'lease_seconds', $6::int, 'lease_expires_at', (NOW() + make_interval(secs => $6::int))::text))
@@ -3177,7 +3290,7 @@ func (r *Router) conversationTaskAction(w http.ResponseWriter, req *http.Request
 			_, err = tx.Exec(req.Context(), `
 				UPDATE agent_room_messages
 				SET status = 'done', updated_at = NOW(),
-				    metadata = (COALESCE(metadata, '{}'::jsonb) - 'retry_at') || jsonb_build_object(
+				    metadata = (COALESCE(metadata, '{}'::jsonb) - 'retry_at' - 'retry_after_epoch' - 'retry_backoff_seconds') || jsonb_build_object(
 				      'completed_by_human', $2::text, 'completed_by_name', $3::text, 'completed_at', NOW()::text)
 				WHERE tenant_id = $1 AND id = $4
 			`, pc.TenantID, pc.EffectiveUserID().String(), displayName, msgID)
@@ -3204,6 +3317,16 @@ func (r *Router) conversationTaskAction(w http.ResponseWriter, req *http.Request
 				}
 				extra["unlocked"] = unlocked
 			}
+			if err == nil && (act.Handoff != nil || act.Usage != nil) {
+				if err = attachRESTTaskBundleTx(req.Context(), tx, pc.TenantID, c.ID, msgID, act.Handoff, act.Usage); err == nil {
+					if act.Handoff != nil {
+						extra["handoff"] = act.Handoff
+					}
+					if act.Usage != nil {
+						extra["usage"] = act.Usage
+					}
+				}
+			}
 		case "fail":
 			finalOutcome := act.Outcome
 			if finalOutcome == "" {
@@ -3219,11 +3342,16 @@ func (r *Router) conversationTaskAction(w http.ResponseWriter, req *http.Request
 			_, err = tx.Exec(req.Context(), `
 				UPDATE agent_room_messages
 				SET status = 'failed', updated_at = NOW(),
-				    metadata = COALESCE(metadata, '{}'::jsonb) || jsonb_build_object(
-				      'failed_by_human', $2::text, 'failed_by_name', $3::text, 'failed_at', NOW()::text, 'last_error', $5::text)
+				    metadata = ((COALESCE(metadata, '{}'::jsonb) - 'retry_after_epoch' - 'retry_backoff_seconds') || jsonb_build_object(
+				      'failed_by_human', $2::text, 'failed_by_name', $3::text, 'failed_at', NOW()::text, 'last_error', $5::text))
 				WHERE tenant_id = $1 AND id = $4
 			`, pc.TenantID, pc.EffectiveUserID().String(), displayName, msgID, finalOutcome)
 			extra["outcome"] = finalOutcome
+			if err == nil && act.Usage != nil {
+				if err = attachRESTTaskBundleTx(req.Context(), tx, pc.TenantID, c.ID, msgID, nil, act.Usage); err == nil {
+					extra["usage"] = act.Usage
+				}
+			}
 		case "retry":
 			if _, rerr := tx.Exec(req.Context(), `
 				UPDATE agent_task_dispatches
@@ -3236,7 +3364,8 @@ func (r *Router) conversationTaskAction(w http.ResponseWriter, req *http.Request
 				UPDATE agent_room_messages
 				SET status = 'open', updated_at = NOW(), claimed_by_node = '', claimed_at = NULL,
 				    metadata = ((COALESCE(metadata, '{}'::jsonb) - 'claimed_by_human' - 'claimed_by_name' - 'claimed_at'
-				      - 'completed_by_human' - 'completed_by_name' - 'completed_at' - 'dispatch_id' - 'lease_seconds' - 'lease_expires_at' - 'last_error')
+				      - 'completed_by_human' - 'completed_by_name' - 'completed_at' - 'dispatch_id' - 'lease_seconds' - 'lease_expires_at' - 'last_error'
+				      - 'retry_after_epoch' - 'retry_backoff_seconds')
 				      || jsonb_build_object('retry_count', COALESCE((metadata->>'retry_count')::int, 0) + 1, 'retried_at', NOW()::text))
 				WHERE tenant_id = $1 AND id = $2
 			`, pc.TenantID, msgID)
@@ -3304,6 +3433,40 @@ func (r *Router) retryConversationTask(w http.ResponseWriter, req *http.Request,
 	r.conversationTaskAction(w, req, pc, "retry")
 }
 
+func (r *Router) updateConversationTask(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
+	r.conversationTaskAction(w, req, pc, "update")
+}
+
+func (r *Router) cancelConversationTask(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
+	r.conversationTaskAction(w, req, pc, "cancel")
+}
+
+// attachRESTTaskBundleTx mirrors mcp.attachTaskBundleTx for the REST task action handlers.
+func attachRESTTaskBundleTx(ctx context.Context, tx pgx.Tx, tenantID, convID, msgID uuid.UUID, handoff, usage map[string]any) error {
+	bundle := map[string]any{}
+	now := time.Now().UTC().Format(time.RFC3339)
+	if handoff != nil {
+		bundle["handoff"] = handoff
+		bundle["handoff_at"] = now
+	}
+	if usage != nil {
+		bundle["usage"] = usage
+		bundle["usage_reported_at"] = now
+	}
+	if len(bundle) == 0 {
+		return nil
+	}
+	raw, err := json.Marshal(bundle)
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec(ctx, `
+		UPDATE agent_room_messages
+		SET updated_at = NOW(), metadata = COALESCE(metadata, '{}'::jsonb) || $4::jsonb
+		WHERE tenant_id = $1 AND id = $2 AND conversation_id = $3`, tenantID, msgID, convID, string(raw))
+	return err
+}
+
 // batchClaimConversationTasks implements POST /api/v1/conversations/{id}/tasks/claim.
 // Body: {"message_ids": [uuid...] (optional, 1..50 explicit open tasks), "limit": N
 // (optional, 1..50, default 1 when auto-draining), "for_agent": handle (optional, filters
@@ -3350,39 +3513,69 @@ func (r *Router) batchClaimConversationTasks(w http.ResponseWriter, req *http.Re
 		domain.WriteError(w, pc.RequestID, leaseErr)
 		return
 	}
+	waitSec := 0
+	if in.WaitSeconds != nil {
+		if *in.WaitSeconds < 0 || *in.WaitSeconds > 25 {
+			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "wait_seconds must be between 0 and 25", nil))
+			return
+		}
+		if len(explicitIDs) > 0 {
+			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "wait_seconds is only supported for batch claim without message_id or message_ids", nil))
+			return
+		}
+		waitSec = *in.WaitSeconds
+	}
 	var convID uuid.UUID
 	var convRoom string
 	claimed := make([]map[string]any, 0)
 	var reclaimed int
-	err := r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
-		c, err := r.requireConversationMember(req, tx, pc, req.PathValue("id"))
-		if err != nil {
-			return err
-		}
-		convID, convRoom = c.ID, c.Room
-		if reclaimed, err = mcp.ReclaimStaleTasksTx(req.Context(), tx, pc.TenantID); err != nil {
-			return err
-		}
-		displayName := ""
-		_ = tx.QueryRow(req.Context(), `SELECT display_name FROM principals WHERE id = $1`, pc.EffectiveUserID()).Scan(&displayName)
-		if displayName == "" {
-			displayName = pc.EffectiveUserID().String()
-		}
-		claimed, err = mcp.ClaimNextOpenTasksTx(req.Context(), tx, pc.TenantID, c.ID, forAgent, limit, pc.EffectiveUserID(), displayName, leaseSec, explicitIDs)
-		if err != nil {
-			return err
-		}
-		if len(claimed) > 0 {
-			if _, uerr := tx.Exec(req.Context(), `UPDATE agent_conversations SET updated_at = NOW() WHERE id = $1 AND tenant_id = $2`, c.ID, pc.TenantID); uerr != nil {
-				return uerr
+	waitStart := time.Now()
+	waitDeadline := waitStart.Add(time.Duration(waitSec) * time.Second)
+	var err error
+	for {
+		claimed = make([]map[string]any, 0)
+		err = r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
+			c, err := r.requireConversationMember(req, tx, pc, req.PathValue("id"))
+			if err != nil {
+				return err
 			}
+			convID, convRoom = c.ID, c.Room
+			if reclaimed, err = mcp.ReclaimStaleTasksTx(req.Context(), tx, pc.TenantID); err != nil {
+				return err
+			}
+			displayName := ""
+			_ = tx.QueryRow(req.Context(), `SELECT display_name FROM principals WHERE id = $1`, pc.EffectiveUserID()).Scan(&displayName)
+			if displayName == "" {
+				displayName = pc.EffectiveUserID().String()
+			}
+			claimed, err = mcp.ClaimNextOpenTasksTx(req.Context(), tx, pc.TenantID, c.ID, forAgent, limit, pc.EffectiveUserID(), displayName, leaseSec, explicitIDs)
+			if err != nil {
+				return err
+			}
+			if len(claimed) > 0 {
+				if _, uerr := tx.Exec(req.Context(), `UPDATE agent_conversations SET updated_at = NOW() WHERE id = $1 AND tenant_id = $2`, c.ID, pc.TenantID); uerr != nil {
+					return uerr
+				}
+			}
+			return nil
+		})
+		if err != nil {
+			domain.WriteError(w, pc.RequestID, err)
+			return
 		}
-		return nil
-	})
-	if err != nil {
-		domain.WriteError(w, pc.RequestID, err)
-		return
+		if len(claimed) > 0 || waitSec == 0 {
+			break
+		}
+		if !time.Now().Before(waitDeadline) {
+			break
+		}
+		select {
+		case <-req.Context().Done():
+			return
+		case <-time.After(200 * time.Millisecond):
+		}
 	}
+	timedOut := waitSec > 0 && len(claimed) == 0 && !time.Now().Before(waitDeadline)
 	for _, it := range claimed {
 		r.broadcastConversationEvent(req.Context(), pc.TenantID, convID, "conversation.task", map[string]any{
 			"conversation_id": convID.String(),
@@ -3393,10 +3586,15 @@ func (r *Router) batchClaimConversationTasks(w http.ResponseWriter, req *http.Re
 			"at":              time.Now().UTC().Format(time.RFC3339),
 		})
 	}
-	domain.WriteJSON(w, http.StatusOK, map[string]any{
+	resp := map[string]any{
 		"data": claimed, "tasks": claimed, "claimed": len(claimed),
 		"lease_seconds": leaseSec, "reclaimed": reclaimed,
-	})
+		"waited_seconds": math.Round(time.Since(waitStart).Seconds()*1000) / 1000,
+	}
+	if timedOut {
+		resp["timed_out"] = true
+	}
+	domain.WriteJSON(w, http.StatusOK, resp)
 }
 
 // conversationTaskStats implements GET /api/v1/conversations/{id}/tasks/stats: scheduling

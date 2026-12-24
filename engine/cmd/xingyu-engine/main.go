@@ -330,6 +330,21 @@ func main() {
 			}
 		}()
 
+		// 6. Task Lease Sweeper (every 15s): reclaim expired task dispatch leases across
+		// active tenants, reopening tasks with exponential backoff (or failing at max retries).
+		go func() {
+			t := time.NewTicker(mcp.TaskLeaseSweepInterval)
+			defer t.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-t.C:
+					app.mcpServer.SweepTaskLeases(ctx)
+				}
+			}
+		}()
+
 		srv := &http.Server{
 			Addr:              cfg.HTTPAddr,
 			Handler:           app.router,
