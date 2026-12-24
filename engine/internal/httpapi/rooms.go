@@ -74,6 +74,25 @@ func parseRoomQueryParam(raw string) (string, error) {
 	return room, nil
 }
 
+// validateRoomJSONBody applies the 128-byte room cap to the optional top-level string "room"
+// member of a raw JSON request body (used by POST /war-room/rewind and POST /war-room/stream
+// before the body reaches the MCP room methods). Missing, blank, non-string or malformed rooms
+// are left for the downstream decoder to reject as it already did.
+func validateRoomJSONBody(raw json.RawMessage) error {
+	var probe struct {
+		Room json.RawMessage `json:"room"`
+	}
+	if err := json.Unmarshal(raw, &probe); err != nil || len(probe.Room) == 0 {
+		return nil
+	}
+	var room string
+	if err := json.Unmarshal(probe.Room, &room); err != nil {
+		return nil
+	}
+	_, err := parseRoomQueryParam(room)
+	return err
+}
+
 // roomActivity 汇总已离线项目和在线项目的近期动态。读路径与 MCP 的单房间领取操作分离。
 // 支持 before=<message id> 向更早消息游标分页，并返回当前用户每个房间的阅读游标与未读数。
 func (r *Router) roomActivity(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
@@ -241,7 +260,11 @@ func (r *Router) roomMarkRead(w http.ResponseWriter, req *http.Request, pc *doma
 		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid JSON", nil))
 		return
 	}
-	room := strings.TrimSpace(in.Room)
+	room, roomErr := parseRoomQueryParam(in.Room)
+	if roomErr != nil {
+		domain.WriteError(w, pc.RequestID, roomErr)
+		return
+	}
 	if room == "" {
 		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "room is required", nil))
 		return

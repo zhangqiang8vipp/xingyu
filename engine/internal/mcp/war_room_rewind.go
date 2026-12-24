@@ -78,6 +78,9 @@ func (s *Server) HandleRoomRewind(ctx context.Context, pc *domain.PrincipalConte
 	if err := json.Unmarshal(raw, &in); err != nil {
 		return nil, domain.WrapError(http.StatusBadRequest, domain.ErrBadRequest, "invalid JSON", err)
 	}
+	if err := validateRoomKeyLength(in.Room); err != nil {
+		return nil, err
+	}
 	action := strings.ToLower(strings.TrimSpace(in.Action))
 	if action == "" {
 		if strings.TrimSpace(in.BatchID) != "" && strings.TrimSpace(in.ToMessageID) == "" && strings.TrimSpace(in.RetractID) == "" {

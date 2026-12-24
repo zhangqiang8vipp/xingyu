@@ -16,23 +16,23 @@ const liveStreamTTL = 45 * time.Second
 
 // LiveAgentStream 保存多端协作中正在执行任务的内存流式快照，不落库、超时自动过期。
 type LiveAgentStream struct {
-	TaskID        string    `json:"task_id,omitempty"`
-	ReplyToID     string    `json:"reply_to_id,omitempty"`
-	Room          string    `json:"room"`
-	Session       string    `json:"session"`
-	Agent         string    `json:"agent"`
-	Model         string    `json:"model,omitempty"`
-	Effort        string    `json:"effort,omitempty"`
-	NodeID        string    `json:"node_id,omitempty"`
-	Phase         string    `json:"phase"`
-	CurrentAction string    `json:"current_action"`
-	ThoughtTail   string    `json:"thought_tail,omitempty"`
-	OutputTail    string    `json:"output_tail,omitempty"`
-	RecentSteps   []string  `json:"recent_steps,omitempty"`
-	FilesTouched  []string  `json:"files_touched,omitempty"`
-	CommandsRun   int       `json:"commands_run,omitempty"`
-	ElapsedS      float64   `json:"elapsed_s"`
-	UpdatedAt     string    `json:"updated_at"`
+	TaskID        string   `json:"task_id,omitempty"`
+	ReplyToID     string   `json:"reply_to_id,omitempty"`
+	Room          string   `json:"room"`
+	Session       string   `json:"session"`
+	Agent         string   `json:"agent"`
+	Model         string   `json:"model,omitempty"`
+	Effort        string   `json:"effort,omitempty"`
+	NodeID        string   `json:"node_id,omitempty"`
+	Phase         string   `json:"phase"`
+	CurrentAction string   `json:"current_action"`
+	ThoughtTail   string   `json:"thought_tail,omitempty"`
+	OutputTail    string   `json:"output_tail,omitempty"`
+	RecentSteps   []string `json:"recent_steps,omitempty"`
+	FilesTouched  []string `json:"files_touched,omitempty"`
+	CommandsRun   int      `json:"commands_run,omitempty"`
+	ElapsedS      float64  `json:"elapsed_s"`
+	UpdatedAt     string   `json:"updated_at"`
 	expiresAt     time.Time
 }
 
@@ -74,6 +74,9 @@ func (s *Server) HandleWarRoomStreamPost(_ context.Context, pc *domain.Principal
 	var in LiveAgentStream
 	if err := json.Unmarshal(raw, &in); err != nil {
 		return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid stream JSON", nil)
+	}
+	if err := validateRoomKeyLength(in.Room); err != nil {
+		return nil, err
 	}
 	in.Room = normalizeRoom(in.Room)
 	in.Session = strings.TrimSpace(in.Session)

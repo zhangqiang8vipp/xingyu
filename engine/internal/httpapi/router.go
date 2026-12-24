@@ -490,6 +490,10 @@ func (r *Router) registerRoutes() {
 			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid JSON", nil))
 			return
 		}
+		if err := validateRoomJSONBody(raw); err != nil {
+			domain.WriteError(w, pc.RequestID, err)
+			return
+		}
 		res, err := r.svc.MCP.HandleRoomRewind(req.Context(), pc, raw)
 		if err != nil {
 			domain.WriteError(w, pc.RequestID, err)
@@ -508,7 +512,12 @@ func (r *Router) registerRoutes() {
 				return
 			}
 		}
-		res, err := r.svc.MCP.DeleteRoom(req.Context(), pc, req.PathValue("room"), in.DeleteKnowledge, in.ConfirmName)
+		room, roomErr := parseRoomQueryParam(req.PathValue("room"))
+		if roomErr != nil {
+			domain.WriteError(w, pc.RequestID, roomErr)
+			return
+		}
+		res, err := r.svc.MCP.DeleteRoom(req.Context(), pc, room, in.DeleteKnowledge, in.ConfirmName)
 		if err != nil {
 			domain.WriteError(w, pc.RequestID, err)
 			return
@@ -532,6 +541,10 @@ func (r *Router) registerRoutes() {
 			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid JSON", nil))
 			return
 		}
+		if err := validateRoomJSONBody(raw); err != nil {
+			domain.WriteError(w, pc.RequestID, err)
+			return
+		}
 		res, err := r.svc.MCP.HandleWarRoomStreamPost(req.Context(), pc, raw)
 		if err != nil {
 			domain.WriteError(w, pc.RequestID, err)
@@ -548,7 +561,12 @@ func (r *Router) registerRoutes() {
 			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid JSON", nil))
 			return
 		}
-		res, err := r.svc.MCP.RecordRoomPresence(req.Context(), pc, in.Room, in.Status)
+		room, roomErr := parseRoomQueryParam(in.Room)
+		if roomErr != nil {
+			domain.WriteError(w, pc.RequestID, roomErr)
+			return
+		}
+		res, err := r.svc.MCP.RecordRoomPresence(req.Context(), pc, room, in.Status)
 		if err != nil {
 			domain.WriteError(w, pc.RequestID, err)
 			return
@@ -578,7 +596,12 @@ func (r *Router) registerRoutes() {
 			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid JSON", nil))
 			return
 		}
-		res, err := r.svc.MCP.InviteRoomMember(req.Context(), pc, in.Room, in.Email, in.Role)
+		room, roomErr := parseRoomQueryParam(in.Room)
+		if roomErr != nil {
+			domain.WriteError(w, pc.RequestID, roomErr)
+			return
+		}
+		res, err := r.svc.MCP.InviteRoomMember(req.Context(), pc, room, in.Email, in.Role)
 		if err != nil {
 			domain.WriteError(w, pc.RequestID, err)
 			return

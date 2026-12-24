@@ -102,6 +102,9 @@ func (s *Server) authorizeRoom(ctx context.Context, pc *domain.PrincipalContext,
 
 // RecordRoomPresence upserts the caller's human presence heartbeat.
 func (s *Server) RecordRoomPresence(ctx context.Context, pc *domain.PrincipalContext, room, status string) (map[string]any, error) {
+	if err := validateRoomKeyLength(room); err != nil {
+		return nil, err
+	}
 	if s.appPool == nil {
 		return map[string]any{"ok": true}, nil
 	}
@@ -134,6 +137,9 @@ func (s *Server) RecordRoomPresence(ctx context.Context, pc *domain.PrincipalCon
 
 // RoomPeople lists project members, currently online humans and open human dispatches for a room.
 func (s *Server) RoomPeople(ctx context.Context, pc *domain.PrincipalContext, room string) (map[string]any, error) {
+	if err := validateRoomKeyLength(room); err != nil {
+		return nil, err
+	}
 	room = strings.TrimSpace(room)
 	out := map[string]any{
 		"room":                     room,
@@ -290,6 +296,9 @@ func (s *Server) RoomPeople(ctx context.Context, pc *domain.PrincipalContext, ro
 // When the room is not bound yet, the caller's own workspace (preferring the one named like the
 // room) is bound automatically so the invite flow works in one step.
 func (s *Server) InviteRoomMember(ctx context.Context, pc *domain.PrincipalContext, room, email, role string) (map[string]any, error) {
+	if err := validateRoomKeyLength(room); err != nil {
+		return nil, err
+	}
 	if s.appPool == nil {
 		return nil, domain.NewError(http.StatusServiceUnavailable, domain.ErrInternal, "db unavailable", nil)
 	}

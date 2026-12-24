@@ -1275,6 +1275,22 @@ func extractRelayAgentStates(rmeta map[string]any) (map[string]any, map[string]a
 	return clean, agentStates
 }
 
+// normalizeRelayRooms trims relay heartbeat room names, drops blanks and rejects any entry longer
+// than mcpRoomArgMaxBytes (128 bytes) with 400 before the heartbeat row is written (§100).
+func normalizeRelayRooms(rooms []string) ([]string, error) {
+	out := make([]string, 0, len(rooms))
+	for _, r := range rooms {
+		t := strings.TrimSpace(r)
+		if err := validateRoomKeyLength(t); err != nil {
+			return nil, err
+		}
+		if t != "" {
+			out = append(out, t)
+		}
+	}
+	return out, nil
+}
+
 // RelayHeartbeat registers or refreshes an active local relay machine's online status, mounted rooms, Git freshness, and CLI agents.
 func (s *Server) RelayHeartbeat(ctx context.Context, pc *domain.PrincipalContext, nodeID string, rooms, agents []string, roomsMeta map[string]any, worktreeMode, safeMode bool, status string) (map[string]any, error) {
 	if s.appPool == nil {
@@ -1294,11 +1310,9 @@ func (s *Server) RelayHeartbeat(ctx context.Context, pc *domain.PrincipalContext
 			normAgents = append(normAgents, t)
 		}
 	}
-	normRooms := make([]string, 0, len(rooms))
-	for _, r := range rooms {
-		if t := strings.TrimSpace(r); t != "" {
-			normRooms = append(normRooms, t)
-		}
+	normRooms, roomsErr := normalizeRelayRooms(rooms)
+	if roomsErr != nil {
+		return nil, roomsErr
 	}
 	if roomsMeta == nil {
 		roomsMeta = map[string]any{}

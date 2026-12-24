@@ -16,6 +16,9 @@ import (
 // 注意：知识空间按项目空间树归属，不会删除或归档整个工作区（一个工作区承载多个项目）。
 // 该破坏性分支需要调用者输入完整房间名作为 confirmName，并对目标工作区具备管理员权限。
 func (s *Server) DeleteRoom(ctx context.Context, pc *domain.PrincipalContext, room string, deleteKnowledge bool, confirmName string) (map[string]any, error) {
+	if err := validateRoomKeyLength(room); err != nil {
+		return nil, err
+	}
 	if s.appPool == nil {
 		return nil, domain.NewError(http.StatusServiceUnavailable, domain.ErrInternal, "db unavailable", nil)
 	}

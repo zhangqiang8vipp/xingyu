@@ -252,6 +252,45 @@ func parseMCPReaderCursor(raw string) (string, error) {
 	return raw, nil
 }
 
+// mcpRoomArgMaxBytes bounds room keys accepted by MCP room / conversation tool arguments, the
+// bootstrap resources and the MCP methods shared with the REST room write endpoints. It matches
+// the 128-byte cap on REST room query params (§99/§100), so no room key entry point can exceed
+// the keys stored in agent_room_messages.room.
+const mcpRoomArgMaxBytes = 128
+
+// validateRoomKeyLength rejects a trimmed room key longer than mcpRoomArgMaxBytes with 400
+// "room must be at most 128 bytes" before any DB access.
+func validateRoomKeyLength(room string) error {
+	if len(strings.TrimSpace(room)) > mcpRoomArgMaxBytes {
+		return domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "room must be at most 128 bytes", nil)
+	}
+	return nil
+}
+
+// validateMCPRoomArg applies validateRoomKeyLength to the top-level string "room" argument of a
+// tools/call arguments object, so every room-taking tool (room_post, room_read, room_lease,
+// room_rewind, conversation_*, agent_bootstrap_get, ...) shares one bound before the dispatch
+// switch. Missing/null/blank rooms pass; malformed arguments or a non-string room are left for
+// each tool's own argument decoding to reject.
+func validateMCPRoomArg(raw json.RawMessage) error {
+	if len(raw) == 0 {
+		return nil
+	}
+	var args map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &args); err != nil {
+		return nil
+	}
+	roomRaw, ok := args["room"]
+	if !ok {
+		return nil
+	}
+	var room string
+	if err := json.Unmarshal(roomRaw, &room); err != nil {
+		return nil
+	}
+	return validateRoomKeyLength(room)
+}
+
 // parseMCPLimit validates an optional limit argument strictly: omitted (nil) falls back to def;
 // an explicit value must be between 1 and max, otherwise 400
 // limit must be between 1 and <max> before any DB access.

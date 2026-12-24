@@ -1033,6 +1033,12 @@ func (r *Router) createConversation(w http.ResponseWriter, req *http.Request, pc
 		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "room is required for kind=room", nil))
 		return
 	}
+	if in.Kind == "room" {
+		if _, roomErr := parseRoomQueryParam(in.Room); roomErr != nil {
+			domain.WriteError(w, pc.RequestID, roomErr)
+			return
+		}
+	}
 	var dmKey *string
 	if in.Kind == "dm" {
 		k := dmKeyFor(members[0], members[1])

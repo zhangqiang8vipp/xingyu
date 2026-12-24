@@ -443,6 +443,9 @@ func (s *Server) loadBootstrapLayers(ctx context.Context, pc *domain.PrincipalCo
 }
 
 func (s *Server) bootstrapBundle(ctx context.Context, pc *domain.PrincipalContext, room, agent, projectSpaceID string, includeLayers bool) (map[string]any, error) {
+	if err := validateRoomKeyLength(room); err != nil {
+		return nil, err
+	}
 	started := time.Now()
 	layers, sources, _, warnings, err := s.loadBootstrapLayers(ctx, pc, room, agent, projectSpaceID)
 	if err != nil {
