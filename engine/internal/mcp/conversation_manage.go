@@ -42,8 +42,8 @@ func conversationManageTool() ToolDef {
 		Profile: "writer",
 		Toolset: "rooms",
 		Description: "Use to create an Agent Desk group or DM and manage its members without the Web UI. " +
-			"action=create makes a group (kind=group, default), a dm (kind=dm, exactly one other member in members[]) or a room-bound conversation (kind=room, requires room as the room key and reuses an existing conversation bound to that room); owned by the calling user and adds members[] (\"agent:<handle>\" or \"human:<uuid>\"; bare values are agent handles); an optional project_id (uuid) files the new conversation under that project just like REST POST /api/v1/conversations; an existing DM pair is reused instead of duplicated. " +
-			"action=add_members adds members[] to conversation_id (or room); action=remove_member removes member (\"agent:<handle>\" or \"human:<uuid>\"); action=rename sets title (<=80 chars, gated by conv_rename). " +
+			"action=create makes a group (kind=group, default), a dm (kind=dm, exactly one other member in members[]) or a room-bound conversation (kind=room, requires room as the room key and reuses an existing conversation bound to that room); owned by the calling user and adds members[] (\"agent:<handle>\" or \"human:<uuid>\"; bare values are agent handles; agent handles follow the agent handle rule: optional leading @, lowercased, at most 64 bytes, no whitespace or control characters); an optional project_id (uuid) files the new conversation under that project just like REST POST /api/v1/conversations; an existing DM pair is reused instead of duplicated. " +
+			"action=add_members adds members[] to conversation_id (or room); action=remove_member removes member (\"agent:<handle>\" or \"human:<uuid>\"); any invalid member entry (unknown type, empty id, malformed agent handle, non-uuid human) is rejected with 400 invalid member before any DB access; action=rename sets title (<=80 chars, gated by conv_rename). " +
 			"action=update_member changes a human member's role (role: admin, member or readonly; ownership moves via transfer_owner only) and/or mute state (muted=true|false, or muted_until RFC3339 in the future which implies muted=true) on member (\"human:<uuid>\"; group only; owner/admin required; the owner cannot be changed, admins cannot manage other admins or grant admin, and you cannot change your own role or mute yourself). " +
 			"action=leave makes the calling user leave a group (the group owner must transfer ownership first); action=transfer_owner hands the group to another human member (member=\"human:<uuid>\", owner only; the previous owner becomes admin); action=dissolve soft-deletes a group for everyone (owner only, gated by conv_delete; memberships close and invites are revoked). " +
 			"action=set_preferences sets the calling user's own per-member preferences on conversation_id (or room): pinned=true|false puts the conversation at the top of their conversation list, and notify_muted=true|false (免打扰) stops conversation.mention notifications for them in this conversation; either or both may be passed. " +
@@ -57,7 +57,7 @@ func conversationManageTool() ToolDef {
 			"action=get (conversation_id or room, optional from_agent) reads one conversation's metadata and settings like REST GET /api/v1/conversations/{id}: title, kind, project_id, created_at/updated_at, archived, auto_digest, muted_all/muted_all_until, slow_mode_seconds, announcement/description/avatar_url/model, pinned_message_id/pinned_by/pinned_at, readable by any active member (human caller or for_agent), non-members get conversation not found; it returns my_role (best of human_role and agent_role), the calling human's pinned/notify_muted/muted_until/conversation_pinned_at preferences, unread + reader (agent:<handle> when from_agent is set, else user:<uuid>) and members[] with member_type/member_id/role/muted/muted_until/notify_muted/pinned/joined_at (+display_name for humans). " +
 			"action=digest (conversation_id or room, optional space_id, optional title, optional from_agent) distills the conversation into a traceable knowledge document like REST POST /api/v1/conversations/{id}/digest: it reads up to the latest 500 messages (decisions/results/reviews highlighted first, full chronological timeline with message ids and references/sources, secrets auto-redacted), then creates the document in space_id (or the first readable space when omitted) or updates the single existing digest document for that conversation (legacy_source_system=xingyu-conversation, so re-digesting never duplicates); any active member may digest (human caller or the for_agent agent), non-members get conversation not found; returns message_count, highlights, redacted, redaction_findings, source_conversation_id, source_room, document_id, space_id, title, slug, head_version, head_version_id, updated (on re-digest) and hint. " +
 			"action=mark_unread (conversation_id or room, optional message_id, optional from_agent) resets the effective reader's read cursor backwards like REST DELETE /api/v1/conversations/{id}/read: without message_id the cursor is cleared so every visible message is unread again; with message_id the cursor moves to the message just before it so that message and newer are unread (404 message not found in conversation when unknown); without for_agent the caller's human cursor user:<uuid> is reset (same key as conversation_list/get/REST), with for_agent the agent:<handle> cursor is reset and unread counts only messages addressed to that agent or broadcasts; any active member may reset their own cursor, non-members get conversation not found; returns ok, conversation_id, room, reader, reset, unread, via, last_read_id/last_read_at (when a cursor remains) and hint. " +
-			"Group owner/admin may add, remove and rename; for agents pass from_agent (its agent role counts too; `from_agent` must be an agent handle: optional leading @, at most 64 bytes, no whitespace, anything else is rejected with 400 `from_agent must be an agent handle`); non-members get conversation not found. Returns conversation_id, room and the active members.",
+			"Group owner/admin may add, remove and rename; for agents pass from_agent (its agent role counts too; `from_agent` must be an agent handle: optional leading @, at most 64 bytes, no whitespace, anything else is rejected with 400 `from_agent must be an agent handle`); `members[]` and `member` arguments obey the same agent handle rule (optional leading @, lowercased, at most 64 bytes, no whitespace or control characters) and invalid member entries are rejected with 400 invalid member before any DB access; non-members get conversation not found. Returns conversation_id, room and the active members.",
 		InputSchema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
@@ -120,7 +120,7 @@ func parseConversationMemberSpec(raw string) (conversationMemberSpec, bool) {
 	id = strings.TrimPrefix(strings.TrimSpace(id), "@")
 	if typ == "agent" {
 		id = strings.ToLower(id)
-		if id == "" || utf8.RuneCountInString(id) > 128 || strings.ContainsAny(id, " \t\r\n") {
+		if !validMCPAgentHandle(id) {
 			return conversationMemberSpec{}, false
 		}
 		return conversationMemberSpec{Type: "agent", ID: id}, true
@@ -504,6 +504,24 @@ func (s *Server) handleConversationManage(ctx context.Context, pc *domain.Princi
 	if action == "update_member" {
 		if _, err := parseUpdateMemberInput(pc, in.Member, in.Role, in.Muted, in.MutedUntil); err != nil {
 			return nil, err
+		}
+	}
+	if action == "create" || action == "add_members" {
+		skipKey := ""
+		if action == "create" {
+			skipKey = "human:" + strings.ToLower(pc.EffectiveUserID().String())
+		}
+		specs, merr := parseConversationMemberList(in.Members, skipKey)
+		if merr != nil {
+			return nil, merr
+		}
+		if action == "add_members" && len(specs) == 0 {
+			return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "members[] is required", nil)
+		}
+	}
+	if action == "remove_member" {
+		if _, ok := parseConversationMemberSpec(in.Member); !ok {
+			return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "member is required (agent:<handle> or human:<uuid>)", nil)
 		}
 	}
 	if action == "get" {

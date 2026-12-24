@@ -609,17 +609,39 @@ type conversationMessage struct {
 	EditCount      int       `json:"edit_count,omitempty"`
 }
 
+// validConversationAgentHandle reports whether h (already trimmed, '@'-stripped and
+// lower-cased) is a well-formed agent handle: non-empty, at most 64 bytes, no whitespace or
+// control characters (the same rule as for_agent/from_agent and MCP member entries).
+func validConversationAgentHandle(h string) bool {
+	if h == "" || len(h) > conversationAgentHandleMaxBytes {
+		return false
+	}
+	return strings.IndexFunc(h, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) < 0
+}
+
+func invalidConversationMemberError(raw string) error {
+	return domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid member "+strconv.Quote(strings.TrimSpace(raw))+" (use agent:<handle> or human:<uuid>)", nil)
+}
+
 func normalizeMemberID(kind, id string) (string, bool) {
 	id = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(id), "@"))
 	if id == "" {
 		return "", false
 	}
 	if strings.HasPrefix(kind, "agent:") {
-		id = strings.TrimSpace(strings.TrimPrefix(id, "agent:"))
-		return id, id != ""
+		if len(id) > len("agent:") && strings.EqualFold(id[:len("agent:")], "agent:") {
+			id = strings.TrimSpace(id[len("agent:"):])
+		}
+		id = strings.ToLower(strings.TrimPrefix(strings.TrimSpace(id), "@"))
+		if !validConversationAgentHandle(id) {
+			return "", false
+		}
+		return id, true
 	}
 	if strings.HasPrefix(kind, "human:") {
-		id = strings.TrimSpace(strings.TrimPrefix(id, "human:"))
+		if len(id) > len("human:") && strings.EqualFold(id[:len("human:")], "human:") {
+			id = strings.TrimSpace(id[len("human:"):])
+		}
 		return id, id != ""
 	}
 	return id, true
@@ -900,14 +922,13 @@ func (r *Router) createConversation(w http.ResponseWriter, req *http.Request, pc
 	for _, m := range in.Members {
 		typ := strings.ToLower(strings.TrimSpace(m.Type))
 		if typ != "human" && typ != "agent" {
-			typ = ""
-		}
-		if typ == "" {
-			continue
+			domain.WriteError(w, pc.RequestID, invalidConversationMemberError(m.ID))
+			return
 		}
 		id, ok := normalizeMemberID(typ+":", m.ID)
 		if !ok {
-			continue
+			domain.WriteError(w, pc.RequestID, invalidConversationMemberError(m.ID))
+			return
 		}
 		key := typ + ":" + strings.ToLower(id)
 		if seen[key] {
@@ -922,14 +943,16 @@ func (r *Router) createConversation(w http.ResponseWriter, req *http.Request, pc
 			continue
 		}
 		typ := "human"
-		if strings.HasPrefix(raw, "agent:") {
+		lowerRaw := strings.ToLower(raw)
+		if strings.HasPrefix(lowerRaw, "agent:") {
 			typ = "agent"
-		} else if strings.HasPrefix(raw, "human:") {
+		} else if strings.HasPrefix(lowerRaw, "human:") {
 			typ = "human"
 		}
 		id, ok := normalizeMemberID(typ+":", raw)
 		if !ok {
-			continue
+			domain.WriteError(w, pc.RequestID, invalidConversationMemberError(raw))
+			return
 		}
 		key := typ + ":" + strings.ToLower(id)
 		if seen[key] {
@@ -3326,8 +3349,12 @@ func (r *Router) addConversationMembers(w http.ResponseWriter, req *http.Request
 	}
 	if len(in.Members) == 0 && strings.TrimSpace(in.MemberID) != "" {
 		typ := strings.ToLower(strings.TrimSpace(in.MemberType))
-		if typ != "human" {
+		if typ == "" {
 			typ = "agent"
+		}
+		if typ != "human" && typ != "agent" {
+			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "member_type must be human or agent", nil))
+			return
 		}
 		in.Members = append(in.Members, conversationMemberInput{ID: in.MemberID, Type: typ})
 	}
@@ -3338,11 +3365,13 @@ func (r *Router) addConversationMembers(w http.ResponseWriter, req *http.Request
 	for _, m := range in.Members {
 		typ := strings.ToLower(strings.TrimSpace(m.Type))
 		if typ != "human" && typ != "agent" {
-			continue
+			domain.WriteError(w, pc.RequestID, invalidConversationMemberError(m.ID))
+			return
 		}
 		id, ok := normalizeMemberID(typ+":", m.ID)
 		if !ok {
-			continue
+			domain.WriteError(w, pc.RequestID, invalidConversationMemberError(m.ID))
+			return
 		}
 		clean = append(clean, conversationMemberInput{ID: id, Type: typ})
 	}

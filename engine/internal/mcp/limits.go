@@ -80,10 +80,20 @@ func parseMCPAgentHandle(param, raw string) (string, error) {
 		return "", nil
 	}
 	h := strings.ToLower(strings.TrimPrefix(raw, "@"))
-	if h == "" || len(h) > mcpAgentHandleMaxBytes || strings.ContainsAny(h, " \t\r\n") {
+	if !validMCPAgentHandle(h) {
 		return "", domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, param+" must be an agent handle", nil)
 	}
 	return h, nil
+}
+
+// validMCPAgentHandle reports whether h (already trimmed, '@'-stripped and lower-cased) is a
+// well-formed agent handle: non-empty, at most 64 bytes and free of whitespace and control
+// characters. Shared by the caller/recipient handle parsers and conversation member entries.
+func validMCPAgentHandle(h string) bool {
+	if h == "" || len(h) > mcpAgentHandleMaxBytes {
+		return false
+	}
+	return strings.IndexFunc(h, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) < 0
 }
 
 // parseMCPRecipientHandles validates room_post / conversation_send explicit recipients

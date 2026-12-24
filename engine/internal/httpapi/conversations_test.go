@@ -3,6 +3,7 @@ package httpapi
 import (
 	"encoding/base64"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -20,6 +21,12 @@ func TestNormalizeMemberID(t *testing.T) {
 		{"agent handle", "agent:", "@agy-app", "agy-app", true},
 		{"human uuid", "human:", " 1234 ", "1234", true},
 		{"empty", "agent:", " @ ", "", false},
+		{"agent handle uppercase", "agent:", "Claude", "claude", true},
+		{"agent prefixed", "agent:", "AGENT:@Claude", "claude", true},
+		{"agent handle overlong", "agent:", strings.Repeat("a", 65), "", false},
+		{"agent handle space", "agent:", "a b", "", false},
+		{"agent handle control", "agent:", "a\u0001b", "", false},
+		{"human prefixed", "human:", "HUMAN:ABC", "ABC", true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
