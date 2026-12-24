@@ -73,6 +73,9 @@ func (s *Server) resolveSpaceByAnyID(ctx context.Context, pc *domain.PrincipalCo
 		}
 		return &sp, nil
 	}
+	if s.spaceSvc == nil {
+		return nil, domain.NewError(http.StatusServiceUnavailable, domain.ErrInternal, "space service unavailable", nil)
+	}
 	spaces, err := s.spaceSvc.ListReadableSpaces(ctx, pc, nil, 100)
 	if err != nil {
 		return nil, err

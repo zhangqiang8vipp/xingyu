@@ -907,6 +907,9 @@ func (s *Server) callTool(ctx context.Context, pc *domain.PrincipalContext, name
 			DocumentID uuid.UUID `json:"document_id"`
 		}
 		_ = json.Unmarshal(raw, &in)
+		if s.docSvc == nil {
+			return nil, domain.NewError(http.StatusServiceUnavailable, domain.ErrInternal, "document service unavailable", nil)
+		}
 		rels, err := s.docSvc.ListRelations(ctx, pc, in.DocumentID)
 		return map[string]any{"relations": rels}, err
 
@@ -1017,6 +1020,9 @@ func (s *Server) callTool(ctx context.Context, pc *domain.PrincipalContext, name
 				return nil, err
 			}
 			return map[string]any{"job": job, "document": created, "ingested_from": src}, nil
+		}
+		if s.docSvc == nil {
+			return nil, domain.NewError(http.StatusServiceUnavailable, domain.ErrInternal, "document service unavailable", nil)
 		}
 		createIn := doc.CreateInput{
 			SpaceID:         sp.ID,
@@ -1224,6 +1230,9 @@ func (s *Server) callTool(ctx context.Context, pc *domain.PrincipalContext, name
 		if err := json.Unmarshal(raw, &in); err != nil {
 			return nil, err
 		}
+		if s.docSvc == nil {
+			return nil, domain.NewError(http.StatusServiceUnavailable, domain.ErrInternal, "document service unavailable", nil)
+		}
 		pid, warnings, err := s.docSvc.CreateProposal(ctx, pc, in.DocumentID, in.BaseVersion, in.ProposedTitle, in.ProposedMarkdown, in.Rationale)
 		return map[string]any{"proposal_id": pid, "status": "open", "component_warnings": warnings}, err
 
@@ -1236,6 +1245,9 @@ func (s *Server) callTool(ctx context.Context, pc *domain.PrincipalContext, name
 			Action     string    `json:"action"`
 		}
 		_ = json.Unmarshal(raw, &in)
+		if s.docSvc == nil {
+			return nil, domain.NewError(http.StatusServiceUnavailable, domain.ErrInternal, "document service unavailable", nil)
+		}
 		st, err := s.docSvc.TransitionLifecycle(ctx, pc, in.DocumentID, in.Action)
 		return map[string]any{"document_id": in.DocumentID, "lifecycle_status": st}, err
 
@@ -1246,6 +1258,9 @@ func (s *Server) callTool(ctx context.Context, pc *domain.PrincipalContext, name
 		var in doc.CreateRelationInput
 		if err := json.Unmarshal(raw, &in); err != nil {
 			return nil, err
+		}
+		if s.docSvc == nil {
+			return nil, domain.NewError(http.StatusServiceUnavailable, domain.ErrInternal, "document service unavailable", nil)
 		}
 		id, basis, err := s.docSvc.CreateRelation(ctx, pc, in)
 		return map[string]any{"relation_id": id, "authorization_basis": basis}, err
@@ -1274,21 +1289,31 @@ func (s *Server) callTool(ctx context.Context, pc *domain.PrincipalContext, name
 		if err := json.Unmarshal(raw, &in); err != nil {
 			return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid arguments", nil)
 		}
+		normalized, verr := pub.NormalizePublishInput(in)
+		if verr != nil {
+			return nil, verr
+		}
+		in = normalized
+		if s.pubSvc == nil {
+			return nil, domain.NewError(http.StatusServiceUnavailable, domain.ErrInternal, "publication service unavailable", nil)
+		}
 		prev, err := s.pubSvc.Preview(ctx, pc, in)
 		if err != nil {
 			return nil, err
 		}
-		if d, derr := s.docSvc.Get(ctx, pc, in.DocumentID); derr == nil {
-			_, findings := SanitizeMarkdown(d.ContentMarkdown)
-			return map[string]any{
-				"preview": prev,
-				"security_scan": map[string]any{
-					"safe":           len(findings) == 0,
-					"findings_count": len(findings),
-					"findings":       findings,
-					"hint":           "Pass auto_redact=true to publication_publish to automatically sanitize detected secrets/private IPs.",
-				},
-			}, nil
+		if s.docSvc != nil {
+			if d, derr := s.docSvc.Get(ctx, pc, in.DocumentID); derr == nil {
+				_, findings := SanitizeMarkdown(d.ContentMarkdown)
+				return map[string]any{
+					"preview": prev,
+					"security_scan": map[string]any{
+						"safe":           len(findings) == 0,
+						"findings_count": len(findings),
+						"findings":       findings,
+						"hint":           "Pass auto_redact=true to publication_publish to automatically sanitize detected secrets/private IPs.",
+					},
+				}, nil
+			}
 		}
 		return prev, nil
 
@@ -1309,33 +1334,41 @@ func (s *Server) callTool(ctx context.Context, pc *domain.PrincipalContext, name
 			return nil, verr
 		}
 		in.PublishInput = normalized
+		if s.pubSvc == nil {
+			return nil, domain.NewError(http.StatusServiceUnavailable, domain.ErrInternal, "publication service unavailable", nil)
+		}
 		// Security Sanitize Guard: scan before publishing to public web
 		var findings []SanitizeFinding
-		if d, derr := s.docSvc.Get(ctx, pc, in.DocumentID); derr == nil {
-			var redacted string
-			redacted, findings = SanitizeMarkdown(d.ContentMarkdown)
-			if len(findings) > 0 {
-				if !in.AutoRedact {
-					return nil, domain.NewError(http.StatusConflict, domain.ErrConflict,
-						fmt.Sprintf("publish blocked: detected %d sensitive secret/internal-IP pattern(s); review via publication_preview or re-call with auto_redact=true", len(findings)),
-						map[string]any{"findings": findings})
-				}
-				upd, uerr := s.docSvc.Update(ctx, pc, doc.UpdateInput{
-					DocumentID:      d.ID,
-					BaseVersion:     d.HeadVersion,
-					ContentMarkdown: redacted,
-					ChangeSummary:   fmt.Sprintf("auto-redacted %d sensitive pattern(s) before publish", len(findings)),
-				})
-				if uerr != nil {
-					return nil, uerr
-				}
-				if upd.HeadVersionID != nil {
-					in.PublishInput.DocumentVersionID = *upd.HeadVersionID
+		if s.docSvc != nil {
+			if d, derr := s.docSvc.Get(ctx, pc, in.DocumentID); derr == nil {
+				var redacted string
+				redacted, findings = SanitizeMarkdown(d.ContentMarkdown)
+				if len(findings) > 0 {
+					if !in.AutoRedact {
+						return nil, domain.NewError(http.StatusConflict, domain.ErrConflict,
+							fmt.Sprintf("publish blocked: detected %d sensitive secret/internal-IP pattern(s); review via publication_preview or re-call with auto_redact=true", len(findings)),
+							map[string]any{"findings": findings})
+					}
+					upd, uerr := s.docSvc.Update(ctx, pc, doc.UpdateInput{
+						DocumentID:      d.ID,
+						BaseVersion:     d.HeadVersion,
+						ContentMarkdown: redacted,
+						ChangeSummary:   fmt.Sprintf("auto-redacted %d sensitive pattern(s) before publish", len(findings)),
+					})
+					if uerr != nil {
+						return nil, uerr
+					}
+					if upd.HeadVersionID != nil {
+						in.PublishInput.DocumentVersionID = *upd.HeadVersionID
+					}
 				}
 			}
 		}
 		// If delegation requires human approval, park inside agent_tasks with approval_digest
 		if pc.RequireApproval != nil && pc.RequireApproval["publication.publish"] {
+			if s.tasks == nil {
+				return nil, domain.NewError(http.StatusServiceUnavailable, domain.ErrInternal, "task service unavailable", nil)
+			}
 			var payload map[string]any
 			_ = json.Unmarshal(raw, &payload)
 			task, err := s.tasks.SubmitApprovalTask(ctx, pc, "publication.publish", "publisher", in.IdempotencyKey, payload)
@@ -1371,6 +1404,9 @@ func (s *Server) callTool(ctx context.Context, pc *domain.PrincipalContext, name
 			LogicalPublicationID uuid.UUID `json:"logical_publication_id"`
 		}
 		_ = json.Unmarshal(raw, &in)
+		if s.pubSvc == nil {
+			return nil, domain.NewError(http.StatusServiceUnavailable, domain.ErrInternal, "publication service unavailable", nil)
+		}
 		if err := s.pubSvc.Retract(ctx, pc, in.LogicalPublicationID); err != nil {
 			return nil, err
 		}
@@ -1389,6 +1425,9 @@ func (s *Server) callTool(ctx context.Context, pc *domain.PrincipalContext, name
 			Effect       string     `json:"effect"`
 		}
 		_ = json.Unmarshal(raw, &in)
+		if s.authSvc == nil {
+			return nil, domain.NewError(http.StatusServiceUnavailable, domain.ErrInternal, "auth service unavailable", nil)
+		}
 		gid, epoch, err := s.authSvc.GrantACL(ctx, pc, in.SubjectType, in.SubjectID, in.ResourceType, in.ResourceID, in.Role, in.Effect)
 		return map[string]any{"grant_id": gid, "new_epoch": epoch}, err
 
@@ -1401,15 +1440,18 @@ func (s *Server) callTool(ctx context.Context, pc *domain.PrincipalContext, name
 			DelegationID *uuid.UUID `json:"delegation_id"`
 		}
 		_ = json.Unmarshal(raw, &in)
+		if in.DelegationID == nil && in.GrantID == nil {
+			return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "grant_id or delegation_id is required", nil)
+		}
+		if s.authSvc == nil {
+			return nil, domain.NewError(http.StatusServiceUnavailable, domain.ErrInternal, "auth service unavailable", nil)
+		}
 		if in.DelegationID != nil {
 			ep, err := s.authSvc.RevokeDelegation(ctx, pc, *in.DelegationID)
 			return map[string]any{"revoked": true, "new_epoch": ep}, err
 		}
-		if in.GrantID != nil {
-			ep, err := s.authSvc.RevokeACL(ctx, pc, *in.GrantID)
-			return map[string]any{"revoked": true, "new_epoch": ep}, err
-		}
-		return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "grant_id or delegation_id is required", nil)
+		ep, err := s.authSvc.RevokeACL(ctx, pc, *in.GrantID)
+		return map[string]any{"revoked": true, "new_epoch": ep}, err
 
 	case "audit.query":
 		if !pc.HasProfile("admin") {
@@ -1788,6 +1830,9 @@ func (s *Server) callTool(ctx context.Context, pc *domain.PrincipalContext, name
 		_ = json.Unmarshal(raw, &in)
 		if strings.TrimSpace(in.Name) == "" {
 			return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "name is required", nil)
+		}
+		if s.spaceSvc == nil {
+			return nil, domain.NewError(http.StatusServiceUnavailable, domain.ErrInternal, "space service unavailable", nil)
 		}
 		spaces, _ := s.spaceSvc.ListReadableSpaces(ctx, pc, nil, 20)
 		var wsID uuid.UUID
