@@ -112,7 +112,41 @@
           Bridge.api("GET", "/directory/overview").catch(() => null),
           Bridge.api("GET", "/contacts").catch(() => null),
         ]);
-        if (dirRes) App.dir = dirRes;
+        if (dirRes) {
+          App.dir = dirRes;
+        } else {
+          const [orgRes, humRes, agRes, wrRes] = await Promise.all([
+            Bridge.api("GET", "/organizations").catch(() => null),
+            Bridge.api("GET", "/directory/humans?limit=200").catch(() => null),
+            Bridge.api("GET", "/agents?scope=all").catch(() => Bridge.api("GET", "/agents").catch(() => null)),
+            Bridge.api("GET", "/war-room/overview").catch(() => null),
+          ]);
+          const myId = (App.me && (App.me.user_id || App.me.ActorID || App.me.id)) || "";
+          const myName = (App.me && (App.me.display_name || App.me.email)) || "我";
+          const agents = ((agRes && (agRes.data || agRes.agents)) || []).map((a) => {
+            if (a && a.scope === "mine" && !a.owner_principal_id && myId) {
+              return { ...a, owner_principal_id: myId, owner_name: a.owner_name || myName };
+            }
+            return a;
+          });
+          const rawHumans = (humRes && (humRes.data || humRes.humans)) || [];
+          const humans = rawHumans.map((h) => ({
+            ...h,
+            is_me: Boolean(h.is_me || (myId && String(h.id || "").toLowerCase() === String(myId).toLowerCase())),
+            org_ids: Array.isArray(h.org_ids) ? h.org_ids : [],
+            unit_names: Array.isArray(h.unit_names) ? h.unit_names : [],
+            team_names: Array.isArray(h.team_names) ? h.team_names : [],
+            roles: Array.isArray(h.roles) ? h.roles : [],
+          }));
+          const relays = ((wrRes && wrRes.online_relays) || []).map((rl) => ({
+            ...rl,
+            online: rl.online !== undefined ? Boolean(rl.online) : rl.status !== "offline",
+          }));
+          const orgs = (orgRes && (orgRes.organizations || orgRes.data)) || [];
+          if (orgs.length || humans.length || agents.length || relays.length) {
+            App.dir = { organizations: orgs, humans, agents, relays };
+          }
+        }
         if (ctRes) App.contacts = ctRes;
         const incoming = (App.contacts && App.contacts.counts && App.contacts.counts.incoming) || 0;
         const badge = document.getElementById("navDirBadge");
