@@ -2,8 +2,10 @@ package httpapi
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/google/uuid"
@@ -35,9 +37,98 @@ func humanDirectoryPattern(q string) string {
 	return "%" + escaped + "%"
 }
 
+// directoryCursorMaxBytes bounds the opaque human directory cursor. A legitimate
+// cursor is base64url("v1|<me>|<prio>|<display_name>|<uuid>"); longer values are
+// rejected before base64 decoding with 400 invalid cursor.
+const directoryCursorMaxBytes = 1024
+
+// humanDirectoryCursor is the keyset position of the last human row returned in
+// a page. The human directory is ordered by (is_me DESC, prio ASC,
+// display_name ASC, id ASC); is_me is the caller's own row floated to the top.
+type humanDirectoryCursor struct {
+	isMe bool
+	prio int
+	name string
+	id   uuid.UUID
+}
+
+// encodeHumanDirectoryCursor formats the keyset position as
+// base64url("v1|<0|1>|<prio>|<display_name>|<uuid>"). The display name is kept
+// verbatim (it may contain "|" ); the trailing uuid never does, so decoding
+// splits the final segment from the right.
+func encodeHumanDirectoryCursor(c humanDirectoryCursor) string {
+	flag := "0"
+	if c.isMe {
+		flag = "1"
+	}
+	raw := "v1|" + flag + "|" + strconv.Itoa(c.prio) + "|" + c.name + "|" + c.id.String()
+	return base64.RawURLEncoding.EncodeToString([]byte(raw))
+}
+
+// decodeHumanDirectoryCursor parses a cursor produced by
+// encodeHumanDirectoryCursor. Any malformed, oversized, out-of-range or
+// non-v1 value reports ok=false so callers reject it with 400 invalid cursor.
+func decodeHumanDirectoryCursor(raw string) (humanDirectoryCursor, bool) {
+	var out humanDirectoryCursor
+	raw = strings.TrimSpace(raw)
+	if raw == "" || len(raw) > directoryCursorMaxBytes {
+		return out, false
+	}
+	b, err := base64.RawURLEncoding.DecodeString(raw)
+	if err != nil {
+		return out, false
+	}
+	text := string(b)
+	rest, ok := strings.CutPrefix(text, "v1|")
+	if !ok {
+		return out, false
+	}
+	flag, rest, ok := strings.Cut(rest, "|")
+	if !ok || (flag != "0" && flag != "1") {
+		return out, false
+	}
+	prioPart, rest, ok := strings.Cut(rest, "|")
+	if !ok {
+		return out, false
+	}
+	prio, err := strconv.Atoi(prioPart)
+	if err != nil || prio < 1 || prio > 3 {
+		return out, false
+	}
+	sep := strings.LastIndex(rest, "|")
+	if sep < 0 {
+		return out, false
+	}
+	id, err := uuid.Parse(rest[sep+1:])
+	if err != nil || id == uuid.Nil {
+		return out, false
+	}
+	out.isMe = flag == "1"
+	out.prio = prio
+	out.name = rest[:sep]
+	out.id = id
+	return out, true
+}
+
+// parseHumanDirectoryCursor reads the optional cursor query parameter. It
+// returns (nil, nil) when absent and a 400 AppError when malformed.
+func parseHumanDirectoryCursor(raw string) (*humanDirectoryCursor, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil, nil
+	}
+	c, ok := decodeHumanDirectoryCursor(raw)
+	if !ok {
+		return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid cursor", nil)
+	}
+	return &c, nil
+}
+
 // listHumanDirectory returns human accounts that belong to the caller's tenant,
 // so group owners/admins can pick someone to add to a conversation by name,
-// handle, or email instead of knowing their principal UUID.
+// handle, or email instead of knowing their principal UUID. Results are ordered
+// (self first, then credential/ACL/organization priority, display name, id) and
+// paged with an opaque keyset cursor passed back from next_cursor.
 func (r *Router) listHumanDirectory(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
 	w.Header().Set("Cache-Control", "no-store")
 	if !r.tenantReadOK(w, pc, "knowledge:read") {
@@ -53,19 +144,25 @@ func (r *Router) listHumanDirectory(w http.ResponseWriter, req *http.Request, pc
 		domain.WriteError(w, pc.RequestID, err)
 		return
 	}
+	cursor, err := parseHumanDirectoryCursor(req.URL.Query().Get("cursor"))
+	if err != nil {
+		domain.WriteError(w, pc.RequestID, err)
+		return
+	}
 	if r.svc.AdminPool == nil {
 		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusServiceUnavailable, domain.ErrInternal, "db unavailable", nil))
 		return
 	}
-	out, hasMore, err := r.queryHumanDirectory(req.Context(), pc, humanDirectoryPattern(q), limit)
+	page, err := r.queryHumanDirectory(req.Context(), pc, humanDirectoryPattern(q), limit, cursor)
 	if err != nil {
 		domain.WriteError(w, pc.RequestID, err)
 		return
 	}
 	domain.WriteJSON(w, http.StatusOK, map[string]any{
-		"data":     out,
-		"total":    len(out),
-		"has_more": hasMore,
+		"data":        page.humans,
+		"total":       len(page.humans),
+		"has_more":    page.hasMore,
+		"next_cursor": page.nextCursor,
 	})
 }
 
@@ -93,37 +190,77 @@ const tenantHumansCTE = `
 		SELECT principal_id, MIN(prio) AS prio FROM tenant_humans GROUP BY principal_id
 	)`
 
+// humanDirectoryPage is one page of the human directory plus the keyset
+// cursor for the next page (empty when hasMore is false).
+type humanDirectoryPage struct {
+	humans     []directoryHuman
+	hasMore    bool
+	nextCursor string
+}
+
 // queryHumanDirectory fetches up to limit rows plus one probe row so callers
 // can report has_more without a second COUNT query. The returned slice never
-// contains the probe row.
-func (r *Router) queryHumanDirectory(ctx context.Context, pc *domain.PrincipalContext, pattern string, limit int) ([]directoryHuman, bool, error) {
+// contains the probe row. Rows are ordered (is_me DESC, prio ASC, display_name
+// ASC, id ASC); passing the cursor of the last row returned skips everything up
+// to and including that row, so deep pages stay keyset-only.
+func (r *Router) queryHumanDirectory(ctx context.Context, pc *domain.PrincipalContext, pattern string, limit int, cursor *humanDirectoryCursor) (humanDirectoryPage, error) {
+	hasCursor := cursor != nil
+	var curIsMe bool
+	var curPrio int
+	var curName string
+	curID := uuid.Nil
+	if cursor != nil {
+		curIsMe, curPrio, curName, curID = cursor.isMe, cursor.prio, cursor.name, cursor.id
+	}
 	rows, err := r.svc.AdminPool.Query(ctx, tenantHumansCTE+`
-		SELECT p.id, p.display_name, COALESCE(p.handle, ''), COALESCE(p.email, '')
+		SELECT p.id, p.display_name, COALESCE(p.handle, ''), COALESCE(p.email, ''), d.prio, (p.id = $3)
 		FROM dedup d
 		JOIN principals p ON p.id = d.principal_id
 		WHERE p.principal_type = 'user' AND p.status = 'active'
 		  AND ($2 = '' OR p.display_name ILIKE $2 ESCAPE '\' OR COALESCE(p.handle, '') ILIKE $2 ESCAPE '\' OR COALESCE(p.email, '') ILIKE $2 ESCAPE '\')
-		ORDER BY (p.id = $3) DESC, d.prio ASC, p.display_name ASC
+		  AND (
+		    NOT $5::boolean
+		    OR ((p.id = $3) = FALSE AND $6::boolean)
+		    OR ((p.id = $3) = $6::boolean AND (
+		      d.prio > $7
+		      OR (d.prio = $7 AND (
+		        p.display_name > $8
+		        OR (p.display_name = $8 AND p.id > $9)
+		      ))
+		    ))
+		  )
+		ORDER BY (p.id = $3) DESC, d.prio ASC, p.display_name ASC, p.id ASC
 		LIMIT $4
-	`, pc.TenantID, pattern, pc.EffectiveUserID(), limit+1)
+	`, pc.TenantID, pattern, pc.EffectiveUserID(), limit+1, hasCursor, curIsMe, curPrio, curName, curID)
 	if err != nil {
-		return nil, false, err
+		return humanDirectoryPage{}, err
 	}
 	defer rows.Close()
 	out := make([]directoryHuman, 0, limit)
 	hasMore := false
+	var last humanDirectoryCursor
 	for rows.Next() {
 		var h directoryHuman
-		if err := rows.Scan(&h.ID, &h.DisplayName, &h.Handle, &h.Email); err != nil {
-			return nil, false, err
+		var prio int
+		var isMe bool
+		if err := rows.Scan(&h.ID, &h.DisplayName, &h.Handle, &h.Email, &prio, &isMe); err != nil {
+			return humanDirectoryPage{}, err
 		}
 		if len(out) == limit {
 			hasMore = true
 			break
 		}
 		out = append(out, h)
+		last = humanDirectoryCursor{isMe: isMe, prio: prio, name: h.DisplayName, id: h.ID}
 	}
-	return out, hasMore, rows.Err()
+	if err := rows.Err(); err != nil {
+		return humanDirectoryPage{}, err
+	}
+	page := humanDirectoryPage{humans: out, hasMore: hasMore}
+	if hasMore && len(out) > 0 {
+		page.nextCursor = encodeHumanDirectoryCursor(last)
+	}
+	return page, nil
 }
 
 // findHumanDirectoryTarget resolves one tenant human by exact principal id,

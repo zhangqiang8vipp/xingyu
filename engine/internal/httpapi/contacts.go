@@ -921,16 +921,22 @@ func (r *Router) directoryOverview(w http.ResponseWriter, req *http.Request, pc 
 		domain.WriteError(w, pc.RequestID, err)
 		return
 	}
+	cursor, err := parseHumanDirectoryCursor(req.URL.Query().Get("cursor"))
+	if err != nil {
+		domain.WriteError(w, pc.RequestID, err)
+		return
+	}
 	if r.svc.AdminPool == nil {
 		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusServiceUnavailable, domain.ErrInternal, "db unavailable", nil))
 		return
 	}
 
-	dirHumans, humansHasMore, err := r.queryHumanDirectory(req.Context(), pc, humanDirectoryPattern(q), limit)
+	humanPage, err := r.queryHumanDirectory(req.Context(), pc, humanDirectoryPattern(q), limit, cursor)
 	if err != nil {
 		domain.WriteError(w, pc.RequestID, err)
 		return
 	}
+	dirHumans, humansHasMore, humansNextCursor := humanPage.humans, humanPage.hasMore, humanPage.nextCursor
 
 	orgs := make([]directoryOrgOverview, 0)
 	humans := make([]directoryHumanOverview, 0, len(dirHumans))
@@ -1168,6 +1174,7 @@ func (r *Router) directoryOverview(w http.ResponseWriter, req *http.Request, pc 
 		"agents":        agentsOut,
 		"relays":        relaysOut,
 		"has_more":      humansHasMore,
+		"next_cursor":   humansNextCursor,
 		"counts": map[string]int{
 			"organizations": len(orgs),
 			"humans":        len(humans),
