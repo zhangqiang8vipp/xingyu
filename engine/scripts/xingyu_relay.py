@@ -653,6 +653,8 @@ def uses_stdin_prompt(agent: str, prompt: str) -> bool:
     key = (agent or "").strip().lower()
     if key == "openclaw":
         return True
+    if key == "codebuddy" and (os.name == "nt" or "\n" in (prompt or "") or len(prompt or "") > 300):
+        return True
     return key in ("codex", "claude-us") and len(prompt or "") > CODEX_STDIN_PROMPT_THRESHOLD
 
 
@@ -843,6 +845,7 @@ def build_official_cli_cmd(
             context_window=os.environ.get("CODEBUDDY_CONTEXT_WINDOW", "").strip(),
             channels=["server:xingyu"] if os.environ.get("CODEBUDDY_ENABLE_CHANNELS") == "1" else None,
             print_mode=True,
+            use_stdin=uses_stdin_prompt(agent, prompt),
             safe=safe,
             auto_approve=auto_approve,
         )
@@ -1716,8 +1719,9 @@ def invoke_native_agent(
             if proc_ok and not cli_err and rewind_note:
                 xy_rewind.clear_rewind_context_note(room, session_name, agent)
         turn_wm = xy_rewind.get_session_turn_watermark(agent, final_sid) if final_sid else 0
+        is_ok = proc_ok and not cli_err and bool(text)
         res_dict = {
-            "ok": proc_ok and not cli_err and bool(text),
+            "ok": is_ok,
             "agent": agent,
             "model": display_model,
             "effort": clean_effort,
@@ -1733,6 +1737,10 @@ def invoke_native_agent(
         }
         if cli_err:
             res_dict["error"] = cli_err
+        elif not is_ok:
+            err_lines = [ln.strip() for ln in (stderr_txt or "").splitlines() if ln.strip()]
+            tail_hint = " | ".join(err_lines[-3:])[:400] if err_lines else "no output"
+            res_dict["error"] = f"exit_code={proc.returncode}: {tail_hint}"
         return res_dict
     except subprocess.TimeoutExpired as exc:
         if proc is not None:
@@ -2108,7 +2116,12 @@ def execute_dispatch(
         except Exception as exc:
             post_task_summary = f"\n[post_task warn] {exc}"
 
-    text = (result.get("text") or result.get("error") or "(empty)").strip()
+    raw_text = (result.get("text") or result.get("error") or "").strip()
+    if not raw_text:
+        err_lines = [ln.strip() for ln in str(result.get("stderr_tail") or "").splitlines() if ln.strip()]
+        tail_hint = " | ".join(err_lines[-3:])[:300] if err_lines else "no output"
+        raw_text = f"(empty; exit_code={result.get('exit_code', '?')}: {tail_hint})"
+    text = raw_text
     if result.get("ok"):
         clear_agent_circuit(agent)
     else:
@@ -2121,15 +2134,18 @@ def execute_dispatch(
 
     is_decision_gate = xy_ctx.needs_decision(text)
     reply_kind = "question" if is_decision_gate else "result"
+    resolved_model = str(result.get("model") or model or "").strip()
+    if resolved_model == "(default)":
+        resolved_model = str(model or default_model or "(default)").strip() or "(default)"
     card = (
-        f"[ok={result.get('ok')} | agent={agent} | model={result.get('model')} | session={session_name} | "
+        f"[ok={result.get('ok')} | agent={agent} | model={resolved_model} | session={session_name} | "
         f"title={result.get('unified_title') or '-'} | mode={result.get('session_resolution') or '-'} | "
         f"branch={branch} | sid={result.get('session_id') or '-'} | {result.get('elapsed_s', '?')}s]\n{text}{diff_summary}{post_task_summary}"
     )
     post_payload: dict[str, object] = {
         "room": room,
         "session": session_name,
-        "model": model,
+        "model": "" if resolved_model == "(default)" else resolved_model,
         "from_agent": agent,
         "to_agent": sender,
         "kind": reply_kind,

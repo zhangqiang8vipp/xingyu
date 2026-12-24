@@ -239,12 +239,21 @@ class ACPClient:
     def notify(self, method: str, params: dict[str, Any] | None = None) -> None:
         self._send({"jsonrpc": "2.0", "method": method, "params": params or {}})
 
-    def initialize(self, *, client_name: str = "xingyu-relay", client_version: str = "1.0.0") -> dict[str, Any]:
+    def initialize(
+        self,
+        *,
+        client_name: str = "xingyu-relay",
+        client_version: str = "1.0.0",
+        elicitation: bool = True,
+    ) -> dict[str, Any]:
+        caps: dict[str, Any] = {}
+        if elicitation:
+            caps["elicitation"] = {"form": {}, "url": {}}
         return self.request(
             "initialize",
             {
                 "protocolVersion": ACP_PROTOCOL_VERSION,
-                "clientCapabilities": {},
+                "clientCapabilities": caps,
                 "clientInfo": {"name": client_name, "version": client_version},
             },
         )

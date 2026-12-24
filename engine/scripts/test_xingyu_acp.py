@@ -23,7 +23,8 @@ for line in sys.stdin:
     method = msg.get("method")
     mid = msg.get("id")
     if method == "initialize":
-        send({"jsonrpc": "2.0", "id": mid, "result": {"protocolVersion": 1, "agentInfo": {"name": "fake-acp"}}})
+        caps = msg.get("params", {}).get("clientCapabilities") or {}
+        send({"jsonrpc": "2.0", "id": mid, "result": {"protocolVersion": 1, "agentInfo": {"name": "fake-acp"}, "seenCaps": caps}})
     elif method == "session/new":
         send({"jsonrpc": "2.0", "id": mid, "result": {"sessionId": "sess-123"}})
     elif method == "session/prompt":
@@ -74,6 +75,7 @@ class TestXingyuACP(unittest.TestCase):
             with acp.ACPClient([sys.executable, str(agent_py)], cwd=tmp, approval_cfg=cfg, approval_fn=fake_gate) as client:
                 init_res = client.initialize()
                 self.assertEqual(init_res["protocolVersion"], 1)
+                self.assertIn("elicitation", init_res["seenCaps"])
                 sess = client.session_new(tmp)
                 self.assertEqual(sess["sessionId"], "sess-123")
                 out = client.session_prompt("sess-123", "clean dist")

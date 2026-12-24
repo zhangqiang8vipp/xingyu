@@ -87,6 +87,22 @@ class TestRelayCircuitBreaker(unittest.TestCase):
         }
         self.assertEqual(relay.resolve_dispatch_model(single, ""), ("deepseek-v4.1-flash", "high"))
 
+    def test_codebuddy_uses_stdin_and_omits_prompt_arg(self):
+        self.assertTrue(relay.uses_stdin_prompt("codebuddy", "line1\nline2"))
+        cmd = xy_adapters.build_codebuddy_dispatch_cmd(
+            "line1\nline2",
+            cli_path="codebuddy",
+            bg=False,
+            model="deepseek-v4.1-flash",
+            effort="high",
+            print_mode=True,
+            use_stdin=True,
+            auto_approve=True,
+        )
+        self.assertIn("-p", cmd)
+        self.assertNotIn("line1\nline2", cmd)
+        self.assertIn("--output-format", cmd)
+
 
 if __name__ == "__main__":
     unittest.main()

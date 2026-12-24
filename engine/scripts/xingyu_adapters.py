@@ -120,6 +120,7 @@ def build_codebuddy_dispatch_cmd(
     context_window: str = "",
     channels: list[str] | None = None,
     print_mode: bool = False,
+    use_stdin: bool = False,
     safe: bool = False,
     auto_approve: bool = False,
 ) -> list[str]:
@@ -158,7 +159,10 @@ def build_codebuddy_dispatch_cmd(
     if bg:
         cmd.append("--bg")
     elif print_mode:
-        cmd += ["-p", prompt, "--output-format", "json"]
+        if use_stdin:
+            cmd += ["-p", "--output-format", "json"]
+        else:
+            cmd += ["-p", prompt, "--output-format", "json"]
         return cmd
     cmd.append(prompt)
     return cmd
