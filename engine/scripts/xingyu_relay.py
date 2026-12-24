@@ -2287,7 +2287,7 @@ def reconcile_discovered_rooms(
     for item in api_rooms or []:
         if not isinstance(item, dict):
             continue
-        room = str(item.get("room") or "").strip()
+        room = str(item.get("room") or "").strip().lstrip("#").strip()
         if not room:
             continue
         status = str(item.get("status") or "active").strip().lower()

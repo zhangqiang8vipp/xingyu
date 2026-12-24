@@ -117,6 +117,22 @@ class TestRelayCircuitBreaker(unittest.TestCase):
             self.assertFalse(ok)
             self.assertIn("client_eol", msg)
 
+    def test_reconcile_discovered_rooms_strips_leading_hash(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            static_p = {"xingyu": Path(tmp)}
+            active_p, cloud_r = {}, {}
+            added, removed = relay.reconcile_discovered_rooms(
+                static_p,
+                active_p,
+                cloud_r,
+                [{"room": "#xingyu", "status": "active", "participants": ["codebuddy"]}],
+                ["codebuddy"],
+                sandbox_root=Path(tmp) / "sb",
+            )
+            self.assertEqual(added, [])
+            self.assertEqual(cloud_r, {})
+            self.assertEqual(removed, [])
+
 
 if __name__ == "__main__":
     unittest.main()
