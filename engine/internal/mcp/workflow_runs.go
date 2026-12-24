@@ -269,11 +269,11 @@ func StartWorkflowRun(ctx context.Context, pool *db.Pool, pc *domain.PrincipalCo
 		var createdAt time.Time
 		insertSQL := `
 			INSERT INTO workflow_runs (id, tenant_id, conversation_id, room, template_id, template_name, total_steps, idempotency_key, variables, created_by)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10)
-			RETURNING id, created_at`
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10)`
 		if idem != "" {
 			insertSQL += ` ON CONFLICT (tenant_id, idempotency_key) WHERE idempotency_key <> '' DO NOTHING`
 		}
+		insertSQL += ` RETURNING id, created_at`
 		ierr := tx.QueryRow(ctx, insertSQL, runID, pc.TenantID, convID, roomKey, view.ID, view.Name, len(stepsDef), idem, string(varsJSON), pc.EffectiveUserID()).Scan(&runID, &createdAt)
 		if errors.Is(ierr, pgx.ErrNoRows) {
 			var existing uuid.UUID
