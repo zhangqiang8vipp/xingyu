@@ -13,6 +13,17 @@ import (
 // bodies such as mark-read ({message_id}) and conversation digest ({space_id,title}).
 const optionalJSONBodyDefaultBytes = 16 << 10
 
+// Per-endpoint ceilings for the remaining bodies decoded through
+// decodeOptionalJSONBody. They mirror the limits those handlers previously
+// applied with io.LimitReader / http.MaxBytesReader.
+const (
+	resetPasswordBodyMaxBytes    = 64 << 10
+	featureOverrideBodyMaxBytes  = 16 << 10
+	documentRollbackBodyMaxBytes = 16 << 10
+	templateApplyBodyMaxBytes    = 32 << 10
+	messageRetractBodyMaxBytes   = 4 << 10
+)
+
 // decodeOptionalJSONBody decodes a JSON body into dst when one is present.
 // An empty or whitespace-only body is a no-op (the endpoint keeps its
 // defaults), matching the historical behavior of endpoints whose JSON body is

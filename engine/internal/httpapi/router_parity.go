@@ -1098,27 +1098,7 @@ func (r *Router) registerParityRoutes() {
 		domain.WriteJSON(w, http.StatusOK, map[string]any{"status": "manual_recovery"})
 	})
 
-	r.mux.HandleFunc("POST /api/v1/auth/reset-password", func(w http.ResponseWriter, req *http.Request) {
-		var in struct {
-			Token       string `json:"token"`
-			NewPassword string `json:"new_password"`
-		}
-		req.Body = http.MaxBytesReader(w, req.Body, 64*1024)
-		if err := json.NewDecoder(req.Body).Decode(&in); err != nil || len(in.NewPassword) < 8 {
-			domain.WriteError(w, "", domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "新密码不少于 8 位", nil))
-			return
-		}
-		if !r.resetLimiter.Allow("reset:" + req.RemoteAddr) {
-			w.Header().Set("Retry-After", "60")
-			domain.WriteError(w, "", domain.NewError(http.StatusTooManyRequests, domain.ErrRateLimited, "重置码校验过于频繁，请稍后再试", nil))
-			return
-		}
-		if err := r.svc.Auth.ResetPassword(req.Context(), strings.TrimSpace(in.Token), in.NewPassword); err != nil {
-			domain.WriteError(w, "", err)
-			return
-		}
-		domain.WriteJSON(w, http.StatusOK, map[string]any{"status": "reset_ok"})
-	})
+	r.mux.HandleFunc("POST /api/v1/auth/reset-password", r.authResetPassword)
 
 	// ============================================================
 	// 8. Site Pages (/about etc.), Views, Stats, AI Config, Diagnostics
@@ -1330,4 +1310,32 @@ func (r *Router) registerParityRoutes() {
 			"checked_at":        time.Now().UTC(),
 		})
 	}))
+}
+
+// authResetPassword consumes a reset token and sets a new password. A malformed
+// or oversized JSON body is reported as such instead of being folded into the
+// "new password too short" validation message.
+func (r *Router) authResetPassword(w http.ResponseWriter, req *http.Request) {
+	var in struct {
+		Token       string `json:"token"`
+		NewPassword string `json:"new_password"`
+	}
+	if err := decodeOptionalJSONBody(req.Body, resetPasswordBodyMaxBytes, &in); err != nil {
+		domain.WriteError(w, "", err)
+		return
+	}
+	if len(in.NewPassword) < 8 {
+		domain.WriteError(w, "", domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "新密码不少于 8 位", nil))
+		return
+	}
+	if !r.resetLimiter.Allow("reset:" + req.RemoteAddr) {
+		w.Header().Set("Retry-After", "60")
+		domain.WriteError(w, "", domain.NewError(http.StatusTooManyRequests, domain.ErrRateLimited, "重置码校验过于频繁，请稍后再试", nil))
+		return
+	}
+	if err := r.svc.Auth.ResetPassword(req.Context(), strings.TrimSpace(in.Token), in.NewPassword); err != nil {
+		domain.WriteError(w, "", err)
+		return
+	}
+	domain.WriteJSON(w, http.StatusOK, map[string]any{"status": "reset_ok"})
 }

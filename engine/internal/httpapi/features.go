@@ -2,8 +2,6 @@ package httpapi
 
 import (
 	"context"
-	"encoding/json"
-	"io"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -130,7 +128,11 @@ func (r *Router) putFeatureOverride(w http.ResponseWriter, req *http.Request, pc
 		SubjectType string `json:"subject_type"`
 		SubjectID   string `json:"subject_id"`
 	}
-	if err := json.NewDecoder(io.LimitReader(req.Body, 16*1024)).Decode(&in); err != nil || in.Enabled == nil {
+	if err := decodeOptionalJSONBody(req.Body, featureOverrideBodyMaxBytes, &in); err != nil {
+		domain.WriteError(w, pc.RequestID, err)
+		return
+	}
+	if in.Enabled == nil {
 		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "enabled (bool) is required", nil))
 		return
 	}

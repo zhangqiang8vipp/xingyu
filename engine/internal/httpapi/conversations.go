@@ -2594,8 +2594,8 @@ func (r *Router) retractConversationMessage(w http.ResponseWriter, req *http.Req
 	var in struct {
 		Reason string `json:"reason"`
 	}
-	if err := json.NewDecoder(io.LimitReader(req.Body, 4*1024)).Decode(&in); err != nil && !errors.Is(err, io.EOF) {
-		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid JSON", nil))
+	if err := decodeOptionalJSONBody(req.Body, messageRetractBodyMaxBytes, &in); err != nil {
+		domain.WriteError(w, pc.RequestID, err)
 		return
 	}
 	reason := strings.TrimSpace(in.Reason)

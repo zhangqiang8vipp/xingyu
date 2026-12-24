@@ -256,14 +256,12 @@ func (r *Router) registerExtendedRoutes() {
 			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid document id", nil))
 			return
 		}
-		var in struct {
-			TargetVersion int `json:"target_version"`
-		}
-		if err := json.NewDecoder(req.Body).Decode(&in); err != nil || in.TargetVersion <= 0 {
-			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "positive target_version required", nil))
+		targetVersion, err := parseDocumentRollbackBody(req.Body)
+		if err != nil {
+			domain.WriteError(w, pc.RequestID, err)
 			return
 		}
-		res, err := r.svc.Doc.RollbackVersion(req.Context(), pc, id, in.TargetVersion)
+		res, err := r.svc.Doc.RollbackVersion(req.Context(), pc, id, targetVersion)
 		if err != nil {
 			domain.WriteError(w, pc.RequestID, err)
 			return

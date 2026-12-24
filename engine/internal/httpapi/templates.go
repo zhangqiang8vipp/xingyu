@@ -597,11 +597,14 @@ func (r *Router) applyTemplate(w http.ResponseWriter, req *http.Request, pc *dom
 	}
 	id := strings.TrimSpace(req.PathValue("id"))
 	var in templateApplyInput
-	if req.Body != nil {
-		if err := json.NewDecoder(io.LimitReader(req.Body, 32*1024)).Decode(&in); err != nil && !errors.Is(err, io.EOF) {
+	if err := decodeOptionalJSONBody(req.Body, templateApplyBodyMaxBytes, &in); err != nil {
+		var appErr *domain.AppError
+		if errors.As(err, &appErr) && appErr.HTTPStatus == http.StatusRequestEntityTooLarge {
+			domain.WriteError(w, pc.RequestID, err)
+		} else {
 			domain.WriteError(w, pc.RequestID, templateValidationErr("invalid JSON"))
-			return
 		}
+		return
 	}
 	vars, err := normalizeTemplateVars(in.Variables)
 	if err != nil {
