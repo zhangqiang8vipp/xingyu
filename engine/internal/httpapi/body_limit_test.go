@@ -164,6 +164,7 @@ func TestCompactMutationRoute(t *testing.T) {
 		{"GET", "/api/v1/search", false},
 		{"PUT", "/api/v1/features/chat_v2", true},
 		{"POST", "/api/v1/rooms/heartbeat", true},
+		{"POST", "/api/v1/rooms/relay_poll", true},
 		{"POST", "/api/v1/war-room/read", true},
 		{"POST", "/api/v1/war-room/presence", true},
 		{"POST", "/api/v1/war-room/invite", true},

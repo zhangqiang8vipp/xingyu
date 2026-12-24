@@ -34,6 +34,7 @@ import sys
 import threading
 import time
 from typing import Any
+import urllib.error
 import urllib.request
 from urllib.parse import urlsplit
 from pathlib import Path
@@ -1757,12 +1758,40 @@ def load_default_models(model_args: list[str]) -> dict[str, str]:
     return out
 
 
-def derive_sse_stream_url(mcp_url: str) -> str:
-    """Derive authenticated SSE live event stream URL (/api/engine/api/v1/events/stream) from MCP URL."""
+def derive_engine_api_url(mcp_url: str, path: str) -> str:
+    """Derive an authenticated engine REST URL from the MCP URL."""
     base = mcp_url.rstrip("/")
     if base.endswith("/mcp"):
         base = base[:-4]
-    return f"{base}/api/engine/api/v1/events/stream"
+    return f"{base}/api/engine/api/v1/{path.lstrip('/')}"
+
+
+def derive_sse_stream_url(mcp_url: str) -> str:
+    """Derive authenticated SSE live event stream URL (/api/engine/api/v1/events/stream) from MCP URL."""
+    return derive_engine_api_url(mcp_url, "events/stream")
+
+
+def relay_poll(url: str, pat: str, node_id: str, rooms: list[str], agents: list[str], limit: int = 5) -> dict:
+    """Single-call batch relay poll: claim all ready agents/rooms + pending rewinds in one REST request."""
+    endpoint = derive_engine_api_url(url, "rooms/relay_poll")
+    payload = {
+        "node_id": node_id,
+        "rooms": rooms,
+        "agents": agents,
+        "limit": limit,
+    }
+    req = urllib.request.Request(
+        endpoint,
+        data=json.dumps(payload).encode("utf-8"),
+        headers={
+            "Authorization": f"Bearer {pat}",
+            "Content-Type": "application/json",
+            "User-Agent": UA,
+        },
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=20) as resp:
+        return json.loads(resp.read().decode("utf-8", "replace"))
 
 
 def start_sse_wakeup_listener(
@@ -1861,6 +1890,8 @@ def main() -> int:
     }
     last_probe = time.time()
     last_hb = 0.0
+    use_legacy = False
+    batch_mode_logged = False
     wake_event = threading.Event()
     stop_event = threading.Event()
     sse_status = {"sse_connected": False}
@@ -1906,39 +1937,54 @@ def main() -> int:
                     except Exception as exc:
                         print(f"[xingyu-relay] local rewind scan warn: {exc}", file=sys.stderr, flush=True)
 
-                for room, repo_dir in projects.items():
-                    # 先消费待执行的代码/CLI 会话回退指令，再领取新 dispatch，避免先跑了旧派单
+                ready_agents = [a for a in agents if probe_cache.get(a, (True, "ready"))[0]]
+                batch = None
+                poll_failed = False
+                if not use_legacy:
                     try:
-                        rw_res = mcp_call(args.url, args.pat, "room_read", {"room": room, "limit": 5})
-                        for rw_item in rw_res.get("pending_rewinds") or []:
-                            applied = xy_rewind.apply_pending_rewind_locally(
-                                url=args.url,
-                                pat=args.pat,
-                                room=room,
-                                repo_dir=repo_dir,
-                                rewind_item=rw_item,
-                                use_worktree=args.worktree,
-                                mcp_call_fn=mcp_call,
-                                resolve_work_dir_fn=lambda rd, rm, ss, ag: ensure_worktree(rd, rm, ss, ag)[0],
-                            )
-                            print(f"[xingyu-relay] REWIND_APPLIED room={room} batch={applied.get('batch_id')} killed={applied.get('killed_tasks')}", flush=True)
+                        batch = relay_poll(args.url, args.pat, node_id, rooms, ready_agents, limit=5)
+                        if not isinstance(batch, dict) or not isinstance(batch.get("rooms"), dict):
+                            raise RuntimeError("invalid relay_poll response")
+                        if not batch_mode_logged:
+                            print(f"[xingyu-relay] poll mode=batch rooms={len(rooms)} agents={len(ready_agents)}", flush=True)
+                            batch_mode_logged = True
+                    except urllib.error.HTTPError as exc:
+                        if exc.code in (404, 405, 501):
+                            use_legacy = True
+                            print("[xingyu-relay] batch poll unavailable; falling back to legacy room_read polling", file=sys.stderr, flush=True)
+                        else:
+                            poll_failed = True
+                            print(f"[xingyu-relay] batch poll error: {exc}", file=sys.stderr, flush=True)
                     except Exception as exc:
-                        print(f"[xingyu-relay] rewind check warn ({room}): {exc}", file=sys.stderr, flush=True)
+                        poll_failed = True
+                        print(f"[xingyu-relay] batch poll error: {exc}", file=sys.stderr, flush=True)
 
-                    for agent in agents:
-                        if not probe_cache.get(agent, (True, "ready"))[0]:
-                            continue
+                if batch is not None:
+                    for room, repo_dir in projects.items():
+                        rr = batch.get("rooms", {}).get(room) or {}
+                        # 先消费待执行的代码/CLI 会话回退指令，再领取新 dispatch，避免先跑了旧派单
                         try:
-                            res = mcp_call(args.url, args.pat, "room_read", {
-                                "room": room,
-                                "for_agent": agent,
-                                "only_open": True,
-                                "claim_for": agent,
-                                "node_id": node_id,
-                                "limit": 5,
-                            })
-                            for msg in res.get("messages", []):
-                                if msg.get("to_agent", "").lower() != agent or msg.get("claimed_by_node") != node_id:
+                            for rw_item in rr.get("pending_rewinds") or []:
+                                applied = xy_rewind.apply_pending_rewind_locally(
+                                    url=args.url,
+                                    pat=args.pat,
+                                    room=room,
+                                    repo_dir=repo_dir,
+                                    rewind_item=rw_item,
+                                    use_worktree=args.worktree,
+                                    mcp_call_fn=mcp_call,
+                                    resolve_work_dir_fn=lambda rd, rm, ss, ag: ensure_worktree(rd, rm, ss, ag)[0],
+                                )
+                                print(f"[xingyu-relay] REWIND_APPLIED room={room} batch={applied.get('batch_id')} killed={applied.get('killed_tasks')}", flush=True)
+                        except Exception as exc:
+                            print(f"[xingyu-relay] rewind check warn ({room}): {exc}", file=sys.stderr, flush=True)
+
+                        for claim in rr.get("claims") or []:
+                            agent = str(claim.get("agent") or "").lower()
+                            if not agent:
+                                continue
+                            for msg in claim.get("messages") or []:
+                                if msg.get("claimed_by_node") != node_id:
                                     continue
                                 futures.append(pool.submit(
                                     execute_dispatch,
@@ -1949,14 +1995,59 @@ def main() -> int:
                                     args.timeout,
                                     node_id,
                                 ))
+
+                elif use_legacy:
+                    for room, repo_dir in projects.items():
+                        # Legacy path for older engines: per-room room_read + per-agent claim.
+                        try:
+                            rw_res = mcp_call(args.url, args.pat, "room_read", {"room": room, "limit": 5})
+                            for rw_item in rw_res.get("pending_rewinds") or []:
+                                applied = xy_rewind.apply_pending_rewind_locally(
+                                    url=args.url,
+                                    pat=args.pat,
+                                    room=room,
+                                    repo_dir=repo_dir,
+                                    rewind_item=rw_item,
+                                    use_worktree=args.worktree,
+                                    mcp_call_fn=mcp_call,
+                                    resolve_work_dir_fn=lambda rd, rm, ss, ag: ensure_worktree(rd, rm, ss, ag)[0],
+                                )
+                                print(f"[xingyu-relay] REWIND_APPLIED room={room} batch={applied.get('batch_id')} killed={applied.get('killed_tasks')}", flush=True)
                         except Exception as exc:
-                            print(f"[xingyu-relay] poll error ({room}/@{agent}): {exc}", file=sys.stderr, flush=True)
+                            print(f"[xingyu-relay] rewind check warn ({room}): {exc}", file=sys.stderr, flush=True)
+
+                        for agent in ready_agents:
+                            try:
+                                res = mcp_call(args.url, args.pat, "room_read", {
+                                    "room": room,
+                                    "for_agent": agent,
+                                    "only_open": True,
+                                    "claim_for": agent,
+                                    "node_id": node_id,
+                                    "limit": 5,
+                                })
+                                for msg in res.get("messages", []):
+                                    if msg.get("to_agent", "").lower() != agent or msg.get("claimed_by_node") != node_id:
+                                        continue
+                                    futures.append(pool.submit(
+                                        execute_dispatch,
+                                        args.url, args.pat, room, repo_dir,
+                                        agent, default_models.get(agent, ""),
+                                        msg, args.worktree, args.safe,
+                                        args.enforce_lease_hook or (not args.worktree),
+                                        args.timeout,
+                                        node_id,
+                                    ))
+                            except Exception as exc:
+                                print(f"[xingyu-relay] poll error ({room}/@{agent}): {exc}", file=sys.stderr, flush=True)
                 if args.once:
                     for f in futures:
                         f.result()
                     break
                 # SSE 连通时放宽兜底轮询间隔并依赖事件瞬间唤醒；断线时自动回退到 args.interval
-                wait_sec = max(args.interval, 10.0) if sse_status.get("sse_connected") else args.interval
+                wait_sec = max(args.interval, 30.0) if sse_status.get("sse_connected") else args.interval
+                if poll_failed:
+                    wait_sec = min(wait_sec, args.interval)
                 wake_event.wait(timeout=wait_sec)
     finally:
         stop_event.set()
