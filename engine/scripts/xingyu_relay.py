@@ -778,6 +778,7 @@ def build_official_cli_cmd(
         elif auto_approve:
             cmd += ["--approval-mode", "yolo"]
         return cmd
+    if agent == "dsh":
         cmd = [*base, "--profile", "headless", "--json"]
         if safe:
             cmd += ["--permission-mode", "read-only", "--approval-policy", "never"]
