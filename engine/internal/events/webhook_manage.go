@@ -167,16 +167,62 @@ func scanWebhook(row pgx.Row) (*Webhook, error) {
 	return &h, nil
 }
 
-// ListWebhooks returns every webhook registered for the caller's tenant, newest first.
-func (w *WebhookService) ListWebhooks(ctx context.Context, pc *domain.PrincipalContext) ([]Webhook, error) {
-	out := []Webhook{}
+// WebhookListDefaultLimit is the page size used when the caller does not pass limit.
+const WebhookListDefaultLimit = 50
+
+// WebhookListMaxLimit caps the page size accepted from callers.
+const WebhookListMaxLimit = 200
+
+// WebhookListOptions controls keyset pagination of the tenant's registered webhooks. BeforeAt/
+// BeforeID form an exclusive (created_at, id) cursor; both must be set to take effect.
+type WebhookListOptions struct {
+	Limit    int
+	BeforeAt *time.Time
+	BeforeID *uuid.UUID
+}
+
+// WebhookPage is one newest-first page of webhooks plus the total number registered for the tenant.
+type WebhookPage struct {
+	Webhooks []Webhook
+	HasMore  bool
+	Total    int64
+}
+
+// normalizeWebhookListLimit clamps a caller supplied page size into [1, WebhookListMaxLimit],
+// falling back to WebhookListDefaultLimit for non-positive values.
+func normalizeWebhookListLimit(limit int) int {
+	if limit <= 0 {
+		return WebhookListDefaultLimit
+	}
+	if limit > WebhookListMaxLimit {
+		return WebhookListMaxLimit
+	}
+	return limit
+}
+
+// ListWebhooks returns a newest-first (created_at DESC, id DESC) page of webhooks registered for
+// the caller's tenant, plus the tenant's total webhook count.
+func (w *WebhookService) ListWebhooks(ctx context.Context, pc *domain.PrincipalContext, opts WebhookListOptions) (*WebhookPage, error) {
+	if w == nil || w.appPool == nil {
+		return nil, domain.NewError(http.StatusServiceUnavailable, domain.ErrInternal, "db unavailable", nil)
+	}
+	limit := normalizeWebhookListLimit(opts.Limit)
+	var beforeAt any
+	var beforeID any
+	if opts.BeforeAt != nil && opts.BeforeID != nil {
+		beforeAt = *opts.BeforeAt
+		beforeID = *opts.BeforeID
+	}
+	page := &WebhookPage{Webhooks: []Webhook{}}
 	err := w.appPool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `
 			SELECT `+webhookSelectColumns+`
 			FROM webhooks
 			WHERE tenant_id = $1
+			  AND ($2::timestamptz IS NULL OR (created_at, id) < ($2::timestamptz, $3::uuid))
 			ORDER BY created_at DESC, id DESC
-		`, pc.TenantID)
+			LIMIT $4
+		`, pc.TenantID, beforeAt, beforeID, limit+1)
 		if err != nil {
 			return err
 		}
@@ -186,14 +232,21 @@ func (w *WebhookService) ListWebhooks(ctx context.Context, pc *domain.PrincipalC
 			if serr != nil {
 				return serr
 			}
-			out = append(out, *h)
+			page.Webhooks = append(page.Webhooks, *h)
 		}
-		return rows.Err()
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		if len(page.Webhooks) > limit {
+			page.HasMore = true
+			page.Webhooks = page.Webhooks[:limit]
+		}
+		return tx.QueryRow(ctx, `SELECT COUNT(*) FROM webhooks WHERE tenant_id = $1`, pc.TenantID).Scan(&page.Total)
 	})
 	if err != nil {
 		return nil, err
 	}
-	return out, nil
+	return page, nil
 }
 
 // UpdateWebhook applies a partial update to a tenant webhook. Re-enabling a webhook resets its

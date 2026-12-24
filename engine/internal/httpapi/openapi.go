@@ -142,7 +142,7 @@ func OpenAPISpec(baseURL string) map[string]any {
 			"/api/v1/templates":                                            map[string]any{"get": p("get", "List templates", "registry", true)["get"], "post": p("post", "Create template", "registry", true)["post"]},
 			"/api/v1/templates/{id}/instantiate":                           p("post", "Instantiate template into document", "registry", true),
 			"/api/v1/webhooks": map[string]any{
-				"get":  p("get", "List registered webhooks (admin scope, no secrets)", "events", true)["get"],
+				"get":  p("get", "List registered webhooks (admin scope, no secrets; limit 1..200 default 50, optional cursor = previous next_cursor, returns webhooks/total/has_more/next_cursor)", "events", true)["get"],
 				"post": p("post", "Register SSRF-safe HMAC webhook (admin scope, secret returned once)", "events", true)["post"],
 			},
 			"/api/v1/webhooks/{id}": map[string]any{
