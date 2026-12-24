@@ -450,6 +450,9 @@ func (r *Router) joinConversationByInvite(w http.ResponseWriter, req *http.Reque
 		domain.WriteError(w, pc.RequestID, err)
 		return
 	}
+	if !pending {
+		r.broadcastConversationEvent(req.Context(), pc.TenantID, convID, "conversation.member", conversationMemberPayload(convID, "joined", []map[string]any{{"member_type": "human", "member_id": userID, "role": "member"}}, pc.EffectiveUserID()))
+	}
 	if r.svc.SSE != nil {
 		if pending {
 			// Join requests are actionable only by group owners/admins.
@@ -665,11 +668,15 @@ func (r *Router) decideConversationJoinRequest(approve bool) func(http.ResponseW
 			domain.WriteError(w, pc.RequestID, err)
 			return
 		}
-		if approve && r.svc.SSE != nil {
-			r.broadcastConversationEvent(req.Context(), pc.TenantID, convID, "conversation.updated", map[string]any{
-				"conversation_id": convID.String(),
-				"member":          map[string]any{"member_type": "human", "member_id": targetUser, "role": "member"},
-			})
+		if approve {
+			memberPayload := map[string]any{"member_type": "human", "member_id": targetUser, "role": "member"}
+			r.broadcastConversationEvent(req.Context(), pc.TenantID, convID, "conversation.member", conversationMemberPayload(convID, "joined", []map[string]any{memberPayload}, pc.EffectiveUserID()))
+			if r.svc.SSE != nil {
+				r.broadcastConversationEvent(req.Context(), pc.TenantID, convID, "conversation.updated", map[string]any{
+					"conversation_id": convID.String(),
+					"member":          memberPayload,
+				})
+			}
 		}
 		domain.WriteJSON(w, http.StatusOK, map[string]any{
 			"ok": true, "approved": approve, "rejected": !approve,

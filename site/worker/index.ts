@@ -116,10 +116,18 @@ async function handleDirectEngineProxy(request: Request, url: URL, env: Env, ctx
     }
   }
 
+  const isSSEEventsEndpoint = targetPath === "/api/v1/events/stream";
   const fwdHeaders = new Headers();
   for (const h of ["content-type", "accept", "accept-encoding", "cookie", "authorization", "mcp-session-id", "mcp-protocol-version", "mcp-method", "last-event-id"]) {
     const val = request.headers.get(h);
     if (val) fwdHeaders.set(h, val);
+  }
+  if (isSSEEventsEndpoint) {
+    // 仅对 SSE 流端点透传 CORS 请求头，由 Go 后端严格执行白名单与沙箱 Origin: null 无凭证放行策略。
+    for (const h of ["origin", "access-control-request-method", "access-control-request-headers"]) {
+      const val = request.headers.get(h);
+      if (val) fwdHeaders.set(h, val);
+    }
   }
   const hasBody = method !== "GET" && method !== "HEAD";
   // 保持下载文件字节不变，避免本地 Worker 解压后沿用压缩前的长度。
@@ -143,6 +151,19 @@ async function handleDirectEngineProxy(request: Request, url: URL, env: Env, ctx
     for (const h of ["content-type", "content-disposition", "content-encoding", "vary", "etag", "last-modified"]) {
       const val = upstream.headers.get(h);
       if (val) outHeaders.set(h, val);
+    }
+    if (isSSEEventsEndpoint) {
+      for (const h of [
+        "access-control-allow-origin",
+        "access-control-allow-methods",
+        "access-control-allow-headers",
+        "access-control-allow-credentials",
+        "access-control-expose-headers",
+        "access-control-max-age",
+      ]) {
+        const val = upstream.headers.get(h);
+        if (val) outHeaders.set(h, val);
+      }
     }
     const setCookies = typeof upstream.headers.getSetCookie === "function"
       ? upstream.headers.getSetCookie()

@@ -119,8 +119,37 @@ func (s *Service) PublishComponent(ctx context.Context, pc *domain.PrincipalCont
 	return pkg, err
 }
 
-func (s *Service) ListComponents(ctx context.Context, pc *domain.PrincipalContext) ([]ComponentPackage, error) {
-	var out []ComponentPackage
+const (
+	// ComponentListDefaultLimit and ComponentListMaxLimit bound GET /api/v1/registry/components.
+	ComponentListDefaultLimit = 50
+	ComponentListMaxLimit     = 200
+)
+
+// ComponentListOptions selects one keyset page of component packages ordered by
+// (created_at DESC, id DESC). Limit must be within [1, ComponentListMaxLimit].
+type ComponentListOptions struct {
+	Limit    int
+	BeforeAt time.Time
+	BeforeID uuid.UUID
+}
+
+// ComponentPage is one keyset page of component packages plus the tenant-wide total.
+type ComponentPage struct {
+	Components []ComponentPackage
+	HasMore    bool
+	Total      int64
+}
+
+// ListComponentsPage returns one keyset page of component packages ordered by
+// (created_at DESC, id DESC) together with the total number of packages in the
+// tenant. ListComponents used to return every package at once.
+func (s *Service) ListComponentsPage(ctx context.Context, pc *domain.PrincipalContext, opts ComponentListOptions) (*ComponentPage, error) {
+	limit := opts.Limit
+	if limit <= 0 || limit > ComponentListMaxLimit {
+		limit = ComponentListDefaultLimit
+	}
+	hasBefore := opts.BeforeID != uuid.Nil
+	page := &ComponentPage{Components: []ComponentPackage{}}
 	err := s.appPool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `
 			SELECT p.id, p.namespace, p.slug, p.catalog_uri, p.title, p.description, p.trust_tier, p.license,
@@ -128,10 +157,14 @@ func (s *Service) ListComponents(ctx context.Context, pc *domain.PrincipalContex
 			FROM component_packages p
 			LEFT JOIN LATERAL (
 				SELECT semver, integrity_sha256 FROM component_versions
-				WHERE package_id = p.id ORDER BY created_at DESC LIMIT 1
+				WHERE package_id = p.id ORDER BY created_at DESC, id DESC LIMIT 1
 			) v ON TRUE
-			ORDER BY p.created_at DESC
-		`)
+			WHERE (NOT $1::boolean
+			       OR p.created_at < $2
+			       OR (p.created_at = $2 AND p.id < $3))
+			ORDER BY p.created_at DESC, p.id DESC
+			LIMIT $4
+		`, hasBefore, opts.BeforeAt, opts.BeforeID, limit+1)
 		if err != nil {
 			return err
 		}
@@ -141,11 +174,22 @@ func (s *Service) ListComponents(ctx context.Context, pc *domain.PrincipalContex
 			if err := rows.Scan(&p.ID, &p.Namespace, &p.Slug, &p.CatalogURI, &p.Title, &p.Description, &p.TrustTier, &p.License, &p.LatestSemver, &p.IntegritySHA256, &p.CreatedAt); err != nil {
 				return err
 			}
-			out = append(out, p)
+			if len(page.Components) == limit {
+				page.HasMore = true
+				break
+			}
+			page.Components = append(page.Components, p)
 		}
-		return rows.Err()
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		rows.Close()
+		return tx.QueryRow(ctx, `SELECT COUNT(*) FROM component_packages`).Scan(&page.Total)
 	})
-	return out, err
+	if err != nil {
+		return nil, err
+	}
+	return page, nil
 }
 
 // ============================================================
@@ -190,13 +234,50 @@ func (s *Service) CreateTemplate(ctx context.Context, pc *domain.PrincipalContex
 	return tpl, err
 }
 
-func (s *Service) ListTemplates(ctx context.Context, pc *domain.PrincipalContext) ([]Template, error) {
-	var out []Template
+// TemplateListDefaultLimit and TemplateListMaxLimit bound GET /api/v1/templates.
+// The registry list used to return every template (each carrying its full
+// content_markdown) in one response; it is now keyset paginated.
+const (
+	TemplateListDefaultLimit = 50
+	TemplateListMaxLimit     = 200
+)
+
+// TemplateListOptions selects one keyset page of registry templates ordered by
+// (created_at DESC, id DESC). Limit must be within [1, TemplateListMaxLimit].
+type TemplateListOptions struct {
+	Limit    int
+	BeforeAt time.Time
+	BeforeID uuid.UUID
+}
+
+// TemplatePage is one keyset page of templates plus the tenant-wide total.
+type TemplatePage struct {
+	Templates []Template
+	HasMore   bool
+	Total     int64
+}
+
+// ListTemplatesPage returns one keyset page of templates ordered by
+// (created_at DESC, id DESC) together with the total number of templates in the
+// tenant. BeforeAt/BeforeID hold the position of the last row of the previous
+// page; a zero BeforeID starts from the newest row.
+func (s *Service) ListTemplatesPage(ctx context.Context, pc *domain.PrincipalContext, opts TemplateListOptions) (*TemplatePage, error) {
+	limit := opts.Limit
+	if limit <= 0 || limit > TemplateListMaxLimit {
+		limit = TemplateListDefaultLimit
+	}
+	hasBefore := opts.BeforeID != uuid.Nil
+	page := &TemplatePage{Templates: []Template{}}
 	err := s.appPool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `
 			SELECT id, scope_type, scope_id, slug, title, description, content_markdown, variables, created_at
-			FROM template_registry ORDER BY created_at DESC
-		`)
+			FROM template_registry
+			WHERE (NOT $1::boolean
+			       OR created_at < $2
+			       OR (created_at = $2 AND id < $3))
+			ORDER BY created_at DESC, id DESC
+			LIMIT $4
+		`, hasBefore, opts.BeforeAt, opts.BeforeID, limit+1)
 		if err != nil {
 			return err
 		}
@@ -206,11 +287,22 @@ func (s *Service) ListTemplates(ctx context.Context, pc *domain.PrincipalContext
 			if err := rows.Scan(&t.ID, &t.ScopeType, &t.ScopeID, &t.Slug, &t.Title, &t.Description, &t.ContentMarkdown, &t.Variables, &t.CreatedAt); err != nil {
 				return err
 			}
-			out = append(out, t)
+			if len(page.Templates) == limit {
+				page.HasMore = true
+				break
+			}
+			page.Templates = append(page.Templates, t)
 		}
-		return rows.Err()
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		rows.Close()
+		return tx.QueryRow(ctx, `SELECT COUNT(*) FROM template_registry`).Scan(&page.Total)
 	})
-	return out, err
+	if err != nil {
+		return nil, err
+	}
+	return page, nil
 }
 
 // InstantiateTemplate renders {{var}} placeholders and creates a real document via doc.Service.Create.

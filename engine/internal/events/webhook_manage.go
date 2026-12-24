@@ -39,6 +39,41 @@ type UpdateWebhookInput struct {
 // WebhookConversationFilterMax bounds how many conversation ids one webhook can filter on.
 const WebhookConversationFilterMax = 50
 
+// WebhookNameMaxRunes bounds the human-readable name of a registered webhook; create and update
+// enforce the same limit so POST /api/v1/webhooks cannot store an unbounded or blank name.
+const WebhookNameMaxRunes = 200
+
+// WebhookTargetURLMaxBytes bounds the target_url of a registered webhook.
+const WebhookTargetURLMaxBytes = 2048
+
+// normalizeWebhookName trims and validates a webhook name (shared by create and update).
+func normalizeWebhookName(raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "name must not be empty", nil)
+	}
+	if len([]rune(trimmed)) > WebhookNameMaxRunes {
+		return "", domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "name must be at most 200 characters", nil)
+	}
+	return trimmed, nil
+}
+
+// normalizeWebhookTargetURL trims, length-bounds and SSRF-validates a webhook target_url
+// (shared by create and update).
+func normalizeWebhookTargetURL(raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "target_url must not be empty", nil)
+	}
+	if len(trimmed) > WebhookTargetURLMaxBytes {
+		return "", domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "target_url must be at most 2048 bytes", nil)
+	}
+	if _, err := security.ValidateExternalURL(trimmed); err != nil {
+		return "", err
+	}
+	return trimmed, nil
+}
+
 // NormalizeWebhookConversationIDs trims, drops empty entries, parses UUIDs and de-duplicates the
 // optional conversation filter while preserving first-seen order. An empty slice means "all
 // conversations". Invalid ids or too many entries are rejected with 400.
@@ -115,24 +150,18 @@ func validateWebhookUpdate(in UpdateWebhookInput) (name *string, targetURL *stri
 		return nil, nil, nil, nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "at least one of name, target_url, subscribed_events, conversation_ids or enabled is required", nil)
 	}
 	if in.Name != nil {
-		trimmed := strings.TrimSpace(*in.Name)
-		if trimmed == "" {
-			return nil, nil, nil, nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "name must not be empty", nil)
+		normalized, nerr := normalizeWebhookName(*in.Name)
+		if nerr != nil {
+			return nil, nil, nil, nil, nerr
 		}
-		if len([]rune(trimmed)) > 200 {
-			return nil, nil, nil, nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "name must be at most 200 characters", nil)
-		}
-		name = &trimmed
+		name = &normalized
 	}
 	if in.TargetURL != nil {
-		trimmed := strings.TrimSpace(*in.TargetURL)
-		if trimmed == "" {
-			return nil, nil, nil, nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "target_url must not be empty", nil)
+		normalized, nerr := normalizeWebhookTargetURL(*in.TargetURL)
+		if nerr != nil {
+			return nil, nil, nil, nil, nerr
 		}
-		if _, verr := security.ValidateExternalURL(trimmed); verr != nil {
-			return nil, nil, nil, nil, verr
-		}
-		targetURL = &trimmed
+		targetURL = &normalized
 	}
 	if in.SubscribedEvents != nil {
 		normalized, nerr := NormalizeWebhookEvents(*in.SubscribedEvents)
@@ -167,16 +196,62 @@ func scanWebhook(row pgx.Row) (*Webhook, error) {
 	return &h, nil
 }
 
-// ListWebhooks returns every webhook registered for the caller's tenant, newest first.
-func (w *WebhookService) ListWebhooks(ctx context.Context, pc *domain.PrincipalContext) ([]Webhook, error) {
-	out := []Webhook{}
+// WebhookListDefaultLimit is the page size used when the caller does not pass limit.
+const WebhookListDefaultLimit = 50
+
+// WebhookListMaxLimit caps the page size accepted from callers.
+const WebhookListMaxLimit = 200
+
+// WebhookListOptions controls keyset pagination of the tenant's registered webhooks. BeforeAt/
+// BeforeID form an exclusive (created_at, id) cursor; both must be set to take effect.
+type WebhookListOptions struct {
+	Limit    int
+	BeforeAt *time.Time
+	BeforeID *uuid.UUID
+}
+
+// WebhookPage is one newest-first page of webhooks plus the total number registered for the tenant.
+type WebhookPage struct {
+	Webhooks []Webhook
+	HasMore  bool
+	Total    int64
+}
+
+// normalizeWebhookListLimit clamps a caller supplied page size into [1, WebhookListMaxLimit],
+// falling back to WebhookListDefaultLimit for non-positive values.
+func normalizeWebhookListLimit(limit int) int {
+	if limit <= 0 {
+		return WebhookListDefaultLimit
+	}
+	if limit > WebhookListMaxLimit {
+		return WebhookListMaxLimit
+	}
+	return limit
+}
+
+// ListWebhooks returns a newest-first (created_at DESC, id DESC) page of webhooks registered for
+// the caller's tenant, plus the tenant's total webhook count.
+func (w *WebhookService) ListWebhooks(ctx context.Context, pc *domain.PrincipalContext, opts WebhookListOptions) (*WebhookPage, error) {
+	if w == nil || w.appPool == nil {
+		return nil, domain.NewError(http.StatusServiceUnavailable, domain.ErrInternal, "db unavailable", nil)
+	}
+	limit := normalizeWebhookListLimit(opts.Limit)
+	var beforeAt any
+	var beforeID any
+	if opts.BeforeAt != nil && opts.BeforeID != nil {
+		beforeAt = *opts.BeforeAt
+		beforeID = *opts.BeforeID
+	}
+	page := &WebhookPage{Webhooks: []Webhook{}}
 	err := w.appPool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `
 			SELECT `+webhookSelectColumns+`
 			FROM webhooks
 			WHERE tenant_id = $1
+			  AND ($2::timestamptz IS NULL OR (created_at, id) < ($2::timestamptz, $3::uuid))
 			ORDER BY created_at DESC, id DESC
-		`, pc.TenantID)
+			LIMIT $4
+		`, pc.TenantID, beforeAt, beforeID, limit+1)
 		if err != nil {
 			return err
 		}
@@ -186,14 +261,21 @@ func (w *WebhookService) ListWebhooks(ctx context.Context, pc *domain.PrincipalC
 			if serr != nil {
 				return serr
 			}
-			out = append(out, *h)
+			page.Webhooks = append(page.Webhooks, *h)
 		}
-		return rows.Err()
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		if len(page.Webhooks) > limit {
+			page.HasMore = true
+			page.Webhooks = page.Webhooks[:limit]
+		}
+		return tx.QueryRow(ctx, `SELECT COUNT(*) FROM webhooks WHERE tenant_id = $1`, pc.TenantID).Scan(&page.Total)
 	})
 	if err != nil {
 		return nil, err
 	}
-	return out, nil
+	return page, nil
 }
 
 // UpdateWebhook applies a partial update to a tenant webhook. Re-enabling a webhook resets its
@@ -205,6 +287,9 @@ func (w *WebhookService) UpdateWebhook(ctx context.Context, pc *domain.Principal
 	name, targetURL, events, conversationIDs, err := validateWebhookUpdate(in)
 	if err != nil {
 		return nil, err
+	}
+	if gerr := requireWebhookAppPool(w, pc); gerr != nil {
+		return nil, gerr
 	}
 	var updated *Webhook
 	err = w.appPool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
@@ -251,6 +336,9 @@ func (w *WebhookService) DeleteWebhook(ctx context.Context, pc *domain.Principal
 	if id == uuid.Nil {
 		return domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid webhook id", nil)
 	}
+	if gerr := requireWebhookAppPool(w, pc); gerr != nil {
+		return gerr
+	}
 	return w.appPool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `DELETE FROM webhook_deliveries WHERE tenant_id = $1 AND webhook_id = $2`, pc.TenantID, id); err != nil {
 			return err
@@ -270,6 +358,9 @@ func (w *WebhookService) DeleteWebhook(ctx context.Context, pc *domain.Principal
 func (w *WebhookService) GetWebhook(ctx context.Context, pc *domain.PrincipalContext, id uuid.UUID) (*Webhook, error) {
 	if id == uuid.Nil {
 		return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid webhook id", nil)
+	}
+	if gerr := requireWebhookAppPool(w, pc); gerr != nil {
+		return nil, gerr
 	}
 	var out *Webhook
 	err := w.appPool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {

@@ -491,6 +491,7 @@ export default function AgentChat({ demo, locale, initialConversation }: StudioP
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const latestIdRef = useRef("");
   const activeIdRef = useRef("");
+  const autoSelectRef = useRef(false);
   const refreshRef = useRef<() => void>(() => {});
   const stickBottomRef = useRef(true);
   const msgCacheRef = useRef(new Map<string, { messages: ChatMessage[]; cursor: string; hasMore: boolean }>());
@@ -549,6 +550,7 @@ export default function AgentChat({ demo, locale, initialConversation }: StudioP
   const activeAgents = useMemo(() => agentMembers(active), [active]);
   const activeMembers = active?.members ?? [];
   const activeHumans = activeMembers.filter(m => m.member_type === "human");
+  const activeDmAgent = active?.kind === "dm" ? (activeAgents[0] || "") : "";
   const bodyMentionRegex = useMemo(
     () => buildBodyMentionRegex(activeHumans.map(m => m.display_name || "")),
     [activeHumans],
@@ -561,6 +563,7 @@ export default function AgentChat({ demo, locale, initialConversation }: StudioP
     for (const a of agents) map.set(a.handle.toLowerCase(), a);
     return map;
   }, [agents]);
+  const activeDmOffline = Boolean(activeDmAgent && agentByHandle.get(activeDmAgent.toLowerCase())?.online === false);
   const humanMemberKey = useMemo(
     () => (active?.members ?? []).filter(m => m.member_type === "human").map(m => m.member_id.toLowerCase()).sort().join(","),
     [active],
@@ -1068,9 +1071,30 @@ export default function AgentChat({ demo, locale, initialConversation }: StudioP
   useEffect(() => {
     if (!initialConversation || loadedInitial.current === initialConversation || convLoading || demo) return;
     loadedInitial.current = initialConversation;
+    autoSelectRef.current = true;
     setMobileThread(true);
     void selectConversation(initialConversation);
   }, [convLoading, initialConversation, demo, selectConversation]);
+
+  // 有消息的会话排前，空会话沉底（保持同为有消息/空会话之间的原有顺序）。
+  const orderedConversations = useMemo(
+    () =>
+      conversations
+        .map((c, i) => ({ c, i }))
+        .sort((a, b) => Number(Boolean(b.c.last_message)) - Number(Boolean(a.c.last_message)) || a.i - b.i)
+        .map(x => x.c),
+    [conversations],
+  );
+
+  // 首次加载完成且尚未选中会话时，自动打开最近会话，避免右栏空白/空态。
+  useEffect(() => {
+    if (demo || convLoading || activeId || initialConversation || autoSelectRef.current) return;
+    const first = orderedConversations[0];
+    if (!first?.id) return;
+    if (typeof window !== "undefined" && window.matchMedia("(max-width: 640px)").matches) return;
+    autoSelectRef.current = true;
+    void selectConversation(first.id);
+  }, [demo, convLoading, activeId, initialConversation, orderedConversations, selectConversation]);
 
   const toggleMentionOnly = useCallback(async () => {
     if (!activeId || demo || msgLoading) return;
@@ -1716,13 +1740,13 @@ export default function AgentChat({ demo, locale, initialConversation }: StudioP
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
-    if (!q) return conversations;
-    return conversations.filter(c =>
+    if (!q) return orderedConversations;
+    return orderedConversations.filter(c =>
       (c.title || "").toLowerCase().includes(q) ||
       (c.last_message || "").toLowerCase().includes(q) ||
       agentMembers(c).some(h => h.toLowerCase().includes(q)),
     );
-  }, [conversations, query]);
+  }, [orderedConversations, query]);
 
   const convsByAgent = useMemo(() => {
     const groups = new Map<string, { handle: string; label: string; convs: Conversation[] }>();
@@ -1774,11 +1798,15 @@ export default function AgentChat({ demo, locale, initialConversation }: StudioP
   );
   const mineCount = useMemo(() => agents.filter(a => a.scope === "mine").length, [agents]);
   const orgCount = agents.length - mineCount;
-  const scopedAgents = useMemo(() => agents.filter(a => {
-    if (newScope === "mine") return a.scope === "mine";
-    if (newScope === "org") return a.scope !== "mine";
-    return true;
-  }), [agents, newScope]);
+  const scopedAgents = useMemo(() => {
+    const list = agents.filter(a => {
+      if (newScope === "mine") return a.scope === "mine";
+      if (newScope === "org") return a.scope !== "mine";
+      return true;
+    });
+    // 在线 Agent 优先展示，便于新建会话时直接选择可用对象。
+    return [...list].sort((a, b) => Number(Boolean(b.online)) - Number(Boolean(a.online)));
+  }, [agents, newScope]);
 
   function togglePicked(handle: string) {
     setNewPicked(prev => {
@@ -1788,7 +1816,7 @@ export default function AgentChat({ demo, locale, initialConversation }: StudioP
   }
 
   function convPreview(c: Conversation): string {
-    if (!c.last_message) return t("还没有消息", "No messages yet");
+    if (!c.last_message) return t("还没有消息 · 点击开始对话", "No messages yet · open to start");
     const who = c.last_from === "human" ? t("我", "Me") : c.last_from || "agent";
     return who + "：" + c.last_message;
   }
@@ -2344,7 +2372,8 @@ export default function AgentChat({ demo, locale, initialConversation }: StudioP
           <p>{t("人 + 智能体共用的会话", "Humans & agents together")}</p>
         </div>
         <button className="xm-new-btn" onClick={() => { setNewOpen(true); setNewPicked([]); setNewTitle(""); setNewKind("dm"); }} title={t("新建会话", "New conversation")}>
-          <Icon name="plus" size={17} />
+          <Icon name="plus" size={15} />
+          <span>{t("新建会话", "New")}</span>
         </button>
       </div>
       <div className="xm-search">
@@ -2357,7 +2386,7 @@ export default function AgentChat({ demo, locale, initialConversation }: StudioP
       </div>
       <div className="xm-conv-list" ref={convListRef}>
         {convLoading && conversations.length === 0 && [0, 1, 2, 3].map(i => <div key={i} className="xm-skel-row"><i className="xm-skel-av" /><div><i className="xm-skel-line" style={{ width: "55%" }} /><i className="xm-skel-line" style={{ width: "80%" }} /></div></div>)}
-        {!convLoading && filtered.length === 0 && <div className="xm-empty-list">{t("还没有会话，点右上角 + 开始", "No conversations yet. Tap + to start.")}</div>}
+        {!convLoading && filtered.length === 0 && <div className="xm-empty-list">{t("还没有会话，点右上角「新建会话」开始", "No conversations yet. Click “New” at top right to start.")}</div>}
         {sideMode === "agents" && filtered.length > 0 && <div className="xm-ag-tree">
           {convsByAgent.map(g => {
             const folded = Boolean(collapsedSideAgents[g.handle]);
@@ -2459,7 +2488,9 @@ export default function AgentChat({ demo, locale, initialConversation }: StudioP
               </div>
               <div className="xm-head-sub">
                 {active.kind === "dm"
-                  ? (active.model ? t(`默认模型 ${active.model}`, `Default ${active.model}`) : t("直连会话", "Direct conversation"))
+                  ? (activeDmOffline
+                    ? t(`@${activeDmAgent} · 离线`, `@${activeDmAgent} · Offline`)
+                    : (active.model ? t(`默认模型 ${active.model}`, `Default ${active.model}`) : t("直连会话", "Direct conversation")))
                   : t(`${activeHumans.length} 位成员 · ${activeAgents.length} 个在室智能体${active.description ? " · " + active.description : ""}`, `${activeHumans.length} members · ${activeAgents.length} agents`)}
               </div>
             </div>
@@ -2559,6 +2590,10 @@ export default function AgentChat({ demo, locale, initialConversation }: StudioP
           <b>{t("置顶", "Pinned")}</b>
           <span>{(active.pinned_from === "human" ? t("我：", "Me: ") : active.pinned_from ? "@" + active.pinned_from + "：" : "") + (active.pinned_body || t("已置顶消息", "Pinned message"))}</span>
           {(active.kind !== "group" || canManageGroup) && <button type="button" className="xm-retract-btn" disabled={demo} onClick={() => void togglePin(active.pinned_message_id || "", true)}>{t("取消置顶", "Unpin")}</button>}
+        </div>}
+        {active.kind === "dm" && activeDmOffline && <div className="xm-announce-banner is-offline" role="note">
+          <b>{t("对方离线", "Offline")}</b>
+          <span>@{activeDmAgent} {t("当前离线，消息会保留，上线后可按未读补偿处理。", "is offline now. Your message will be kept and can be backfilled when it comes online.")}</span>
         </div>}
         {digestNote && <div className="xm-digest-note" role="status">
           <Icon name="check" size={14} />
@@ -3095,11 +3130,15 @@ export default function AgentChat({ demo, locale, initialConversation }: StudioP
           </div>}
           {scopedAgents.map(a => {
             const on = newPicked.some(h => h.toLowerCase() === a.handle.toLowerCase());
+            const online = a.online === true;
             const detail = [scopeLabel(a), a.nodes && a.nodes.length > 0 ? a.nodes.join(" · ") : a.runtime_kind].filter(Boolean).join(" · ");
             return <div key={a.handle} className="xm-pick-row">
               <button type="button" className={"xm-pick" + (on ? " is-on" : "")} onClick={() => togglePicked(a.handle)}>
                 <Avatar name={a.handle} size={28} online={a.online} />
-                <span className="xm-pick-name"><strong>@{a.handle}</strong><small>{detail}</small></span>
+                <span className="xm-pick-name">
+                  <strong>@{a.handle} <em className={"xm-pick-status " + (online ? "is-on" : "is-off")}>{online ? t("在线", "Online") : t("离线", "Offline")}</em></strong>
+                  <small>{detail}</small>
+                </span>
                 <i className="xm-pick-check">{on && <Icon name="check" size={13} />}</i>
               </button>
               {a.scope === "mine" && a.source === "profile" && <button type="button" className="xm-pick-edit" onClick={() => openAgentForm(a)}>{t("编辑", "Edit")}</button>}

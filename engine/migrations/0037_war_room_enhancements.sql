@@ -1,4 +1,4 @@
--- 0036_war_room_enhancements.sql
+-- 0037_war_room_enhancements.sql
 -- War Room Phase 1 enhancements:
 -- 1) Room lifecycle state (active | closed | archived) for patrol auto-exit.
 -- 2) Allow 'close' message kind in agent_room_messages.

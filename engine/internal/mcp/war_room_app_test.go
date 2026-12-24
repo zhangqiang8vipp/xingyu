@@ -42,7 +42,7 @@ func TestWarRoomWatchMCPAppResource(t *testing.T) {
 	}
 	contents := readResp.Result.(map[string]any)["contents"].([]map[string]any)
 	html := contents[0]["text"].(string)
-	for _, want := range []string{"ui/initialize", "ui/message", "Authorization", "war_room.status", "RATE_LIMIT_MS = 2000"} {
+	for _, want := range []string{"ui/initialize", "ui/message", "Authorization", "war_room.status", "RATE_LIMIT_MS = 2000", "parseRoomList", "isAddressedDirectly", "isSingleRoomMode", "deriveRoomsURL", "discoverActiveRooms", "conversation.member", "discoveredRooms", "https://mcp.zhangwansen.click/api/v1/events/stream"} {
 		if !strings.Contains(html, want) {
 			t.Fatalf("MCP App HTML missing %q", want)
 		}

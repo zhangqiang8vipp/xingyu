@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/xingyu/engine/internal/domain"
@@ -37,8 +38,8 @@ func TestWorkflowTemplateToolsAdvertisedInTemplatesToolset(t *testing.T) {
 
 	resp := srv.Dispatch(WithToolset(context.Background(), "templates"), pc, RPCRequest{JSONRPC: "2.0", ID: []byte("2"), Method: "tools/list"})
 	tools := resp.Result.(map[string]any)["tools"].([]ToolDef)
-	if len(tools) != 6 {
-		t.Fatalf("expected 6 templates toolset tools, got %d", len(tools))
+	if len(tools) != 7 {
+		t.Fatalf("expected 7 templates toolset tools, got %d", len(tools))
 	}
 	byName := map[string]ToolDef{}
 	for _, td := range tools {
@@ -50,7 +51,7 @@ func TestWorkflowTemplateToolsAdvertisedInTemplatesToolset(t *testing.T) {
 	if byName["template_list"].Profile != "reader" || byName["template_get"].Profile != "reader" {
 		t.Fatalf("unexpected reader profiles: %+v", byName)
 	}
-	for _, name := range []string{"template_apply", "template_create", "template_update", "template_delete"} {
+	for _, name := range []string{"template_apply", "template_create", "template_update", "template_delete", "template_run"} {
 		if byName[name].Profile != "writer" {
 			t.Fatalf("%s should require writer profile, got %q", name, byName[name].Profile)
 		}
@@ -83,6 +84,7 @@ func TestTemplateWriteValidationWithoutDB(t *testing.T) {
 		`{"name":"template_create","arguments":{"name":"x","definition":{"steps":[{"title":"a","prompt":"b"}]}}}`,
 		`{"name":"template_update","arguments":{"id":"` + uuid.NewString() + `"}}`,
 		`{"name":"template_delete","arguments":{"id":"` + uuid.NewString() + `"}}`,
+		`{"name":"template_run","arguments":{"action":"start","template_id":"builtin:code-review","conversation_id":"` + uuid.NewString() + `"}}`,
 	} {
 		denied := srv.Dispatch(context.Background(), reader, RPCRequest{JSONRPC: "2.0", ID: []byte("0"), Method: "tools/call", Params: []byte(params)})
 		if denied.Error == nil || !strings.Contains(denied.Error.Message, "writer profile required") {
@@ -323,5 +325,61 @@ func TestTemplateListLimitAndOffsetValidation(t *testing.T) {
 	}
 	if err := json.Unmarshal([]byte(toolResultText(call(`{"scope":"official","limit":100}`))), &page); err != nil || page.Limit != 100 || len(page.Templates) != 5 {
 		t.Fatalf("max page = %+v, err = %v", page, err)
+	}
+}
+
+func TestTemplateRunValidationAndStatus(t *testing.T) {
+	srv := NewServer(nil, nil, nil, nil, nil, nil, nil, nil)
+	pc := templateTestPC()
+	call := func(id, params string) RPCResponse {
+		return srv.Dispatch(context.Background(), pc, RPCRequest{JSONRPC: "2.0", ID: []byte(id), Method: "tools/call", Params: []byte(params)})
+	}
+	for i, c := range []struct {
+		args string
+		want string
+	}{
+		{`{"action":"bogus"}`, "action must be start, get, list, or cancel"},
+		{`{"action":"start","template_id":"builtin:code-review","conversation_id":"` + uuid.NewString() + `","idempotency_key":"bad key"}`, "idempotency_key must not contain whitespace or control characters"},
+		{`{"action":"start","template_id":"builtin:code-review","conversation_id":"` + uuid.NewString() + `","idempotency_key":"` + strings.Repeat("a", 129) + `"}`, "idempotency_key must be at most 128 characters"},
+		{`{"action":"start","template_id":"builtin:code-review","conversation_id":"` + uuid.NewString() + `"}`, "db unavailable"},
+		{`{"action":"get","run_id":"nope"}`, "run_id must be a uuid"},
+		{`{"action":"get","run_id":"` + uuid.NewString() + `"}`, "db unavailable"},
+		{`{"action":"list","conversation_id":"` + uuid.NewString() + `","limit":0}`, "limit must be between 1 and 50"},
+		{`{"action":"list","conversation_id":"` + uuid.NewString() + `","limit":51}`, "limit must be between 1 and 50"},
+		{`{"action":"list","conversation_id":"` + uuid.NewString() + `","before":"nope"}`, "before must be a workflow run uuid"},
+		{`{"action":"list","conversation_id":"` + uuid.NewString() + `"}`, "db unavailable"},
+		{`{"action":"cancel","run_id":"nope"}`, "run_id must be a uuid"},
+		{`{"action":"cancel","run_id":"` + uuid.NewString() + `"}`, "db unavailable"},
+	} {
+		resp := call("r"+string(rune('0'+i)), `{"name":"template_run","arguments":`+c.args+`}`)
+		if resp.Error == nil || !strings.Contains(resp.Error.Message, c.want) {
+			t.Fatalf("template_run %s: want %q, got %+v", c.args, c.want, resp.Error)
+		}
+	}
+
+	now := time.Now()
+	// Canceled wins over any step counts.
+	if got := WorkflowRunStatus("canceled", &now, 3, 1, 0, 0, 1, 1); got != "canceled" {
+		t.Fatalf("canceled status = %q", got)
+	}
+	// All steps done -> succeeded.
+	if got := WorkflowRunStatus("running", nil, 3, 0, 0, 0, 3, 0); got != "succeeded" {
+		t.Fatalf("succeeded status = %q", got)
+	}
+	// Failure with nothing open/claimed -> failed, even if blocked steps remain.
+	if got := WorkflowRunStatus("running", nil, 3, 0, 1, 0, 1, 1); got != "failed" {
+		t.Fatalf("failed status = %q", got)
+	}
+	// Failure but work still claimable/open -> still running.
+	if got := WorkflowRunStatus("running", nil, 3, 1, 0, 0, 1, 1); got != "running" {
+		t.Fatalf("failed-with-open status = %q", got)
+	}
+	// A failed step with a step still claimed is running.
+	if got := WorkflowRunStatus("running", nil, 3, 0, 0, 1, 1, 1); got != "running" {
+		t.Fatalf("failed-with-claimed status = %q", got)
+	}
+	// No steps yet stays running.
+	if got := WorkflowRunStatus("running", nil, 0, 0, 0, 0, 0, 0); got != "running" {
+		t.Fatalf("empty status = %q", got)
 	}
 }

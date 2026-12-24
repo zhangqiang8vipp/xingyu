@@ -72,8 +72,8 @@ func (w *WebhookService) PingWebhook(ctx context.Context, pc *domain.PrincipalCo
 	if id == uuid.Nil {
 		return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid webhook id", nil)
 	}
-	if w == nil || w.appPool == nil {
-		return nil, domain.NewError(http.StatusServiceUnavailable, domain.ErrInternal, "db unavailable", nil)
+	if gerr := requireWebhookAppPool(w, pc); gerr != nil {
+		return nil, gerr
 	}
 	var targetURL, secret, name string
 	var enabled bool

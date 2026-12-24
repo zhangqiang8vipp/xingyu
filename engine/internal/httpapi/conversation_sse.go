@@ -108,6 +108,27 @@ func (r *Router) broadcastConversationEventToRecipients(ctx context.Context, ten
 	}
 }
 
+// conversationMemberPayload builds the conversation.member SSE payload for membership changes
+// (add/remove/leave/join approval). members carries the affected entries; actor_principal_id is
+// omitted for system/unknown actors. Nil conversation id or empty action yields nil.
+func conversationMemberPayload(convID uuid.UUID, action string, members []map[string]any, actor uuid.UUID) map[string]any {
+	if convID == uuid.Nil || action == "" {
+		return nil
+	}
+	if members == nil {
+		members = []map[string]any{}
+	}
+	payload := map[string]any{
+		"conversation_id": convID.String(),
+		"action":          action,
+		"members":         members,
+	}
+	if actor != uuid.Nil {
+		payload["actor_principal_id"] = actor.String()
+	}
+	return payload
+}
+
 // conversationReadPayload builds the conversation.read SSE payload emitted after a human's read
 // cursor advances. It returns nil when there is no cursor to announce. The event is delivered
 // only to the reader's own connections (multi-device unread sync), never to other members.

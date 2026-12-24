@@ -566,7 +566,7 @@ func (s *Server) handleRoomClose(ctx context.Context, pc *domain.PrincipalContex
 		"reason":      reason,
 	}
 	if s.sse != nil {
-		s.sse.Broadcast(pc.TenantID, warRoomStatusWebhookEvent, statusPayload)
+		s.broadcastRoomEvent(ctx, pc, room, warRoomStatusWebhookEvent, statusPayload)
 	}
 	s.notifyRoomWaiters(room)
 	s.emitWarRoomEventWebhook(ctx, pc.TenantID, warRoomStatusWebhookEvent, msgID, statusPayload, updatedAt)
@@ -851,7 +851,7 @@ func (s *Server) handleRoomWait(ctx context.Context, pc *domain.PrincipalContext
 				"has_more":          false,
 				"messages":          []map[string]any{},
 				"reader":            readerKey,
-				"read_cursor":       func() string {
+				"read_cursor": func() string {
 					if hasAnchor && anchorID != uuid.Nil {
 						return anchorID.String()
 					}

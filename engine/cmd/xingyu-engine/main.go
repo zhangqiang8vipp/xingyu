@@ -315,6 +315,21 @@ func main() {
 			}
 		}()
 
+		// 5. Stale Relay Presence Sweeper (every 30s): flip expired relay nodes offline and
+		// broadcast agent.status offline for agents no longer served by another fresh node.
+		go func() {
+			t := time.NewTicker(mcp.RelaySweepInterval)
+			defer t.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-t.C:
+					app.mcpServer.SweepStaleRelays(ctx)
+				}
+			}
+		}()
+
 		srv := &http.Server{
 			Addr:              cfg.HTTPAddr,
 			Handler:           app.router,
@@ -409,6 +424,7 @@ func buildApp(ctx context.Context, cfg config.Config) (*application, func(), err
 
 	mcpSrv := mcp.NewServer(authSvc, spaceSvc, docSvc, ragSvc, memSvc, pubSvc, taskRuntime, catalog)
 	mcpSrv.SetDB(appPool)
+	mcpSrv.SetAdminPool(adminPool)
 	mcpSrv.SetFeatures(features)
 	mcpSrv.SetSSE(sseHub)
 	mcpSrv.SetIngest(ingestSvc)

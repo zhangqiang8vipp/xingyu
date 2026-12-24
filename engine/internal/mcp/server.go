@@ -164,9 +164,11 @@ type Server struct {
 	llmBaseURL    string
 	llmAPIKey     string
 	llmModel      string
-	appPool          *db.Pool
-	features         map[string]bool
-	tools            []ToolDef
+	appPool       *db.Pool
+	adminPool     *db.Pool
+	features      map[string]bool
+	tools         []ToolDef
+
 	waitPollInterval time.Duration
 	waitMu           sync.Mutex
 	roomWaiters      map[string]map[chan struct{}]struct{}
@@ -174,6 +176,11 @@ type Server struct {
 
 func (s *Server) SetDB(pool *db.Pool) {
 	s.appPool = pool
+}
+
+// SetAdminPool installs the cross-tenant pool used by background sweeps to list active tenants.
+func (s *Server) SetAdminPool(pool *db.Pool) {
+	s.adminPool = pool
 }
 
 // SetFeatures installs the process-level feature flag snapshot. A nil map means all enabled.
@@ -1535,6 +1542,9 @@ func (s *Server) callTool(ctx context.Context, pc *domain.PrincipalContext, name
 
 	case "template_delete":
 		return s.handleTemplateDelete(ctx, pc, raw)
+
+	case "template_run":
+		return s.handleTemplateRun(ctx, pc, raw)
 
 	case "room_post":
 		return s.handleRoomPost(ctx, pc, raw)

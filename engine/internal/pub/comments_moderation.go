@@ -4,32 +4,80 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/xingyu/engine/internal/domain"
 )
 
-func (s *Service) ListSites(ctx context.Context, pc *domain.PrincipalContext) ([]Site, error) {
-	var out []Site
+const (
+	// SiteListDefaultLimit and SiteListMaxLimit bound GET /api/v1/sites.
+	SiteListDefaultLimit = 50
+	SiteListMaxLimit     = 200
+)
+
+// SiteListOptions selects one keyset page of publication sites ordered by
+// (created_at ASC, id ASC). Limit must be within [1, SiteListMaxLimit].
+type SiteListOptions struct {
+	Limit   int
+	AfterAt time.Time
+	AfterID uuid.UUID
+}
+
+// SitePage is one keyset page of publication sites plus the tenant-wide total.
+type SitePage struct {
+	Sites   []Site
+	HasMore bool
+	Total   int64
+}
+
+// ListSitesPage returns one keyset page of publication sites ordered by
+// (created_at ASC, id ASC) together with the total number of sites in the
+// tenant. ListSites used to return every site row at once; it is now keyset
+// paginated so a tenant with many sites cannot load all rows in one response.
+func (s *Service) ListSitesPage(ctx context.Context, pc *domain.PrincipalContext, opts SiteListOptions) (*SitePage, error) {
+	limit := opts.Limit
+	if limit <= 0 || limit > SiteListMaxLimit {
+		limit = SiteListDefaultLimit
+	}
+	hasAfter := opts.AfterID != uuid.Nil
+	page := &SitePage{Sites: []Site{}}
 	err := s.appPool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `
 			SELECT id, tenant_id, handle, title, COALESCE(subtitle, ''), custom_domain, status, created_at
-			FROM publication_sites ORDER BY created_at ASC
-		`)
+			FROM publication_sites
+			WHERE (NOT $1::boolean
+			       OR created_at > $2
+			       OR (created_at = $2 AND id > $3))
+			ORDER BY created_at ASC, id ASC
+			LIMIT $4
+		`, hasAfter, opts.AfterAt, opts.AfterID, limit+1)
 		if err != nil {
 			return err
 		}
 		defer rows.Close()
 		for rows.Next() {
 			var st Site
-			if rows.Scan(&st.ID, &st.TenantID, &st.Handle, &st.Title, &st.Subtitle, &st.CustomDomain, &st.Status, &st.CreatedAt) == nil {
-				out = append(out, st)
+			if err := rows.Scan(&st.ID, &st.TenantID, &st.Handle, &st.Title, &st.Subtitle, &st.CustomDomain, &st.Status, &st.CreatedAt); err != nil {
+				return err
 			}
+			if len(page.Sites) == limit {
+				page.HasMore = true
+				break
+			}
+			page.Sites = append(page.Sites, st)
 		}
-		return rows.Err()
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		rows.Close()
+		return tx.QueryRow(ctx, `SELECT COUNT(*) FROM publication_sites`).Scan(&page.Total)
 	})
-	return out, err
+	if err != nil {
+		return nil, err
+	}
+	return page, nil
 }
 
 func (s *Service) ListPublicComments(ctx context.Context, handleOrHost, slug string) ([]PublicComment, error) {

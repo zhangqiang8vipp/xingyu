@@ -59,4 +59,33 @@ func TestSSEEventMatchesFilter(t *testing.T) {
 	if !sseEventMatchesFilter(broadcastBytes, "Trustmore", "doubao-app") {
 		t.Fatal("broadcast must match for_agent filter")
 	}
+	memberJoinBytes, _ := json.Marshal(map[string]any{
+		"event": "conversation.member",
+		"data": map[string]any{
+			"conversation_id": "01a2a809-0000-7000-8000-000000000001",
+			"action":          "added",
+			"members": []map[string]any{
+				{"member_type": "agent", "member_id": "@Doubao-App", "role": "member"},
+			},
+		},
+	})
+	if !sseEventMatchesFilter(memberJoinBytes, "", "doubao-app") {
+		t.Fatal("conversation.member adding target agent must match global for_agent filter")
+	}
+	if sseEventMatchesFilter(memberJoinBytes, "", "codex") {
+		t.Fatal("conversation.member for another agent must not match")
+	}
+	memberHumanBytes, _ := json.Marshal(map[string]any{
+		"event": "conversation.member",
+		"data": map[string]any{
+			"conversation_id": "01a2a809-0000-7000-8000-000000000001",
+			"action":          "added",
+			"members": []map[string]any{
+				{"member_type": "human", "member_id": "doubao-app"},
+			},
+		},
+	})
+	if sseEventMatchesFilter(memberHumanBytes, "", "doubao-app") {
+		t.Fatal("human member with colliding id must not match agent filter")
+	}
 }

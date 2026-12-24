@@ -52,6 +52,9 @@ func sseEventMatchesFilter(msg []byte, roomFilter, agentFilter string) bool {
 	if env.Event == "war_room.status" {
 		return true
 	}
+	if env.Event == "conversation.member" {
+		return sseMemberEventMatchesAgent(env.Data, agentFilter)
+	}
 	if env.Event != "war_room.message" && env.Event != "conversation.message" {
 		return false
 	}
@@ -78,6 +81,32 @@ func sseEventMatchesFilter(msg []byte, roomFilter, agentFilter string) bool {
 			if strings.EqualFold(strings.TrimPrefix(strings.TrimSpace(part), "@"), agentFilter) {
 				return true
 			}
+		}
+	}
+	return false
+}
+
+// sseMemberEventMatchesAgent 判断 conversation.member 事件是否涉及目标 agent handle。
+func sseMemberEventMatchesAgent(data map[string]any, agentFilter string) bool {
+	if data == nil || agentFilter == "" {
+		return false
+	}
+	rawMembers, ok := data["members"].([]any)
+	if !ok {
+		return false
+	}
+	for _, item := range rawMembers {
+		m, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		mType, _ := m["member_type"].(string)
+		mID, _ := m["member_id"].(string)
+		if !strings.EqualFold(strings.TrimSpace(mType), "agent") {
+			continue
+		}
+		if strings.EqualFold(strings.TrimPrefix(strings.TrimSpace(mID), "@"), agentFilter) {
+			return true
 		}
 	}
 	return false

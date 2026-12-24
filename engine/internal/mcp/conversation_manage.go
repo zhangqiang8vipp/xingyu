@@ -852,6 +852,7 @@ func (s *Server) conversationManageAddMembers(ctx context.Context, pc *domain.Pr
 	for _, m := range specs {
 		added = append(added, map[string]any{"member_type": m.Type, "member_id": m.ID, "role": "member"})
 	}
+	s.broadcastConversationEvent(ctx, pc, convID, "conversation.member", conversationMemberEventPayload(convID, "added", added, pc.EffectiveUserID()))
 	s.broadcastConversationEvent(ctx, pc, convID, "conversation.updated", map[string]any{
 		"conversation_id": convID.String(),
 		"added_members":   added,
@@ -925,6 +926,7 @@ func (s *Server) conversationManageRemoveMember(ctx context.Context, pc *domain.
 	if err != nil {
 		return nil, err
 	}
+	s.broadcastConversationEventToRecipients(ctx, pc, convID, "conversation.member", conversationMemberEventPayload(convID, "removed", []map[string]any{{"member_type": spec.Type, "member_id": spec.ID}}, pc.EffectiveUserID()), recipients)
 	s.broadcastConversationEventToRecipients(ctx, pc, convID, "conversation.updated", map[string]any{
 		"conversation_id": convID.String(),
 		"removed_member":  map[string]any{"member_type": spec.Type, "member_id": spec.ID},

@@ -19,6 +19,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/xingyu/engine/internal/domain"
+	"github.com/xingyu/engine/internal/mcp"
 )
 
 type agentProfileRow struct {
@@ -51,6 +52,8 @@ func (r *Router) tenantReadOK(w http.ResponseWriter, pc *domain.PrincipalContext
 // listAgents merges declared agent profiles, live relay registrations and historical
 // message senders so the Agent 台 can show the caller's own agents and the rest of the
 // organization's agents (workspace-visible profiles owned by other members + shared relay nodes).
+// Profiles and relays go through loadMergedAgentsAndRelays with listAgentsLoadLimits so both
+// streams are capped by a probe row and report truncation instead of reading the whole tenant.
 func (r *Router) listAgents(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
 	if !r.tenantReadOK(w, pc, "knowledge:read") {
 		return
@@ -63,7 +66,10 @@ func (r *Router) listAgents(w http.ResponseWriter, req *http.Request, pc *domain
 		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "scope must be all, mine, or org", nil))
 		return
 	}
-	myID := strings.ToLower(pc.EffectiveUserID().String())
+	if r.svc.AppPool == nil {
+		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusServiceUnavailable, domain.ErrInternal, "db unavailable", nil))
+		return
+	}
 	byHandle := map[string]*agentProfileRow{}
 	order := make([]string, 0)
 	put := func(row *agentProfileRow) *agentProfileRow {
@@ -78,92 +84,17 @@ func (r *Router) listAgents(w http.ResponseWriter, req *http.Request, pc *domain
 		order = append(order, key)
 		return row
 	}
+	profilesTruncated := false
+	relaysTruncated := false
 	err := r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
-		q, err := tx.Query(req.Context(), `
-			SELECT a.id, a.handle, a.display_name, a.avatar_url, a.runtime_kind, a.capabilities, a.visibility, a.status,
-			       COALESCE(a.owner_principal_id::text, ''), COALESCE(p.display_name, '')
-			FROM agent_profiles a
-			LEFT JOIN principals p ON p.id = a.owner_principal_id
-			WHERE a.tenant_id = $1 AND a.status = 'active'
-			  AND (a.visibility = 'workspace' OR a.owner_principal_id IS NULL OR LOWER(a.owner_principal_id::text) = $2)
-			ORDER BY a.display_name, a.handle
-		`, pc.TenantID, myID)
+		agents, _, profilesCut, relaysCut, err := r.loadMergedAgentsAndRelays(req.Context(), tx, pc, listAgentsLoadLimits)
 		if err != nil {
 			return err
 		}
-		for q.Next() {
-			var a agentProfileRow
-			var caps []byte
-			if err := q.Scan(&a.ID, &a.Handle, &a.DisplayName, &a.AvatarURL, &a.RuntimeKind, &caps, &a.Visibility, &a.Status, &a.OwnerPrincipalID, &a.OwnerName); err != nil {
-				q.Close()
-				return err
-			}
-			_ = json.Unmarshal(caps, &a.Capabilities)
-			a.Source = "profile"
-			if a.OwnerPrincipalID != "" && strings.EqualFold(a.OwnerPrincipalID, myID) {
-				a.Scope = "mine"
-			} else {
-				a.Scope = "org"
-			}
-			put(&a)
-		}
-		q.Close()
-		if err := q.Err(); err != nil {
-			return err
-		}
-
-		nq, err := tx.Query(req.Context(), `
-			SELECT node_id, agents, rooms, status, last_seen_at
-			FROM agent_relay_nodes
-			WHERE tenant_id = $1
-			ORDER BY last_seen_at DESC
-		`, pc.TenantID)
-		if err != nil {
-			return err
-		}
-		type nodeAg struct {
-			nodeID string
-			agents []string
-			rooms  []string
-			online bool
-			seen   time.Time
-		}
-		nodes := make([]nodeAg, 0)
-		for nq.Next() {
-			var n nodeAg
-			var status string
-			if err := nq.Scan(&n.nodeID, &n.agents, &n.rooms, &status, &n.seen); err != nil {
-				nq.Close()
-				return err
-			}
-			n.online = status == "online" && time.Since(n.seen) < 5*time.Minute
-			nodes = append(nodes, n)
-		}
-		nq.Close()
-		if err := nq.Err(); err != nil {
-			return err
-		}
-		for _, n := range nodes {
-			for _, raw := range n.agents {
-				h := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(raw), "@"))
-				if h == "" {
-					continue
-				}
-				key := strings.ToLower(h)
-				row, ok := byHandle[key]
-				if !ok {
-					row = put(&agentProfileRow{
-						Handle: h, DisplayName: h, RuntimeKind: "relay",
-						Visibility: "workspace", Status: "active", Source: "relay",
-					})
-				}
-				row.Online = row.Online || n.online
-				row.Nodes = appendUnique(row.Nodes, n.nodeID)
-				row.Rooms = appendUnique(row.Rooms, n.rooms...)
-				if n.online {
-					row.LastSeenAt = n.seen.UTC().Format(time.RFC3339)
-				}
-			}
+		profilesTruncated = profilesCut
+		relaysTruncated = relaysCut
+		for _, a := range agents {
+			put(a)
 		}
 
 		hq, err := tx.Query(req.Context(), `
@@ -225,10 +156,12 @@ func (r *Router) listAgents(w http.ResponseWriter, req *http.Request, pc *domain
 		return strings.ToLower(out[i].DisplayName) < strings.ToLower(out[j].DisplayName)
 	})
 	domain.WriteJSON(w, http.StatusOK, map[string]any{
-		"data":   out,
-		"total":  len(out),
-		"counts": counts,
-		"scope":  scopeFilter,
+		"data":               out,
+		"total":              len(out),
+		"counts":             counts,
+		"scope":              scopeFilter,
+		"profiles_truncated": profilesTruncated,
+		"relays_truncated":   relaysTruncated,
 	})
 }
 
@@ -2989,8 +2922,8 @@ func (r *Router) listConversationTasks(w http.ResponseWriter, req *http.Request,
 	}
 	q := req.URL.Query()
 	status := strings.TrimSpace(q.Get("status"))
-	if status != "" && status != "open" && status != "claimed" && status != "done" {
-		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid status (open|claimed|done)", nil))
+	if status != "" && status != "open" && status != "blocked" && status != "claimed" && status != "done" && status != "failed" {
+		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid status (open|blocked|claimed|done|failed)", nil))
 		return
 	}
 	limit, limErr := parseConversationTaskLimit(q.Get("limit"))
@@ -3101,6 +3034,17 @@ func (r *Router) conversationTaskAction(w http.ResponseWriter, req *http.Request
 		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid message id", nil))
 		return
 	}
+	var body conversationTaskActionBody
+	if cerr := decodeOptionalJSONBody(req.Body, conversationTaskActionBodyMaxBytes, &body); cerr != nil {
+		domain.WriteError(w, pc.RequestID, cerr)
+		return
+	}
+	act, actErr := validateConversationTaskActionBody(action, body)
+	if actErr != nil {
+		domain.WriteError(w, pc.RequestID, actErr)
+		return
+	}
+	extra := map[string]any{}
 	var updated conversationMessage
 	err = r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
 		c, err := r.requireConversationMember(req, tx, pc, req.PathValue("id"))
@@ -3132,13 +3076,29 @@ func (r *Router) conversationTaskAction(w http.ResponseWriter, req *http.Request
 			if status == "done" {
 				return domain.NewError(http.StatusConflict, domain.ErrConflict, "task is already done", nil)
 			}
+			if status == "blocked" {
+				return domain.NewError(http.StatusConflict, domain.ErrConflict, "task is blocked on dependencies or gates", nil)
+			}
+			if status == "failed" {
+				return domain.NewError(http.StatusConflict, domain.ErrConflict, "task has failed; retry it before claiming", nil)
+			}
 		case "complete":
 			if status == "done" {
 				return domain.NewError(http.StatusConflict, domain.ErrConflict, "task is already done", nil)
 			}
+			if status == "blocked" {
+				return domain.NewError(http.StatusConflict, domain.ErrConflict, "task is blocked on dependencies or gates", nil)
+			}
+		case "fail":
+			if status != "claimed" && status != "failed" {
+				return domain.NewError(http.StatusConflict, domain.ErrConflict, "task is not claimed", nil)
+			}
 		case "retry":
 			if status == "open" {
 				return domain.NewError(http.StatusConflict, domain.ErrConflict, "task is already open", nil)
+			}
+			if status == "blocked" {
+				return domain.NewError(http.StatusConflict, domain.ErrConflict, "task is blocked on dependencies or gates", nil)
 			}
 		default:
 			return domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "unsupported task action", nil)
@@ -3150,14 +3110,70 @@ func (r *Router) conversationTaskAction(w http.ResponseWriter, req *http.Request
 		}
 		switch action {
 		case "claim":
+			if _, derr := tx.Exec(req.Context(), `
+				UPDATE agent_task_dispatches
+				SET status = 'released', outcome = 'superseded', finished_at = NOW()
+				WHERE tenant_id = $1 AND task_id = $2 AND status = 'active'
+			`, pc.TenantID, msgID); derr != nil {
+				return derr
+			}
+			var dispatchID uuid.UUID
+			var attemptNo int
+			var leaseExpires time.Time
+			if derr := tx.QueryRow(req.Context(), `
+				INSERT INTO agent_task_dispatches (tenant_id, task_id, conversation_id, attempt_no, mode, agent, node_id, lease_seconds, lease_expires_at)
+				SELECT $1, $2, $3,
+				       COALESCE((SELECT MAX(attempt_no) FROM agent_task_dispatches WHERE tenant_id = $1 AND task_id = $2), 0) + 1,
+				       'claim', $4, '', $5, NOW() + make_interval(secs => $5::int)
+				RETURNING id, attempt_no, lease_expires_at
+			`, pc.TenantID, msgID, c.ID, pc.EffectiveUserID().String(), act.LeaseSeconds).Scan(&dispatchID, &attemptNo, &leaseExpires); derr != nil {
+				return derr
+			}
 			_, err = tx.Exec(req.Context(), `
 				UPDATE agent_room_messages
-				SET status = 'claimed', updated_at = NOW(),
-				    metadata = COALESCE(metadata, '{}'::jsonb) || jsonb_build_object(
-				      'claimed_by_human', $2::text, 'claimed_by_name', $3::text, 'claimed_at', NOW()::text)
+				SET status = 'claimed', updated_at = NOW(), claimed_by_node = '',
+				    metadata = ((COALESCE(metadata, '{}'::jsonb) - 'completed_by_human' - 'completed_by_name' - 'completed_at' - 'last_error')
+				      || jsonb_build_object(
+				        'claimed_by_human', $2::text, 'claimed_by_name', $3::text, 'claimed_at', NOW()::text,
+				        'dispatch_id', $5::text, 'lease_seconds', $6::int, 'lease_expires_at', (NOW() + make_interval(secs => $6::int))::text))
 				WHERE tenant_id = $1 AND id = $4
-			`, pc.TenantID, pc.EffectiveUserID().String(), displayName, msgID)
+			`, pc.TenantID, pc.EffectiveUserID().String(), displayName, msgID, dispatchID.String(), act.LeaseSeconds)
+			extra["dispatch_id"] = dispatchID.String()
+			extra["attempt_no"] = attemptNo
+			extra["lease_seconds"] = act.LeaseSeconds
+			extra["lease_expires_at"] = leaseExpires.UTC().Format(time.RFC3339)
+			if act.LeaseOverride {
+				extra["lease_overridden"] = true
+			}
 		case "complete":
+			if act.HasDispatchID {
+				var activeID uuid.UUID
+				aerr := tx.QueryRow(req.Context(), `
+					SELECT id FROM agent_task_dispatches
+					WHERE tenant_id = $1 AND task_id = $2 AND status = 'active'
+				`, pc.TenantID, msgID).Scan(&activeID)
+				if errors.Is(aerr, pgx.ErrNoRows) {
+					return domain.NewError(http.StatusConflict, domain.ErrConflict, "no active dispatch for this task", nil)
+				}
+				if aerr != nil {
+					return aerr
+				}
+				if activeID != act.DispatchID {
+					return domain.NewError(http.StatusConflict, domain.ErrConflict, "dispatch is stale: active dispatch is "+activeID.String(), map[string]any{"active_dispatch_id": activeID.String()})
+				}
+			}
+			finalOutcome := act.Outcome
+			if finalOutcome == "" {
+				finalOutcome = "succeeded"
+			}
+			if _, ferr := tx.Exec(req.Context(), `
+				UPDATE agent_task_dispatches
+				SET status = 'succeeded', outcome = $3, finished_at = NOW()
+				WHERE tenant_id = $1 AND task_id = $2 AND status = 'active'
+			`, pc.TenantID, msgID, finalOutcome); ferr != nil {
+				return ferr
+			}
+			extra["outcome"] = finalOutcome
 			_, err = tx.Exec(req.Context(), `
 				UPDATE agent_room_messages
 				SET status = 'done', updated_at = NOW(),
@@ -3165,15 +3181,79 @@ func (r *Router) conversationTaskAction(w http.ResponseWriter, req *http.Request
 				      'completed_by_human', $2::text, 'completed_by_name', $3::text, 'completed_at', NOW()::text)
 				WHERE tenant_id = $1 AND id = $4
 			`, pc.TenantID, pc.EffectiveUserID().String(), displayName, msgID)
-		case "retry":
+			if err == nil {
+				var unlocked int
+				if err = tx.QueryRow(req.Context(), `
+					WITH unlocked AS (
+						UPDATE agent_room_messages d
+						SET status = 'open', updated_at = NOW()
+						WHERE d.tenant_id = $1 AND d.status = 'blocked'
+						  AND d.kind IN ('dispatch', 'handoff', 'question')
+						  AND d.depends_on @> ARRAY[$2]::uuid[]
+						  AND NOT EXISTS (
+						      SELECT 1 FROM unnest(d.depends_on) AS dep(id)
+						      LEFT JOIN agent_room_messages t ON t.id = dep.id AND t.tenant_id = $1
+						      WHERE t.id IS NULL OR t.status <> 'done'
+						  )
+						  AND NOT EXISTS (SELECT 1 FROM agent_task_gates g WHERE g.task_id = d.id AND g.status = 'open')
+						RETURNING d.id
+					)
+					SELECT COUNT(*) FROM unlocked
+				`, pc.TenantID, msgID).Scan(&unlocked); err != nil {
+					return err
+				}
+				extra["unlocked"] = unlocked
+			}
+		case "fail":
+			finalOutcome := act.Outcome
+			if finalOutcome == "" {
+				finalOutcome = "failed"
+			}
+			if _, ferr := tx.Exec(req.Context(), `
+				UPDATE agent_task_dispatches
+				SET status = 'failed', outcome = $3, finished_at = NOW()
+				WHERE tenant_id = $1 AND task_id = $2 AND status = 'active'
+			`, pc.TenantID, msgID, finalOutcome); ferr != nil {
+				return ferr
+			}
 			_, err = tx.Exec(req.Context(), `
 				UPDATE agent_room_messages
-				SET status = 'open', updated_at = NOW(), claimed_by_node = '',
+				SET status = 'failed', updated_at = NOW(),
+				    metadata = COALESCE(metadata, '{}'::jsonb) || jsonb_build_object(
+				      'failed_by_human', $2::text, 'failed_by_name', $3::text, 'failed_at', NOW()::text, 'last_error', $5::text)
+				WHERE tenant_id = $1 AND id = $4
+			`, pc.TenantID, pc.EffectiveUserID().String(), displayName, msgID, finalOutcome)
+			extra["outcome"] = finalOutcome
+		case "retry":
+			if _, rerr := tx.Exec(req.Context(), `
+				UPDATE agent_task_dispatches
+				SET status = 'released', outcome = 'retried', finished_at = NOW()
+				WHERE tenant_id = $1 AND task_id = $2 AND status = 'active'
+			`, pc.TenantID, msgID); rerr != nil {
+				return rerr
+			}
+			_, err = tx.Exec(req.Context(), `
+				UPDATE agent_room_messages
+				SET status = 'open', updated_at = NOW(), claimed_by_node = '', claimed_at = NULL,
 				    metadata = ((COALESCE(metadata, '{}'::jsonb) - 'claimed_by_human' - 'claimed_by_name' - 'claimed_at'
-				      - 'completed_by_human' - 'completed_by_name' - 'completed_at')
+				      - 'completed_by_human' - 'completed_by_name' - 'completed_at' - 'dispatch_id' - 'lease_seconds' - 'lease_expires_at' - 'last_error')
 				      || jsonb_build_object('retry_count', COALESCE((metadata->>'retry_count')::int, 0) + 1, 'retried_at', NOW()::text))
 				WHERE tenant_id = $1 AND id = $2
 			`, pc.TenantID, msgID)
+			if err == nil {
+				_, err = tx.Exec(req.Context(), `
+					UPDATE agent_room_messages m
+					SET status = CASE WHEN
+					        EXISTS (
+					            SELECT 1 FROM unnest(m.depends_on) AS dep(id)
+					            LEFT JOIN agent_room_messages t ON t.id = dep.id AND t.tenant_id = $1
+					            WHERE t.id IS NULL OR t.status <> 'done'
+					        )
+					        OR EXISTS (SELECT 1 FROM agent_task_gates g WHERE g.task_id = m.id AND g.status = 'open')
+					    THEN 'blocked' ELSE 'open' END
+					WHERE m.tenant_id = $1 AND m.id = $2 AND m.status IN ('open', 'blocked')
+				`, pc.TenantID, msgID)
+			}
 		}
 		if err != nil {
 			return err
@@ -3201,7 +3281,11 @@ func (r *Router) conversationTaskAction(w http.ResponseWriter, req *http.Request
 			"at":              updated.At,
 		})
 	}
-	domain.WriteJSON(w, http.StatusOK, map[string]any{"data": updated, "status": updated.Status})
+	resp := map[string]any{"data": updated, "status": updated.Status}
+	for k, v := range extra {
+		resp[k] = v
+	}
+	domain.WriteJSON(w, http.StatusOK, resp)
 }
 
 func (r *Router) claimConversationTask(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
@@ -3212,8 +3296,197 @@ func (r *Router) completeConversationTask(w http.ResponseWriter, req *http.Reque
 	r.conversationTaskAction(w, req, pc, "complete")
 }
 
+func (r *Router) failConversationTask(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
+	r.conversationTaskAction(w, req, pc, "fail")
+}
+
 func (r *Router) retryConversationTask(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
 	r.conversationTaskAction(w, req, pc, "retry")
+}
+
+// batchClaimConversationTasks implements POST /api/v1/conversations/{id}/tasks/claim.
+// Body: {"message_ids": [uuid...] (optional, 1..50 explicit open tasks), "limit": N
+// (optional, 1..50, default 1 when auto-draining), "for_agent": handle (optional, filters
+// broadcast/addressed open tasks and is recorded as the dispatch assignee),
+// "lease_seconds": 30..86400 (default 900)}. Without message_ids it drains the oldest open
+// tasks with FOR UPDATE SKIP LOCKED so parallel workers never double-claim.
+func (r *Router) batchClaimConversationTasks(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
+	w.Header().Set("Cache-Control", "no-store")
+	if !r.requireFeature(w, req, pc, FeatureConvTasks) {
+		return
+	}
+	if !r.tenantReadOK(w, pc, "knowledge:read") {
+		return
+	}
+	if !pc.HasProfile("writer") {
+		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusForbidden, domain.ErrScopeInsufficient, "writer profile required", nil))
+		return
+	}
+	in, decodeErr := decodeConversationTasksClaimBody(req.Body)
+	if decodeErr != nil {
+		domain.WriteError(w, pc.RequestID, decodeErr)
+		return
+	}
+	explicitIDs, idsErr := mcp.ParseTaskMessageIDs(in.MessageIDs)
+	if idsErr != nil {
+		domain.WriteError(w, pc.RequestID, idsErr)
+		return
+	}
+	forAgent, forErr := parseConversationForAgent(in.ForAgent)
+	if forErr != nil {
+		domain.WriteError(w, pc.RequestID, forErr)
+		return
+	}
+	limit := 1
+	if in.Limit != nil {
+		if *in.Limit < 1 || *in.Limit > 50 {
+			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "limit must be between 1 and 50", nil))
+			return
+		}
+		limit = *in.Limit
+	}
+	leaseSec, leaseErr := mcp.TaskLeaseSeconds(in.LeaseSeconds)
+	if leaseErr != nil {
+		domain.WriteError(w, pc.RequestID, leaseErr)
+		return
+	}
+	var convID uuid.UUID
+	var convRoom string
+	claimed := make([]map[string]any, 0)
+	var reclaimed int
+	err := r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
+		c, err := r.requireConversationMember(req, tx, pc, req.PathValue("id"))
+		if err != nil {
+			return err
+		}
+		convID, convRoom = c.ID, c.Room
+		if reclaimed, err = mcp.ReclaimStaleTasksTx(req.Context(), tx, pc.TenantID); err != nil {
+			return err
+		}
+		displayName := ""
+		_ = tx.QueryRow(req.Context(), `SELECT display_name FROM principals WHERE id = $1`, pc.EffectiveUserID()).Scan(&displayName)
+		if displayName == "" {
+			displayName = pc.EffectiveUserID().String()
+		}
+		claimed, err = mcp.ClaimNextOpenTasksTx(req.Context(), tx, pc.TenantID, c.ID, forAgent, limit, pc.EffectiveUserID(), displayName, leaseSec, explicitIDs)
+		if err != nil {
+			return err
+		}
+		if len(claimed) > 0 {
+			if _, uerr := tx.Exec(req.Context(), `UPDATE agent_conversations SET updated_at = NOW() WHERE id = $1 AND tenant_id = $2`, c.ID, pc.TenantID); uerr != nil {
+				return uerr
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		domain.WriteError(w, pc.RequestID, err)
+		return
+	}
+	for _, it := range claimed {
+		r.broadcastConversationEvent(req.Context(), pc.TenantID, convID, "conversation.task", map[string]any{
+			"conversation_id": convID.String(),
+			"room":            convRoom,
+			"message_id":      it["message_id"],
+			"status":          "claimed",
+			"action":          "claim",
+			"at":              time.Now().UTC().Format(time.RFC3339),
+		})
+	}
+	domain.WriteJSON(w, http.StatusOK, map[string]any{
+		"data": claimed, "tasks": claimed, "claimed": len(claimed),
+		"lease_seconds": leaseSec, "reclaimed": reclaimed,
+	})
+}
+
+// conversationTaskStats implements GET /api/v1/conversations/{id}/tasks/stats: scheduling
+// KPIs (queue depth by status, backlog, oldest open age, dispatch latency avg/p50/p95,
+// throughput last hour, lease reclaims, expiring leases, gate counters).
+func (r *Router) conversationTaskStats(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
+	w.Header().Set("Cache-Control", "no-store")
+	if !r.requireFeature(w, req, pc, FeatureConvTasks) {
+		return
+	}
+	if !r.tenantReadOK(w, pc, "knowledge:read") {
+		return
+	}
+	var out map[string]any
+	err := r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
+		c, err := r.requireConversationMember(req, tx, pc, req.PathValue("id"))
+		if err != nil {
+			return err
+		}
+		if _, err := mcp.ReclaimStaleTasksTx(req.Context(), tx, pc.TenantID); err != nil {
+			return err
+		}
+		stats, err := mcp.TaskStatsTx(req.Context(), tx, pc.TenantID, c.ID)
+		if err != nil {
+			return err
+		}
+		stats["room"] = c.Room
+		out = stats
+		return nil
+	})
+	if err != nil {
+		domain.WriteError(w, pc.RequestID, err)
+		return
+	}
+	domain.WriteJSON(w, http.StatusOK, out)
+}
+
+// conversationTaskDispatches implements GET /api/v1/conversations/{id}/tasks/{messageID}/dispatches:
+// the dispatch attempt history of one task card, newest first (limit 1..200 default 50).
+func (r *Router) conversationTaskDispatches(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
+	w.Header().Set("Cache-Control", "no-store")
+	if !r.requireFeature(w, req, pc, FeatureConvTasks) {
+		return
+	}
+	if !r.tenantReadOK(w, pc, "knowledge:read") {
+		return
+	}
+	msgID, err := uuid.Parse(strings.TrimSpace(req.PathValue("messageID")))
+	if err != nil || msgID == uuid.Nil {
+		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid message id", nil))
+		return
+	}
+	limit, limErr := parseConversationTaskLimit(req.URL.Query().Get("limit"))
+	if limErr != nil {
+		domain.WriteError(w, pc.RequestID, limErr)
+		return
+	}
+	items := make([]map[string]any, 0)
+	err = r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
+		c, err := r.requireConversationMember(req, tx, pc, req.PathValue("id"))
+		if err != nil {
+			return err
+		}
+		var kind string
+		serr := tx.QueryRow(req.Context(), `
+			SELECT kind FROM agent_room_messages
+			WHERE tenant_id = $1 AND conversation_id = $2 AND id = $3
+		`, pc.TenantID, c.ID, msgID).Scan(&kind)
+		if errors.Is(serr, pgx.ErrNoRows) {
+			return domain.NewError(http.StatusNotFound, domain.ErrNotFound, "message not found", nil)
+		}
+		if serr != nil {
+			return serr
+		}
+		if !conversationTaskKinds[kind] {
+			return domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "message is not a task card", nil)
+		}
+		if _, err := mcp.ReclaimStaleTasksTx(req.Context(), tx, pc.TenantID); err != nil {
+			return err
+		}
+		items, err = mcp.ListTaskDispatchesTx(req.Context(), tx, pc.TenantID, c.ID, msgID, limit)
+		return err
+	})
+	if err != nil {
+		domain.WriteError(w, pc.RequestID, err)
+		return
+	}
+	domain.WriteJSON(w, http.StatusOK, map[string]any{
+		"data": items, "dispatches": items, "task_id": msgID.String(), "total": len(items), "limit": limit,
+	})
 }
 
 func (r *Router) conversationMarkRead(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
@@ -3482,11 +3755,12 @@ func (r *Router) addConversationMembers(w http.ResponseWriter, req *http.Request
 		domain.WriteError(w, pc.RequestID, err)
 		return
 	}
+	membersPayload := make([]map[string]any, 0, len(clean))
+	for _, m := range clean {
+		membersPayload = append(membersPayload, map[string]any{"member_type": m.Type, "member_id": m.ID, "role": "member"})
+	}
+	r.broadcastConversationEvent(req.Context(), pc.TenantID, convID, "conversation.member", conversationMemberPayload(convID, "added", membersPayload, pc.EffectiveUserID()))
 	if r.svc.SSE != nil {
-		membersPayload := make([]map[string]any, 0, len(clean))
-		for _, m := range clean {
-			membersPayload = append(membersPayload, map[string]any{"member_type": m.Type, "member_id": m.ID, "role": "member"})
-		}
 		r.broadcastConversationEvent(req.Context(), pc.TenantID, convID, "conversation.updated", map[string]any{
 			"conversation_id": convID.String(),
 			"added_members":   membersPayload,
@@ -3560,9 +3834,11 @@ func (r *Router) removeConversationMember(w http.ResponseWriter, req *http.Reque
 		domain.WriteError(w, pc.RequestID, err)
 		return
 	}
+	removedMember := map[string]any{"member_type": typ, "member_id": memberID}
+	r.broadcastConversationEventToRecipients(req.Context(), pc.TenantID, convID, "conversation.member", conversationMemberPayload(convID, "removed", []map[string]any{removedMember}, pc.EffectiveUserID()), recipients)
 	r.broadcastConversationEventToRecipients(req.Context(), pc.TenantID, convID, "conversation.updated", map[string]any{
 		"conversation_id": convID.String(),
-		"removed_member":  map[string]any{"member_type": typ, "member_id": memberID},
+		"removed_member":  removedMember,
 	}, recipients)
 	domain.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "removed": memberID})
 }
@@ -4241,6 +4517,7 @@ func (r *Router) leaveConversation(w http.ResponseWriter, req *http.Request, pc 
 		domain.WriteError(w, pc.RequestID, err)
 		return
 	}
+	r.broadcastConversationEventToRecipients(req.Context(), pc.TenantID, convID, "conversation.member", conversationMemberPayload(convID, "left", []map[string]any{{"member_type": "human", "member_id": actor}}, pc.EffectiveUserID()), recipients)
 	r.broadcastConversationEventToRecipients(req.Context(), pc.TenantID, convID, "conversation.updated", map[string]any{
 		"conversation_id": convID.String(),
 		"left":            true,

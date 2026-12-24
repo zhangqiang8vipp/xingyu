@@ -46,6 +46,14 @@ type Step struct {
 	Title  string `json:"title"`
 	Prompt string `json:"prompt"`
 	Agent  string `json:"agent,omitempty"`
+	// DependsOn lists zero-based earlier step indexes this step waits for.
+	// Nil means the default linear chain (waits for the previous step); an empty
+	// slice explicitly starts in parallel with no dependency.
+	DependsOn *[]int `json:"depends_on,omitempty"`
+	// GateQuestion, when set, parks the step behind a decision gate until a
+	// coordinator resolves it (GateOptions are optional suggested answers).
+	GateQuestion string   `json:"gate_question,omitempty"`
+	GateOptions  []string `json:"gate_options,omitempty"`
 }
 
 type Definition struct {
@@ -136,7 +144,49 @@ func NormalizeDefinition(raw json.RawMessage) (Definition, []byte, error) {
 		if utf8.RuneCountInString(agent) > 64 {
 			return def, nil, ValidationErr("step agent is too long (max 64 chars)")
 		}
-		steps = append(steps, Step{Title: title, Prompt: prompt, Agent: agent})
+		var depsOut *[]int
+		if s.DependsOn != nil {
+			seenDep := map[int]bool{}
+			deps := make([]int, 0, len(*s.DependsOn))
+			for _, d := range *s.DependsOn {
+				if d < 0 || d >= i {
+					return def, nil, ValidationErr(fmt.Sprintf("step %d depends_on index %d must reference an earlier step (0..%d)", i+1, d, i-1))
+				}
+				if seenDep[d] {
+					continue
+				}
+				seenDep[d] = true
+				deps = append(deps, d)
+			}
+			sort.Ints(deps)
+			depsOut = &deps
+		}
+		gateQ := strings.TrimSpace(s.GateQuestion)
+		if utf8.RuneCountInString(gateQ) > 500 {
+			return def, nil, ValidationErr(fmt.Sprintf("step %d gate_question is too long (max 500 chars)", i+1))
+		}
+		if len(s.GateOptions) > 8 {
+			return def, nil, ValidationErr(fmt.Sprintf("step %d gate_options accepts at most 8 items", i+1))
+		}
+		var gateOpts []string
+		if len(s.GateOptions) > 0 {
+			seenOpt := map[string]bool{}
+			for _, rawOpt := range s.GateOptions {
+				opt := strings.TrimSpace(rawOpt)
+				if opt == "" || utf8.RuneCountInString(opt) > 120 {
+					return def, nil, ValidationErr(fmt.Sprintf("each option of step %d gate_options must be 1..120 characters", i+1))
+				}
+				if seenOpt[opt] {
+					continue
+				}
+				seenOpt[opt] = true
+				gateOpts = append(gateOpts, opt)
+			}
+			if gateQ == "" {
+				return def, nil, ValidationErr(fmt.Sprintf("step %d gate_question is required when gate_options is set", i+1))
+			}
+		}
+		steps = append(steps, Step{Title: title, Prompt: prompt, Agent: agent, DependsOn: depsOut, GateQuestion: gateQ, GateOptions: gateOpts})
 	}
 	def.Steps = steps
 	if len(def.StarterMessages) > 10 {
@@ -183,6 +233,10 @@ func NormalizeDefinition(raw json.RawMessage) (Definition, []byte, error) {
 	texts = append(texts, def.SystemPrompt)
 	for _, s := range def.Steps {
 		texts = append(texts, s.Prompt)
+		if s.GateQuestion != "" {
+			texts = append(texts, s.GateQuestion)
+		}
+		texts = append(texts, s.GateOptions...)
 	}
 	texts = append(texts, def.StarterMessages...)
 	for _, text := range texts {
@@ -259,10 +313,22 @@ func RenderDefinition(def Definition, vars map[string]string) Rendered {
 		out.StarterMessage = RenderText(def.StarterMessages[0], vars)
 	}
 	for _, s := range def.Steps {
+		var depsPtr *[]int
+		if s.DependsOn != nil {
+			deps := append([]int(nil), (*s.DependsOn)...)
+			depsPtr = &deps
+		}
+		var gateOpts []string
+		for _, opt := range s.GateOptions {
+			gateOpts = append(gateOpts, RenderText(opt, vars))
+		}
 		out.Steps = append(out.Steps, Step{
-			Title:  RenderText(s.Title, vars),
-			Prompt: RenderText(s.Prompt, vars),
-			Agent:  s.Agent,
+			Title:        RenderText(s.Title, vars),
+			Prompt:       RenderText(s.Prompt, vars),
+			Agent:        s.Agent,
+			DependsOn:    depsPtr,
+			GateQuestion: RenderText(s.GateQuestion, vars),
+			GateOptions:  gateOpts,
 		})
 	}
 	return out

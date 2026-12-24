@@ -12,16 +12,7 @@ import (
 )
 
 func (r *Router) registerE2EERoutes() {
-	r.mux.HandleFunc("GET /api/v1/e2ee/keys", r.withAuth(func(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
-		w.Header().Set("Cache-Control", "no-store")
-		scope := req.URL.Query().Get("scope")
-		keys, err := r.svc.Doc.ListE2EEKeys(req.Context(), pc, scope)
-		if err != nil {
-			domain.WriteError(w, pc.RequestID, err)
-			return
-		}
-		domain.WriteJSON(w, http.StatusOK, map[string]any{"keys": keys})
-	}))
+	r.mux.HandleFunc("GET /api/v1/e2ee/keys", r.withAuth(r.listE2EEKeys))
 
 	r.mux.HandleFunc("POST /api/v1/e2ee/keys", r.withAuth(func(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
 		w.Header().Set("Cache-Control", "no-store")
