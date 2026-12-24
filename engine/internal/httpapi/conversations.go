@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -3322,18 +3321,10 @@ func (r *Router) batchClaimConversationTasks(w http.ResponseWriter, req *http.Re
 		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusForbidden, domain.ErrScopeInsufficient, "writer profile required", nil))
 		return
 	}
-	var in struct {
-		MessageIDs   []string `json:"message_ids"`
-		ForAgent     string   `json:"for_agent"`
-		Limit        *int     `json:"limit"`
-		LeaseSeconds *int     `json:"lease_seconds"`
-	}
-	if req.Body != nil {
-		dec := json.NewDecoder(http.MaxBytesReader(w, req.Body, 1<<20))
-		if err := dec.Decode(&in); err != nil && !errors.Is(err, io.EOF) {
-			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid request body", nil))
-			return
-		}
+	in, decodeErr := decodeConversationTasksClaimBody(req.Body)
+	if decodeErr != nil {
+		domain.WriteError(w, pc.RequestID, decodeErr)
+		return
 	}
 	explicitIDs, idsErr := mcp.ParseTaskMessageIDs(in.MessageIDs)
 	if idsErr != nil {
