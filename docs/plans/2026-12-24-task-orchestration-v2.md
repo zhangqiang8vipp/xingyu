@@ -35,3 +35,11 @@
 - **Dispatch 历史**：`conversation_task(action='dispatches', message_id?)` / `GET /api/v1/conversations/{id}/tasks/{messageID}/dispatches` 返回每次尝试的 agent、node、mode、attempt_no、outcome、租约与起止时间，用于 stale dispatch 审计与 worker_done 争议追溯。
 - 以上逻辑抽成 MCP 包内共享函数（`ClaimTaskTx` / `ClaimNextOpenTasksTx` / `TaskStatsTx` / `ListTaskDispatchesTx` / `ReclaimStaleTasksTx`），MCP 与 REST 共用同一套 SQL，避免双实现漂移。
 - 测试新增 `TestParseTaskMessageIDs`、`TestConversationTaskBatchAndStatsValidation`；`go build ./...` 与 `go test ./... -count=1` 全绿。
+## 生产部署与真实 PG 验收（2026-12-24）
+- 分支 `beta-fork/main` 已推送：`11aff16`（DAG/租约/决策门/池寻址）、`7ac2015`（批量认领/KPI/历史）、`c9bdcf8`（生产 SQL 修复）。
+- 生产 Oracle VPS 已执行迁移 `0036_task_orchestration_v2.sql` 并重建启动 `xingyu-engine`，容器 healthy，`xingyu-engine doctor --quiet` 通过。部署前二进制备份：`/opt/xingyu/xingyu-engine.bak-orch-20261224-122453`、`xingyu-engine.bak-orch-20261224-122931`。
+- 真实 PG18 联调发现并修复两处单测无法覆盖的问题：
+  1. `createDispatchAttemptTx` 中 `make_interval(secs => $7)` 把同一参数同时按 `int`（`lease_seconds` 列）与 `double precision`（`make_interval`）推导，Postgres 报参数类型不一致，批量认领 500；改为 `make_interval(secs => $7::int)`。
+  2. `ClaimNextOpenTasksTx` 显式 `message_ids` 路径漏了 `status = 'open'` 过滤，可能把 blocked/done/failed 任务置为 claimed；已补上并在生产验证 blocked 任务不会被认领。
+- 生产端到端验收（真实 PAT 调生产 MCP + REST，临时群聊，结束后已物理删除）：25 项断言全部通过——`conversation_task` 新 schema/描述上线；`room_post(depends_on)` 依赖未完成的任务初始 `blocked`；批量认领只取 open 任务并返回 `dispatch_id`/租约；`stats` 返回嵌套 tasks/dispatches/gates/kpis；`dispatches` 返回 active→succeeded 完整尝试历史；完成 A 后 `unlocked=1` 且 B 自动变 open 并可被显式批量认领；`gate_create` 阻塞任务、`gate_resolve` 解锁、重复同答案幂等、异答案 409 `answer_conflict`。
+- 清理核对：验证用 4 个临时会话及其消息（12）、dispatch（6）、决策门（1）、读状态（4）、成员（4）均归零。

@@ -1,4 +1,4 @@
--- 0035_task_orchestration_v2.sql
+-- 0036_task_orchestration_v2.sql
 -- Task orchestration v2: DAG dependencies, dispatch attempts with leases,
 -- decision gates, and board indexes. Backend-only (no UI).
 
