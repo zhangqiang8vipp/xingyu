@@ -44,7 +44,7 @@ export function viewTitle(view: string, { t }: Locale) {
   return t(item[2],item[3]);
 }
 
-function ProfileMenu({ demo, user, locale: { t } }: StudioProps) {
+export function ProfileMenu({ demo, user, locale: { t } }: StudioProps) {
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
   const avatarSeed = useUserAvatarSeed(user.id || user.email || user.name);

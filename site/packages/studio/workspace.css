@@ -1,0 +1,337 @@
+.xy-tool-frame {
+  position: fixed;
+  inset: 0;
+  z-index: 1001;
+  display: grid;
+  grid-template-columns: clamp(212px, 17.7vw, 280px) minmax(0, 1fr);
+  grid-template-rows: 54px minmax(0, 1fr);
+  font:
+    14px/1.55 -apple-system,
+    BlinkMacSystemFont,
+    "Segoe UI",
+    "PingFang SC",
+    "Microsoft YaHei",
+    sans-serif;
+  color: var(--v-text);
+  background: var(--v-bg);
+}
+.xy-tool-frame[data-fold="true"] {
+  grid-template-columns: minmax(0, 1fr);
+}
+.xy-tool-frame[data-fold="true"] .xy9-rail {
+  display: none;
+}
+.xy9-head,
+.xy9-rail label,
+.xy9-desk form,
+.xy9-desk article fieldset {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.xy9-head {
+  grid-column: 1/-1;
+  padding: 0 15px;
+  border-bottom: 1px solid var(--v-edge);
+}
+.xy9-head strong {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.xy9-rail {
+  background:
+    linear-gradient(
+      var(--v-side) 70%,
+      color-mix(in srgb, var(--v-side) 78%, transparent)
+    ),
+    var(--texture) center bottom/cover;
+  padding: 14px 11px;
+  overflow: auto;
+  border-right: 1px solid var(--v-edge);
+}
+.xy-tool-frame :is(.xy9-head, .xy9-rail, .xy9-desk) :is(button, input, select) {
+  appearance: auto;
+  box-sizing: border-box;
+  font: inherit;
+  color: inherit;
+  min-width: 0;
+  max-width: 100%;
+  border-radius: 10px;
+  padding: 9px 11px;
+  border: 1px solid var(--v-edge);
+  background: var(--v-bg);
+}
+.xy-tool-frame :is(.xy9-head, .xy9-rail, .xy9-desk) button {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  text-align: left;
+  background: transparent;
+  border: 0;
+  cursor: pointer;
+  transition: background 0.14s;
+}
+.xy-tool-frame .xy9-head button:first-child {
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  color: var(--v-accent);
+}
+.xy9-rail label {
+  background: var(--v-bg);
+  border-radius: 11px;
+  padding: 0 10px;
+  margin-bottom: 15px;
+}
+.xy-tool-frame .xy9-rail input {
+  border: 0;
+  flex: 1;
+  padding-inline: 0;
+}
+.xy9-rail button {
+  width: 100%;
+  margin: 2px 0;
+}
+.xy-tool-frame :is(.xy9-head, .xy9-rail, .xy9-desk) button:hover {
+  background: var(--v-hover);
+}
+.xy-tool-frame
+  :is(.xy9-rail, .xy9-desk)
+  :is(button[aria-current], button[aria-pressed="true"], form button) {
+  background: color-mix(in srgb, var(--v-accent) 13%, var(--v-bg));
+  color: var(--v-accent);
+  font-weight: 600;
+}
+.xy9-content {
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+  position: relative;
+}
+.xy-tool-frame .xy9-content :is(.st-tool-v9.st-shell, #native-tools) {
+  --st-top-h: 54px;
+  --paper: var(--v-bg);
+  --wash: var(--v-paper);
+  --tone: var(--v-text);
+  --body: var(--v-ink);
+  --faint: var(--v-dim);
+  --sea: var(--v-accent);
+  --action: color-mix(in srgb, var(--v-accent) 77%, black);
+  --rule: var(--v-edge);
+  --hint: var(--v-hover);
+  --bg: var(--v-bg);
+  --bg-sidebar: var(--v-side);
+  --bg-2: var(--v-paper);
+  --bg-toolbar: var(--v-bg);
+  --bg-cell: var(--v-bg);
+  --bg-sheet: var(--v-paper);
+  --bg-hover: var(--v-hover);
+  --nav-active: var(--v-hover);
+  --row-active: var(--v-hover);
+  --accent: var(--v-accent);
+  color: var(--v-text);
+  font-family: inherit;
+}
+.xy9-content .st-tool-v9 .st-panel {
+  box-shadow: none;
+  border-radius: 15px;
+}
+.xy9-desk {
+  display: grid;
+  grid-template-columns: minmax(245px, 30%) minmax(0, 1fr);
+  height: 100%;
+  overflow-wrap: anywhere;
+}
+.xy9-desk fieldset {
+  min-width: 0;
+  border: 0;
+  padding: 0;
+  margin: 0;
+}
+.xy9-desk > fieldset,
+.xy9-desk article {
+  overflow: auto;
+  padding: 22px;
+}
+.xy9-desk > fieldset {
+  border-right: 1px solid var(--v-edge);
+  background: var(--v-paper);
+}
+.xy9-desk > fieldset > :is(select, button) {
+  width: 100%;
+  margin-bottom: 8px;
+}
+.xy9-desk > fieldset form {
+  margin-bottom: 14px;
+}
+.xy9-desk > fieldset button {
+  display: block !important;
+}
+.xy9-desk small {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  color: var(--v-dim);
+  margin-top: 4px;
+}
+.xy9-desk article fieldset {
+  flex-wrap: wrap;
+  justify-content: space-between;
+}
+.xy9-desk form input {
+  flex: 1;
+  width: 100px;
+}
+.xy9-desk .md9 {
+  line-height: 1.85;
+  max-width: 76ch;
+  margin: auto;
+  font-size: 16px;
+}
+.xy9-desk pre {
+  overflow: auto;
+  background: var(--v-paper);
+  padding: 1em;
+  border-radius: 10px;
+}
+.xy9-desk [role="alert"] {
+  color: #cb5546;
+}
+.xy-tool-frame[data-still="true"] * {
+  transition: none !important;
+  animation: none !important;
+}
+@media (max-width: 849px) {
+  .xy-tool-frame {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .xy9-rail {
+    position: absolute;
+    inset: 54px auto 0 0;
+    z-index: 20;
+    width: min(80vw, 275px);
+    box-shadow: 8px 5px 32px #1232;
+    background-color: var(--v-side);
+  }
+  .xy9-desk {
+    grid-template-columns: 100%;
+    height: auto;
+  }
+  .xy9-desk > fieldset {
+    max-height: 41vh;
+  }
+  .xy9-desk > fieldset,
+  .xy9-desk article {
+    padding: 12px;
+  }
+}
+
+.xy9-desk [role="alertdialog"] {
+  background: var(--v-paper);
+  padding: 18px;
+  border: 1px solid var(--v-edge);
+  border-radius: 16px;
+}
+.xy9-desk footer {
+  display: flex;
+  justify-content: end;
+  gap: 12px;
+}
+.xy-tool-frame .xy9-desk button[data-confirm] {
+  background: var(--v-text);
+  color: var(--v-bg);
+}
+.xy-tool-frame .xy9-desk :disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.xy9-desk article .xy9-editor {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+}
+.xy9-desk .xy9-editor textarea {
+  width: 100%;
+  box-sizing: border-box;
+  min-height: 46vh;
+  resize: vertical;
+  line-height: 1.7;
+  font-size: 15px;
+  font-family: ui-monospace, monospace;
+  background: var(--v-paper);
+  color: var(--v-text);
+  border: 1px solid var(--v-edge);
+  padding: 18px;
+  border-radius: 12px;
+}
+.xy9-desk .xy9-versions {
+  max-height: 220px;
+  overflow: auto;
+}
+.xy9-desk article .xy9-editor input {
+  font-size: 21px;
+  font-weight: 600;
+}
+
+.xy9-desk .xy9-welcome {
+  margin: clamp(18px, 6vh, 60px) auto;
+  max-width: 740px;
+}
+.xy9-welcome h2,
+.xy9-desk article h2 {
+  font-size: 22px;
+  margin: 24px 0 8px;
+  line-height: 1.35;
+}
+.xy9-welcome p,
+.xy9-desk [role="status"] {
+  color: var(--v-dim);
+  margin: 12px 0;
+}
+.xy9-welcome > div {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(225px, 100%), 1fr));
+  gap: 12px;
+  margin-top: 22px;
+}
+.xy-tool-frame .xy9-welcome > div button {
+  padding: 18px 16px;
+  border-radius: 15px;
+  background: var(--v-paper);
+  border: 1px solid var(--v-edge);
+  font-weight: 550;
+  overflow-wrap: anywhere;
+}
+.xy9-welcome svg {
+  flex-shrink: 0;
+  color: var(--v-accent);
+}
+.xy9-welcome svg:last-child {
+  margin-left: auto;
+}
+.xy-tool-frame .xy9-desk button.xy9-new {
+  display: flex !important;
+  color: var(--v-accent);
+  border: 1px dashed var(--v-edge);
+}
+.xy9-desk h4 {
+  margin: 22px 0 9px;
+  font-size: 13px;
+  color: var(--v-dim);
+}
+.xy9-desk article fieldset:first-child {
+  padding-bottom: 15px;
+  border-bottom: 1px solid var(--v-edge);
+}
+.xy9-desk article .md9 {
+  margin: 0;
+  white-space: normal;
+}
+.xy9-desk .md9 :is(p, h2, h3, ul, ol, pre) {
+  margin-block: 1em;
+}
+.xy9-desk .md9 :is(ul, ol) {
+  padding-inline-start: 1.5em;
+}

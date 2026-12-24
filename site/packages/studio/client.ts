@@ -31,8 +31,9 @@ export type Diff = {
 };
 export type Tool=[id:string,cn:string,en:string]
 export interface Host {
+  profile?:import("react").ReactNode
   tools?:Tool[]
-  renderTool?:(tool:string,conversation:string,dark:boolean)=>import("react").ReactNode
+  renderTool?:(tool:string,conversation:string,dark:boolean,close:()=>void)=>import("react").ReactNode
   request<T>(
     path: string,
     body?: unknown,
@@ -95,15 +96,15 @@ export function useSync(host: Host) {
     let closed = false,
       stop: (() => void) | undefined,
       timer: number | undefined;
-    const schedule = () => {
-      if (!closed && !timer && !document.hidden)
+    const schedule = (force = false) => {
+      if (!closed && !timer && (force || !document.hidden))
         timer = window.setTimeout(() => {
           timer = undefined;
           refresh();
         }, 250);
     };
     host
-      .subscribe(schedule)
+      .subscribe(() => schedule(true))
       .then((fn) => {
         if (closed) fn();
         else stop = fn;
@@ -111,16 +112,17 @@ export function useSync(host: Host) {
       .catch(() => {
         /* polling remains available */
       });
-    const poll = window.setInterval(schedule, 20000);
-    document.addEventListener("visibilitychange", schedule);
-    window.addEventListener("focus", schedule);
+    const poll = window.setInterval(() => schedule(false), 20000);
+    const onShow = () => schedule(false);
+    document.addEventListener("visibilitychange", onShow);
+    window.addEventListener("focus", onShow);
     return () => {
       closed = true;
       stop?.();
       clearInterval(poll);
       clearTimeout(timer);
-      document.removeEventListener("visibilitychange", schedule);
-      window.removeEventListener("focus", schedule);
+      document.removeEventListener("visibilitychange", onShow);
+      window.removeEventListener("focus", onShow);
     };
   }, [host]);
   return { tick, refresh };

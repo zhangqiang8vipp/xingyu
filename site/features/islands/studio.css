@@ -786,3 +786,10 @@ html[data-theme=dark] .ui-select-popover {
 .xy-tool-frame .st-tool-v9.st-shell {display:flex; width:100%; height:100%; min-height:0; overflow:hidden;}
 .xy-tool-frame .st-tool-v9>.st-main {flex:1; width:100%; min-width:0; margin:0; height:100%; display:flex;flex-direction:column}
 .xy-tool-frame .st-tool-v9 .st-page {height:100%;max-width:none;flex:1;overflow:auto}
+
+.xy9-head .is-shell.xy9-account {min-height:0;margin-left:auto;color:var(--v-text);background:transparent;--wash:var(--v-hover);--paper:var(--v-bg);--rule:var(--v-edge);--tone:var(--v-text);--faint:var(--v-dim);z-index:25}
+.xy9-account .st-profile {width:190px;padding:0;border:0}
+.xy9-account .st-profile .is-menu {bottom:auto;top:calc(100% + 6px);right:0;min-width:190px}
+@media(max-width:680px){.xy9-account .st-profile{width:auto}.xy9-account .st-profile summary>div,.xy9-account .st-profile summary>svg{display:none}}
+
+body:has([data-xingyu-v9]) .ga-orb-wrap:not(.is-dragging){bottom:max(100px,14vh)!important}

@@ -59,7 +59,11 @@ try {
           return route.fulfill({ contentType: "text/javascript", body: code });
         return route.abort();
       }
-      if (!/^\/(?:v9\/(?:index.html|assets\/[\w.-]+)|(?:vendor\/)?[\w.-]+\.(?:css|js))$/.test(url.pathname))
+      if (
+        !/^\/(?:v9\/(?:index.html|assets\/[\w.-]+)|(?:vendor\/)?[\w.-]+\.(?:css|js))$/.test(
+          url.pathname,
+        )
+      )
         return route.abort();
       return route.fulfill({
         path: fileURLToPath(
@@ -89,6 +93,9 @@ try {
       };
       const messages = { room: [msg], dm: [] };
       window.posts = [];
+      let version = 1,
+        published = [];
+      let content = "**第一段**";
       window.__TAURI__ = {
         event: { listen: async () => () => {} },
         core: {
@@ -120,8 +127,56 @@ try {
               return { spaces: [{ id: "s", name: "项目资料" }] };
             if (path === "/spaces/s/documents")
               return { documents: [{ id: "d", title: "规范" }] };
-            if (path === "/documents/d")
-              return { title: "规范", content_markdown: "**第一段**" };
+            if (path === "/documents/d") {
+              if (method === "PATCH") {
+                if (body.base_version !== version) throw Error("stale");
+                content = body.content_markdown;
+                return { status: "updated", head_version: ++version };
+              }
+              return {
+                id: "d",
+                title: "规范",
+                head_version: version,
+                head_version_id: "v" + version,
+                content_markdown: content,
+              };
+            }
+            if (path === "/sites")
+              return {
+                sites: [
+                  {
+                    id: "site",
+                    title: "测试站",
+                    handle: "xy",
+                    status: "active",
+                  },
+                ],
+              };
+            if (path === "/search")
+              return {
+                hits: [{ document_id: "d", title: "规范", snippet: "第一段" }],
+                strategy_used: "bm25_only",
+              };
+            if (path === "/sites/site/publications")
+              return { posts: published };
+            if (path === "/publications/publish") {
+              if (body.document_version_id !== "v2")
+                throw Error("wrong revision");
+              published = [
+                {
+                  ...body,
+                  title: "规范",
+                  logical_publication_id: "post",
+                  snapshot_markdown: content,
+                },
+              ];
+              return {};
+            }
+            if (path === "/publications/post/retract") {
+              published = [];
+              return {};
+            }
+
             if (path.startsWith("/conversations?")) return { data: rooms };
             if (path === "/conversations/dm") return { data: rooms[1] };
             if (path.endsWith("/tasks")) return { data: [msg] };
@@ -172,6 +227,36 @@ try {
     const el = (s) => page.locator("[data-xingyu-v9]").locator(s).first();
     const main = el("main textarea");
     await main.fill("独立草稿");
+    const desk = page.locator(".xy9-desk");
+    const openDesk = async () => {
+      await el('[aria-label="All tools"]').click();
+      await el('[data-tool="desk"]').click();
+      await desk.waitFor();
+    };
+    const back = page.locator('[aria-label="Back to V9"]');
+    await openDesk();
+    await desk.locator("input[type=search]").fill("规范");
+    await desk.locator("form button").first().click();
+    await desk.locator("[data-doc=d]").click();
+    await desk.locator("[data-edit]").click();
+    await desk.locator("textarea").fill("**第一段**\n\n修订");
+    await back.click();
+    await openDesk();
+    await desk.getByText("规范 · v1", { exact: true }).click();
+    if (!(await desk.locator("textarea").inputValue()).includes("修订"))
+      throw Error("document draft lost");
+    await desk.locator("[data-save]").click();
+    await desk.locator("[data-history]").filter({ hasText: "2" }).waitFor();
+    await desk.locator("[aria-label=Slug]").fill("test");
+    await desk.locator("article form button").click();
+    await desk.locator("[data-confirm=publish]").click();
+    await desk.locator("[data-post=test]").click();
+    await desk.locator("article fieldset button").click();
+    await desk.locator("[data-confirm=retract]").click();
+    await desk.locator("[data-post=test]").waitFor({ state: "detached" });
+    await back.click();
+    if ((await main.inputValue()) !== "独立草稿")
+      throw Error("tool navigation lost draft");
     await el(".message").waitFor();
     if (process.env.V9_SCREEN)
       await page.screenshot({ path: process.env.V9_SCREEN });

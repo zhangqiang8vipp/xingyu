@@ -114,7 +114,11 @@ export function Tasks({
     fail("");
     try {
       await host.request(
-        base(id) + "/messages/" + enc(m.id) + "/" + action,
+        (id.startsWith("room:") ? "/war-room" : base(id)) +
+          "/messages/" +
+          enc(m.id) +
+          "/" +
+          action,
         {},
       );
       refresh();
@@ -530,6 +534,8 @@ export function Picker({
 }
 
 export function Atlas({
+  jobs,
+  tasks,
   room,
   trace,
   choose,
@@ -537,6 +543,8 @@ export function Atlas({
   t,
 }: {
   room: Conversation;
+  jobs: ChatMessage[];
+  tasks: () => void;
   trace?: ChatMessage;
   choose: (m: ChatMember) => void;
   close: () => void;
@@ -600,7 +608,10 @@ export function Atlas({
             />
           ))}
         </svg>
-        <button className="core9" onClick={close}>
+        <button className="core9" onClick={tasks} aria-label="Task progress">
+          <strong>
+            {jobs.filter((m) => m.status === "done").length} / {jobs.length}
+          </strong>
           <span className="cut">{name(room)}</span>
         </button>
         {points.map(({ m, x, y }) => (
@@ -612,10 +623,25 @@ export function Atlas({
           >
             <Face m={m} />
             <span className="cut">{label(m)}</span>
+            {m.member_type === "agent" &&
+              jobs.some(
+                (job) =>
+                  job.status === "claimed" &&
+                  recipients(job).includes(m.member_id),
+              ) && <span className="signal9">{t("已认领", "Claimed")}</span>}
           </button>
         ))}
       </div>
-      {trace && <p className="cut mapTitle">{trace.body}</p>}
+      {trace ? (
+        <p className="cut mapTitle">{trace.body}</p>
+      ) : (
+        jobs.length > 0 && (
+          <button className="mapEvent9" onClick={tasks}>
+            <span className="cut">{jobs[0].body}</span>
+            <ChevronRight />
+          </button>
+        )
+      )}
     </section>
   );
 }

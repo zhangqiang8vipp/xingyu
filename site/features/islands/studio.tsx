@@ -3,8 +3,8 @@
 import { lazy, Suspense, useEffect, useState, useSyncExternalStore } from "react";
 import type { Language } from "./publication";
 import { useLanguage } from "./chrome";
-import { studioUrl, type StudioProps, type StudioUser } from "./studio-kit";
-import { Sidebar, Topbar, viewTitle } from "./studio-navigation";
+import { type StudioProps, type StudioUser } from "./studio-kit";
+import { ProfileMenu, Sidebar, Topbar, viewTitle } from "./studio-navigation";
 import { CommandPalette } from "./studio-command";
 import { StudioReader } from "./studio-reader";
 import { useRegisterAskContext } from "./global-ask/context-bus";
@@ -107,6 +107,7 @@ export default function Studio({ demo, language, view: initialView, account, ini
       if (nextUrl.origin !== window.location.origin || nextUrl.pathname !== "/studio") return;
       const curDemo = new URLSearchParams(window.location.search).get("demo") === "1";
       const nextDemo = nextUrl.searchParams.get("demo") === "1";
+      if (!nextUrl.searchParams.has("ui") && new URLSearchParams(window.location.search).get("ui") === "classic") nextUrl.searchParams.set("ui","classic");
       if (curDemo !== nextDemo) return;
       e.preventDefault();
       if (nextUrl.search !== window.location.search) {
@@ -150,12 +151,20 @@ export default function Studio({ demo, language, view: initialView, account, ini
   }, [demo,title,t,view]);
   const loading = <div className="st-muted" role="status">{t("正在打开…","Opening…")}</div>;
   const query=mounted?new URLSearchParams(window.location.search):null;
-  if (mounted && view === "chat" && !demo && !query?.has("invite") && query?.get("ui") !== "classic") {
-    return <Suspense fallback={loading}><StudioV9 english={locale.lang === "en"} renderTool={(tool,conversation)=>
+  if (mounted && !demo && !query?.has("invite") && query?.get("ui") !== "classic") {
+    return <Suspense fallback={loading}><StudioV9 profile={<div className="is-shell xy9-account"><ProfileMenu {...props}/></div>} view={view} navigate={tool=>{
+      const url=new URL(window.location.href);
+      url.search = "";
+      url.hash = "";
+      url.searchParams.set("view",tool==="chat"?"advanced-chat":tool||"chat");
+      window.history.pushState({}, "", url.pathname+url.search);
+      setSpaState({base:initialView,view:url.searchParams.get("view")!});
+      setNavSeq(n=>n+1);
+    }} english={locale.lang === "en"} renderTool={(tool,conversation)=>
       <div className="is-shell st-shell st-tool-v9" lang={locale.lang}>
         <div className="st-main">
         <main className="st-page" data-view={tool}><Suspense fallback={loading}>
-          <Content {...props} view={tool} initialConversation={conversation}/>
+          <Content key={tool+":"+query?.get("doc")+":"+query?.get("space")} {...props} view={tool} initialConversation={conversation}/>
         </Suspense></main></div>
       </div>}/>
       {cmdOpen && <CommandPalette demo={demo} locale={locale} close={()=>setCmdOpen(false)} onReadDoc={setReadDocId}/>}

@@ -1,4 +1,7 @@
-import {Settings} from "./Settings"
+import type { EditDraft } from "./PublishingDesk";
+import { ToolWorkspace } from "./ToolWorkspace";
+import { ApprovalToast } from "./ApprovalToast";
+import { Settings } from "./Settings";
 import { LayoutGrid, Settings2 } from "lucide-react";
 import { isVirtualRoomId } from "./rooms";
 import { useEffect, useRef, useState } from "react";
@@ -49,8 +52,22 @@ import iris from "./iris.webp";
 import sun from "./sun.webp";
 import rose from "./rose.webp";
 
-const skins = { jade, iris, sun, rose };
-type Props = { host: Host; english?: boolean };
+// Vinext can return static image metadata, whereas Vite returns a URL.
+function imageUrl(asset: string | { src: string }) {
+  return typeof asset === "string" ? asset : asset.src;
+}
+const skins = {
+  jade: imageUrl(jade),
+  iris: imageUrl(iris),
+  sun: imageUrl(sun),
+  rose: imageUrl(rose),
+};
+type Props = {
+  host: Host;
+  english?: boolean;
+  route?: string;
+  navigate?: (tool: string) => void;
+};
 export default function Studio(props: Props) {
   const container = useRef<HTMLDivElement>(null);
   const [root, set] = useState<ShadowRoot>();
@@ -92,11 +109,20 @@ function Session(props: Props) {
   );
 }
 
-function Workspace({ host, account, english }: Props & { account: Account }) {
+function Workspace({
+  host,
+  account,
+  english,
+  route,
+  navigate,
+}: Props & { account: Account }) {
   const me = account.OnBehalfOfID || account.ActorID;
   const { tick, refresh } = useSync(host);
   const { rooms, initial, error, more, hasMore } = useRooms(host, tick);
-  const [tool,openTool]=useState("")
+  const [edits, setEdits] = useState<Record<string, EditDraft>>({});
+  const [localTool, setLocalTool] = useState("");
+  const tool = route ?? localTool;
+  const openTool = navigate ?? setLocalTool;
   const [selected, select] = useState(""),
     [small, S] = useState(innerWidth < 1130),
     [left, L] = useState(false);
@@ -145,7 +171,26 @@ function Workspace({ host, account, english }: Props & { account: Account }) {
     room && !isVirtualRoomId(id) ? base(id) + "/tasks" : "",
     tick,
   );
-  const jobs = tasks.data?.data || [];
+  const activity = useData<Page & { messages: ChatMessage[] }>(
+    host,
+    room && isVirtualRoomId(id)
+      ? "/war-room/activity?room=" +
+          encodeURIComponent(room.room) +
+          "&limit=100"
+      : "",
+    tick,
+  );
+  const taskPage = activity.data
+    ? {
+        ...activity.data,
+        data: (activity.data.messages || []).filter(
+          (m) =>
+            !m.retracted &&
+            ["dispatch", "handoff", "question"].includes(m.kind),
+        ),
+      }
+    : tasks.data;
+  const jobs = taskPage?.data || [];
   const t = (cn: string, eng: string) => (en ? eng : cn);
   const tabs: Record<string, string> = {
     tasks: t("任务", "Tasks"),
@@ -159,8 +204,8 @@ function Workspace({ host, account, english }: Props & { account: Account }) {
     members: t("会话成员", "Members"),
     search: t("搜索", "Search"),
     theme: t("外观", "Appearance"),
-    tools:t("全部功能","All tools"),
-    settings:t("会话设置","Conversation settings"),
+    tools: t("全部功能", "All tools"),
+    settings: t("会话设置", "Conversation settings"),
   };
   function inspect(tab: string) {
     G(false);
@@ -241,7 +286,7 @@ function Workspace({ host, account, english }: Props & { account: Account }) {
   useEffect(() => {
     const resize = () => S(innerWidth < 1130);
     function keys(e: KeyboardEvent) {
-      if(tool)return;
+      if (tool) return;
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
         e.stopPropagation();
@@ -264,7 +309,7 @@ function Workspace({ host, account, english }: Props & { account: Account }) {
       window.removeEventListener("resize", resize);
       window.removeEventListener("keydown", keys, true);
     };
-  }, [modal, quick, map, left,tool]);
+  }, [modal, quick, map, left, tool]);
   useEffect(() => {
     localStorage.setItem("xy9.dark", dark ? "1" : "0");
     localStorage.setItem("xy9.lang", en ? "en" : "zh");
@@ -376,7 +421,14 @@ function Workspace({ host, account, english }: Props & { account: Account }) {
           {list(false)}
           {hasMore && <button onClick={more}>{t("加载更多", "More")}</button>}
         </div>
-        <button className="line" aria-label="All tools" onClick={()=>panel("tools")}><LayoutGrid/>{t("全部功能","All tools")}</button>
+        <button
+          className="line"
+          aria-label="All tools"
+          onClick={() => panel("tools")}
+        >
+          <LayoutGrid />
+          {t("全部功能", "All tools")}
+        </button>
         <div className="user row">
           <Face />
           <span className="grow cut">
@@ -420,7 +472,15 @@ function Workspace({ host, account, english }: Props & { account: Account }) {
             </button>
           </nav>
           <div className="headActions row">
-          {room&&<button aria-label="Conversation settings" title={titles.settings} onClick={()=>panel("settings")}><Settings2/></button>}
+            {room && (
+              <button
+                aria-label="Conversation settings"
+                title={titles.settings}
+                onClick={() => panel("settings")}
+              >
+                <Settings2 />
+              </button>
+            )}
             <button
               aria-label="Appearance"
               className="look"
@@ -486,6 +546,8 @@ function Workspace({ host, account, english }: Props & { account: Account }) {
           key={trace?.id || id}
           room={room}
           trace={trace}
+          jobs={jobs}
+          tasks={() => inspect("tasks")}
           choose={contact}
           close={() => A(false)}
           t={t}
@@ -513,20 +575,15 @@ function Workspace({ host, account, english }: Props & { account: Account }) {
               </button>
             </div>
             <div className="benchScroll">
-              {side === "tasks" && isVirtualRoomId(id) && (
-                <small>
-                  {t(
-                    "旧工作室的任务详情可在原版查看",
-                    "See classic for legacy tasks",
-                  )}
-                </small>
+              {side === "tasks" && activity.error && (
+                <small>{activity.error}</small>
               )}
               {side === "tasks" &&
                 (tasks.error ||
-                  (tasks.data && (
+                  (taskPage && (
                     <Tasks
                       key={id}
-                      tasks={tasks.data}
+                      tasks={taskPage}
                       {...{ host, id, tick, refresh, t }}
                       locate={(m) => {
                         V(false);
@@ -552,12 +609,27 @@ function Workspace({ host, account, english }: Props & { account: Account }) {
           </aside>
         </div>
       )}
-      {tool&&createPortal(<div className="xy-tool-frame" data-tool-name={tool} style={{position:"fixed",inset:0,zIndex:1200,display:"flex",flexDirection:"column",background:dark?"#111a20":"#fff",color:dark?"#fff":"#172824",fontFamily:"system-ui"}}>
-      <div style={{display:"flex",alignItems:"center",gap:26,padding:"8px 16px",background:dark?"#0c1419":"#f3f6f5",fontSize:14}}>
-      <button type="button" aria-label="Back to V9" style={{color:dark?"#65ddbc":"#037c68",border:0,background:"transparent",padding:8,cursor:"pointer",fontWeight:600}} onClick={()=>{openTool("");refresh()}}>← XINGYU · V9</button>
-      {host.tools?.find(x=>x[0]===tool)?.[en?2:1]}
-      </div>
-      <div style={{minHeight:0,flex:1,overflow:"auto",position:"relative"}}>{host.renderTool?.(tool,id,dark)}</div></div>,document.body)}
+      {tool &&
+        createPortal(
+          <ToolWorkspace
+            drafts={edits}
+            updateDraft={(key, value) =>
+              setEdits((prev) => {
+                const next = { ...prev };
+                if (value) next[key] = value;
+                else delete next[key];
+                return next;
+              })
+            }
+            {...{ host, tool, id, dark, en, still }}
+            image={skins[hue]}
+            change={(next) => {
+              openTool(next);
+              if (!next) refresh();
+            }}
+          />,
+          document.body,
+        )}
       {(modal || quick) && (
         <div
           className="shade9"
@@ -599,11 +671,41 @@ function Workspace({ host, account, english }: Props & { account: Account }) {
             {failure && <p role="alert">{failure}</p>}
             {quick ? (
               dm.error || (dm.data && thread(dm.data.data, true))
-            ) : modal==="tools"?<>
-            <div className="tools9">{host.tools?.map(([k,cn,eng])=><button key={k} data-tool={k} onClick={()=>{openTool(k);M("")}}>{t(cn,eng)}</button>)}</div>
-            <button onClick={host.legacy}><ArrowUpRight/>{t("原版工作台","Classic workspace")}</button></>:modal==="settings"&&room?
-            <Settings {...{room,host,refresh,t,me}} advanced={()=>{openTool("chat");M("")}} close={()=>M("")} removed={()=>{jump(rooms.find(c=>c.id!==id)?.id||"");refresh()}}/> 
-            : modal === "theme" ? (
+            ) : modal === "tools" ? (
+              <>
+                <div className="tools9">
+                  {host.tools?.map(([k, cn, eng]) => (
+                    <button
+                      key={k}
+                      data-tool={k}
+                      onClick={() => {
+                        openTool(k);
+                        M("");
+                      }}
+                    >
+                      {t(cn, eng)}
+                    </button>
+                  ))}
+                </div>
+                <button onClick={host.legacy}>
+                  <ArrowUpRight />
+                  {t("原版工作台", "Classic workspace")}
+                </button>
+              </>
+            ) : modal === "settings" && room ? (
+              <Settings
+                {...{ room, host, refresh, t, me }}
+                advanced={() => {
+                  openTool("chat");
+                  M("");
+                }}
+                close={() => M("")}
+                removed={() => {
+                  jump(rooms.find((c) => c.id !== id)?.id || "");
+                  refresh();
+                }}
+              />
+            ) : modal === "theme" ? (
               <>
                 <div className="row">
                   {Object.entries(skins).map(([k, src]) => (
@@ -649,6 +751,17 @@ function Workspace({ host, account, english }: Props & { account: Account }) {
           </div>
         </div>
       )}
+      <ApprovalToast
+        host={host}
+        rooms={rooms}
+        tick={tick}
+        refresh={refresh}
+        openConversation={(cid) => {
+          select(cid);
+          inspect("tasks");
+        }}
+        t={t}
+      />
     </div>
   );
 }
