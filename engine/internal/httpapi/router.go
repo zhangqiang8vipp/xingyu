@@ -406,8 +406,8 @@ func (r *Router) registerRoutes() {
 			SafeMode     bool           `json:"safe_mode"`
 			Status       string         `json:"status"`
 		}
-		if err := json.NewDecoder(req.Body).Decode(&in); err != nil {
-			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid JSON", nil))
+		if err := decodeRequiredJSONBody(req.Body, roomHeartbeatBodyMaxBytes, &in); err != nil {
+			domain.WriteError(w, pc.RequestID, err)
 			return
 		}
 		res, err := r.svc.MCP.RelayHeartbeat(req.Context(), pc, in.NodeID, in.Rooms, in.Agents, in.RoomsMeta, in.WorktreeMode, in.SafeMode, in.Status)
@@ -495,8 +495,8 @@ func (r *Router) registerRoutes() {
 	}))
 	r.mux.HandleFunc("POST /api/v1/war-room/rewind", r.withAuth(func(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
 		var raw json.RawMessage
-		if err := json.NewDecoder(req.Body).Decode(&raw); err != nil {
-			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid JSON", nil))
+		if err := decodeRequiredJSONBody(req.Body, warRoomRewindBodyMaxBytes, &raw); err != nil {
+			domain.WriteError(w, pc.RequestID, err)
 			return
 		}
 		if err := validateRoomJSONBody(raw); err != nil {
@@ -544,8 +544,8 @@ func (r *Router) registerRoutes() {
 			Room   string `json:"room"`
 			Status string `json:"status"`
 		}
-		if err := json.NewDecoder(req.Body).Decode(&in); err != nil {
-			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid JSON", nil))
+		if err := decodeRequiredJSONBody(req.Body, roomPresenceBodyMaxBytes, &in); err != nil {
+			domain.WriteError(w, pc.RequestID, err)
 			return
 		}
 		room, roomErr := parseRoomQueryParam(in.Room)
@@ -631,8 +631,8 @@ func (r *Router) registerRoutes() {
 	}))
 	r.mux.HandleFunc("POST /api/v1/spaces", r.withAuth(func(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
 		var in space.CreateSpaceInput
-		if err := json.NewDecoder(req.Body).Decode(&in); err != nil {
-			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid JSON", nil))
+		if err := decodeRequiredJSONBody(req.Body, spaceCreateBodyMaxBytes, &in); err != nil {
+			domain.WriteError(w, pc.RequestID, err)
 			return
 		}
 		sp, err := r.svc.Space.CreateSpace(req.Context(), pc, in)
@@ -644,8 +644,8 @@ func (r *Router) registerRoutes() {
 	}))
 	r.mux.HandleFunc("POST /api/v1/documents", r.withAuth(func(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
 		var in doc.CreateInput
-		if err := json.NewDecoder(req.Body).Decode(&in); err != nil {
-			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid JSON", nil))
+		if err := decodeRequiredJSONBody(req.Body, documentCreateBodyMaxBytes, &in); err != nil {
+			domain.WriteError(w, pc.RequestID, err)
 			return
 		}
 		d, err := r.svc.Doc.Create(req.Context(), pc, in)
@@ -675,8 +675,8 @@ func (r *Router) registerRoutes() {
 			return
 		}
 		var in doc.UpdateInput
-		if err := json.NewDecoder(req.Body).Decode(&in); err != nil {
-			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid JSON", nil))
+		if err := decodeRequiredJSONBody(req.Body, documentUpdateBodyMaxBytes, &in); err != nil {
+			domain.WriteError(w, pc.RequestID, err)
 			return
 		}
 		in.DocumentID = id
@@ -698,8 +698,8 @@ func (r *Router) registerRoutes() {
 			return
 		}
 		var in doc.PatchInput
-		if err := json.NewDecoder(req.Body).Decode(&in); err != nil {
-			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid JSON", nil))
+		if err := decodeRequiredJSONBody(req.Body, documentPatchBodyMaxBytes, &in); err != nil {
+			domain.WriteError(w, pc.RequestID, err)
 			return
 		}
 		in.DocumentID = id
@@ -717,8 +717,8 @@ func (r *Router) registerRoutes() {
 	r.mux.HandleFunc("POST /api/v1/search", r.withAuth(func(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
 		r.metrics.RAGSearchesTotal.Add(1)
 		var in rag.SearchRequest
-		if err := json.NewDecoder(req.Body).Decode(&in); err != nil {
-			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid JSON", nil))
+		if err := decodeRequiredJSONBody(req.Body, searchBodyMaxBytes, &in); err != nil {
+			domain.WriteError(w, pc.RequestID, err)
 			return
 		}
 		t0 := time.Now()
@@ -807,8 +807,8 @@ func (r *Router) registerRoutes() {
 	})
 	r.mux.HandleFunc("POST /api/v1/publications/publish", r.withAuth(func(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
 		var in pub.PublishInput
-		if err := json.NewDecoder(req.Body).Decode(&in); err != nil {
-			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid JSON", nil))
+		if err := decodeRequiredJSONBody(req.Body, publicationPublishBodyMaxBytes, &in); err != nil {
+			domain.WriteError(w, pc.RequestID, err)
 			return
 		}
 		p, err := r.svc.Pub.Publish(req.Context(), pc, in)

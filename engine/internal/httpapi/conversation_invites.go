@@ -3,9 +3,7 @@ package httpapi
 import (
 	"crypto/rand"
 	"encoding/base64"
-	"encoding/json"
 	"errors"
-	"io"
 	"net/http"
 	"net/url"
 	"strings"
@@ -51,14 +49,9 @@ func (r *Router) createConversationInvite(w http.ResponseWriter, req *http.Reque
 		ExpiresInSeconds int  `json:"expires_in_seconds"`
 		MaxUses          int  `json:"max_uses"`
 	}
-	if req.Body != nil {
-		body, _ := io.ReadAll(io.LimitReader(req.Body, 8*1024))
-		if len(strings.TrimSpace(string(body))) > 0 {
-			if err := json.Unmarshal(body, &in); err != nil {
-				domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid JSON", nil))
-				return
-			}
-		}
+	if err := decodeOptionalJSONBody(req.Body, conversationInviteBodyMaxBytes, &in); err != nil {
+		domain.WriteError(w, pc.RequestID, err)
+		return
 	}
 	if in.ExpiresInSeconds < 0 || in.ExpiresInSeconds > 2592000 {
 		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "expires_in_seconds must be between 0 and 2592000", nil))

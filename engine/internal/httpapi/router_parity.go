@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -339,8 +338,8 @@ func (r *Router) registerParityRoutes() {
 			ParentSpaceID *uuid.UUID `json:"parent_space_id"`
 			InheritACL    *bool      `json:"inherit_acl"`
 		}
-		if err := json.NewDecoder(req.Body).Decode(&in); err != nil {
-			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid JSON", nil))
+		if err := decodeRequiredJSONBody(req.Body, spacePatchBodyMaxBytes, &in); err != nil {
+			domain.WriteError(w, pc.RequestID, err)
 			return
 		}
 		err = r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
@@ -990,8 +989,8 @@ func (r *Router) registerParityRoutes() {
 			Subtitle        string `json:"subtitle"`
 			ContentMarkdown string `json:"content_markdown"`
 		}
-		if err := json.NewDecoder(req.Body).Decode(&in); err != nil {
-			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid JSON", nil))
+		if err := decodeRequiredJSONBody(req.Body, pagePutBodyMaxBytes, &in); err != nil {
+			domain.WriteError(w, pc.RequestID, err)
 			return
 		}
 		err := r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
@@ -1098,8 +1097,8 @@ func (r *Router) registerParityRoutes() {
 			DailyQuota int    `json:"daily_quota"`
 			Enabled    bool   `json:"enabled"`
 		}
-		if err := json.NewDecoder(req.Body).Decode(&in); err != nil {
-			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid JSON", nil))
+		if err := decodeRequiredJSONBody(req.Body, askConfigBodyMaxBytes, &in); err != nil {
+			domain.WriteError(w, pc.RequestID, err)
 			return
 		}
 		masked := ""

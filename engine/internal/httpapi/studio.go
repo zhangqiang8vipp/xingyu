@@ -2,7 +2,6 @@ package httpapi
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"net/http"
 
@@ -47,7 +46,10 @@ func (r *Router) registerStudioDocuments() {
 			Decision string `json:"decision"`
 			Note string `json:"note"`
 		}
-		if err := json.NewDecoder(req.Body).Decode(&input); err != nil {
+		if err := decodeRequiredJSONBody(req.Body, proposalReviewBodyMaxBytes, &input); err != nil {
+			if jsonBodyTooLarge(err) {
+				return nil, err
+			}
 			return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid review", nil)
 		}
 		return r.svc.Doc.ReviewProposal(req.Context(), pc, id, input.Decision, input.Note)

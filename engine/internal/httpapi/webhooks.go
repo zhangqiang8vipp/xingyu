@@ -1,7 +1,6 @@
 package httpapi
 
 import (
-	"encoding/json"
 	"io"
 	"net/http"
 	"net/url"
@@ -37,8 +36,8 @@ func (r *Router) createWebhook(w http.ResponseWriter, req *http.Request, pc *dom
 		SubscribedEvents []string `json:"subscribed_events"`
 		ConversationIDs  []string `json:"conversation_ids"`
 	}
-	if err := json.NewDecoder(req.Body).Decode(&in); err != nil {
-		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid JSON", nil))
+	if err := decodeRequiredJSONBody(req.Body, webhookCreateBodyMaxBytes, &in); err != nil {
+		domain.WriteError(w, pc.RequestID, err)
 		return
 	}
 	id, secret, err := r.svc.Webhooks.CreateWebhook(req.Context(), pc, in.Name, in.TargetURL, in.SubscribedEvents, in.ConversationIDs)
@@ -59,8 +58,8 @@ func decodeUpdateWebhookRequest(r io.Reader) (events.UpdateWebhookInput, error) 
 		ConversationIDs  *[]string `json:"conversation_ids"`
 		Enabled          *bool     `json:"enabled"`
 	}
-	if err := json.NewDecoder(r).Decode(&body); err != nil {
-		return events.UpdateWebhookInput{}, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid JSON", nil)
+	if err := decodeRequiredJSONBody(r, webhookUpdateBodyMaxBytes, &body); err != nil {
+		return events.UpdateWebhookInput{}, err
 	}
 	return events.UpdateWebhookInput{
 		Name:             body.Name,

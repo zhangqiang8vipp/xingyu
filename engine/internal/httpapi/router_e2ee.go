@@ -1,7 +1,6 @@
 package httpapi
 
 import (
-	"encoding/json"
 	"net/http"
 	"strings"
 	"time"
@@ -27,8 +26,8 @@ func (r *Router) registerE2EERoutes() {
 	r.mux.HandleFunc("POST /api/v1/e2ee/keys", r.withAuth(func(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
 		w.Header().Set("Cache-Control", "no-store")
 		var in doc.RegisterE2EEKeyInput
-		if err := json.NewDecoder(req.Body).Decode(&in); err != nil {
-			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid JSON", nil))
+		if err := decodeRequiredJSONBody(req.Body, e2eeKeyBodyMaxBytes, &in); err != nil {
+			domain.WriteError(w, pc.RequestID, err)
 			return
 		}
 		rec, err := r.svc.Doc.RegisterE2EEKey(req.Context(), pc, in)
@@ -45,8 +44,8 @@ func (r *Router) registerE2EERoutes() {
 		var in struct {
 			Status string `json:"status"`
 		}
-		if err := json.NewDecoder(req.Body).Decode(&in); err != nil {
-			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid JSON", nil))
+		if err := decodeRequiredJSONBody(req.Body, e2eeKeyStatusBodyMaxBytes, &in); err != nil {
+			domain.WriteError(w, pc.RequestID, err)
 			return
 		}
 		if err := r.svc.Doc.UpdateE2EEKeyStatus(req.Context(), pc, kid, in.Status); err != nil {
@@ -84,8 +83,8 @@ func (r *Router) registerE2EERoutes() {
 	r.mux.HandleFunc("POST /api/v1/e2ee/rotate-batch", r.withAuth(func(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
 		w.Header().Set("Cache-Control", "no-store")
 		var in doc.RotateBatchInput
-		if err := json.NewDecoder(req.Body).Decode(&in); err != nil {
-			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid JSON", nil))
+		if err := decodeRequiredJSONBody(req.Body, e2eeRotateBatchBodyMaxBytes, &in); err != nil {
+			domain.WriteError(w, pc.RequestID, err)
 			return
 		}
 		updated, err := r.svc.Doc.RotateE2EEBatch(req.Context(), pc, in)
@@ -102,8 +101,8 @@ func (r *Router) registerE2EERoutes() {
 		var in struct {
 			Inputs []string `json:"inputs"`
 		}
-		if err := json.NewDecoder(req.Body).Decode(&in); err != nil {
-			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid JSON", nil))
+		if err := decodeRequiredJSONBody(req.Body, e2eeEmbedBodyMaxBytes, &in); err != nil {
+			domain.WriteError(w, pc.RequestID, err)
 			return
 		}
 		enabled, model, space, dim, vecs, err := r.svc.RAG.EmbedStateless(req.Context(), in.Inputs)
@@ -128,8 +127,8 @@ func (r *Router) registerE2EERoutes() {
 			KID        string                  `json:"kid"`
 			Chunks     []rag.BlindedChunkInput `json:"chunks"`
 		}
-		if err := json.NewDecoder(req.Body).Decode(&in); err != nil {
-			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid JSON", nil))
+		if err := decodeRequiredJSONBody(req.Body, e2eeChunksBodyMaxBytes, &in); err != nil {
+			domain.WriteError(w, pc.RequestID, err)
 			return
 		}
 		stored, err := r.svc.RAG.UpsertBlindedChunks(req.Context(), pc, in.DocumentID, in.KID, in.Chunks)
@@ -144,8 +143,8 @@ func (r *Router) registerE2EERoutes() {
 	r.mux.HandleFunc("POST /api/v1/e2ee/search", r.withAuth(func(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
 		w.Header().Set("Cache-Control", "no-store")
 		var in rag.BlindSearchRequest
-		if err := json.NewDecoder(req.Body).Decode(&in); err != nil {
-			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid JSON", nil))
+		if err := decodeRequiredJSONBody(req.Body, e2eeSearchBodyMaxBytes, &in); err != nil {
+			domain.WriteError(w, pc.RequestID, err)
 			return
 		}
 		hits, err := r.svc.RAG.SearchE2EEEncrypted(req.Context(), pc, in)
@@ -169,8 +168,8 @@ func (r *Router) registerE2EERoutes() {
 			KID        string `json:"kid"`
 			TTLMinutes int    `json:"ttl_minutes"`
 		}
-		if err := json.NewDecoder(req.Body).Decode(&in); err != nil {
-			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid JSON", nil))
+		if err := decodeRequiredJSONBody(req.Body, e2eeMCPUnlockBodyMaxBytes, &in); err != nil {
+			domain.WriteError(w, pc.RequestID, err)
 			return
 		}
 		if strings.TrimSpace(in.PrivateKey) == "" {
