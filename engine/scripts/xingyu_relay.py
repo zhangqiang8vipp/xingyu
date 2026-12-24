@@ -1993,6 +1993,21 @@ def clear_agent_circuit(agent: str) -> None:
             _save_circuit_state(state)
 
 
+def resolve_dispatch_model(msg: dict, default_model: str) -> tuple[str, str]:
+    """Use sender msg.model/effort ONLY for single-target dispatches; otherwise use recipient default."""
+    kind = str(msg.get("kind") or "").strip().lower()
+    to_agents = msg.get("to_agents")
+    multi_target = isinstance(to_agents, list) and len([x for x in to_agents if str(x).strip()]) > 1
+    single_explicit_dispatch = kind == "dispatch" and not multi_target
+    if single_explicit_dispatch:
+        raw_model = str(msg.get("model") or default_model or "").strip()
+        raw_effort = str(msg.get("effort") or "").strip() if msg.get("model") else ""
+    else:
+        raw_model = str(default_model or "").strip()
+        raw_effort = ""
+    return parse_model_and_effort(raw_model, raw_effort)
+
+
 def execute_dispatch(
     url: str,
     pat: str,
@@ -2016,9 +2031,7 @@ def execute_dispatch(
         return
     sender = msg.get("from_agent", "unknown")
     session_name = (msg.get("session") or "default").strip() or "default"
-    raw_model = (msg.get("model") or default_model or "").strip()
-    raw_effort = (msg.get("effort") or "").strip()
-    clean_model, clean_effort = parse_model_and_effort(raw_model, raw_effort)
+    clean_model, clean_effort = resolve_dispatch_model(msg, default_model)
     model = format_model_with_effort(clean_model, clean_effort) if (clean_model or clean_effort) else ""
     explicit_native_id = (msg.get("native_session_id") or "").strip()
     session_title = (msg.get("session_title") or "").strip()

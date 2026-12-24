@@ -57,6 +57,36 @@ class TestRelayCircuitBreaker(unittest.TestCase):
         self.assertIn("1m", cmd)
         self.assertIn("bypassPermissions", cmd)
 
+    def test_resolve_dispatch_model_prevents_cross_agent_poisoning(self):
+        # Sender's handoff model MUST NOT leak into recipient agent (codebuddy -> agy bug)
+        handoff = {
+            "kind": "handoff",
+            "from_agent": "codebuddy",
+            "to_agents": ["agy"],
+            "model": "deepseek-v4.1-flash",
+            "effort": "high",
+        }
+        self.assertEqual(relay.resolve_dispatch_model(handoff, ""), ("", ""))
+        self.assertEqual(relay.resolve_dispatch_model(handoff, "grok-4.7"), ("grok-4.7", ""))
+
+        # Multi-target dispatch uses each recipient's own default model
+        multi = {
+            "kind": "dispatch",
+            "to_agents": ["codebuddy", "doubao-app"],
+            "model": "deepseek-v4.1-flash",
+            "effort": "high",
+        }
+        self.assertEqual(relay.resolve_dispatch_model(multi, "grok-4.7"), ("grok-4.7", ""))
+
+        # Single-target dispatch explicitly honors caller override
+        single = {
+            "kind": "dispatch",
+            "to_agents": ["codebuddy"],
+            "model": "deepseek-v4.1-flash",
+            "effort": "high",
+        }
+        self.assertEqual(relay.resolve_dispatch_model(single, ""), ("deepseek-v4.1-flash", "high"))
+
 
 if __name__ == "__main__":
     unittest.main()
