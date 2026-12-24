@@ -28,11 +28,11 @@ func NewService(appPool, adminPool *db.Pool) *Service {
 // ============================================================
 
 type UsageSummary struct {
-	PlanCode string           `json:"plan_code"`
-	Status   string           `json:"status"`
-	Limits   map[string]int64 `json:"monthly_limits"`
-	Used     map[string]int64 `json:"used_this_month"`
-	WithinQuota bool          `json:"within_quota"`
+	PlanCode    string           `json:"plan_code"`
+	Status      string           `json:"status"`
+	Limits      map[string]int64 `json:"monthly_limits"`
+	Used        map[string]int64 `json:"used_this_month"`
+	WithinQuota bool             `json:"within_quota"`
 }
 
 func (s *Service) RecordUsage(ctx context.Context, tenantID uuid.UUID, actorID *uuid.UUID, resourceType, action string, qty int64, unit string, meta map[string]any) error {
@@ -128,13 +128,55 @@ type SSOProvider struct {
 	CreatedAt      time.Time `json:"created_at"`
 }
 
+// Input bounds for SCIM provisioning and SSO provider registration, checked before any DB work.
+const (
+	scimTokenMaxBytes        = 4096
+	scimEmailMaxBytes        = 254
+	scimDisplayNameMaxBytes  = 256
+	scimTokenLabelMaxBytes   = 256
+	ssoNameMaxBytes          = 256
+	ssoIssuerURLMaxBytes     = 2048
+	ssoClientIDMaxBytes      = 256
+	ssoClientSecretMaxBytes  = 4096
+	ssoAllowedDomainsMax     = 50
+	ssoAllowedDomainMaxBytes = 253
+)
+
 func (s *Service) RegisterSSOProvider(ctx context.Context, pc *domain.PrincipalContext, protocol, name, issuerURL, clientID, clientSecret string, allowedDomains []string) (*SSOProvider, error) {
+	protocol = strings.ToLower(strings.TrimSpace(protocol))
 	if protocol != "oidc" && protocol != "saml" {
 		return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "protocol must be oidc or saml", nil)
+	}
+	name = strings.TrimSpace(name)
+	issuerURL = strings.TrimSpace(issuerURL)
+	clientID = strings.TrimSpace(clientID)
+	if len(name) > ssoNameMaxBytes {
+		return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "name must be at most 256 bytes", nil)
+	}
+	if len(issuerURL) > ssoIssuerURLMaxBytes {
+		return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "issuer_url must be at most 2048 bytes", nil)
+	}
+	if len(clientID) > ssoClientIDMaxBytes {
+		return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "client_id must be at most 256 bytes", nil)
+	}
+	if len(clientSecret) > ssoClientSecretMaxBytes {
+		return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "client_secret must be at most 4096 bytes", nil)
 	}
 	if allowedDomains == nil {
 		allowedDomains = []string{}
 	}
+	if len(allowedDomains) > ssoAllowedDomainsMax {
+		return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "allowed_domains supports at most 50 items", nil)
+	}
+	domains := make([]string, 0, len(allowedDomains))
+	for _, d := range allowedDomains {
+		d = strings.TrimSpace(d)
+		if len(d) > ssoAllowedDomainMaxBytes {
+			return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "allowed domain must be at most 253 bytes", nil)
+		}
+		domains = append(domains, d)
+	}
+	allowedDomains = domains
 	p := &SSOProvider{
 		Protocol:       protocol,
 		Name:           name,
@@ -154,6 +196,10 @@ func (s *Service) RegisterSSOProvider(ctx context.Context, pc *domain.PrincipalC
 }
 
 func (s *Service) CreateSCIMToken(ctx context.Context, pc *domain.PrincipalContext, label string) (uuid.UUID, string, error) {
+	label = strings.TrimSpace(label)
+	if len(label) > scimTokenLabelMaxBytes {
+		return uuid.Nil, "", domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "label must be at most 256 bytes", nil)
+	}
 	token := "xy_scim_" + domain.RandomHex(24)
 	var id uuid.UUID
 	err := s.appPool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
@@ -167,6 +213,10 @@ func (s *Service) CreateSCIMToken(ctx context.Context, pc *domain.PrincipalConte
 }
 
 func (s *Service) AuthenticateSCIM(ctx context.Context, bearerToken string) (uuid.UUID, error) {
+	bearerToken = strings.TrimSpace(bearerToken)
+	if bearerToken == "" || len(bearerToken) > scimTokenMaxBytes {
+		return uuid.Nil, domain.NewError(http.StatusUnauthorized, domain.ErrUnauthorized, "invalid SCIM token", nil)
+	}
 	var tenantID uuid.UUID
 	err := s.adminPool.QueryRow(ctx, `
 		SELECT tenant_id FROM scim_tokens WHERE token_hash = $1 AND revoked_at IS NULL
@@ -188,8 +238,15 @@ type SCIMUser struct {
 // ProvisionSCIMUser creates or updates a principal + tenant membership per RFC 7644.
 func (s *Service) ProvisionSCIMUser(ctx context.Context, tenantID uuid.UUID, email, displayName string, active bool) (*SCIMUser, error) {
 	email = strings.ToLower(strings.TrimSpace(email))
+	displayName = strings.TrimSpace(displayName)
+	if len(email) > scimEmailMaxBytes {
+		return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "userName must be at most 254 bytes", nil)
+	}
 	if !strings.Contains(email, "@") {
 		return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "userName must be a valid email", nil)
+	}
+	if len(displayName) > scimDisplayNameMaxBytes {
+		return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "displayName must be at most 256 bytes", nil)
 	}
 	handle := strings.SplitN(email, "@", 2)[0]
 	if displayName == "" {

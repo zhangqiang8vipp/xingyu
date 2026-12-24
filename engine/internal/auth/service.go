@@ -18,6 +18,17 @@ import (
 	"github.com/xingyu/engine/internal/security"
 )
 
+// Input bounds for authentication and identity writes. They are checked before any password
+// hashing or database access so oversized credentials never become a hashing or query DoS.
+const (
+	authTokenMaxBytes       = 4096
+	authEmailMaxBytes       = 254
+	authPasswordMaxBytes    = 1024
+	authDisplayNameMaxBytes = 256
+	authLabelMaxBytes       = 256
+	authAgentNameMaxBytes   = 256
+)
+
 // RoleRank maps roles to numeric privilege levels.
 var RoleRank = map[string]int{
 	"viewer":    1,
@@ -88,6 +99,17 @@ func (s *Service) BootstrapAdmin(ctx context.Context, email, handle, displayName
 
 // RegisterPersonal 在一个事务内创建个人租户、空间和博客，不签发初始化管理令牌。
 func (s *Service) RegisterPersonal(ctx context.Context, email, name, password string) error {
+	email = strings.ToLower(strings.TrimSpace(email))
+	name = strings.TrimSpace(name)
+	if len(email) > authEmailMaxBytes {
+		return domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "email must be at most 254 bytes", nil)
+	}
+	if len(password) > authPasswordMaxBytes {
+		return domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "password must be at most 1024 bytes", nil)
+	}
+	if len(name) > authDisplayNameMaxBytes {
+		return domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "display_name must be at most 256 bytes", nil)
+	}
 	_, err := s.createPersonal(ctx, email, "island-"+domain.RandomHex(6), name, password, false)
 	var pgErr *pgconn.PgError
 	if errors.As(err, &pgErr) && pgErr.Code == "23505" {
@@ -220,6 +242,9 @@ func (s *Service) AuthenticateBearer(ctx context.Context, rawToken string) (*dom
 	if rawToken == "" {
 		return nil, domain.NewError(http.StatusUnauthorized, domain.ErrUnauthorized, "missing bearer token", nil)
 	}
+	if len(rawToken) > authTokenMaxBytes {
+		return nil, domain.NewError(http.StatusUnauthorized, domain.ErrUnauthorized, "token too long", nil)
+	}
 	tokenHash := security.SHA256Hex(rawToken)
 
 	if strings.HasPrefix(rawToken, "xy_pat_") {
@@ -351,6 +376,10 @@ func (s *Service) verifyOAuthAccessToken(ctx context.Context, tokenHash string) 
 
 // CreatePAT issues a new scoped PAT and returns the plaintext token once.
 func (s *Service) CreatePAT(ctx context.Context, pc *domain.PrincipalContext, label string, scopes, profiles []string, allowedSpaces []uuid.UUID, ttlDays int) (uuid.UUID, string, error) {
+	label = strings.TrimSpace(label)
+	if len(label) > authLabelMaxBytes {
+		return uuid.Nil, "", domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "label must be at most 256 bytes", nil)
+	}
 	if len(profiles) == 0 {
 		profiles = []string{"reader"}
 	}
@@ -400,6 +429,10 @@ func (s *Service) RevokePAT(ctx context.Context, pc *domain.PrincipalContext, cr
 
 // CreateDelegation creates a dedicated Agent Principal (if needed) and binds a scoped delegation to the human delegator.
 func (s *Service) CreateDelegation(ctx context.Context, pc *domain.PrincipalContext, agentName string, profiles, scopes []string, allowedSpaces []uuid.UUID, requireApproval []string) (uuid.UUID, uuid.UUID, error) {
+	agentName = strings.TrimSpace(agentName)
+	if len(agentName) > authAgentNameMaxBytes {
+		return uuid.Nil, uuid.Nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "agent_name must be at most 256 bytes", nil)
+	}
 	agentID := domain.NewID()
 	delID := domain.NewID()
 	if len(profiles) == 0 {

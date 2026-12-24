@@ -200,6 +200,7 @@ func (r *Router) registerParityRoutes() {
 			ClientID string `json:"client_id"`
 			Token    string `json:"token"`
 		}
+		req.Body = http.MaxBytesReader(w, req.Body, 64*1024)
 		ct := strings.ToLower(strings.TrimSpace(req.Header.Get("Content-Type")))
 		if strings.HasPrefix(ct, "application/x-www-form-urlencoded") {
 			_ = req.ParseForm()
@@ -984,6 +985,7 @@ func (r *Router) registerParityRoutes() {
 			Password    string `json:"password"`
 			DisplayName string `json:"display_name"`
 		}
+		req.Body = http.MaxBytesReader(w, req.Body, 64*1024)
 		if err := json.NewDecoder(req.Body).Decode(&in); err != nil {
 			domain.WriteError(w, "", domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid JSON", nil))
 			return
@@ -1026,6 +1028,7 @@ func (r *Router) registerParityRoutes() {
 		var in struct {
 			Email string `json:"email"`
 		}
+		req.Body = http.MaxBytesReader(w, req.Body, 64*1024)
 		_ = json.NewDecoder(req.Body).Decode(&in)
 		email := strings.ToLower(strings.TrimSpace(in.Email))
 		// 未配置邮件投递时不向匿名调用方泄露重置凭证。
@@ -1046,6 +1049,7 @@ func (r *Router) registerParityRoutes() {
 			Token       string `json:"token"`
 			NewPassword string `json:"new_password"`
 		}
+		req.Body = http.MaxBytesReader(w, req.Body, 64*1024)
 		if err := json.NewDecoder(req.Body).Decode(&in); err != nil || len(in.NewPassword) < 8 {
 			domain.WriteError(w, "", domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "新密码不少于 8 位", nil))
 			return

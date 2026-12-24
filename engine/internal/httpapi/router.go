@@ -268,6 +268,7 @@ func (r *Router) registerRoutes() {
 			RefreshToken string `json:"refresh_token"`
 			Resource     string `json:"resource"`
 		}
+		req.Body = http.MaxBytesReader(w, req.Body, 64*1024)
 		ct := strings.ToLower(strings.TrimSpace(req.Header.Get("Content-Type")))
 		if strings.HasPrefix(ct, "application/x-www-form-urlencoded") {
 			if err := req.ParseForm(); err != nil {

@@ -502,8 +502,24 @@ type TokenResponse struct {
 	Scope        string `json:"scope"`
 }
 
+// OAuth token exchange input bounds. Checked before any database lookup so giant codes,
+// verifiers or client identifiers never reach the oauth_grants query.
+const (
+	oauthCodeMaxBytes     = 512
+	oauthVerifierMaxBytes = 256
+	oauthClientIDMaxBytes = 256
+	oauthResourceMaxBytes = 2048
+	oauthRedirectMaxBytes = 2048
+)
+
 // ExchangeAuthCode verifies PKCE S256 and resource binding, then issues an audience-bound access + refresh token.
 func (o *OAuthService) ExchangeAuthCode(ctx context.Context, code, codeVerifier, redirectURI, clientID, resource string) (*TokenResponse, error) {
+	if len(code) > oauthCodeMaxBytes || len(codeVerifier) > oauthVerifierMaxBytes || len(redirectURI) > oauthRedirectMaxBytes || len(clientID) > oauthClientIDMaxBytes {
+		return nil, newOAuthError(http.StatusBadRequest, "invalid_grant", "invalid authorization code")
+	}
+	if len(resource) > oauthResourceMaxBytes {
+		return nil, newOAuthError(http.StatusBadRequest, "invalid_target", "resource is too long")
+	}
 	codeHash := security.SHA256Hex(code)
 	var id, tenantID, principalID, familyID uuid.UUID
 	var delegationID *uuid.UUID
@@ -587,6 +603,12 @@ func (o *OAuthService) ExchangeAuthCode(ctx context.Context, code, codeVerifier,
 
 // RotateRefreshToken rotates a refresh token and revokes the whole family on replay detection.
 func (o *OAuthService) RotateRefreshToken(ctx context.Context, refreshToken, clientID, resource string) (*TokenResponse, error) {
+	if len(refreshToken) > oauthCodeMaxBytes || len(clientID) > oauthClientIDMaxBytes {
+		return nil, newOAuthError(http.StatusBadRequest, "invalid_grant", "invalid refresh token")
+	}
+	if len(resource) > oauthResourceMaxBytes {
+		return nil, newOAuthError(http.StatusBadRequest, "invalid_target", "resource is too long")
+	}
 	rtHash := security.SHA256Hex(refreshToken)
 	var id, tenantID, principalID, familyID uuid.UUID
 	var delegationID *uuid.UUID

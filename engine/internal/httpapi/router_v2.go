@@ -27,6 +27,7 @@ func (r *Router) registerExtendedRoutes() {
 			Email    string `json:"email"`
 			Password string `json:"password"`
 		}
+		req.Body = http.MaxBytesReader(w, req.Body, 64*1024)
 		if err := json.NewDecoder(req.Body).Decode(&in); err != nil {
 			domain.WriteError(w, "", domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid JSON", nil))
 			return
@@ -954,6 +955,7 @@ func (r *Router) registerExtendedRoutes() {
 				ClientSecret   string   `json:"client_secret"`
 				AllowedDomains []string `json:"allowed_domains"`
 			}
+			req.Body = http.MaxBytesReader(w, req.Body, 64*1024)
 			if err := json.NewDecoder(req.Body).Decode(&in); err != nil {
 				domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid JSON", nil))
 				return
@@ -1007,6 +1009,7 @@ func (r *Router) registerExtendedRoutes() {
 				DisplayName string `json:"displayName"`
 				Active      *bool  `json:"active"`
 			}
+			req.Body = http.MaxBytesReader(w, req.Body, 64*1024)
 			if err := json.NewDecoder(req.Body).Decode(&in); err != nil {
 				domain.WriteError(w, "", domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid SCIM JSON", nil))
 				return
@@ -1057,6 +1060,7 @@ func (r *Router) registerExtendedRoutes() {
 				DisplayName *string `json:"displayName"`
 				Active      *bool   `json:"active"`
 			}
+			req.Body = http.MaxBytesReader(w, req.Body, 64*1024)
 			if err := json.NewDecoder(req.Body).Decode(&in); err != nil {
 				domain.WriteError(w, "", domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid SCIM JSON", nil))
 				return

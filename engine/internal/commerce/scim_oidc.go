@@ -83,6 +83,13 @@ func (s *Service) GetSCIMUser(ctx context.Context, tenantID, userID uuid.UUID) (
 
 // PatchSCIMUser updates displayName and/or active status and bumps authorization_epoch when deactivated.
 func (s *Service) PatchSCIMUser(ctx context.Context, tenantID, userID uuid.UUID, displayName *string, active *bool) (*SCIMUser, error) {
+	if displayName != nil {
+		trimmed := strings.TrimSpace(*displayName)
+		if len(trimmed) > scimDisplayNameMaxBytes {
+			return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "displayName must be at most 256 bytes", nil)
+		}
+		displayName = &trimmed
+	}
 	if _, err := s.GetSCIMUser(ctx, tenantID, userID); err != nil {
 		return nil, err
 	}

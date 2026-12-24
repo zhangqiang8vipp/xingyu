@@ -30,6 +30,12 @@ func (s *Service) LoginPassword(ctx context.Context, email, password, userAgent,
 	if email == "" || password == "" {
 		return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "email and password are required", nil)
 	}
+	if len(email) > authEmailMaxBytes {
+		return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "email must be at most 254 bytes", nil)
+	}
+	if len(password) > authPasswordMaxBytes {
+		return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "password must be at most 1024 bytes", nil)
+	}
 	var principalID, tenantID uuid.UUID
 	var handle, displayName, secretHash, status string
 	err := s.adminPool.QueryRow(ctx, `
@@ -96,6 +102,10 @@ func buildUserPrincipalContext(tenantID, principalID uuid.UUID, role string) *do
 // Uses a bounded 15s in-memory cache (keyed by SHA-256 hash, evicted immediately on logout) and throttled
 // async last_seen_at writes so parallel Studio requests never contend on auth_sessions row locks.
 func (s *Service) AuthenticateSession(ctx context.Context, sessionToken string) (*domain.PrincipalContext, error) {
+	sessionToken = strings.TrimSpace(sessionToken)
+	if sessionToken == "" || len(sessionToken) > authTokenMaxBytes {
+		return nil, domain.NewError(http.StatusUnauthorized, domain.ErrUnauthorized, "session invalid or expired", nil)
+	}
 	hash := security.SHA256Hex(sessionToken)
 	now := time.Now()
 
@@ -194,8 +204,11 @@ func (s *Service) LogoutSession(ctx context.Context, sessionToken string) error 
 func (s *Service) ResetPassword(ctx context.Context, token, password string) error {
 	token = strings.TrimSpace(token)
 	// Admin-issued reset tokens must be long random strings; reject trivially guessable 6-digit codes.
-	if len(token) < 16 {
+	if len(token) < 16 || len(token) > 512 {
 		return domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "重置码无效或已过期", nil)
+	}
+	if len(password) > authPasswordMaxBytes {
+		return domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "password must be at most 1024 bytes", nil)
 	}
 	tx, err := s.adminPool.Begin(ctx)
 	if err != nil {
