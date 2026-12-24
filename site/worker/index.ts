@@ -118,7 +118,7 @@ async function handleDirectEngineProxy(request: Request, url: URL, env: Env, ctx
 
   const isSSEEventsEndpoint = targetPath === "/api/v1/events/stream";
   const fwdHeaders = new Headers();
-  for (const h of ["content-type", "accept", "accept-encoding", "cookie", "authorization", "mcp-session-id", "mcp-protocol-version", "mcp-method", "last-event-id"]) {
+  for (const h of ["content-type", "accept", "accept-encoding", "cookie", "authorization", "mcp-session-id", "mcp-protocol-version", "mcp-method", "last-event-id", "traceparent"]) {
     const val = request.headers.get(h);
     if (val) fwdHeaders.set(h, val);
   }
@@ -148,7 +148,7 @@ async function handleDirectEngineProxy(request: Request, url: URL, env: Env, ctx
       signal: isStreamRequest ? undefined : AbortSignal.timeout(20_000),
     });
     const outHeaders = new Headers();
-    for (const h of ["content-type", "content-disposition", "content-encoding", "vary", "etag", "last-modified"]) {
+    for (const h of ["content-type", "content-disposition", "content-encoding", "vary", "etag", "last-modified", "traceparent"]) {
       const val = upstream.headers.get(h);
       if (val) outHeaders.set(h, val);
     }

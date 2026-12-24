@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """
 XINGYU worktree helpers (xingyu_worktree.py):
-1) Parse optional <repo>/xingyu.yaml (shared_dirs / shared_files / copy_files) with zero external deps.
+1) Parse optional <repo>/xingyu.json (preferred standard format) or <repo>/xingyu.yaml fallback
+   (shared_dirs / shared_files / copy_files) with zero external deps.
 2) Share dependency directories (Windows junction / POSIX symlink) and config files into new worktrees.
 3) Safely clean up finished worktrees + branches (unlink shared links FIRST so real repo targets are never deleted,
    refuse dirty worktrees or unmerged branches unless force=True).
@@ -73,11 +74,33 @@ def parse_xingyu_yaml(text: str) -> dict[str, list[str]]:
     return cfg
 
 
+def parse_xingyu_json(text: str) -> dict[str, list[str]]:
+    """Parse xingyu.json supporting only validated relative path lists for known keys."""
+    cfg: dict[str, list[str]] = {k: [] for k in SUPPORTED_LIST_KEYS}
+    raw = json.loads(text or "{}")
+    if not isinstance(raw, dict):
+        return cfg
+    for key in SUPPORTED_LIST_KEYS:
+        val = raw.get(key)
+        if not isinstance(val, list):
+            continue
+        for item in val:
+            if not isinstance(item, str):
+                continue
+            rel = _validate_rel_path(item)
+            if rel and rel not in cfg[key]:
+                cfg[key].append(rel)
+    return cfg
+
+
 def load_xingyu_config(repo_dir: Path) -> dict[str, list[str]]:
-    cfg_path = repo_dir / "xingyu.yaml"
-    if not cfg_path.is_file():
-        return {k: [] for k in SUPPORTED_LIST_KEYS}
-    return parse_xingyu_yaml(cfg_path.read_text(encoding="utf-8"))
+    json_path = repo_dir / "xingyu.json"
+    if json_path.is_file():
+        return parse_xingyu_json(json_path.read_text(encoding="utf-8"))
+    yaml_path = repo_dir / "xingyu.yaml"
+    if yaml_path.is_file():
+        return parse_xingyu_yaml(yaml_path.read_text(encoding="utf-8"))
+    return {k: [] for k in SUPPORTED_LIST_KEYS}
 
 
 def _resolve_within(root: Path, rel: str) -> Path | None:

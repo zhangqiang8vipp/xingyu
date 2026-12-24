@@ -34,6 +34,33 @@ class TestXingyuWorktree(unittest.TestCase):
         self.assertEqual(cfg["shared_files"], [".env.local"])
         self.assertEqual(cfg["copy_files"], ["config.local.json"])
 
+    def test_json_config_precedence_and_validation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            (repo / "xingyu.yaml").write_text(
+                "shared_dirs:\n  - from_yaml\ncopy_files:\n  - yaml.env\n",
+                encoding="utf-8",
+            )
+            (repo / "xingyu.json").write_text(
+                '{\n'
+                '  "shared_dirs": ["site/node_modules", "../escape", "/abs", "C:\\\\win", 123, "site/node_modules"],\n'
+                '  "shared_files": [".env.local"],\n'
+                '  "copy_files": "not-a-list",\n'
+                '  "unknown": ["ignored"]\n'
+                '}\n',
+                encoding="utf-8",
+            )
+            cfg = wt.load_xingyu_config(repo)
+            self.assertEqual(cfg["shared_dirs"], ["site/node_modules"])
+            self.assertEqual(cfg["shared_files"], [".env.local"])
+            self.assertEqual(cfg["copy_files"], [])
+
+            # Fallback to xingyu.yaml when xingyu.json is absent.
+            (repo / "xingyu.json").unlink()
+            fallback = wt.load_xingyu_config(repo)
+            self.assertEqual(fallback["shared_dirs"], ["from_yaml"])
+            self.assertEqual(fallback["copy_files"], ["yaml.env"])
+
     def test_share_links_and_safe_cleanup_preserves_target(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

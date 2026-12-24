@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -166,6 +167,18 @@ func (r *Router) registerExtendedRoutes() {
 			r.metrics.ActiveSSEStreams.Add(1)
 			defer r.metrics.ActiveSSEStreams.Add(-1)
 
+			// Parse standard Last-Event-ID header (or ?last_event_id= fallback) for lossless reconnect replay.
+			var lastEventID uint64
+			rawLastID := strings.TrimSpace(req.Header.Get("Last-Event-ID"))
+			if rawLastID == "" {
+				rawLastID = strings.TrimSpace(req.URL.Query().Get("last_event_id"))
+			}
+			if rawLastID != "" {
+				if parsedID, perr := strconv.ParseUint(rawLastID, 10, 64); perr == nil {
+					lastEventID = parsedID
+				}
+			}
+
 			connPayload, _ := json.Marshal(map[string]string{
 				"tenant_id": pc.TenantID.String(),
 				"actor_id":  pc.ActorID.String(),
@@ -174,6 +187,37 @@ func (r *Router) registerExtendedRoutes() {
 			})
 			fmt.Fprintf(w, "event: connected\ndata: %s\n\n", connPayload)
 			flusher.Flush()
+
+			writeSSEFrame := func(raw []byte) {
+				var meta struct {
+					ID uint64 `json:"id"`
+				}
+				_ = json.Unmarshal(raw, &meta)
+				if meta.ID > 0 {
+					fmt.Fprintf(w, "id: %d\nevent: message\ndata: %s\n\n", meta.ID, string(raw))
+				} else {
+					fmt.Fprintf(w, "event: message\ndata: %s\n\n", string(raw))
+				}
+			}
+
+			// Track highest replayed ID to avoid duplicating frames that raced with live subscribe.
+			var maxSentID uint64
+			if lastEventID > 0 {
+				for _, raw := range r.svc.SSE.ReplayScoped(pc.TenantID, pc.EffectiveUserID(), lastEventID) {
+					if !sseEventMatchesFilter(raw, roomFilter, agentFilter) {
+						continue
+					}
+					var meta struct {
+						ID uint64 `json:"id"`
+					}
+					_ = json.Unmarshal(raw, &meta)
+					if meta.ID > maxSentID {
+						maxSentID = meta.ID
+					}
+					writeSSEFrame(raw)
+				}
+				flusher.Flush()
+			}
 
 			ticker := time.NewTicker(25 * time.Second)
 			defer ticker.Stop()
@@ -188,10 +232,19 @@ func (r *Router) registerExtendedRoutes() {
 					if !open {
 						return
 					}
+					if maxSentID > 0 {
+						var meta struct {
+							ID uint64 `json:"id"`
+						}
+						_ = json.Unmarshal(msg, &meta)
+						if meta.ID > 0 && meta.ID <= maxSentID {
+							continue
+						}
+					}
 					if !sseEventMatchesFilter(msg, roomFilter, agentFilter) {
 						continue
 					}
-					fmt.Fprintf(w, "event: message\ndata: %s\n\n", string(msg))
+					writeSSEFrame(msg)
 					flusher.Flush()
 				}
 			}

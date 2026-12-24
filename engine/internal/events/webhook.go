@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"fmt"
 	"io"
@@ -109,6 +110,29 @@ func ComputeHMACSignature(secret, timestamp string, body []byte) string {
 	return "sha256=" + hex.EncodeToString(mac.Sum(nil))
 }
 
+// ComputeStandardWebhookSignature returns "v1,<base64>" per the Standard Webhooks spec:
+// HMAC-SHA256(secret, "<webhook-id>.<webhook-timestamp>.<body>").
+func ComputeStandardWebhookSignature(secret, msgID, timestamp string, body []byte) string {
+	mac := hmac.New(sha256.New, []byte(secret))
+	mac.Write([]byte(msgID))
+	mac.Write([]byte("."))
+	mac.Write([]byte(timestamp))
+	mac.Write([]byte("."))
+	mac.Write(body)
+	return "v1," + base64.StdEncoding.EncodeToString(mac.Sum(nil))
+}
+
+// setWebhookSignatureHeaders attaches both Standard Webhooks headers and legacy X-XingYu-* headers.
+func setWebhookSignatureHeaders(req *http.Request, eventID, eventType, secret, ts string, body []byte) {
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-XingYu-Event", eventType)
+	req.Header.Set("X-XingYu-Timestamp", ts)
+	req.Header.Set("X-XingYu-Signature", ComputeHMACSignature(secret, ts, body))
+	req.Header.Set("webhook-id", eventID)
+	req.Header.Set("webhook-timestamp", ts)
+	req.Header.Set("webhook-signature", ComputeStandardWebhookSignature(secret, eventID, ts, body))
+}
+
 // DeliverEvent fans out an Outbox event to all matching enabled webhooks for that tenant.
 func (w *WebhookService) DeliverEvent(ctx context.Context, env domain.EventEnvelope) error {
 	if w == nil || w.workerPool == nil {
@@ -152,15 +176,11 @@ func (w *WebhookService) DeliverEvent(ctx context.Context, env domain.EventEnvel
 		if merr != nil {
 			continue
 		}
-		sig := ComputeHMACSignature(h.secret, ts, body)
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, h.url, bytes.NewReader(body))
 		if err != nil {
 			continue
 		}
-		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("X-XingYu-Event", env.EventType)
-		req.Header.Set("X-XingYu-Timestamp", ts)
-		req.Header.Set("X-XingYu-Signature", sig)
+		setWebhookSignatureHeaders(req, env.EventID.String(), env.EventType, h.secret, ts, body)
 
 		resp, callErr := w.httpClient.Do(req)
 		status := "succeeded"

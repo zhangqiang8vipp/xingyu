@@ -107,3 +107,37 @@ func TestSSEHubUnsubscribeStopsDelivery(t *testing.T) {
 		t.Fatalf("expected channel to be closed")
 	}
 }
+
+func TestSSEHubReplayScopedRespectsLastEventIDAndRecipients(t *testing.T) {
+	hub := NewSSEHub()
+	tenant := uuid.New()
+	member := uuid.New()
+	other := uuid.New()
+
+	hub.Broadcast(tenant, "war_room.message", map[string]any{"n": 1})
+	hub.BroadcastScoped(tenant, "conversation.message", map[string]any{"n": 2}, map[uuid.UUID]struct{}{member: {}})
+	hub.Broadcast(tenant, "war_room.message", map[string]any{"n": 3})
+
+	// Member replaying after event 1 receives both event 2 (private) and event 3 (public).
+	mReplay := hub.ReplayScoped(tenant, member, 1)
+	if len(mReplay) != 2 {
+		t.Fatalf("member replay len = %d, want 2", len(mReplay))
+	}
+	var e2, e3 map[string]any
+	_ = json.Unmarshal(mReplay[0], &e2)
+	_ = json.Unmarshal(mReplay[1], &e3)
+	if uint64(e2["id"].(float64)) != 2 || uint64(e3["id"].(float64)) != 3 {
+		t.Fatalf("unexpected replay ids: %v, %v", e2["id"], e3["id"])
+	}
+
+	// Non-member replaying after event 1 MUST NOT receive private event 2.
+	oReplay := hub.ReplayScoped(tenant, other, 1)
+	if len(oReplay) != 1 {
+		t.Fatalf("other replay len = %d, want 1", len(oReplay))
+	}
+	var only map[string]any
+	_ = json.Unmarshal(oReplay[0], &only)
+	if uint64(only["id"].(float64)) != 3 {
+		t.Fatalf("other received id=%v, want 3", only["id"])
+	}
+}

@@ -44,10 +44,7 @@ func sendWebhookPing(ctx context.Context, client *http.Client, targetURL, secret
 	if err != nil {
 		return nil, "", err
 	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("X-XingYu-Event", env.EventType)
-	req.Header.Set("X-XingYu-Timestamp", ts)
-	req.Header.Set("X-XingYu-Signature", ComputeHMACSignature(secret, ts, body))
+	setWebhookSignatureHeaders(req, env.EventID.String(), env.EventType, secret, ts, body)
 	if client == nil {
 		client = http.DefaultClient
 	}

@@ -270,17 +270,29 @@ type sseSubscriber struct {
 	principal uuid.UUID
 }
 
+const sseHistoryLimit = 256
+
+type sseHistoryEntry struct {
+	id         uint64
+	recipients map[uuid.UUID]struct{}
+	msg        []byte
+}
+
 // SSEHub fans out lightweight real-time notifications and presence updates per tenant.
 type SSEHub struct {
 	mu       sync.RWMutex
 	subs     map[uuid.UUID]map[*sseSubscriber]struct{}
 	presence map[uuid.UUID]map[uuid.UUID]PresenceEntry // doc_id -> principal_id -> entry
+	seq      map[uuid.UUID]uint64
+	history  map[uuid.UUID][]sseHistoryEntry
 }
 
 func NewSSEHub() *SSEHub {
 	return &SSEHub{
 		subs:     make(map[uuid.UUID]map[*sseSubscriber]struct{}),
 		presence: make(map[uuid.UUID]map[uuid.UUID]PresenceEntry),
+		seq:      make(map[uuid.UUID]uint64),
+		history:  make(map[uuid.UUID][]sseHistoryEntry),
 	}
 }
 
@@ -321,13 +333,29 @@ func (h *SSEHub) Broadcast(tenantID uuid.UUID, eventType string, payload any) {
 // BroadcastScoped fans an event out to the given principal IDs (plus unscoped subscribers).
 // A nil recipients map means tenant-wide delivery. Scoped subscribers whose principal is not
 // listed are skipped, so member-only events (DMs, groups) stay private to their members.
+// Each event carries a monotonic per-tenant id so reconnecting clients can resume via Last-Event-ID.
 func (h *SSEHub) BroadcastScoped(tenantID uuid.UUID, eventType string, payload any, recipients map[uuid.UUID]struct{}) {
-	msg, err := json.Marshal(map[string]any{"event": eventType, "data": payload, "ts": time.Now().UTC()})
+	h.mu.Lock()
+	h.seq[tenantID]++
+	eventID := h.seq[tenantID]
+	msg, err := json.Marshal(map[string]any{"id": eventID, "event": eventType, "data": payload, "ts": time.Now().UTC()})
 	if err != nil {
+		h.seq[tenantID]--
+		h.mu.Unlock()
 		return
 	}
-	h.mu.RLock()
-	defer h.mu.RUnlock()
+	var recCopy map[uuid.UUID]struct{}
+	if recipients != nil {
+		recCopy = make(map[uuid.UUID]struct{}, len(recipients))
+		for k := range recipients {
+			recCopy[k] = struct{}{}
+		}
+	}
+	hist := append(h.history[tenantID], sseHistoryEntry{id: eventID, recipients: recCopy, msg: msg})
+	if len(hist) > sseHistoryLimit {
+		hist = append([]sseHistoryEntry(nil), hist[len(hist)-sseHistoryLimit:]...)
+	}
+	h.history[tenantID] = hist
 	for sub := range h.subs[tenantID] {
 		if recipients != nil && sub.principal != uuid.Nil {
 			if _, ok := recipients[sub.principal]; !ok {
@@ -339,6 +367,34 @@ func (h *SSEHub) BroadcastScoped(tenantID uuid.UUID, eventType string, payload a
 		default:
 		}
 	}
+	h.mu.Unlock()
+}
+
+// ReplayScoped returns buffered events strictly newer than afterID visible to principalID.
+// Scoped private events are filtered by the exact same recipient rule as live BroadcastScoped.
+func (h *SSEHub) ReplayScoped(tenantID, principalID uuid.UUID, afterID uint64) [][]byte {
+	if h == nil || afterID == 0 {
+		return nil
+	}
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	hist := h.history[tenantID]
+	if len(hist) == 0 {
+		return nil
+	}
+	out := make([][]byte, 0)
+	for _, entry := range hist {
+		if entry.id <= afterID {
+			continue
+		}
+		if entry.recipients != nil && principalID != uuid.Nil {
+			if _, ok := entry.recipients[principalID]; !ok {
+				continue
+			}
+		}
+		out = append(out, entry.msg)
+	}
+	return out
 }
 
 func (h *SSEHub) Heartbeat(tenantID, docID, principalID uuid.UUID, displayName, mode string) []PresenceEntry {

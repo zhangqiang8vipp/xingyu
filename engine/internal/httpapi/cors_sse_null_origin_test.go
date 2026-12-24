@@ -34,8 +34,8 @@ func TestCORSSSENullOriginScopedWithoutCredentials(t *testing.T) {
 	if got := recOpt.Header().Get("Access-Control-Allow-Methods"); got != "GET, OPTIONS" {
 		t.Fatalf("ACAM = %q, want GET, OPTIONS", got)
 	}
-	if got := recOpt.Header().Get("Access-Control-Allow-Headers"); got != "Accept, Authorization, Cache-Control" {
-		t.Fatalf("ACAH = %q, want Accept, Authorization, Cache-Control", got)
+	if got := recOpt.Header().Get("Access-Control-Allow-Headers"); got != "Accept, Authorization, Cache-Control, Last-Event-ID, traceparent" {
+		t.Fatalf("ACAH = %q, want Accept, Authorization, Cache-Control, Last-Event-ID, traceparent", got)
 	}
 	if got := recOpt.Header().Get("Vary"); got != "Origin" {
 		t.Fatalf("Vary = %q, want Origin", got)

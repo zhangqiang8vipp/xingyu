@@ -431,8 +431,8 @@ func (r *Router) applyCORS(w http.ResponseWriter, req *http.Request) bool {
 		w.Header().Set("Vary", "Origin")
 		w.Header().Set("Access-Control-Allow-Credentials", "true")
 		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
-		w.Header().Set("Access-Control-Allow-Headers", "Accept, Authorization, Cache-Control, Content-Type, X-Request-ID, Mcp-Method, MCP-Protocol-Version, Idempotency-Key")
-		w.Header().Set("Access-Control-Expose-Headers", "X-Request-ID, Retry-After, MCP-Protocol-Version")
+		w.Header().Set("Access-Control-Allow-Headers", "Accept, Authorization, Cache-Control, Content-Type, Last-Event-ID, traceparent, X-Request-ID, Mcp-Method, MCP-Protocol-Version, Idempotency-Key")
+		w.Header().Set("Access-Control-Expose-Headers", "X-Request-ID, Retry-After, MCP-Protocol-Version, traceparent")
 		w.Header().Set("Access-Control-Max-Age", "600")
 	} else if (req.URL.Path == "/api/v1/events/stream" || req.URL.Path == "/api/v1/war-room/rooms") &&
 		(req.Method == http.MethodGet || req.Method == http.MethodOptions) &&
@@ -442,7 +442,8 @@ func (r *Router) applyCORS(w http.ResponseWriter, req *http.Request) bool {
 		w.Header().Set("Access-Control-Allow-Origin", "null")
 		w.Header().Set("Vary", "Origin")
 		w.Header().Set("Access-Control-Allow-Methods", "GET, OPTIONS")
-		w.Header().Set("Access-Control-Allow-Headers", "Accept, Authorization, Cache-Control")
+		w.Header().Set("Access-Control-Allow-Headers", "Accept, Authorization, Cache-Control, Last-Event-ID, traceparent")
+		w.Header().Set("Access-Control-Expose-Headers", "traceparent")
 		w.Header().Set("Access-Control-Max-Age", "600")
 	}
 	if req.Method == http.MethodOptions {

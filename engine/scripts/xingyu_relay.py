@@ -27,6 +27,7 @@ import json
 import hashlib
 import os
 import re
+import secrets
 import shutil
 import socket
 import subprocess
@@ -1108,6 +1109,11 @@ def refresh_probe_cache(
     return probe_cache
 
 
+def new_traceparent() -> str:
+    """Generate a W3C Trace Context traceparent header (version 00, sampled flag 01)."""
+    return f"00-{secrets.token_hex(16)}-{secrets.token_hex(8)}-01"
+
+
 def send_heartbeat(
     mcp_url: str,
     pat: str,
@@ -1138,7 +1144,12 @@ def send_heartbeat(
     req = urllib.request.Request(
         hb_url,
         data=json.dumps(payload).encode("utf-8"),
-        headers={"Authorization": f"Bearer {pat}", "Content-Type": "application/json", "User-Agent": UA},
+        headers={
+            "Authorization": f"Bearer {pat}",
+            "Content-Type": "application/json",
+            "User-Agent": UA,
+            "traceparent": new_traceparent(),
+        },
         method="POST",
     )
     with urllib.request.urlopen(req, timeout=10) as resp:
@@ -1171,7 +1182,12 @@ def mcp_call(url: str, pat: str, tool_name: str, arguments: dict, max_attempts: 
         req = urllib.request.Request(
             url,
             data=body,
-            headers={"Authorization": f"Bearer {pat}", "Content-Type": "application/json", "User-Agent": UA},
+            headers={
+                "Authorization": f"Bearer {pat}",
+                "Content-Type": "application/json",
+                "User-Agent": UA,
+                "traceparent": new_traceparent(),
+            },
             method="POST",
         )
         try:
@@ -1843,6 +1859,7 @@ def fetch_active_rooms(mcp_url: str, pat: str, limit: int = 50) -> list[dict]:
             "Authorization": f"Bearer {pat}",
             "Accept": "application/json",
             "User-Agent": UA,
+            "traceparent": new_traceparent(),
         },
         method="GET",
     )
@@ -1966,6 +1983,7 @@ def relay_poll(url: str, pat: str, node_id: str, rooms: list[str], agents: list[
             "Authorization": f"Bearer {pat}",
             "Content-Type": "application/json",
             "User-Agent": UA,
+            "traceparent": new_traceparent(),
         },
         method="POST",
     )
@@ -1988,25 +2006,38 @@ def start_sse_wakeup_listener(
 
     def _run() -> None:
         backoff = 2.0
+        last_event_id = ""
         while not stop_event.is_set():
             try:
-                req = urllib.request.Request(
-                    sse_url,
-                    headers={
-                        "Authorization": f"Bearer {pat}",
-                        "Accept": "text/event-stream",
-                        "Cache-Control": "no-cache",
-                        "User-Agent": UA,
-                    },
-                )
+                headers = {
+                    "Authorization": f"Bearer {pat}",
+                    "Accept": "text/event-stream",
+                    "Cache-Control": "no-cache",
+                    "User-Agent": UA,
+                    "traceparent": new_traceparent(),
+                }
+                if last_event_id:
+                    headers["Last-Event-ID"] = last_event_id
+                req = urllib.request.Request(sse_url, headers=headers)
                 with urllib.request.urlopen(req, timeout=65) as resp:
                     status_box["sse_connected"] = True
                     backoff = 2.0
+                    pending_id: str | None = None
                     for raw_line in resp:
                         if stop_event.is_set():
                             break
-                        line = raw_line.decode("utf-8", "replace").strip()
-                        if line.startswith("data:") or line.startswith("event:"):
+                        line = raw_line.decode("utf-8", "replace").rstrip("\r\n")
+                        if line == "":
+                            if pending_id is not None:
+                                last_event_id = pending_id
+                                pending_id = None
+                            continue
+                        stripped = line.strip()
+                        if stripped.startswith("id:"):
+                            cand = stripped[3:].strip()
+                            if "\x00" not in cand:
+                                pending_id = cand
+                        elif stripped.startswith("data:") or stripped.startswith("event:"):
                             wake_event.set()
             except Exception:
                 status_box["sse_connected"] = False

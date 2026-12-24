@@ -138,6 +138,7 @@ func isInternalMetricsRequest(req *http.Request) bool {
 
 func (r *Router) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	reqID := domain.NewID().String()
+	tc := applyTraceContext(w, req)
 	w.Header().Set("X-Request-ID", reqID)
 	applySecurityHeaders(w)
 	if r.applyCORS(w, req) {
@@ -163,7 +164,7 @@ func (r *Router) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	dur := time.Since(start)
 	r.metrics.ObserveHTTP(sw.status, dur)
 	r.metrics.ObserveRoute(req.Method, req.Pattern, sw.status, dur)
-	slog.Info("http", "method", req.Method, "path", req.URL.Path, "status", sw.status, "ms", dur.Milliseconds(), "req_id", reqID)
+	slog.Info("http", "method", req.Method, "path", req.URL.Path, "status", sw.status, "ms", dur.Milliseconds(), "req_id", reqID, "trace_id", tc.TraceID)
 }
 
 func (r *Router) authenticate(req *http.Request) (*domain.PrincipalContext, error) {
@@ -254,6 +255,14 @@ func (r *Router) registerRoutes() {
 	r.mux.HandleFunc("GET /.well-known/openid-configuration", func(w http.ResponseWriter, req *http.Request) {
 		domain.WriteJSON(w, http.StatusOK, r.svc.OAuth.AuthorizationServerMetadata())
 	})
+	// A2A (Agent2Agent Protocol) discovery Agent Card & JSON-RPC 2.0 adapter
+	r.mux.HandleFunc("GET /.well-known/agent-card.json", func(w http.ResponseWriter, req *http.Request) {
+		domain.WriteJSON(w, http.StatusOK, r.a2aAgentCard())
+	})
+	r.mux.HandleFunc("GET /.well-known/agent.json", func(w http.ResponseWriter, req *http.Request) {
+		domain.WriteJSON(w, http.StatusOK, r.a2aAgentCard())
+	})
+	r.mux.HandleFunc("POST /a2a", r.withAuth(r.handleA2A))
 	r.mux.HandleFunc("POST /oauth/token", func(w http.ResponseWriter, req *http.Request) {
 		if !r.oauthLimiter.Allow("token:" + req.RemoteAddr) {
 			w.Header().Set("Retry-After", "60")

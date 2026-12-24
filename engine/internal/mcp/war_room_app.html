@@ -194,6 +194,8 @@
       let running = false;
       let reconnectTimer = null;
       let reconnectDelay = 2000;
+      let lastEventId = "";
+      let lastStreamTarget = "";
       let rpcSeq = 1;
       let hostReady = false;
       let hostSupportsMessage = false;
@@ -590,16 +592,24 @@
           stopStream(String(err.message || err), "err");
           return;
         }
+        if (lastStreamTarget && lastStreamTarget !== target) {
+          lastEventId = "";
+        }
+        lastStreamTarget = target;
         abortCtrl = new AbortController();
         setPill(statusPill, "连接中…", "warn");
         try {
+          const reqHeaders = {
+            "Authorization": "Bearer " + pat,
+            "Accept": "text/event-stream",
+            "Cache-Control": "no-cache"
+          };
+          if (lastEventId) {
+            reqHeaders["Last-Event-ID"] = lastEventId;
+          }
           const resp = await fetch(target, {
             method: "GET",
-            headers: {
-              "Authorization": "Bearer " + pat,
-              "Accept": "text/event-stream",
-              "Cache-Control": "no-cache"
-            },
+            headers: reqHeaders,
             signal: abortCtrl.signal
           });
           if (!resp.ok || !resp.body) {
@@ -612,6 +622,7 @@
           const decoder = new TextDecoder("utf-8");
           let buf = "";
           let curEvent = "message";
+          let pendingId = null;
           let dataLines = [];
           while (running) {
             const { value, done } = await reader.read();
@@ -622,11 +633,18 @@
               const line = buf.slice(0, nl).replace(/\r$/, "");
               buf = buf.slice(nl + 1);
               if (line === "") {
+                if (pendingId !== null) {
+                  lastEventId = pendingId;
+                  pendingId = null;
+                }
                 if (dataLines.length && curEvent === "message") {
                   handleSSEEvent(dataLines.join("\n"));
                 }
                 curEvent = "message";
                 dataLines = [];
+              } else if (line.startsWith("id:")) {
+                const rawId = line.slice(3).trimStart();
+                if (!rawId.includes("\0")) pendingId = rawId;
               } else if (line.startsWith("event:")) {
                 curEvent = line.slice(6).trim();
               } else if (line.startsWith("data:")) {
