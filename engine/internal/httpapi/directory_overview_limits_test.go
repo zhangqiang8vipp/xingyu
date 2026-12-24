@@ -84,7 +84,7 @@ func TestDirectoryOverviewLimitsWireGuard(t *testing.T) {
 		{"AND contact_principal_id = ANY($3::uuid[])", 1},
 		{", pc.TenantID, me, humanIDs)", 1},
 		{"len(humanIDs) > 0", 1},
-		{"r.loadHumanPresence(req.Context(), tx, pc.TenantID)", 1}, // listContacts only
+		{"r.loadHumanPresence(req.Context(), tx, pc.TenantID)", 0}, // listContacts now uses loadHumanPresenceFor on page ids only
 	} {
 		if got := strings.Count(text, check.needle); got != check.want {
 			t.Errorf("contacts.go count(%q) = %d, want %d", check.needle, got, check.want)

@@ -501,128 +501,93 @@ func (r *Router) listContacts(w http.ResponseWriter, req *http.Request, pc *doma
 	if !r.tenantReadOK(w, pc, "knowledge:read") {
 		return
 	}
+	query, err := parseContactListQuery(req.URL.Query())
+	if err != nil {
+		domain.WriteError(w, pc.RequestID, err)
+		return
+	}
+	if r.svc.AppPool == nil {
+		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusServiceUnavailable, domain.ErrInternal, "db unavailable", nil))
+		return
+	}
 	me := pc.EffectiveUserID()
-	friends := make([]contactRow, 0)
-	incoming := make([]contactRow, 0)
-	outgoing := make([]contactRow, 0)
-	devices := make([]contactRow, 0)
-	starred := 0
-
-	err := r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
-		agents, relays, _, _, err := r.loadMergedAgentsAndRelays(req.Context(), tx, pc, agentLoadLimits{})
-		if err != nil {
-			return err
-		}
-		agentsByOwner := map[string][]contactAgentSummary{}
-		for _, a := range agents {
-			if a.OwnerPrincipalID != "" {
-				k := strings.ToLower(a.OwnerPrincipalID)
-				agentsByOwner[k] = append(agentsByOwner[k], toAgentSummary(a))
-			}
-		}
-		relayByNode := map[string]directoryRelayOverview{}
-		for _, rel := range relays {
-			relayByNode[strings.ToLower(rel.NodeID)] = rel
-		}
-		presence, err := r.loadHumanPresence(req.Context(), tx, pc.TenantID)
-		if err != nil {
-			return err
-		}
-
-		rows, err := tx.Query(req.Context(), `
-			SELECT c.id, c.kind, c.status, COALESCE(c.contact_principal_id::text, ''),
-			       COALESCE(p.display_name, ''), COALESCE(p.handle, ''), COALESCE(p.email, ''),
-			       c.peer_node_id, c.peer_address, c.alias, c.note, c.starred, c.tags,
-			       c.created_at, c.updated_at
-			FROM user_contacts c
-			LEFT JOIN principals p ON p.id = c.contact_principal_id
-			WHERE c.tenant_id = $1 AND c.owner_principal_id = $2
-			ORDER BY c.starred DESC, c.updated_at DESC
-		`, pc.TenantID, me)
-		if err != nil {
-			if isUndefinedTableErr(err) {
-				return nil
-			}
-			return err
-		}
-		defer rows.Close()
-		for rows.Next() {
-			var cr contactRow
-			var createdAt, updatedAt time.Time
-			if err := rows.Scan(&cr.ID, &cr.Kind, &cr.Status, &cr.ContactPrincipalID,
-				&cr.DisplayName, &cr.Handle, &cr.Email,
-				&cr.PeerNodeID, &cr.PeerAddress, &cr.Alias, &cr.Note, &cr.Starred, &cr.Tags,
-				&createdAt, &updatedAt); err != nil {
+	var (
+		pages           []*contactListPage
+		pageBySection   = map[string]*contactListPage{}
+		agentsTruncated bool
+		relaysTruncated bool
+	)
+	err = r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
+		section := query.section
+		if section != "" {
+			p, err := r.queryContactSection(req.Context(), tx, pc.TenantID, me, section, query.limit, query.cursor)
+			if err != nil {
 				return err
 			}
-			cr.CreatedAt = createdAt.UTC().Format(time.RFC3339)
-			cr.UpdatedAt = updatedAt.UTC().Format(time.RFC3339)
-			cr.Agents = []contactAgentSummary{}
-			if cr.Kind == "device" {
-				if cr.DisplayName == "" {
-					cr.DisplayName = cr.Alias
+			pageBySection[section] = &p
+			pages = append(pages, &p)
+		} else {
+			// Legacy aggregate mode: every section keeps its full response key
+			// but is capped at contactListMaxLimit rows; counts come from SQL.
+			for _, sec := range contactListSections {
+				p, err := r.queryContactSection(req.Context(), tx, pc.TenantID, me, sec, contactListMaxLimit, nil)
+				if err != nil {
+					return err
 				}
-				if cr.DisplayName == "" {
-					cr.DisplayName = cr.PeerNodeID
-				}
-				if rel, ok := relayByNode[strings.ToLower(cr.PeerNodeID)]; ok {
-					cr.Online = rel.Online
-					cr.LastSeenAt = rel.LastSeenAt
-					if len(rel.Rooms) > 0 {
-						cr.LastRoom = rel.Rooms[0]
-					}
-					for _, h := range rel.Agents {
-						cr.Agents = append(cr.Agents, contactAgentSummary{Handle: h, DisplayName: h, RuntimeKind: "relay", Online: rel.Online, Nodes: []string{rel.NodeID}, Scope: "org"})
-					}
-				}
-				devices = append(devices, cr)
-				continue
-			}
-			if cr.DisplayName == "" {
-				cr.DisplayName = cr.Handle
-			}
-			pk := strings.ToLower(cr.ContactPrincipalID)
-			if pr, ok := presence[pk]; ok {
-				cr.Online = pr.online
-				cr.LastRoom = pr.room
-				cr.LastSeenAt = pr.seenAt
-			}
-			if ags, ok := agentsByOwner[pk]; ok {
-				cr.Agents = ags
-			}
-			switch cr.Status {
-			case "pending_incoming":
-				incoming = append(incoming, cr)
-			case "pending_outgoing":
-				outgoing = append(outgoing, cr)
-			case "accepted":
-				if cr.Starred {
-					starred++
-				}
-				friends = append(friends, cr)
+				pageBySection[sec] = &p
+				pages = append(pages, &p)
 			}
 		}
-		return rows.Err()
+		enr, aTrunc, rTrunc, err := r.buildContactEnricher(req.Context(), tx, pc, pages)
+		if err != nil {
+			return err
+		}
+		agentsTruncated, relaysTruncated = aTrunc, rTrunc
+		applyContactEnrichment(pages, enr)
+		return nil
 	})
 	if err != nil {
 		domain.WriteError(w, pc.RequestID, err)
 		return
 	}
+	if query.section != "" {
+		p := pageBySection[query.section]
+		domain.WriteJSON(w, http.StatusOK, map[string]any{
+			"data":             p.rows,
+			"total":            p.total,
+			"has_more":         p.hasMore,
+			"next_cursor":      p.nextCursor,
+			"agents_truncated": agentsTruncated,
+			"relays_truncated": relaysTruncated,
+		})
+		return
+	}
+	friends := pageBySection[contactSectionFriends]
+	incoming := pageBySection[contactSectionIncoming]
+	outgoing := pageBySection[contactSectionOutgoing]
+	devices := pageBySection[contactSectionDevices]
 	domain.WriteJSON(w, http.StatusOK, map[string]any{
-		"friends":           friends,
-		"incoming_requests": incoming,
-		"outgoing_requests": outgoing,
-		"devices":           devices,
+		"friends":           friends.rows,
+		"incoming_requests": incoming.rows,
+		"outgoing_requests": outgoing.rows,
+		"devices":           devices.rows,
 		"counts": map[string]int{
-			"friends":  len(friends),
-			"starred":  starred,
-			"incoming": len(incoming),
-			"outgoing": len(outgoing),
-			"devices":  len(devices),
+			"friends":  friends.total,
+			"starred":  friends.starred,
+			"incoming": incoming.total,
+			"outgoing": outgoing.total,
+			"devices":  devices.total,
 		},
+		"truncated": map[string]bool{
+			"friends":  friends.hasMore,
+			"incoming": incoming.hasMore,
+			"outgoing": outgoing.hasMore,
+			"devices":  devices.hasMore,
+		},
+		"agents_truncated": agentsTruncated,
+		"relays_truncated": relaysTruncated,
 	})
 }
-
 func (r *Router) createContactRequest(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
 	w.Header().Set("Cache-Control", "no-store")
 	if !r.tenantReadOK(w, pc, "knowledge:read") {
