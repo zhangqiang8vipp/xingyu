@@ -65,8 +65,8 @@ func (r *Router) registerParityRoutes() {
 			Scope                   string   `json:"scope"`
 			TokenEndpointAuthMethod string   `json:"token_endpoint_auth_method"`
 		}
-		if err := json.NewDecoder(http.MaxBytesReader(w, req.Body, 64*1024)).Decode(&in); err != nil {
-			writeOAuthError(w, &auth.OAuthError{Status: http.StatusBadRequest, Code: "invalid_client_metadata", Description: "invalid JSON"})
+		if err := decodeRequiredJSONBody(req.Body, 64<<10, &in); err != nil {
+			writeOAuthError(w, oauthJSONBodyError("invalid_client_metadata", err))
 			return
 		}
 		if in.TokenEndpointAuthMethod != "" && in.TokenEndpointAuthMethod != "none" {
@@ -114,8 +114,11 @@ func (r *Router) registerParityRoutes() {
 			Resource            string   `json:"resource"`
 			Decision            string   `json:"decision"`
 		}
-		if err := json.NewDecoder(http.MaxBytesReader(w, req.Body, 64*1024)).Decode(&in); err != nil {
-			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid JSON", nil))
+		if err := decodeRequiredJSONBody(req.Body, 64<<10, &in); err != nil {
+			if !jsonBodyTooLarge(err) {
+				err = domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid JSON", nil)
+			}
+			domain.WriteError(w, pc.RequestID, err)
 			return
 		}
 		client, err := r.svc.OAuth.ResolveClient(req.Context(), in.ClientID, in.RedirectURI)
@@ -1037,9 +1040,8 @@ func (r *Router) registerParityRoutes() {
 			Password    string `json:"password"`
 			DisplayName string `json:"display_name"`
 		}
-		req.Body = http.MaxBytesReader(w, req.Body, 64*1024)
-		if err := json.NewDecoder(req.Body).Decode(&in); err != nil {
-			domain.WriteError(w, "", domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid JSON", nil))
+		if err := decodeRequiredJSONBody(req.Body, 64<<10, &in); err != nil {
+			domain.WriteError(w, "", err)
 			return
 		}
 		email := strings.ToLower(strings.TrimSpace(in.Email))

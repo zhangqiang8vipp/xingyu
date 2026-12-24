@@ -67,6 +67,14 @@ func jsonBodyReadError(err error) error {
 	return domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid JSON", nil)
 }
 
+// jsonBodyTooLarge reports whether err is the 413 produced by the body
+// decoders above, so handlers that keep a custom 400 message for malformed
+// JSON can still let an oversized body surface as 413.
+func jsonBodyTooLarge(err error) bool {
+	var ae *domain.AppError
+	return errors.As(err, &ae) && ae.HTTPStatus == http.StatusRequestEntityTooLarge
+}
+
 // decodeRequiredJSONBody decodes a mandatory JSON body. It differs from
 // decodeOptionalJSONBody only in that an empty or whitespace-only body is
 // rejected with 400 `invalid JSON`, matching handlers that historically fed

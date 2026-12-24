@@ -27,9 +27,8 @@ func (r *Router) registerExtendedRoutes() {
 			Email    string `json:"email"`
 			Password string `json:"password"`
 		}
-		req.Body = http.MaxBytesReader(w, req.Body, 64*1024)
-		if err := json.NewDecoder(req.Body).Decode(&in); err != nil {
-			domain.WriteError(w, "", domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid JSON", nil))
+		if err := decodeRequiredJSONBody(req.Body, 64<<10, &in); err != nil {
+			domain.WriteError(w, "", err)
 			return
 		}
 		loginKey := "login:" + strings.ToLower(strings.TrimSpace(in.Email))
@@ -953,9 +952,8 @@ func (r *Router) registerExtendedRoutes() {
 				ClientSecret   string   `json:"client_secret"`
 				AllowedDomains []string `json:"allowed_domains"`
 			}
-			req.Body = http.MaxBytesReader(w, req.Body, 64*1024)
-			if err := json.NewDecoder(req.Body).Decode(&in); err != nil {
-				domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid JSON", nil))
+			if err := decodeRequiredJSONBody(req.Body, 64<<10, &in); err != nil {
+				domain.WriteError(w, pc.RequestID, err)
 				return
 			}
 			p, err := r.svc.Commerce.RegisterSSOProvider(req.Context(), pc, in.Protocol, in.Name, in.IssuerURL, in.ClientID, in.ClientSecret, in.AllowedDomains)
@@ -1007,9 +1005,11 @@ func (r *Router) registerExtendedRoutes() {
 				DisplayName string `json:"displayName"`
 				Active      *bool  `json:"active"`
 			}
-			req.Body = http.MaxBytesReader(w, req.Body, 64*1024)
-			if err := json.NewDecoder(req.Body).Decode(&in); err != nil {
-				domain.WriteError(w, "", domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid SCIM JSON", nil))
+			if err := decodeRequiredJSONBody(req.Body, 64<<10, &in); err != nil {
+				if !jsonBodyTooLarge(err) {
+					err = domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid SCIM JSON", nil)
+				}
+				domain.WriteError(w, "", err)
 				return
 			}
 			active := true
@@ -1058,9 +1058,11 @@ func (r *Router) registerExtendedRoutes() {
 				DisplayName *string `json:"displayName"`
 				Active      *bool   `json:"active"`
 			}
-			req.Body = http.MaxBytesReader(w, req.Body, 64*1024)
-			if err := json.NewDecoder(req.Body).Decode(&in); err != nil {
-				domain.WriteError(w, "", domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid SCIM JSON", nil))
+			if err := decodeRequiredJSONBody(req.Body, 64<<10, &in); err != nil {
+				if !jsonBodyTooLarge(err) {
+					err = domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid SCIM JSON", nil)
+				}
+				domain.WriteError(w, "", err)
 				return
 			}
 			u, err := r.svc.Commerce.PatchSCIMUser(req.Context(), tid, uid, in.DisplayName, in.Active)

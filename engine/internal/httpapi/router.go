@@ -269,9 +269,9 @@ func (r *Router) registerRoutes() {
 			RefreshToken string `json:"refresh_token"`
 			Resource     string `json:"resource"`
 		}
-		req.Body = http.MaxBytesReader(w, req.Body, 64*1024)
 		ct := strings.ToLower(strings.TrimSpace(req.Header.Get("Content-Type")))
 		if strings.HasPrefix(ct, "application/x-www-form-urlencoded") {
+			req.Body = http.MaxBytesReader(w, req.Body, 64*1024)
 			if err := req.ParseForm(); err != nil {
 				writeOAuthError(w, &auth.OAuthError{Status: http.StatusBadRequest, Code: "invalid_request", Description: "invalid form body"})
 				return
@@ -284,8 +284,8 @@ func (r *Router) registerRoutes() {
 			in.RefreshToken = req.FormValue("refresh_token")
 			in.Resource = req.FormValue("resource")
 		} else {
-			if err := json.NewDecoder(req.Body).Decode(&in); err != nil {
-				writeOAuthError(w, &auth.OAuthError{Status: http.StatusBadRequest, Code: "invalid_request", Description: "invalid JSON"})
+			if err := decodeRequiredJSONBody(req.Body, 64<<10, &in); err != nil {
+				writeOAuthError(w, oauthJSONBodyError("invalid_request", err))
 				return
 			}
 		}

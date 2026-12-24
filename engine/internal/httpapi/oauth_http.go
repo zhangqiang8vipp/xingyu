@@ -40,6 +40,15 @@ func writeOAuthError(w http.ResponseWriter, err error) {
 	domain.WriteJSON(w, status, map[string]any{"error": code, "error_description": desc})
 }
 
+// oauthJSONBodyError keeps an endpoint-specific OAuth error code for malformed
+// JSON while letting an oversized body surface as 413 via writeOAuthError.
+func oauthJSONBodyError(code string, err error) error {
+	if jsonBodyTooLarge(err) {
+		return err
+	}
+	return &auth.OAuthError{Status: http.StatusBadRequest, Code: code, Description: "invalid JSON"}
+}
+
 func writeOAuthJSON(w http.ResponseWriter, status int, payload any) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Pragma", "no-cache")
