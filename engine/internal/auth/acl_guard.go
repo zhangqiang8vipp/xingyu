@@ -211,3 +211,82 @@ func (s *Service) RequireTenantAdmin(ctx context.Context, pc *domain.PrincipalCo
 	}
 	return normalized, nil
 }
+
+// ACL grant and delegation revocation guards (§149).
+//
+// RevokeACL used to revoke any active grant in the tenant as long as the caller carried the admin
+// profile: it never checked that the caller administers the grant's resource and never compared
+// the granted role with the caller's own role, so a space admin could revoke a space owner grant
+// and an admin-profile credential could revoke grants on resources it does not administer.
+// It now validates the grant id, loads the grant (404 when missing or already revoked), requires
+// the same resource-level administration as GrantACL (space admin, workspace owner/admin, or tenant
+// owner/admin for other resource types) and refuses to revoke a role ranked above the caller's own.
+// RevokeDelegation likewise only lets the delegating human or a tenant owner/admin revoke a
+// delegation.
+
+func normalizeACLRevokeInput(pc *domain.PrincipalContext, grantID uuid.UUID) error {
+	if pc == nil {
+		return domain.NewError(http.StatusUnauthorized, domain.ErrUnauthorized, "unauthenticated", nil)
+	}
+	if grantID == uuid.Nil {
+		return aclBadRequest("grant_id must not be the zero uuid")
+	}
+	return nil
+}
+
+func normalizeDelegationRevokeInput(pc *domain.PrincipalContext, delegationID uuid.UUID) error {
+	if pc == nil {
+		return domain.NewError(http.StatusUnauthorized, domain.ErrUnauthorized, "unauthenticated", nil)
+	}
+	if delegationID == uuid.Nil {
+		return aclBadRequest("delegation_id must not be the zero uuid")
+	}
+	return nil
+}
+
+// authorizeACLRevoke enforces who may revoke an existing grant and applies the role ceiling: the
+// granted role can never be ranked above the caller's own effective role on that resource.
+func (s *Service) authorizeACLRevoke(ctx context.Context, pc *domain.PrincipalContext, resourceType string, resourceID uuid.UUID, role string) error {
+	switch resourceType {
+	case "space":
+		callerRole, err := s.AuthorizeSpace(ctx, pc, resourceID, "admin")
+		if err != nil {
+			return err
+		}
+		if aclRoleRank(role) > aclRoleRank(callerRole) {
+			return aclForbidden("cannot revoke a role higher than your own")
+		}
+		return nil
+	case "workspace":
+		callerRole, err := s.WorkspaceRole(ctx, pc, resourceID)
+		if err != nil {
+			return err
+		}
+		if callerRole != "owner" && callerRole != "admin" {
+			return aclForbidden("insufficient workspace permission (need admin)")
+		}
+		if aclRoleRank(role) > aclRoleRank(callerRole) {
+			return aclForbidden("cannot revoke a role higher than your own")
+		}
+		return nil
+	default:
+		callerRole, err := s.RequireTenantAdmin(ctx, pc)
+		if err != nil {
+			return err
+		}
+		if aclRoleRank(role) > tenantRoleCapRank(callerRole) {
+			return aclForbidden("cannot revoke a role higher than your own")
+		}
+		return nil
+	}
+}
+
+// authorizeDelegationRevoke lets the delegating human revoke their own delegation; anyone else
+// must be a tenant owner/admin.
+func (s *Service) authorizeDelegationRevoke(ctx context.Context, pc *domain.PrincipalContext, delegatorID uuid.UUID) error {
+	if delegatorID == pc.EffectiveUserID() {
+		return nil
+	}
+	_, err := s.RequireTenantAdmin(ctx, pc)
+	return err
+}

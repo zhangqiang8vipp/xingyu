@@ -468,9 +468,31 @@ func (s *Service) CreateDelegation(ctx context.Context, pc *domain.PrincipalCont
 }
 
 // RevokeDelegation revokes a single delegation and increments ONLY that delegation's authorization_epoch.
+// Every argument is validated before any database access; only the delegating human or a tenant
+// owner/admin may revoke it (§149).
 func (s *Service) RevokeDelegation(ctx context.Context, pc *domain.PrincipalContext, delegationID uuid.UUID) (int64, error) {
-	var newEpoch int64
+	if err := normalizeDelegationRevokeInput(pc, delegationID); err != nil {
+		return 0, err
+	}
+	if s == nil || s.appPool == nil {
+		return 0, domain.NewError(http.StatusServiceUnavailable, domain.ErrInternal, "db unavailable", nil)
+	}
+	var delegator uuid.UUID
 	err := s.appPool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
+		err := tx.QueryRow(ctx, `SELECT delegator_principal_id FROM agent_delegations WHERE id = $1 AND revoked_at IS NULL`, delegationID).Scan(&delegator)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return domain.NewError(http.StatusNotFound, domain.ErrNotFound, "delegation not found or already revoked", nil)
+		}
+		return err
+	})
+	if err != nil {
+		return 0, err
+	}
+	if err := s.authorizeDelegationRevoke(ctx, pc, delegator); err != nil {
+		return 0, err
+	}
+	var newEpoch int64
+	err = s.appPool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
 		err := tx.QueryRow(ctx, `
 			UPDATE agent_delegations
 			SET revoked_at = NOW(), revoked_by = $2, authorization_epoch = authorization_epoch + 1
@@ -663,25 +685,51 @@ func (s *Service) GrantACL(ctx context.Context, pc *domain.PrincipalContext, sub
 	return grantID, newEpoch, err
 }
 
-// RevokeACL revokes a grant and increments its resource's authorization_epoch.
+// RevokeACL revokes a grant and increments its resource's authorization_epoch. Every argument is
+// validated before any database access, the grant must exist and still be active, and the caller
+// must administer the grant's resource without being ranked below the granted role (§149).
 func (s *Service) RevokeACL(ctx context.Context, pc *domain.PrincipalContext, grantID uuid.UUID) (int64, error) {
-	var newEpoch int64
+	if err := normalizeACLRevokeInput(pc, grantID); err != nil {
+		return 0, err
+	}
+	if s == nil || s.appPool == nil {
+		return 0, domain.NewError(http.StatusServiceUnavailable, domain.ErrInternal, "db unavailable", nil)
+	}
+	var rtype, role string
+	var rid uuid.UUID
 	err := s.appPool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
-		var rtype string
-		var rid uuid.UUID
+		err := tx.QueryRow(ctx, `
+			SELECT resource_type, resource_id, role FROM acl_grants
+			WHERE id = $1 AND revoked_at IS NULL
+		`, grantID).Scan(&rtype, &rid, &role)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return domain.NewError(http.StatusNotFound, domain.ErrNotFound, "grant not found", nil)
+		}
+		return err
+	})
+	if err != nil {
+		return 0, err
+	}
+	if err := s.authorizeACLRevoke(ctx, pc, rtype, rid, role); err != nil {
+		return 0, err
+	}
+	var newEpoch int64
+	err = s.appPool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
+		var updType string
+		var updID uuid.UUID
 		err := tx.QueryRow(ctx, `
 			UPDATE acl_grants SET grant_status = 'revoked', revoked_at = NOW(), updated_at = NOW()
 			WHERE id = $1 AND revoked_at IS NULL
 			RETURNING resource_type, resource_id
-		`, grantID).Scan(&rtype, &rid)
+		`, grantID).Scan(&updType, &updID)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return domain.NewError(http.StatusNotFound, domain.ErrNotFound, "grant not found", nil)
 		}
 		if err != nil {
 			return err
 		}
-		newEpoch = s.bumpResourceEpochTx(ctx, tx, rtype, rid)
-		return s.WriteAuditTx(ctx, tx, pc, "access.revoke", rtype, &rid, "allow", "", map[string]any{"grant_id": grantID})
+		newEpoch = s.bumpResourceEpochTx(ctx, tx, updType, updID)
+		return s.WriteAuditTx(ctx, tx, pc, "access.revoke", updType, &updID, "allow", "", map[string]any{"grant_id": grantID, "role": role})
 	})
 	return newEpoch, err
 }
