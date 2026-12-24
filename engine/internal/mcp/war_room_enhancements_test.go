@@ -11,6 +11,24 @@ import (
 	"github.com/xingyu/engine/internal/domain"
 )
 
+func TestNormalizeRoomStripsLeadingHash(t *testing.T) {
+	cases := map[string]string{
+		"":         "default",
+		"   ":      "default",
+		"#":        "default",
+		"##  ":     "default",
+		"#xingyu":  "xingyu",
+		"##xingyu": "xingyu",
+		" #alpha ": "alpha",
+		"xingyu":   "xingyu",
+	}
+	for in, want := range cases {
+		if got := normalizeRoom(in); got != want {
+			t.Fatalf("normalizeRoom(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
 func TestRoomReadDefaultOmitsRelaysAndReturnsLifecycleFields(t *testing.T) {
 	srv := NewServer(nil, nil, nil, nil, nil, nil, nil, nil)
 	pc := &domain.PrincipalContext{TenantID: uuid.New(), ActorID: uuid.New(), ToolProfiles: []string{"reader", "writer"}}

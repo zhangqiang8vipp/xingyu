@@ -66,7 +66,7 @@ const roomKeyMaxBytes = 128
 // parseRoomQueryParam trims a room query parameter and rejects overly long values with 400
 // before any DB access.
 func parseRoomQueryParam(raw string) (string, error) {
-	room := strings.TrimSpace(raw)
+	room := strings.TrimSpace(strings.TrimLeft(strings.TrimSpace(raw), "#"))
 	if len(room) > roomKeyMaxBytes {
 		return "", domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "room must be at most 128 bytes", nil)
 	}

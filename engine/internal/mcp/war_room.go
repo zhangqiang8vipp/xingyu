@@ -49,7 +49,7 @@ const (
 )
 
 func normalizeRoom(room string) string {
-	r := strings.TrimSpace(room)
+	r := strings.TrimSpace(strings.TrimLeft(strings.TrimSpace(room), "#"))
 	if r == "" {
 		return "default"
 	}
