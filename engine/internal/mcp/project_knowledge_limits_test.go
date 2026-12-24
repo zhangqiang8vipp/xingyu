@@ -34,13 +34,20 @@ func TestProjectKnowledgeCountsScopedToSpaces(t *testing.T) {
 		"if len(nodes) == 0 {\n\t\treturn nodes, docs, nil\n\t}",
 		"WHERE deleted_at IS NULL AND space_id = ANY($1::uuid[])",
 		"GROUP BY space_id\n\t`, projectSpaceIDs(nodes))",
+		"const projectSpaceScanLimit = 5000",
+		"WHERE s.deleted_at IS NULL\n\t\tORDER BY s.created_at, s.id\n\t\tLIMIT $1\n\t`, projectSpaceScanLimit)",
 	} {
 		if !strings.Contains(text, want) {
 			t.Errorf("project knowledge count guard missing %q", want)
 		}
 	}
-	banned := "FROM documents\n\t\tWHERE deleted_at IS NULL\n\t\tGROUP BY space_id"
-	if strings.Contains(text, banned) {
-		t.Error("project knowledge still runs the unbounded tenant-wide documents GROUP BY")
+	banned := []string{
+		"FROM documents\n\t\tWHERE deleted_at IS NULL\n\t\tGROUP BY space_id",
+		"JOIN workspaces w ON w.id = s.workspace_id\n\t\tWHERE s.deleted_at IS NULL\n\t`)",
+	}
+	for _, b := range banned {
+		if strings.Contains(text, b) {
+			t.Errorf("project knowledge still runs an unbounded query: %q", b)
+		}
 	}
 }

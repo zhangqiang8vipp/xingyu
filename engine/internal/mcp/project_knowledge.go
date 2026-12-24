@@ -85,7 +85,11 @@ func projectSpaceIDs(nodes []projectSpaceNode) []uuid.UUID {
 	return ids
 }
 
-// loadProjectSpacesTx 读取租户下所有未删除的知识空间及其未删除文档数。
+// projectSpaceScanLimit bounds how many tenant spaces a room overview or
+// project-knowledge delete lookup loads into memory in a single snapshot.
+const projectSpaceScanLimit = 5000
+
+// loadProjectSpacesTx 读取租户下未删除的知识空间（按创建顺序最多 projectSpaceScanLimit 个）及其未删除文档数。
 func (s *Server) loadProjectSpacesTx(ctx context.Context, tx pgx.Tx) ([]projectSpaceNode, map[uuid.UUID]int, error) {
 	rows, err := tx.Query(ctx, `
 		SELECT s.id, s.workspace_id, w.name, s.name, s.slug,
@@ -93,7 +97,9 @@ func (s *Server) loadProjectSpacesTx(ctx context.Context, tx pgx.Tx) ([]projectS
 		FROM spaces s
 		JOIN workspaces w ON w.id = s.workspace_id
 		WHERE s.deleted_at IS NULL
-	`)
+		ORDER BY s.created_at, s.id
+		LIMIT $1
+	`, projectSpaceScanLimit)
 	if err != nil {
 		return nil, nil, err
 	}
