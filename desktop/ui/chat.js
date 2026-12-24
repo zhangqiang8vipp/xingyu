@@ -3399,6 +3399,7 @@
       });
     }
     document.addEventListener("keydown", (e) => {
+      if (document.getElementById("native-tools")?.hidden) return;
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "f" && document.getElementById("view-chat") && !document.getElementById("view-chat").hidden) {
         e.preventDefault();
         openChatSearch(false);

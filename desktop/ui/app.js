@@ -392,6 +392,7 @@
         await Promise.all([App.refreshConversations(), App.refreshKnowledge(), App.refreshAllLocalSessions("", false)]);
         App.updateFooter();
         root.XYChat.renderConvList();
+        if (document.getElementById("native-tools")) return;
         if (!App.activeConvId && App.conversations.length) {
           await root.XYChat.selectConversation(App.conversations[0].id);
         } else {
@@ -438,6 +439,7 @@
     };
 
     document.addEventListener("keydown", (e) => {
+      if (document.getElementById("native-tools")?.hidden) return;
       const mod = e.metaKey || e.ctrlKey;
       if (mod && e.key.toLowerCase() === "k") { e.preventDefault(); root.XYPrefs.openSpotlight(); }
       else if (mod && e.key === ",") { e.preventDefault(); root.XYPrefs.openPrefs("general"); }
@@ -461,6 +463,7 @@
     root.XYChat.bindEvents();
     root.XYDir.bindEvents();
     root.XYPrefs.bindEvents();
+    if (document.getElementById("native-tools")) return;
     await App.hydrateAll();
     setInterval(() => {
       if (Bridge.isDesktop() && !Bridge.isDemoMode()) {

@@ -360,6 +360,9 @@ func TestConversationLoopLive(t *testing.T) {
 		t.Fatal("expected conversation.message SSE event after posting")
 	}
 	md, _ := msg["data"].(map[string]any)
+	if md["sender_id"] != userID.String() {
+		t.Fatalf("sender_id = %v, want %v", md["sender_id"], userID)
+	}
 	if md["kind"] != "chat" {
 		t.Fatalf("expected default kind chat, got %v", md["kind"])
 	}

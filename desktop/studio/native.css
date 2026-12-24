@@ -1,0 +1,11 @@
+#native-tools[hidden]{display:none!important}
+#native-tools,#native-tools .app-shell{width:100%;height:100%}
+#native-tools .sidebar{display:none}
+#native-tools .main-stage{width:100%;flex:1}
+#native-tools .main-stage .view-pane:not([hidden]){height:100%}
+#native-tools #btnEnterDemo{display:none}
+#native-tools #btnExpandSidebar{display:none}
+#native-tools .sidebar .nav-row:first-child{display:none}
+#native-tools:has(#view-chat:not([hidden])) .sidebar{display:flex}
+#native-tools .main-stage{min-width:0}
+

@@ -1,0 +1,2928 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light" data-device="desktop">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>XINGYU Next · 全功能 AI 原生协作平台原型</title>
+  <style>
+    :root {
+      --bg: #f7f6f2;
+      --surface: #ffffff;
+      --surface-2: #f0efe9;
+      --surface-3: #e8e6de;
+      --ink: #16181d;
+      --sub: #59606d;
+      --muted: #68707d;
+      --line: #e5e4df;
+      --line-strong: #d4d2cb;
+      --blue: #2457e6;
+      --blue-hover: #1c47c2;
+      --wash: #eef2fc;
+      --wash-text: #1c44b8;
+      --emerald: #0f7b55;
+      --emerald-bg: #eaf6f1;
+      --amber: #b45309;
+      --amber-bg: #fdf4e7;
+      --red: #c81e1e;
+      --red-bg: #fdefef;
+      --diff-add-bg: #eaf7f0;
+      --diff-add-word: #c7ecd7;
+      --diff-del-bg: #fdedee;
+      --diff-del-word: #f8d0d3;
+      --diff-ln-bg: #fafaf7;
+      --term-bg: #13161b;
+      --term-ink: #dfe5ef;
+      --term-muted: #8490a3;
+      --shadow-pop: 0 12px 32px rgba(22, 24, 29, 0.12), 0 2px 6px rgba(22, 24, 29, 0.05);
+      --shadow-drawer: -12px 0 36px rgba(22, 24, 29, 0.12);
+      --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+      --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
+      --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Segoe UI Variable Text", "Microsoft YaHei UI", "Helvetica Neue", sans-serif;
+      --font-mono: ui-monospace, "Cascadia Code", "SF Mono", Consolas, "Liberation Mono", monospace;
+      --wb-width: 416px;
+    }
+
+    html[data-theme="dark"] {
+      --bg: #111216;
+      --surface: #17191f;
+      --surface-2: #1e2129;
+      --surface-3: #272b36;
+      --ink: #f1f2f5;
+      --sub: #9aa1ae;
+      --muted: #848c9a;
+      --line: #2a2e38;
+      --line-strong: #393f4d;
+      --blue: #6ea0ff;
+      --blue-hover: #8ab2ff;
+      --wash: #1c2842;
+      --wash-text: #a5c4ff;
+      --emerald: #44c997;
+      --emerald-bg: #152b23;
+      --amber: #f5b359;
+      --amber-bg: #2e2414;
+      --red: #ff6e6e;
+      --red-bg: #321a1d;
+      --diff-add-bg: #142820;
+      --diff-add-word: #1d4a36;
+      --diff-del-bg: #2d181b;
+      --diff-del-word: #57252b;
+      --diff-ln-bg: #14161b;
+      --term-bg: #0c0e12;
+      --term-ink: #e4e9f2;
+      --term-muted: #788396;
+      --shadow-pop: 0 16px 40px rgba(0, 0, 0, 0.45), 0 2px 8px rgba(0, 0, 0, 0.3);
+      --shadow-drawer: -12px 0 40px rgba(0, 0, 0, 0.48);
+    }
+
+    *, *::before, *::after { box-sizing: border-box; }
+    html, body { height: 100%; margin: 0; padding: 0; }
+    body {
+      font-family: var(--font-sans);
+      background: var(--bg);
+      color: var(--ink);
+      font-size: 14px;
+      line-height: 1.5;
+      -webkit-font-smoothing: antialiased;
+      overflow: hidden;
+      transition: background-color 180ms ease, color 180ms ease;
+    }
+
+    ::selection { background: var(--wash); color: var(--ink); }
+    button, input, textarea { font-family: inherit; color: inherit; }
+    button { cursor: pointer; background: transparent; border: 0; padding: 0; }
+    button:focus-visible, input:focus-visible, textarea:focus-visible, [tabindex]:focus-visible {
+      outline: 2px solid var(--blue);
+      outline-offset: 2px;
+    }
+    .tnum { font-variant-numeric: tabular-nums; }
+    .mono { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+    .trunc { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .ico { width: 16px; height: 16px; flex: none; display: inline-flex; align-items: center; justify-content: center; }
+    .ico svg { width: 100%; height: 100%; display: block; }
+
+    /* Tactile press feedback */
+    .press { transition: transform 120ms var(--ease-out), background-color 140ms ease, color 140ms ease, border-color 140ms ease; }
+    .press:active { transform: scale(0.97); }
+
+    /* Scrollbars */
+    ::-webkit-scrollbar { width: 6px; height: 6px; }
+    ::-webkit-scrollbar-track { background: transparent; }
+    ::-webkit-scrollbar-thumb { background: var(--line-strong); border-radius: 999px; }
+    ::-webkit-scrollbar-thumb:hover { background: var(--muted); }
+
+    /* Top Live Pulse Bar */
+    .app-root { height: 100%; display: flex; flex-direction: column; }
+    .topbar {
+      height: 48px;
+      flex: none;
+      background: var(--bg);
+      border-bottom: 1px solid var(--line);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 0 14px;
+      position: relative;
+      z-index: 30;
+    }
+    .tb-left { display: flex; align-items: center; gap: 10px; min-width: 0; }
+    .brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      font-weight: 650;
+      font-size: 13.5px;
+      letter-spacing: -0.01em;
+      white-space: nowrap;
+    }
+    .brand-mark {
+      width: 24px;
+      height: 24px;
+      border-radius: 7px;
+      background: var(--ink);
+      color: var(--bg);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex: none;
+    }
+    .tb-sep { color: var(--line-strong); font-size: 13px; }
+    .tb-crumb { display: flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--sub); min-width: 0; }
+    .tb-crumb strong { color: var(--ink); font-weight: 600; }
+
+    /* Pulse Orbit */
+    .pulse-orbit {
+      display: inline-flex;
+      align-items: center;
+      gap: 2px;
+      padding: 3px;
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: 999px;
+      max-width: 100%;
+    }
+    .pulse-seg {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      height: 26px;
+      padding: 0 9px;
+      border-radius: 999px;
+      font-size: 12px;
+      color: var(--sub);
+      white-space: nowrap;
+    }
+    .pulse-seg:hover { background: var(--surface-2); color: var(--ink); }
+    .pulse-seg.is-amber { color: var(--amber); }
+    .pulse-seg.is-red { color: var(--red); }
+    .pulse-dot { width: 6px; height: 6px; border-radius: 50%; flex: none; }
+    .pulse-dot.run { background: var(--emerald); animation: pulse-op 2.4s ease-in-out infinite; }
+    .pulse-dot.amb { background: var(--amber); }
+    .pulse-dot.red { background: var(--red); animation: pulse-op 2s ease-in-out infinite; }
+    @keyframes pulse-op {
+      0%, 100% { opacity: 1; }
+      50% { opacity: 0.42; }
+    }
+
+    .tb-right { display: flex; align-items: center; gap: 6px; flex: none; }
+    .tb-btn {
+      height: 30px;
+      padding: 0 10px;
+      border-radius: 8px;
+      font-size: 12px;
+      font-weight: 500;
+      color: var(--sub);
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      white-space: nowrap;
+    }
+    .tb-btn:hover { background: var(--surface-2); color: var(--ink); }
+    .tb-btn.is-on { background: var(--wash); color: var(--wash-text); }
+    .sim-pill {
+      height: 22px;
+      padding: 0 7px;
+      border-radius: 999px;
+      background: var(--surface-2);
+      color: var(--muted);
+      font-size: 12px;
+      display: inline-flex;
+      align-items: center;
+      white-space: nowrap;
+    }
+    .seg-bar {
+      display: inline-flex;
+      padding: 2px;
+      border-radius: 8px;
+      background: var(--surface-2);
+      gap: 1px;
+    }
+    .seg-bar button {
+      height: 24px;
+      padding: 0 8px;
+      border-radius: 6px;
+      font-size: 12px;
+      color: var(--sub);
+      white-space: nowrap;
+    }
+    .seg-bar button.is-on {
+      background: var(--surface);
+      color: var(--ink);
+      font-weight: 550;
+      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+    }
+
+    /* Desktop / Web Main Stage */
+    .stage {
+      flex: 1;
+      min-height: 0;
+      display: flex;
+      position: relative;
+      overflow: hidden;
+    }
+    html[data-device="web"] .rail-node-tag { display: none; }
+    html[data-device="web"] .web-banner { display: flex; }
+    .web-banner {
+      display: none;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 6px 16px;
+      background: var(--wash);
+      color: var(--wash-text);
+      font-size: 12px;
+      border-bottom: 1px solid var(--line);
+    }
+
+    /* Spatial Rail */
+    .rail {
+      width: 268px;
+      flex: none;
+      background: var(--bg);
+      border-right: 1px solid var(--line);
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+      transition: transform 240ms var(--ease-drawer), opacity 180ms ease;
+    }
+    .rail-search {
+      margin: 12px 12px 8px;
+      height: 34px;
+      border-radius: 9px;
+      background: var(--surface);
+      border: 1px solid var(--line);
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 0 10px;
+      color: var(--muted);
+      font-size: 12.5px;
+      text-align: left;
+    }
+    .rail-search:hover { border-color: var(--line-strong); color: var(--sub); }
+    .kbd {
+      margin-left: auto;
+      font-family: var(--font-mono);
+      font-size: 12px;
+      color: var(--muted);
+      background: var(--surface-2);
+      padding: 1px 5px;
+      border-radius: 5px;
+    }
+    .rail-scroll { flex: 1; overflow-y: auto; padding: 6px 8px 12px; }
+    .rail-group-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 12px 8px 5px;
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--muted);
+    }
+    .rail-item {
+      width: 100%;
+      display: flex;
+      align-items: flex-start;
+      gap: 9px;
+      padding: 8px;
+      border-radius: 9px;
+      text-align: left;
+      margin-bottom: 2px;
+      position: relative;
+    }
+    .rail-item:hover { background: var(--surface-2); }
+    .rail-item.is-active { background: var(--wash); }
+    .rail-item-body { flex: 1; min-width: 0; }
+    .rail-item-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+    .rail-item-title { font-size: 13px; font-weight: 560; color: var(--ink); }
+    .rail-item.is-active .rail-item-title { color: var(--wash-text); font-weight: 620; }
+    .rail-item-time { font-size: 12px; color: var(--muted); flex: none; }
+    .rail-item-sub { font-size: 12px; color: var(--sub); margin-top: 2px; }
+    .rail-badges { display: flex; align-items: center; gap: 4px; margin-top: 4px; flex-wrap: wrap; }
+    .rbadge {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 1px 6px;
+      border-radius: 999px;
+      font-size: 12px;
+      background: var(--surface-2);
+      color: var(--sub);
+    }
+    .rbadge.amb { background: var(--amber-bg); color: var(--amber); }
+    .rbadge.red { background: var(--red-bg); color: var(--red); }
+    .rbadge.ok { background: var(--emerald-bg); color: var(--emerald); }
+
+    /* Attention compact rows */
+    .att-item {
+      width: 100%;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 7px 8px;
+      border-radius: 8px;
+      text-align: left;
+      margin-bottom: 1px;
+    }
+    .att-item:hover { background: var(--surface-2); }
+    .att-text { flex: 1; min-width: 0; font-size: 12.5px; color: var(--ink); }
+    .att-tag {
+      font-size: 12px;
+      padding: 0 6px;
+      border-radius: 999px;
+      flex: none;
+    }
+    .att-tag.amb { background: var(--amber-bg); color: var(--amber); }
+    .att-tag.red { background: var(--red-bg); color: var(--red); }
+
+    /* Bottom Node Capsule */
+    .rail-foot {
+      flex: none;
+      padding: 8px 10px 10px;
+      border-top: 1px solid var(--line);
+      position: relative;
+    }
+    .node-capsule {
+      width: 100%;
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      padding: 7px 8px;
+      border-radius: 10px;
+      text-align: left;
+    }
+    .node-capsule:hover { background: var(--surface-2); }
+    .node-meta { flex: 1; min-width: 0; }
+    .node-name { font-size: 12.5px; font-weight: 600; color: var(--ink); }
+    .node-sub { font-size: 12px; color: var(--sub); display: flex; align-items: center; gap: 5px; }
+
+    /* Avatars: Human (circle) vs Agent (owner circle + CLI badge chip) */
+    .av-human {
+      border-radius: 50%;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-weight: 600;
+      flex: none;
+      position: relative;
+      user-select: none;
+    }
+    .av-human .st-dot {
+      position: absolute;
+      right: -1px;
+      bottom: -1px;
+      width: 9px;
+      height: 9px;
+      border-radius: 50%;
+      border: 2px solid var(--surface);
+      background: var(--emerald);
+    }
+    .av-human .st-dot.off { background: var(--muted); }
+    .av-agent {
+      position: relative;
+      display: inline-flex;
+      flex: none;
+    }
+    .av-agent-badge {
+      position: absolute;
+      right: -3px;
+      bottom: -2px;
+      width: 16px;
+      height: 16px;
+      border-radius: 5px;
+      background: var(--surface);
+      border: 1px solid var(--line);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.12);
+    }
+    .av-agent-badge svg { width: 11px; height: 11px; display: block; }
+    .av-space {
+      width: 30px;
+      height: 30px;
+      border-radius: 9px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-weight: 650;
+      font-size: 12px;
+      flex: none;
+    }
+    .p0 { background: #dce8fb; color: #20488a; }
+    .p1 { background: #dff1e6; color: #19593a; }
+    .p2 { background: #f7e6d4; color: #7e4515; }
+    .p3 { background: #eae3f8; color: #4e3182; }
+    .p4 { background: #d9eff2; color: #185763; }
+    html[data-theme="dark"] .p0 { background: #22324c; color: #9ec2ff; }
+    html[data-theme="dark"] .p1 { background: #1d382a; color: #89dfb0; }
+    html[data-theme="dark"] .p2 { background: #3f2e1f; color: #f2be89; }
+    html[data-theme="dark"] .p3 { background: #302647; color: #c9b3f5; }
+    html[data-theme="dark"] .p4 { background: #1c373d; color: #89d3de; }
+
+    /* Center Living Stream */
+    .stream-pane {
+      flex: 1;
+      min-width: 340px;
+      background: var(--surface);
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+      position: relative;
+    }
+    .stream-head {
+      flex: none;
+      padding: 12px 20px;
+      border-bottom: 1px solid var(--line);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    .sh-info { min-width: 0; }
+    .sh-title { font-size: 15.5px; font-weight: 650; letter-spacing: -0.015em; margin: 0; }
+    .sh-meta { font-size: 12px; color: var(--sub); display: flex; align-items: center; gap: 8px; margin-top: 2px; flex-wrap: wrap; }
+    .sh-actions { display: flex; align-items: center; gap: 6px; flex: none; }
+
+    .stream-scroll {
+      flex: 1;
+      overflow-y: auto;
+      padding: 20px 24px 16px;
+      scroll-behavior: smooth;
+    }
+    .stream-inner {
+      max-width: 720px;
+      margin: 0 auto;
+      display: flex;
+      flex-direction: column;
+      gap: 18px;
+    }
+    .day-divider {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      font-size: 12px;
+      color: var(--muted);
+    }
+    .day-divider::before, .day-divider::after { content: ""; flex: 1; height: 1px; background: var(--line); }
+
+    /* Messages */
+    .msg { display: flex; align-items: flex-start; gap: 11px; border-radius: 10px; padding: 3px 4px; transition: background-color 180ms ease; }
+    .msg.is-highlight { background: var(--wash); }
+    .msg.is-me { justify-content: flex-end; }
+    .msg-me-bubble {
+      max-width: 82%;
+      background: var(--wash);
+      color: var(--ink);
+      padding: 10px 14px;
+      border-radius: 14px 14px 4px 14px;
+      font-size: 14.5px;
+      line-height: 1.66;
+    }
+    .msg-me-meta { font-size: 12px; color: var(--muted); margin-top: 5px; display: flex; justify-content: flex-end; gap: 8px; flex-wrap: wrap; }
+    .msg-col { flex: 1; min-width: 0; max-width: 68ch; }
+    .msg-head { display: flex; align-items: baseline; gap: 7px; flex-wrap: wrap; margin-bottom: 3px; }
+    .msg-author { font-size: 13.5px; font-weight: 620; color: var(--ink); }
+    .msg-meta { font-size: 12px; color: var(--muted); }
+    .msg-body { font-size: 14.5px; line-height: 1.68; color: var(--ink); }
+    .msg-body p { margin: 0 0 8px; }
+    .msg-body p:last-child { margin-bottom: 0; }
+    .msg-body code {
+      font-family: var(--font-mono);
+      font-size: 12.5px;
+      background: var(--surface-2);
+      padding: 1px 5px;
+      border-radius: 5px;
+    }
+    .mention-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 3px;
+      padding: 0 6px;
+      border-radius: 6px;
+      background: var(--wash);
+      color: var(--wash-text);
+      font-size: 13px;
+      font-weight: 540;
+      vertical-align: baseline;
+    }
+    .doc-ref-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 1px 7px;
+      border-radius: 6px;
+      background: var(--surface-2);
+      color: var(--ink);
+      font-size: 12.5px;
+      font-weight: 520;
+      border: 1px solid var(--line);
+      vertical-align: baseline;
+    }
+    .doc-ref-chip:hover { border-color: var(--blue); color: var(--blue); }
+
+    /* Single-line Live Tool Trace */
+    .trace {
+      margin-top: 8px;
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      background: var(--bg);
+      overflow: hidden;
+    }
+    .trace-head {
+      width: 100%;
+      padding: 7px 11px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 12px;
+      color: var(--sub);
+      text-align: left;
+    }
+    .trace-head:hover { background: var(--surface-2); color: var(--ink); }
+    .trace-title { flex: 1; min-width: 0; }
+    .trace-status {
+      font-size: 12px;
+      padding: 1px 7px;
+      border-radius: 999px;
+      background: var(--emerald-bg);
+      color: var(--emerald);
+      flex: none;
+    }
+    .trace-status.run { background: var(--wash); color: var(--wash-text); }
+    .trace-status.err { background: var(--red-bg); color: var(--red); }
+    .trace-chev { transition: transform 160ms var(--ease-out); color: var(--muted); }
+    .trace.is-open .trace-chev { transform: rotate(90deg); }
+    .trace-body {
+      display: none;
+      border-top: 1px solid var(--line);
+      padding: 8px 11px;
+      background: var(--surface);
+      font-family: var(--font-mono);
+      font-size: 12px;
+      line-height: 1.65;
+      color: var(--sub);
+    }
+    .trace.is-open .trace-body { display: block; }
+    .trace-line { display: flex; gap: 10px; }
+    .trace-line .tl-ok { color: var(--emerald); flex: none; }
+    .trace-line .tl-err { color: var(--red); flex: none; }
+    .trace-line .tl-dur { margin-left: auto; color: var(--muted); flex: none; }
+
+    /* Interactive Action Cards (Q&A Decision / Offline Node / 20-file Impact Summary) */
+    .acard {
+      margin-top: 10px;
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      padding: 12px 14px;
+      background: var(--bg);
+    }
+    .acard.is-amber { border-color: color-mix(in srgb, var(--amber) 35%, var(--line)); background: var(--amber-bg); }
+    .acard.is-red { border-color: color-mix(in srgb, var(--red) 35%, var(--line)); background: var(--red-bg); }
+    .acard-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 13px;
+      font-weight: 620;
+      color: var(--ink);
+    }
+    .acard-desc { font-size: 12.5px; color: var(--sub); margin-top: 5px; line-height: 1.55; }
+    .acard-impact {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      margin-top: 8px;
+      font-size: 12px;
+      color: var(--sub);
+    }
+    .qa-opts { display: flex; flex-direction: column; gap: 6px; margin-top: 10px; }
+    .qa-opt {
+      width: 100%;
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      padding: 8px 10px;
+      border-radius: 9px;
+      background: var(--surface);
+      border: 1px solid var(--line);
+      text-align: left;
+      font-size: 12.5px;
+    }
+    .qa-opt:hover { border-color: var(--blue); background: var(--wash); }
+    .qa-opt.is-chosen { border-color: var(--emerald); background: var(--emerald-bg); color: var(--emerald); font-weight: 600; }
+    .qa-num {
+      width: 20px;
+      height: 20px;
+      border-radius: 6px;
+      background: var(--surface-2);
+      color: var(--sub);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 12px;
+      font-weight: 600;
+      flex: none;
+    }
+    .acard-actions { display: flex; align-items: center; gap: 8px; margin-top: 10px; flex-wrap: wrap; }
+    .btn {
+      height: 30px;
+      padding: 0 12px;
+      border-radius: 8px;
+      font-size: 12.5px;
+      font-weight: 560;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      white-space: nowrap;
+      border: 1px solid var(--line-strong);
+      background: var(--surface);
+      color: var(--ink);
+    }
+    .btn:hover { background: var(--surface-2); }
+    .btn.primary { background: var(--blue); border-color: var(--blue); color: #fff; }
+    .btn.primary:hover { background: var(--blue-hover); border-color: var(--blue-hover); }
+    .btn.ok { background: var(--emerald); border-color: var(--emerald); color: #fff; }
+    .btn.sm { height: 26px; padding: 0 9px; font-size: 12px; border-radius: 7px; }
+
+    /* Impact Summary Strip inside message */
+    .impact-stats { display: flex; align-items: center; gap: 12px; margin-top: 7px; font-size: 12px; }
+    .st-add { color: var(--emerald); font-weight: 600; }
+    .st-del { color: var(--red); font-weight: 600; }
+
+    /* Read-only delivery receipt */
+    .receipt-strip {
+      margin-top: 7px;
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      font-size: 12px;
+      color: var(--muted);
+    }
+    .receipt-pill {
+      padding: 1px 7px;
+      border-radius: 999px;
+      background: var(--emerald-bg);
+      color: var(--emerald);
+      font-weight: 550;
+    }
+
+    /* Tokenized Intent Composer */
+    .composer-dock {
+      flex: none;
+      padding: 8px 20px 16px;
+      background: var(--surface);
+      position: relative;
+    }
+    .composer-wrap {
+      max-width: 720px;
+      margin: 0 auto;
+      position: relative;
+    }
+    .composer-box {
+      border: 1px solid var(--line-strong);
+      border-radius: 14px;
+      background: var(--surface);
+      padding: 9px 11px 8px;
+      box-shadow: 0 2px 10px rgba(22, 24, 29, 0.04);
+      transition: border-color 140ms ease, box-shadow 140ms ease;
+    }
+    .composer-box:focus-within {
+      border-color: var(--blue);
+      box-shadow: 0 0 0 3px color-mix(in srgb, var(--blue) 14%, transparent);
+    }
+    .token-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 5px;
+      margin-bottom: 6px;
+    }
+    .token-row:empty { display: none; }
+    .tok {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      height: 24px;
+      padding: 0 6px 0 7px;
+      border-radius: 7px;
+      background: var(--wash);
+      color: var(--wash-text);
+      font-size: 12px;
+      font-weight: 550;
+    }
+    .tok.doc { background: var(--surface-2); color: var(--ink); }
+    .tok button {
+      width: 15px;
+      height: 15px;
+      border-radius: 4px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      color: currentColor;
+      opacity: 0.7;
+    }
+    .tok button:hover { opacity: 1; background: rgba(0, 0, 0, 0.08); }
+    .composer-input {
+      width: 100%;
+      border: 0;
+      outline: none;
+      resize: none;
+      background: transparent;
+      font-size: 14px;
+      line-height: 1.55;
+      min-height: 36px;
+      max-height: 132px;
+      color: var(--ink);
+    }
+    .composer-input::placeholder { color: var(--muted); }
+    .composer-foot {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-top: 6px;
+      flex-wrap: wrap;
+    }
+    .cf-left, .cf-right { display: flex; align-items: center; gap: 5px; }
+    .cf-tool {
+      height: 26px;
+      padding: 0 8px;
+      border-radius: 7px;
+      font-size: 12px;
+      color: var(--sub);
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+    }
+    .cf-tool:hover { background: var(--surface-2); color: var(--ink); }
+    .cf-tool.is-on { background: var(--wash); color: var(--wash-text); }
+    .route-preview {
+      max-width: 720px;
+      margin: 6px auto 0;
+      font-size: 12px;
+      color: var(--muted);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 0 4px;
+    }
+    .send-btn {
+      height: 28px;
+      padding: 0 11px;
+      border-radius: 8px;
+      background: var(--blue);
+      color: #fff;
+      font-size: 12px;
+      font-weight: 600;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+    }
+    .send-btn:hover { background: var(--blue-hover); }
+
+    /* Popovers (Origin-aware, scale from 0.96) */
+    .popover {
+      position: absolute;
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: 13px;
+      box-shadow: var(--shadow-pop);
+      z-index: 60;
+      opacity: 0;
+      transform: scale(0.96) translateY(4px);
+      pointer-events: none;
+      transition: opacity 160ms var(--ease-out), transform 170ms var(--ease-out);
+    }
+    .popover.is-open {
+      opacity: 1;
+      transform: scale(1) translateY(0);
+      pointer-events: auto;
+    }
+    .pulse-pop {
+      top: 46px;
+      left: 50%;
+      margin-left: -210px;
+      width: 420px;
+      padding: 12px;
+      transform-origin: top center;
+    }
+    .mention-pop {
+      bottom: calc(100% + 8px);
+      left: 0;
+      width: min(560px, 100%);
+      max-height: 360px;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      transform-origin: bottom left;
+    }
+    .node-pop {
+      bottom: calc(100% + 6px);
+      left: 8px;
+      width: 310px;
+      padding: 12px;
+      transform-origin: bottom left;
+    }
+    .pop-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 9px 12px;
+      border-bottom: 1px solid var(--line);
+      font-size: 12.5px;
+      font-weight: 600;
+    }
+    .pop-search {
+      width: 100%;
+      height: 34px;
+      border: 0;
+      border-bottom: 1px solid var(--line);
+      padding: 0 12px;
+      font-size: 13px;
+      background: transparent;
+      outline: none;
+    }
+    .pop-list { overflow-y: auto; padding: 6px; max-height: 270px; }
+    .pop-sec { padding: 6px 8px 3px; font-size: 12px; font-weight: 600; color: var(--muted); }
+    .p-row {
+      display: flex;
+      align-items: flex-start;
+      gap: 9px;
+      padding: 8px;
+      border-radius: 9px;
+    }
+    .p-row:hover { background: var(--surface-2); }
+    .p-info { flex: 1; min-width: 0; }
+    .p-name { font-size: 13px; font-weight: 600; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+    .p-sub { font-size: 12px; color: var(--sub); margin-top: 1px; line-height: 1.45; }
+    .p-models { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 6px; }
+    .m-chip {
+      height: 23px;
+      padding: 0 8px;
+      border-radius: 6px;
+      border: 1px solid var(--line);
+      background: var(--surface);
+      font-size: 12px;
+      color: var(--ink);
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+    }
+    .m-chip:hover { border-color: var(--blue); background: var(--wash); color: var(--wash-text); }
+    .out-room-note {
+      padding: 8px 10px;
+      margin: 4px 2px 2px;
+      border-radius: 8px;
+      background: var(--surface-2);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 12px;
+      color: var(--sub);
+    }
+
+    /* Resizer Handle */
+    .resizer {
+      width: 5px;
+      flex: none;
+      cursor: col-resize;
+      background: transparent;
+      border-left: 1px solid var(--line);
+      position: relative;
+      z-index: 10;
+      transition: background-color 140ms ease;
+    }
+    .resizer:hover, .resizer.is-drag { background: color-mix(in srgb, var(--blue) 28%, transparent); }
+
+    /* Right Draggable Workbench */
+    .workbench {
+      width: var(--wb-width);
+      min-width: 280px;
+      max-width: 640px;
+      flex: none;
+      background: var(--surface);
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+    }
+    .workbench.is-hidden, .resizer.is-hidden { display: none; }
+    .wb-tabs {
+      display: flex;
+      align-items: center;
+      gap: 2px;
+      padding: 8px 10px 0;
+      border-bottom: 1px solid var(--line);
+      flex: none;
+    }
+    .wb-tab {
+      height: 34px;
+      padding: 0 10px;
+      font-size: 12.5px;
+      color: var(--sub);
+      border-bottom: 2px solid transparent;
+      white-space: nowrap;
+      font-weight: 500;
+    }
+    .wb-tab:hover { color: var(--ink); }
+    .wb-tab.is-on { color: var(--blue); border-bottom-color: var(--blue); font-weight: 600; }
+    .wb-body { flex: 1; overflow-y: auto; padding: 12px 14px; min-height: 0; }
+
+    /* Diff Reviewer */
+    .diff-summary {
+      padding-bottom: 10px;
+      border-bottom: 1px solid var(--line);
+      margin-bottom: 10px;
+    }
+    .diff-sum-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .diff-sum-title { font-size: 13px; font-weight: 620; }
+    .diff-file-list { display: flex; flex-direction: column; gap: 2px; margin-bottom: 12px; }
+    .df-row {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      padding: 5px 7px;
+      border-radius: 7px;
+      font-size: 12px;
+      text-align: left;
+      width: 100%;
+    }
+    .df-row:hover { background: var(--surface-2); }
+    .df-row.is-on { background: var(--wash); color: var(--wash-text); font-weight: 560; }
+    .df-flag {
+      width: 16px;
+      height: 16px;
+      border-radius: 4px;
+      font-family: var(--font-mono);
+      font-size: 12px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex: none;
+    }
+    .df-flag.M { background: var(--amber-bg); color: var(--amber); }
+    .df-flag.A { background: var(--emerald-bg); color: var(--emerald); }
+    .df-flag.D { background: var(--red-bg); color: var(--red); }
+    .diff-viewer {
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      overflow: hidden;
+    }
+    .dv-head {
+      padding: 7px 10px;
+      background: var(--bg);
+      border-bottom: 1px solid var(--line);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 12px;
+    }
+    .dv-scroll { overflow-x: auto; font-family: var(--font-mono); font-size: 12px; line-height: 1.6; }
+    .dv-row { display: flex; min-width: max-content; }
+    .dv-row.add { background: var(--diff-add-bg); }
+    .dv-row.del { background: var(--diff-del-bg); }
+    .dv-ln {
+      width: 34px;
+      flex: none;
+      text-align: right;
+      padding: 0 6px;
+      color: var(--muted);
+      background: var(--diff-ln-bg);
+      user-select: none;
+      border-right: 1px solid var(--line);
+    }
+    .dv-sig { width: 16px; flex: none; text-align: center; color: var(--muted); user-select: none; }
+    .dv-row.add .dv-sig { color: var(--emerald); }
+    .dv-row.del .dv-sig { color: var(--red); }
+    .dv-code { padding: 0 10px 0 4px; white-space: pre; }
+    .w-add { background: var(--diff-add-word); border-radius: 3px; }
+    .w-del { background: var(--diff-del-word); border-radius: 3px; }
+    .dv-split { display: grid; grid-template-columns: 1fr 1fr; }
+    .dv-split-col { overflow-x: auto; }
+    .dv-split-col:first-child { border-right: 1px solid var(--line); }
+    .dv-comment-bar {
+      margin-top: 10px;
+      display: flex;
+      gap: 6px;
+    }
+    .dv-comment-bar input {
+      flex: 1;
+      height: 30px;
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      padding: 0 9px;
+      font-size: 12px;
+      background: var(--bg);
+    }
+
+    /* Parallel Tasks Radar */
+    .task-row {
+      padding: 10px 2px;
+      border-bottom: 1px solid var(--line);
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+    .task-row:last-child { border-bottom: 0; }
+    .task-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12.5px; font-weight: 600; }
+    .task-sub { font-size: 12px; color: var(--sub); display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+    .pbar { height: 4px; border-radius: 999px; background: var(--surface-2); overflow: hidden; margin-top: 2px; }
+    .pbar > span { display: block; height: 100%; background: var(--blue); border-radius: 999px; }
+    .pbar > span.ok { background: var(--emerald); }
+    .pbar > span.err { background: var(--red); }
+
+    /* Simulated PTY Terminal */
+    .term-shell {
+      background: var(--term-bg);
+      color: var(--term-ink);
+      border-radius: 10px;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+      height: 100%;
+      min-height: 360px;
+      border: 1px solid var(--line);
+    }
+    .term-head {
+      padding: 7px 10px;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 12px;
+      color: var(--term-muted);
+    }
+    .term-wt-tabs { display: flex; gap: 4px; flex-wrap: wrap; }
+    .term-wt-btn {
+      padding: 2px 7px;
+      border-radius: 6px;
+      font-size: 12px;
+      color: var(--term-muted);
+    }
+    .term-wt-btn.is-on { background: rgba(255, 255, 255, 0.12); color: #fff; }
+    .term-out {
+      flex: 1;
+      overflow-y: auto;
+      padding: 10px 12px;
+      font-family: var(--font-mono);
+      font-size: 12px;
+      line-height: 1.6;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+    .term-in-row {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      padding: 7px 12px;
+      border-top: 1px solid rgba(255, 255, 255, 0.08);
+      font-family: var(--font-mono);
+      font-size: 12px;
+    }
+    .term-in-row input {
+      flex: 1;
+      border: 0;
+      outline: none;
+      background: transparent;
+      color: var(--term-ink);
+      font-family: var(--font-mono);
+      font-size: 12px;
+    }
+
+    /* 4-Layer Config Chain */
+    .layer-row {
+      padding: 10px 0;
+      border-bottom: 1px solid var(--line);
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+    }
+    .layer-row:last-child { border-bottom: 0; }
+    .layer-head { display: flex; align-items: center; justify-content: space-between; font-size: 12.5px; font-weight: 600; }
+    .layer-src { font-size: 12px; color: var(--muted); }
+    .layer-val { font-size: 12px; color: var(--sub); line-height: 1.5; }
+
+    /* Governance Secondary Drawer */
+    .scrim {
+      position: fixed;
+      inset: 0;
+      background: rgba(15, 17, 22, 0.34);
+      z-index: 80;
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 220ms ease;
+    }
+    .scrim.is-open { opacity: 1; pointer-events: auto; }
+    .drawer {
+      position: fixed;
+      top: 0;
+      right: 0;
+      bottom: 0;
+      width: min(380px, 94vw);
+      background: var(--surface);
+      border-left: 1px solid var(--line);
+      box-shadow: var(--shadow-drawer);
+      z-index: 90;
+      display: flex;
+      flex-direction: column;
+      transform: translateX(100%);
+      transition: transform 260ms var(--ease-drawer);
+    }
+    .drawer.is-open { transform: translateX(0); }
+    .drawer-head {
+      padding: 14px 16px;
+      border-bottom: 1px solid var(--line);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .drawer-head h2 { margin: 0; font-size: 15px; font-weight: 650; }
+    .drawer-body { flex: 1; overflow-y: auto; padding: 14px 16px; display: flex; flex-direction: column; gap: 16px; }
+    .gov-sec { border-bottom: 1px solid var(--line); padding-bottom: 14px; }
+    .gov-sec:last-child { border-bottom: 0; }
+    .gov-title { font-size: 12.5px; font-weight: 620; margin-bottom: 8px; color: var(--ink); }
+    .gov-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 0; font-size: 12.5px; }
+    .qr-box {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      padding: 10px;
+      background: var(--bg);
+      border: 1px solid var(--line);
+      border-radius: 10px;
+    }
+
+    /* Instant Command Palette (ZERO animation per decision framework) */
+    .cmd-scrim {
+      position: fixed;
+      inset: 0;
+      background: rgba(15, 17, 22, 0.36);
+      z-index: 120;
+      display: none;
+      align-items: flex-start;
+      justify-content: center;
+      padding-top: 11vh;
+    }
+    .cmd-scrim.is-open { display: flex; }
+    .cmd-box {
+      width: min(600px, 92vw);
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: 14px;
+      box-shadow: var(--shadow-pop);
+      overflow: hidden;
+    }
+    .cmd-in-wrap {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      padding: 12px 14px;
+      border-bottom: 1px solid var(--line);
+      color: var(--muted);
+    }
+    .cmd-in-wrap input {
+      flex: 1;
+      border: 0;
+      outline: none;
+      background: transparent;
+      font-size: 14.5px;
+      color: var(--ink);
+    }
+    .cmd-list { max-height: 360px; overflow-y: auto; padding: 6px; }
+    .cmd-item {
+      width: 100%;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 8px 10px;
+      border-radius: 9px;
+      text-align: left;
+      font-size: 13px;
+    }
+    .cmd-item.is-sel, .cmd-item:hover { background: var(--wash); color: var(--wash-text); }
+    .cmd-item-sub { font-size: 12px; color: var(--muted); margin-left: auto; flex: none; max-width: 240px; }
+
+    /* Toast */
+    .toast {
+      position: fixed;
+      bottom: 20px;
+      left: 50%;
+      transform: translateX(-50%) translateY(16px);
+      background: var(--ink);
+      color: var(--bg);
+      padding: 8px 14px;
+      border-radius: 999px;
+      font-size: 12.5px;
+      font-weight: 550;
+      z-index: 150;
+      opacity: 0;
+      pointer-events: none;
+      box-shadow: var(--shadow-pop);
+      transition: opacity 180ms var(--ease-out), transform 220ms var(--ease-out);
+    }
+    .toast.is-open { opacity: 1; transform: translateX(-50%) translateY(0); }
+
+    /* Mobile Companion Shell (Standalone 390x844 layout) */
+    .mobile-stage { display: none; flex: 1; min-height: 0; align-items: center; justify-content: center; padding: 14px; overflow: auto; }
+    html[data-device="mobile"] .stage, html[data-device="mobile"] .web-banner { display: none; }
+    html[data-device="mobile"] .mobile-stage { display: flex; }
+    html[data-device="mobile"] .pulse-orbit { display: none; }
+    .phone {
+      width: 390px;
+      height: min(812px, 100%);
+      background: var(--bg);
+      border: 1px solid var(--line-strong);
+      border-radius: 34px;
+      box-shadow: var(--shadow-pop);
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      position: relative;
+    }
+    .ph-top {
+      padding: 14px 16px 10px;
+      background: var(--surface);
+      border-bottom: 1px solid var(--line);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .ph-pulse {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 4px 9px;
+      border-radius: 999px;
+      background: var(--amber-bg);
+      color: var(--amber);
+      font-size: 12px;
+      font-weight: 560;
+    }
+    .ph-body { flex: 1; overflow-y: auto; padding: 12px; display: flex; flex-direction: column; gap: 10px; }
+    .ph-card {
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: 14px;
+      padding: 12px;
+    }
+    .ph-composer {
+      padding: 8px 12px;
+      background: var(--surface);
+      border-top: 1px solid var(--line);
+      display: flex;
+      gap: 7px;
+      align-items: center;
+    }
+    .ph-composer input {
+      flex: 1;
+      height: 36px;
+      border-radius: 999px;
+      border: 1px solid var(--line);
+      background: var(--bg);
+      padding: 0 13px;
+      font-size: 13px;
+    }
+    .ph-tabs {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      padding: 6px 8px 10px;
+      background: var(--surface);
+      border-top: 1px solid var(--line);
+    }
+    .ph-tab {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 3px;
+      font-size: 12px;
+      color: var(--muted);
+      padding: 4px 0;
+      border-radius: 9px;
+    }
+    .ph-tab.is-on { color: var(--blue); font-weight: 600; }
+    .ph-sheet-scrim {
+      position: absolute;
+      inset: 0;
+      background: rgba(0, 0, 0, 0.36);
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 200ms ease;
+      z-index: 20;
+    }
+    .ph-sheet-scrim.is-open { opacity: 1; pointer-events: auto; }
+    .ph-sheet {
+      position: absolute;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      background: var(--surface);
+      border-radius: 20px 20px 0 0;
+      padding: 10px 16px 20px;
+      box-shadow: 0 -10px 28px rgba(0, 0, 0, 0.16);
+      transform: translateY(100%);
+      transition: transform 260ms var(--ease-drawer);
+      z-index: 25;
+      max-height: 75%;
+      overflow-y: auto;
+    }
+    .ph-sheet.is-open { transform: translateY(0); }
+    .ph-grab { width: 38px; height: 4px; border-radius: 999px; background: var(--line-strong); margin: 0 auto 12px; }
+
+    /* Responsive fallback */
+    @media (max-width: 980px) {
+      .rail { width: 220px; }
+      .pulse-orbit { display: none; }
+      .tb-crumb { display: none; }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      .pulse-dot.run, .pulse-dot.red { animation: none; }
+      .popover, .drawer, .scrim, .toast, .ph-sheet, .ph-sheet-scrim, .rail, .press, .trace-chev {
+        transition-duration: 0.01ms !important;
+      }
+      .stream-scroll { scroll-behavior: auto; }
+    }
+  </style>
+</head>
+<body>
+  <div class="app-root">
+    <!-- Top Live Pulse Bar -->
+    <header class="topbar">
+      <div class="tb-left">
+        <div class="brand">
+          <span class="brand-mark" aria-hidden="true">
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
+              <path d="M8 1.5l1.7 4.8L14.5 8l-4.8 1.7L8 14.5l-1.7-4.8L1.5 8l4.8-1.7L8 1.5z" fill="currentColor"/>
+            </svg>
+          </span>
+          <span>星屿 XINGYU</span>
+        </div>
+        <span class="tb-sep">/</span>
+        <div class="tb-crumb" id="tbCrumb"></div>
+      </div>
+
+      <div class="pulse-orbit" role="group" aria-label="全局协作脉冲">
+        <button type="button" class="pulse-seg press" data-pulse="run" id="pulseRunBtn"></button>
+        <button type="button" class="pulse-seg is-amber press" data-pulse="dec" id="pulseDecBtn"></button>
+        <button type="button" class="pulse-seg is-red press" data-pulse="off" id="pulseOffBtn"></button>
+      </div>
+
+      <div class="tb-right">
+        <span class="sim-pill">示例原型</span>
+        <div class="seg-bar" role="group" aria-label="客户端形态切换">
+          <button type="button" class="press is-on" data-set-device="desktop">桌面端</button>
+          <button type="button" class="press" data-set-device="web">Web 端</button>
+          <button type="button" class="press" data-set-device="mobile">移动端</button>
+        </div>
+        <button type="button" class="tb-btn press" id="btnTheme" title="切换浅色或深色"></button>
+        <button type="button" class="tb-btn press" id="btnGov">治理</button>
+        <button type="button" class="tb-btn press is-on" id="btnWbToggle" title="展开或收起右栏工作台"></button>
+      </div>
+    </header>
+
+    <div class="web-banner">
+      <span>当前为浏览器 Web 端视角：无需本机安装环境，已通过云端中继授权调用「办公室工作站」与「家里台式机」能力。</span>
+      <span class="mono">模拟状态 · 仅用于设计评审</span>
+    </div>
+
+    <!-- Pulse Popover -->
+    <div class="popover pulse-pop" id="pulsePop" role="dialog" aria-label="全局脉冲详情"></div>
+
+    <!-- Desktop / Web Main Stage -->
+    <div class="stage" id="mainStage">
+      <!-- Spatial Rail -->
+      <aside class="rail" aria-label="协作空间导航">
+        <button type="button" class="rail-search press" id="railSearchBtn">
+          <span class="ico" id="icoSearchRail"></span>
+          <span>搜索人、会话、知识、命令</span>
+          <span class="kbd">⌘K</span>
+        </button>
+        <div class="rail-scroll" id="railScroll"></div>
+        <div class="rail-foot">
+          <button type="button" class="node-capsule press" id="nodeCapsuleBtn">
+            <span class="av-human p0" style="width:30px;height:30px;font-size:12px;">我<span class="st-dot"></span></span>
+            <div class="node-meta">
+              <div class="node-name trunc">张望 · 2 台设备在线</div>
+              <div class="node-sub trunc"><span class="rail-node-tag">Tauri v2 · </span><span>1 台节点离线</span></div>
+            </div>
+            <span class="ico" style="color:var(--muted)" id="icoNodeChev"></span>
+          </button>
+          <div class="popover node-pop" id="nodePop" role="dialog" aria-label="设备与本地智能体状态"></div>
+        </div>
+      </aside>
+
+      <!-- Center Living Stream -->
+      <main class="stream-pane">
+        <div class="stream-head" id="streamHead"></div>
+        <div class="stream-scroll" id="streamScroll">
+          <div class="stream-inner" id="streamInner"></div>
+        </div>
+
+        <div class="composer-dock">
+          <div class="composer-wrap">
+            <!-- Mention / Slash Popover -->
+            <div class="popover mention-pop" id="mentionPop" role="listbox" aria-label="选择协作者、Agent 或模型"></div>
+            <div class="composer-box">
+              <div class="token-row" id="tokenRow"></div>
+              <textarea class="composer-input" id="composerInput" rows="1" placeholder="像找同事帮忙一样输入想法；输入 @ 选人或 Agent，/ 引用文档…"></textarea>
+              <div class="composer-foot">
+                <div class="cf-left">
+                  <button type="button" class="cf-tool press" id="btnTriggerMention">@ 找人/AI</button>
+                  <button type="button" class="cf-tool press" id="btnTriggerSlash">/ 引用文档</button>
+                  <button type="button" class="cf-tool press" id="btnModeToggle">简洁模式</button>
+                </div>
+                <div class="cf-right">
+                  <button type="button" class="send-btn press" id="btnSend">发送</button>
+                </div>
+              </div>
+            </div>
+          </div>
+          <div class="route-preview" id="routePreview"></div>
+        </div>
+      </main>
+
+      <!-- Draggable Resizer -->
+      <div class="resizer" id="wbResizer" role="separator" aria-orientation="vertical" aria-label="拖拽调整工作台宽度" tabindex="0"></div>
+
+      <!-- Right Draggable Workbench -->
+      <aside class="workbench" id="workbench" aria-label="情景工作台">
+        <div class="wb-tabs" role="tablist">
+          <button type="button" class="wb-tab is-on" role="tab" data-wb="diff">成果与 Diff</button>
+          <button type="button" class="wb-tab" role="tab" data-wb="tasks">并行任务</button>
+          <button type="button" class="wb-tab" role="tab" data-wb="term">原生终端</button>
+          <button type="button" class="wb-tab" role="tab" data-wb="knowledge">知识与配置</button>
+        </div>
+        <div class="wb-body" id="wbBody"></div>
+      </aside>
+    </div>
+
+    <!-- Mobile Companion Stage -->
+    <div class="mobile-stage" id="mobileStage">
+      <div class="phone" aria-label="移动端 Companion 视图">
+        <div class="ph-top">
+          <div class="brand">
+            <span class="brand-mark" style="width:22px;height:22px;border-radius:6px;">
+              <svg width="12" height="12" viewBox="0 0 16 16" fill="none"><path d="M8 1.5l1.7 4.8L14.5 8l-4.8 1.7L8 14.5l-1.7-4.8L1.5 8l4.8-1.7L8 1.5z" fill="currentColor"/></svg>
+            </span>
+            <span>XINGYU</span>
+          </div>
+          <button type="button" class="ph-pulse press" id="phPulseBtn">2 待决策 · 1 离线</button>
+        </div>
+        <div class="ph-body" id="phBody"></div>
+        <div class="ph-composer">
+          <input type="text" id="phInput" placeholder="远程安排给办公室工作站…" />
+          <button type="button" class="send-btn press" id="phSendBtn">派单</button>
+        </div>
+        <div class="ph-tabs" role="tablist">
+          <button type="button" class="ph-tab is-on" data-ph-tab="focus"><span class="ico" id="phIcoFocus"></span><span>焦点</span></button>
+          <button type="button" class="ph-tab" data-ph-tab="chats"><span class="ico" id="phIcoChats"></span><span>会话</span></button>
+          <button type="button" class="ph-tab" data-ph-tab="nodes"><span class="ico" id="phIcoNodes"></span><span>任务/设备</span></button>
+          <button type="button" class="ph-tab" data-ph-tab="docs"><span class="ico" id="phIcoDocs"></span><span>知识</span></button>
+        </div>
+        <div class="ph-sheet-scrim" id="phSheetScrim"></div>
+        <div class="ph-sheet" id="phSheet" role="dialog" aria-label="快捷处置面板"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Governance Secondary Drawer -->
+  <div class="scrim" id="govScrim"></div>
+  <aside class="drawer" id="govDrawer" role="dialog" aria-modal="true" aria-label="工作室治理">
+    <div class="drawer-head">
+      <h2>工作室治理</h2>
+      <button type="button" class="tb-btn press" id="btnGovClose">关闭</button>
+    </div>
+    <div class="drawer-body" id="govBody"></div>
+  </aside>
+
+  <!-- Instant Command Palette (0ms) -->
+  <div class="cmd-scrim" id="cmdScrim" role="dialog" aria-modal="true" aria-label="全局时空检索">
+    <div class="cmd-box">
+      <div class="cmd-in-wrap">
+        <span class="ico" id="icoCmdSearch"></span>
+        <input type="text" id="cmdInput" placeholder="搜索周远、两周前的会话、项目、文件、模型或知识…" autocomplete="off" />
+        <span class="kbd">ESC</span>
+      </div>
+      <div class="cmd-list" id="cmdList"></div>
+    </div>
+  </div>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+  <script>
+    (function () {
+      "use strict";
+
+      /* -------------------- Consistent Inline SVG Icons -------------------- */
+      const ICO = {
+        search: '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="9" cy="9" r="5.5"/><path d="M13.5 13.5L17 17"/></svg>',
+        chevR: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M6 4l4 4-4 4"/></svg>',
+        chevUp: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 10l4-4 4 4"/></svg>',
+        panel: '<svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="3" width="13" height="12" rx="2.5"/><path d="M11.2 3v12"/></svg>',
+        sun: '<svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><circle cx="9" cy="9" r="3.2"/><path d="M9 2v1.6M9 14.4V16M2 9h1.6M14.4 9H16M4.1 4.1l1.1 1.1M12.8 12.8l1.1 1.1M13.9 4.1l-1.1 1.1M5.2 12.8l-1.1 1.1"/></svg>',
+        moon: '<svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 11.4A6 6 0 0 1 6.6 3.5a6.2 6.2 0 1 0 7.9 7.9z"/></svg>',
+        bell: '<svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M13.5 7.5a4.5 4.5 0 0 0-9 0c0 4-1.5 5-1.5 5h12s-1.5-1-1.5-5z"/><path d="M7.5 14.5a1.5 1.5 0 0 0 3 0"/></svg>',
+        chat: '<svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 4.5A2 2 0 0 1 5 2.5h8a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2H7l-3.5 3v-3H5a2 2 0 0 1-2-2v-6z"/></svg>',
+        cpu: '<svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="5" width="8" height="8" rx="1.5"/><path d="M7 2.5V5M11 2.5V5M7 13v2.5M11 13v2.5M2.5 7H5M2.5 11H5M13 7h2.5M13 11h2.5"/></svg>',
+        book: '<svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3.5h5a1.5 1.5 0 0 1 1.5 1.5v10A1.5 1.5 0 0 0 8 13.5H3v-10zM15 3.5h-5A1.5 1.5 0 0 0 8.5 5v10a1.5 1.5 0 0 1 1.5-1.5h5v-10z"/></svg>',
+        term: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 4.5l3.5 3.5L3 11.5M8 11.5h5"/></svg>',
+        file: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4 2h5.2L12.5 5.3V13a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V3a1 1 0 0 1 1-1z"/><path d="M9 2v3.5h3.5"/></svg>',
+        x: '<svg viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M3.5 3.5l7 7M10.5 3.5l-7 7"/></svg>',
+        check: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3.2 8.4l3 3 6.6-6.8"/></svg>'
+      };
+
+      const CLI_SVG = {
+        claude: '<svg viewBox="0 0 16 16" fill="none"><path d="M8 1.5l1.3 4.4L13.5 3l-2.9 4.2 4.4 1.3-4.4 1.3L13.5 14l-4.2-2.9L8 15.5l-1.3-4.4L2.5 14l2.9-4.2L1 8.5l4.4-1.3L2.5 3l4.2 2.9L8 1.5z" fill="#c96442"/></svg>',
+        codex: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="8" cy="8" r="5.3"/><path d="M6 6.2L4.2 8 6 9.8M10 6.2L11.8 8 10 9.8" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+        gemini: '<svg viewBox="0 0 16 16" fill="none"><path d="M8 1c.7 3.8 3.2 6.3 7 7-3.8.7-6.3 3.2-7 7-.7-3.8-3.2-6.3-7-7 3.8-.7 6.3-3.2 7-7z" fill="#3b78f5"/></svg>',
+        opencode: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="3" width="10" height="10" rx="2"/></svg>'
+      };
+
+      function esc(s) {
+        return String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;" }[c]));
+      }
+
+      /* -------------------- Realistic Sample Dataset (Clearly Simulated) -------------------- */
+      const PEOPLE = [
+        {
+          id: "zhouyuan", name: "周远", initial: "周", color: "p0", online: true, inRoom: true,
+          orgs: ["星屿科技 / 客户端部", "北辰实验室 / 应用研究", "浮光设计社 / 设计工程"],
+          projects: ["工作台 v2 重构", "本地节点稳定性"],
+          devices: [
+            {
+              name: "办公室工作站", online: true,
+              agents: [
+                { handle: "zy-claude", label: "Claude Code", cli: "claude", models: ["Opus 4.6", "Sonnet 4.5"], status: "online" },
+                { handle: "zy-codex", label: "Codex", cli: "codex", models: ["GPT Codex", "o4-mini"], status: "busy" },
+                { handle: "zy-gemini", label: "Gemini CLI", cli: "gemini", models: ["Gemini 2.5 Pro", "Flash"], status: "online" }
+              ]
+            },
+            {
+              name: "个人笔记本", online: true,
+              agents: [
+                { handle: "zy-opencode", label: "OpenCode", cli: "opencode", models: ["Local Qwen 32B"], status: "online" }
+              ]
+            }
+          ]
+        },
+        {
+          id: "chenfeng", name: "陈峰", initial: "陈", color: "p1", online: true, inRoom: true,
+          orgs: ["星屿科技 / 平台后端组"],
+          projects: ["工作台 v2 重构", "PG18 检索优化"],
+          devices: [
+            {
+              name: "北京研发主机", online: true,
+              agents: [
+                { handle: "cf-codex", label: "Codex", cli: "codex", models: ["GPT Codex"], status: "online" }
+              ]
+            }
+          ]
+        },
+        {
+          id: "linche", name: "林澈", initial: "林", color: "p2", online: true, inRoom: true,
+          orgs: ["浮光设计社 / 交互系统"],
+          projects: ["工作台 v2 重构"],
+          devices: [
+            {
+              name: "Mac Studio", online: true,
+              agents: [
+                { handle: "lc-claude", label: "Claude Code", cli: "claude", models: ["Sonnet 4.5"], status: "online" }
+              ]
+            }
+          ]
+        },
+        {
+          id: "sunyan", name: "孙妍", initial: "孙", color: "p3", online: true, inRoom: false,
+          orgs: ["北辰实验室 / 安全合规组"],
+          projects: ["发布安全审计"],
+          devices: [
+            {
+              name: "安全审查机", online: true,
+              agents: [
+                { handle: "sy-claude", label: "Claude Code", cli: "claude", models: ["Opus 4.6"], status: "online" }
+              ]
+            }
+          ]
+        }
+      ];
+
+      const DOCS = [
+        { id: "d1", title: "双端统一设计规范 v2", space: "星屿科技 / 产品设计", updated: "今天 11:20", summary: "定义晨纸与深曜 Token、人/AI 区分语法与零干扰治理原则。" },
+        { id: "d2", title: "Tauri v2 PTY 通信协议决策", space: "星屿科技 / 客户端架构", updated: "昨天 18:45", summary: "选用 Rust portable-pty + IPC Channel，规避 Electron 内存膨胀。" },
+        { id: "d3", title: "节点离线自动迁移契约", space: "北辰实验室 / 协作引擎", updated: "12月22日", summary: "检测到心跳中断 >30s 时保留租约上下文，允许授权迁移到在线备选节点。" }
+      ];
+
+      const DEVICES = [
+        { id: "dev-office", name: "办公室工作站", os: "Windows 11 · Tauri v2", online: true, clis: ["claude", "codex", "gemini", "opencode"], tasks: 6, shared: true },
+        { id: "dev-home", name: "家里台式机", os: "Windows 11 · Tauri v2", online: true, clis: ["claude", "codex", "claude-zh"], tasks: 3, shared: true },
+        { id: "dev-gpu", name: "远程计算节点", os: "Linux · Relay Daemon", online: false, clis: ["opencode", "local-llm"], tasks: 2, shared: false }
+      ];
+
+      const WORKSPACES = {
+        "multi-agent": {
+          id: "multi-agent",
+          title: "工作台 v2 架构重构",
+          org: "星屿科技 · 客户端部",
+          kind: "工作室",
+          avatar: "工",
+          avatarColor: "p0",
+          time: "15:24",
+          preview: "20 个文件变更已生成影响摘要",
+          badges: [{ t: "4 运行中", c: "ok" }, { t: "1 待决策", c: "amb" }],
+          memberCount: "3 位成员 · 5 个 Agent",
+          notice: "所有前端重构请在独立 Git Worktree 内完成；提交前统一走 Diff 影响摘要审阅。",
+          messages: [
+            {
+              id: "m1", type: "human", who: "zhouyuan", time: "14:52",
+              body: "我们把桌面端和 Web 端合到一套 React 19 核心里。我先用我的 Claude 拆分模块，@cf-codex 帮我核对后端 SSE 契约，@lc-claude 把移动端手势 Sheet 原型顺手落一下。"
+            },
+            {
+              id: "m2", type: "agent", owner: "zhouyuan", handle: "zy-claude", cli: "claude", device: "办公室工作站", model: "Opus 4.6", time: "15:08",
+              body: "已完成 <span class=\"mention-chip\">@陈峰</span> 后端契约与本地 Tauri v2 壳解耦，并按 <button class=\"doc-ref-chip\" data-open-doc=\"d2\">Tauri v2 PTY 通信协议决策</button> 接好 IPC 通道。本次共修改 <strong>20 个文件</strong>，无破坏性 API 变更。",
+              trace: {
+                status: "ok", label: "已执行 14 步工具调用 · 用时 4m12s",
+                lines: [
+                  { k: "ok", cmd: "read desktop/src-tauri/src/main.rs", dur: "42ms" },
+                  { k: "ok", cmd: "worktree add ../wt-studio-ui feat/next-ui", dur: "380ms" },
+                  { k: "ok", cmd: "pnpm --filter studio-ui typecheck (0 errors)", dur: "3.1s" },
+                  { k: "ok", cmd: "cargo check --release (0 warnings)", dur: "8.4s" }
+                ]
+              },
+              impact: { files: 20, add: 842, del: 319, summary: "主要集中在意图输入舱（Lexical 芯片）、可拖拽工作台与 PTY 终端 IPC 适配；不涉及数据库迁移。" }
+            },
+            {
+              id: "m3", type: "agent", owner: "linche", handle: "lc-claude", cli: "claude", device: "Mac Studio", model: "Sonnet 4.5", time: "15:16",
+              body: "移动端底部处置 Sheet 需要先拍板一个交互偏好，决定之后我直接落代码。",
+              qa: {
+                id: "qa-sheet",
+                from: "林澈 · lc-claude",
+                why: "手机端收到 Agent 异常或待决策时，决定如何呈现第一层交互。",
+                impact: "仅影响移动端 Companion 底部 Sheet，桌面端无变化。",
+                options: [
+                  "点击脉冲胶囊后弹出半屏 Sheet，支持原地单选直接回复（推荐）",
+                  "直接跳入对应工作室会话流，在消息内处理",
+                  "保留全屏独立收件箱页，逐条翻阅处理"
+                ],
+                chosen: null
+              }
+            },
+            {
+              id: "m4", type: "me", time: "15:24",
+              body: "干得漂亮，我先看完 20 个文件的影响摘要，再确认移动端 Sheet 方案。",
+              receipt: "同步给 周远 · 陈峰 · 林澈 · 3 个在室 Agent 已收到"
+            }
+          ],
+          diff: {
+            summary: "20 个文件已按 3 个模块分组；核心变更聚焦在 Intent Composer、PTY 通道与 Diff 视图，整体风险：低。",
+            totalAdd: 842, totalDel: 319,
+            groups: [
+              {
+                name: "桌面宿主（Tauri v2）· 4 文件",
+                files: [
+                  { path: "apps/desktop/src-tauri/src/pty.rs", flag: "A", add: 186, del: 0 },
+                  { path: "apps/desktop/src-tauri/src/main.rs", flag: "M", add: 42, del: 18 }
+                ]
+              },
+              {
+                name: "统一工作台（studio-ui）· 11 文件",
+                files: [
+                  { path: "packages/studio-ui/src/Composer.tsx", flag: "M", add: 164, del: 98 },
+                  { path: "packages/studio-ui/src/PulseOrbit.tsx", flag: "A", add: 128, del: 0 },
+                  { path: "packages/studio-ui/src/DiffPanel.tsx", flag: "M", add: 92, del: 61 }
+                ]
+              },
+              {
+                name: "核心状态与契约（studio-core）· 5 文件",
+                files: [
+                  { path: "packages/studio-core/src/store.ts", flag: "M", add: 230, del: 142 }
+                ]
+              }
+            ],
+            patches: {
+              "packages/studio-ui/src/Composer.tsx": [
+                { o: 41, n: 41, t: "ctx", c: "export function IntentComposer({ roomId, mode }: Props) {" },
+                { o: 42, n: null, t: "del", pre: "  const [text, setText] = ", hi: "useState('')", post: ";" },
+                { o: null, n: 42, t: "add", pre: "  const [tokens, setTokens] = ", hi: "useState<CollabToken[]>([])", post: ";" },
+                { o: 43, n: 43, t: "ctx", c: "  const inRoomOnly = useInRoomCollaborators(roomId);" },
+                { o: 44, n: null, t: "del", pre: "  return <textarea placeholder=", hi: "'输入命令或 @handle...'", post: " />;" },
+                { o: null, n: 44, t: "add", pre: "  return <LexicalComposer placeholder=", hi: "'像找同事帮忙一样输入想法…'", post: " />;" },
+                { o: 45, n: 45, t: "ctx", c: "}" }
+              ],
+              "apps/desktop/src-tauri/src/pty.rs": [
+                { o: null, n: 1, t: "add", pre: "use portable_pty::{", hi: "CommandBuilder, PtySize, native_pty_system", post: "};" },
+                { o: null, n: 2, t: "add", pre: "pub fn spawn_worktree_shell(cwd: &str) -> Result<PtySession, String> {" },
+                { o: null, n: 3, t: "add", pre: "  let pair = native_pty_system().openpty(PtySize { rows: 30, cols: 100, .. })?;" },
+                { o: null, n: 4, t: "add", pre: "  let mut cmd = CommandBuilder::new(\"pwsh.exe\");" },
+                { o: null, n: 5, t: "add", pre: "  cmd.cwd(cwd); Ok(PtySession::new(pair, cmd))" },
+                { o: null, n: 6, t: "add", pre: "}" }
+              ],
+              "packages/studio-ui/src/PulseOrbit.tsx": [
+                { o: null, n: 1, t: "add", pre: "export function PulseOrbit({ summary, onInspect }: PulseProps) {" },
+                { o: null, n: 2, t: "add", pre: "  return (", hi: "<div role='group' aria-label='全局协作脉冲'>", post: "" },
+                { o: null, n: 3, t: "add", pre: "    <PulseButton tone='run' count={summary.running} onClick={onInspect} />" },
+                { o: null, n: 4, t: "add", pre: "    <PulseButton tone='amber' count={summary.decisions} onClick={onInspect} />" },
+                { o: null, n: 5, t: "add", pre: "    <PulseButton tone='red' count={summary.offline} onClick={onInspect} />" },
+                { o: null, n: 6, t: "add", pre: "  </div>);" },
+                { o: null, n: 7, t: "add", pre: "}" }
+              ],
+              "default": [
+                { o: 12, n: 12, t: "ctx", c: "const nextState = isolateSessionContext(prev, targetRoomId);" },
+                { o: 13, n: null, t: "del", pre: "  ", hi: "reuseOldTracePanel(nextState)", post: ";" },
+                { o: null, n: 13, t: "add", pre: "  ", hi: "resetTraceAndDiffForRoom(nextState, targetRoomId)", post: ";" },
+                { o: 14, n: 14, t: "ctx", c: "return nextState;" }
+              ]
+            }
+          },
+          tasks: [
+            { title: "解耦桌面端与 Web 端状态内核", agent: "zy-claude · Opus 4.6", dev: "办公室工作站", status: "done", pct: 100, lock: "已释放" },
+            { title: "校验 SSE 流式 Tool Trace 契约", agent: "cf-codex · GPT Codex", dev: "北京研发主机", status: "run", pct: 68, lock: "锁：engine/sse.go" },
+            { title: "移动端底部处置 Sheet 手势原型", agent: "lc-claude · Sonnet 4.5", dev: "Mac Studio", status: "wait", pct: 45, lock: "等待你拍板" },
+            { title: "本地 FTS5 跨设备检索联调", agent: "zy-gemini · Gemini 2.5 Pro", dev: "办公室工作站", status: "run", pct: 52, lock: "只读索引" }
+          ],
+          layers: [
+            { level: "1. 个人配置（最高优先）", src: "张望 · ~/.xingyu/profile.json", val: "默认简洁模式；偏好的回复语言：简体中文；自动折叠命令输出。" },
+            { level: "2. 项目配置", src: "工作台 v2 架构重构 · .xingyu/project.json", val: "强制 Worktree 隔离；禁止直改 main 分支；提交前生成 Diff 影响摘要。" },
+            { level: "3. 组织配置", src: "星屿科技 / 客户端部", val: "允许共享已探测 CLI 模型；外发代码必须经过敏感信息脱敏检查。" },
+            { level: "4. 平台全局配置", src: "XINGYU Platform Defaults", val: "严格仅在室成员可 @；支持深浅色与 reduced-motion；数据按租户隔离。" }
+          ]
+        },
+        "incident-room": {
+          id: "incident-room",
+          title: "安全复测与节点异常",
+          org: "北辰实验室 · 协作引擎",
+          kind: "工作室",
+          avatar: "安",
+          avatarColor: "p2",
+          time: "15:21",
+          preview: "远程计算节点离线，影响 2 个任务",
+          badges: [{ t: "节点离线", c: "red" }, { t: "1 异常", c: "red" }],
+          memberCount: "2 位成员 · 3 个 Agent",
+          notice: "若远程计算节点心跳过期 >30s，授权管理员可将任务迁移至家里台式机续跑。",
+          messages: [
+            {
+              id: "i1", type: "agent", owner: "zhouyuan", handle: "zy-codex", cli: "codex", device: "远程计算节点", model: "Local Qwen 32B", time: "15:19",
+              body: "执行全量回归测试时与「远程计算节点」失去心跳连接。",
+              offlineCard: {
+                id: "off-1",
+                node: "远程计算节点",
+                affected: "2 个运行中任务（回归测试 #56R、向量索引重建）",
+                backup: "家里台式机",
+                migrated: false
+              }
+            },
+            {
+              id: "i2", type: "agent", owner: "chenfeng", handle: "cf-codex", cli: "codex", device: "北京研发主机", model: "GPT Codex", time: "15:21",
+              body: "我这边检查了 <button class=\"doc-ref-chip\" data-open-doc=\"d3\">节点离线自动迁移契约</button>，租赁锁还保持有效，迁到「家里台式机」即可从检查点续跑，不会丢进度。",
+              trace: {
+                status: "err", label: "上一步命令异常退出 · 退出码 137",
+                lines: [
+                  { k: "ok", cmd: "ping node://remote-gpu-01", dur: "timeout" },
+                  { k: "err", cmd: "heartbeat expired after 34s (last: 15:18:22)", dur: "-" },
+                  { k: "ok", cmd: "checkpoint saved: ckpt_56r_seq_184", dur: "90ms" }
+                ]
+              }
+            }
+          ],
+          diff: {
+            summary: "异常处置会话暂无代码修改；仅保留检查点恢复补丁记录。",
+            totalAdd: 14, totalDel: 2,
+            groups: [{ name: "恢复快照 · 1 文件", files: [{ path: "engine/internal/relay/heartbeat.go", flag: "M", add: 14, del: 2 }] }],
+            patches: {
+              "engine/internal/relay/heartbeat.go": [
+                { o: 88, n: 88, t: "ctx", c: "func shouldOfferFailover(node NodeState) bool {" },
+                { o: 89, n: null, t: "del", pre: "  return node.OfflineSecs > ", hi: "120", post: "" },
+                { o: null, n: 89, t: "add", pre: "  return node.OfflineSecs > ", hi: "30", post: " && node.HasCheckpoint" },
+                { o: 90, n: 90, t: "ctx", c: "}" }
+              ]
+            }
+          },
+          tasks: [
+            { title: "回归测试 #56R", agent: "zy-codex · GPT Codex", dev: "远程计算节点（离线）", status: "err", pct: 40, lock: "等待迁移" },
+            { title: "向量索引增量重建", agent: "zy-opencode · Local Qwen", dev: "远程计算节点（离线）", status: "err", pct: 18, lock: "检查点已存" }
+          ],
+          layers: [
+            { level: "1. 个人配置", src: "张望", val: "异常时优先推送顶部脉冲轨与移动端。" },
+            { level: "2. 项目配置", src: "安全复测与节点异常", val: "允许管理员在 30s 心跳超时后手动迁移租约。" },
+            { level: "3. 组织配置", src: "北辰实验室", val: "默认保留 7 天检查点快照。" },
+            { level: "4. 平台全局配置", src: "XINGYU Platform Defaults", val: "严禁静默覆盖未提交的工作区文件。" }
+          ]
+        },
+        "dm-zhouyuan": {
+          id: "dm-zhouyuan",
+          title: "周远",
+          org: "星屿科技 / 北辰实验室 / 浮光设计社",
+          kind: "跨组织私聊",
+          avatar: "周",
+          avatarColor: "p0",
+          time: "14:40",
+          preview: "直接 @ 我办公室电脑上的 Claude 就行",
+          badges: [{ t: "2 台设备共享", c: "ok" }],
+          memberCount: "1 位联系人 · 4 个共享 Agent",
+          notice: "私聊会话已授权调用周远共享的「办公室工作站」与「个人笔记本」上的在线 Agent。",
+          messages: [
+            {
+              id: "d1m1", type: "human", who: "zhouyuan", time: "14:38",
+              body: "刚把「办公室工作站」的 Claude Opus 和 Gemini CLI 对你开放了，不需要切组织，直接在这个私聊里输入 <code>@周远</code> 就能选。"
+            },
+            {
+              id: "d1m2", type: "me", time: "14:40",
+              body: "太省心了，以前我还得问你在哪个部门、用哪台电脑。我马上让你的 Gemini 帮忙核对一份跨组织文档。",
+              receipt: "已送达周远 · 在线"
+            }
+          ],
+          diff: {
+            summary: "私聊会话当前无关联代码差异。",
+            totalAdd: 0, totalDel: 0,
+            groups: [],
+            patches: {}
+          },
+          tasks: [
+            { title: "跨组织共享权限同步", agent: "系统能力", dev: "云端协调层", status: "done", pct: 100, lock: "已生效" }
+          ],
+          layers: [
+            { level: "1. 个人配置", src: "张望", val: "私聊默认使用简洁模式。" },
+            { level: "3. 跨组织授权", src: "周远 → 张望", val: "允许调用办公室工作站（Claude / Codex / Gemini）与个人笔记本（OpenCode）。" }
+          ]
+        },
+        "morning-brief": {
+          id: "morning-brief",
+          title: "今日工作晨报",
+          org: "全局工作概览",
+          kind: "聚焦简报",
+          avatar: "晨",
+          avatarColor: "p4",
+          time: "09:10",
+          preview: "昨晚完成 7 项任务 · 2 项等你拍板",
+          badges: [{ t: "已汇总", c: "" }],
+          memberCount: "自动生成 · 覆盖 10 个项目",
+          notice: "每天首次打开自动整理过去 24 小时的完成成果、异常节点与待续会话。",
+          messages: [
+            {
+              id: "b1", type: "agent", owner: "zhouyuan", handle: "zy-gemini", cli: "gemini", device: "办公室工作站", model: "Gemini 2.5 Pro", time: "09:10",
+              body: "<p><strong>早上好，张望。</strong> 过去 24 小时共有 <strong>10 个项目 / 15 个 Agent</strong> 协作运行：</p><p>• 已完成 7 项任务（含 PG18 混合检索压测与单进程托盘修复）；<br/>• <strong>2 项待你拍板</strong>：移动端 Sheet 交互偏好、跨组织文档公开脱敏确认；<br/>• <strong>1 台设备离线</strong>：远程计算节点，建议迁至家里台式机续跑。</p>",
+              receipt: "来源于真实示例记录 · 可点击顶部脉冲轨直达处理"
+            }
+          ],
+          diff: { summary: "晨报视图不直接包含代码变更。", totalAdd: 0, totalDel: 0, groups: [], patches: {} },
+          tasks: [
+            { title: "PG18 混合检索压测", agent: "zy-claude", dev: "办公室工作站", status: "done", pct: 100, lock: "已完成" },
+            { title: "单进程双托盘修复", agent: "cf-codex", dev: "北京研发主机", status: "done", pct: 100, lock: "已完成" }
+          ],
+          layers: [
+            { level: "1. 个人配置", src: "张望", val: "每天 09:00 生成精简晨报，默认仅包含待处理与重要成果。" }
+          ]
+        }
+      };
+
+      const LOCAL_HISTORY = [
+        { id: "hist-1", title: "回调超时重试策略复盘（两周前）", agent: "claude-zh", device: "家里台式机", snippet: "调整了 webhook 退避间隔与幂等键释放时机" },
+        { id: "hist-2", title: "SQLite FTS5 中文分词调优", agent: "codex", device: "办公室工作站", snippet: "将本地会话搜索分页上限提升到 500 并增加跨项目回退" }
+      ];
+
+      /* -------------------- Runtime State -------------------- */
+      const state = {
+        activeId: "multi-agent",
+        wbTab: "diff",
+        wbOpen: true,
+        diffView: "unified", // unified | split
+        activeFile: "packages/studio-ui/src/Composer.tsx",
+        expertMode: false,
+        tokens: [], // { kind: 'human'|'agent'|'doc', key, label, sub? }
+        drafts: {},
+        termWt: "feat/next-ui",
+        termLogs: {
+          "feat/next-ui": "PS E:\\wt-studio-ui> xingyu status\n节点: 办公室工作站 (在线 · Tauri v2 + portable-pty)\nWorktree: feat/next-ui (与 main 差异: 20 files, +842/-319)\n输入 help 查看模拟命令。\n",
+          "fix/56r-recheck": "PS E:\\wt-56r> xingyu relay check\n警告: 远程计算节点心跳超时 (34s)，检查点 ckpt_56r_seq_184 已保存。\n"
+        },
+        phTab: "focus",
+        cmdIdx: 0,
+        cmdItems: []
+      };
+
+      const $ = id => document.getElementById(id);
+
+      function toast(msg) {
+        const el = $("toast");
+        el.textContent = msg;
+        el.classList.add("is-open");
+        clearTimeout(toast._t);
+        toast._t = setTimeout(() => el.classList.remove("is-open"), 2200);
+      }
+
+      function currentWS() {
+        return WORKSPACES[state.activeId];
+      }
+
+      function getPulseCounts() {
+        const offPending = !WORKSPACES["incident-room"].messages[0].offlineCard.migrated;
+        const qaPending = WORKSPACES["multi-agent"].messages.find(m => m.qa && m.qa.chosen === null) ? 1 : 0;
+        return {
+          run: offPending ? 11 : 13,
+          dec: qaPending + 1,
+          off: offPending ? 1 : 0
+        };
+      }
+
+      /* -------------------- Topbar & Pulse Orbit -------------------- */
+      function renderTopbar() {
+        const ws = currentWS();
+        $("tbCrumb").innerHTML = `<span>${esc(ws.org)}</span><span>/</span><strong>${esc(ws.title)}</strong>`;
+        const pc = getPulseCounts();
+        $("pulseRunBtn").innerHTML = `<span class="pulse-dot run"></span><span class="tnum">${pc.run} 运行中</span>`;
+        $("pulseDecBtn").innerHTML = `<span class="pulse-dot amb"></span><span class="tnum">${pc.dec} 待决策</span>`;
+        $("pulseOffBtn").innerHTML = pc.off
+          ? `<span class="pulse-dot red"></span><span class="tnum">${pc.off} 节点离线</span>`
+          : `<span class="pulse-dot run"></span><span>全部在线</span>`;
+        $("pulseOffBtn").classList.toggle("is-red", pc.off > 0);
+        const dark = document.documentElement.getAttribute("data-theme") === "dark";
+        $("btnTheme").innerHTML = `<span class="ico">${dark ? ICO.sun : ICO.moon}</span>`;
+        $("btnWbToggle").innerHTML = `<span class="ico">${ICO.panel}</span>`;
+        $("btnWbToggle").classList.toggle("is-on", state.wbOpen);
+        $("phPulseBtn").textContent = pc.off ? `${pc.dec} 待决策 · ${pc.off} 离线` : `${pc.dec} 待决策`;
+      }
+
+      function renderPulsePop() {
+        const offCard = WORKSPACES["incident-room"].messages[0].offlineCard;
+        const qa = WORKSPACES["multi-agent"].messages.find(m => m.qa).qa;
+        $("pulsePop").innerHTML = `
+          <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;">
+            <strong style="font-size:13px;">全局协作脉冲</strong>
+            <span style="font-size:12px;color:var(--muted);">跨 10 个项目 · 3 台设备</span>
+          </div>
+          <div style="display:flex;flex-direction:column;gap:6px;">
+            <div style="padding:9px 10px;border-radius:10px;background:${offCard.migrated ? "var(--emerald-bg)" : "var(--red-bg)"};display:flex;align-items:center;justify-content:space-between;gap:8px;">
+              <div style="min-width:0;">
+                <div style="font-size:12.5px;font-weight:600;color:${offCard.migrated ? "var(--emerald)" : "var(--red)"};">${offCard.migrated ? "已迁移至家里台式机" : "远程计算节点离线"}</div>
+                <div style="font-size:12px;color:var(--sub);">${offCard.migrated ? "2 个任务已从检查点续跑（模拟）" : "影响安全复测 2 个任务"}</div>
+              </div>
+              <button type="button" class="btn sm press" data-jump-ws="incident-room" data-jump-msg="i1">${offCard.migrated ? "查看" : "去处理"}</button>
+            </div>
+            <div style="padding:9px 10px;border-radius:10px;background:${qa.chosen !== null ? "var(--emerald-bg)" : "var(--amber-bg)"};display:flex;align-items:center;justify-content:space-between;gap:8px;">
+              <div style="min-width:0;">
+                <div style="font-size:12.5px;font-weight:600;color:${qa.chosen !== null ? "var(--emerald)" : "var(--amber)"};">${qa.chosen !== null ? "已答复：移动端 Sheet 方案" : "等待拍板：移动端 Sheet 方案"}</div>
+                <div style="font-size:12px;color:var(--sub);">林澈 · lc-claude · 工作台 v2</div>
+              </div>
+              <button type="button" class="btn sm press" data-jump-ws="multi-agent" data-jump-msg="m3">定位</button>
+            </div>
+            <div style="padding:9px 10px;border-radius:10px;background:var(--surface-2);display:flex;align-items:center;justify-content:space-between;gap:8px;">
+              <div>
+                <div style="font-size:12.5px;font-weight:600;">20 个文件变更待审阅</div>
+                <div style="font-size:12px;color:var(--sub);">周远 · zy-claude · +842 / -319</div>
+              </div>
+              <button type="button" class="btn sm press" data-open-wb-diff="1">看 Diff</button>
+            </div>
+          </div>`;
+        $("pulsePop").querySelectorAll("[data-jump-ws]").forEach(b => {
+          b.onclick = () => {
+            closeAllPops();
+            selectWorkspace(b.dataset.jumpWs, b.dataset.jumpMsg);
+          };
+        });
+        $("pulsePop").querySelectorAll("[data-open-wb-diff]").forEach(b => {
+          b.onclick = () => {
+            closeAllPops();
+            selectWorkspace("multi-agent");
+            state.wbOpen = true;
+            state.wbTab = "diff";
+            syncWorkbenchVisibility();
+            renderWorkbench();
+          };
+        });
+      }
+
+      /* -------------------- Spatial Rail -------------------- */
+      function renderRail() {
+        const offCard = WORKSPACES["incident-room"].messages[0].offlineCard;
+        const qa = WORKSPACES["multi-agent"].messages.find(m => m.qa).qa;
+        const attention = [];
+        if (!offCard.migrated) attention.push({ ws: "incident-room", msg: "i1", label: "远程节点离线 · 2 任务受阻", tag: "异常", cls: "red" });
+        if (qa.chosen === null) attention.push({ ws: "multi-agent", msg: "m3", label: "移动端 Sheet 交互待拍板", tag: "待决", cls: "amb" });
+        attention.push({ ws: "multi-agent", msg: "m2", label: "20 个文件影响摘要待审阅", tag: "审阅", cls: "amb" });
+
+        const listHtml = Object.values(WORKSPACES).map(ws => {
+          const active = ws.id === state.activeId;
+          return `<button type="button" class="rail-item press${active ? " is-active" : ""}" data-ws="${ws.id}">
+            <span class="av-space ${ws.avatarColor}">${esc(ws.avatar)}</span>
+            <div class="rail-item-body">
+              <div class="rail-item-top">
+                <span class="rail-item-title trunc">${esc(ws.title)}</span>
+                <span class="rail-item-time tnum">${esc(ws.time)}</span>
+              </div>
+              <div class="rail-item-sub trunc">${esc(ws.preview)}</div>
+              ${ws.badges.length ? `<div class="rail-badges">${ws.badges.map(b => `<span class="rbadge ${b.c}">${esc(b.t)}</span>`).join("")}</div>` : ""}
+            </div>
+          </button>`;
+        }).join("");
+
+        $("railScroll").innerHTML = `
+          <div class="rail-group-head"><span>需我处理</span><span class="tnum">${attention.length}</span></div>
+          ${attention.map(a => `<button type="button" class="att-item press" data-att-ws="${a.ws}" data-att-msg="${a.msg}">
+            <span class="att-text trunc">${esc(a.label)}</span>
+            <span class="att-tag ${a.cls}">${a.tag}</span>
+          </button>`).join("")}
+          <div class="rail-group-head" style="margin-top:6px;"><span>协作空间</span><span class="tnum">${Object.keys(WORKSPACES).length}</span></div>
+          ${listHtml}`;
+
+        $("railScroll").querySelectorAll("[data-ws]").forEach(b => {
+          b.onclick = () => selectWorkspace(b.dataset.ws);
+        });
+        $("railScroll").querySelectorAll("[data-att-ws]").forEach(b => {
+          b.onclick = () => selectWorkspace(b.dataset.attWs, b.dataset.attMsg);
+        });
+      }
+
+      /* -------------------- Center Living Stream -------------------- */
+      function renderAvatarHuman(personId, size = 32) {
+        const p = PEOPLE.find(x => x.id === personId) || PEOPLE[0];
+        return `<span class="av-human ${p.color}" style="width:${size}px;height:${size}px;font-size:${Math.round(size * 0.4)}px;">${esc(p.initial)}<span class="st-dot${p.online ? "" : " off"}"></span></span>`;
+      }
+
+      function renderAvatarAgent(ownerId, cli) {
+        const p = PEOPLE.find(x => x.id === ownerId) || PEOPLE[0];
+        return `<span class="av-agent">
+          <span class="av-human ${p.color}" style="width:32px;height:32px;font-size:12.5px;">${esc(p.initial)}</span>
+          <span class="av-agent-badge" title="${esc(cli)}">${CLI_SVG[cli] || CLI_SVG.codex}</span>
+        </span>`;
+      }
+
+      function renderStream() {
+        const ws = currentWS();
+        $("streamHead").innerHTML = `
+          <div class="sh-info">
+            <h1 class="sh-title trunc">${esc(ws.title)}</h1>
+            <div class="sh-meta"><span>${esc(ws.kind)}</span><span>·</span><span>${esc(ws.org)}</span><span>·</span><span>${esc(ws.memberCount)}</span></div>
+          </div>
+          <div class="sh-actions">
+            <button type="button" class="btn sm press" id="btnDigestNow">沉淀结论</button>
+          </div>`;
+        $("btnDigestNow").onclick = () => toast("已将本室关键结论模拟沉淀至知识库（示例）");
+
+        const msgsHtml = ws.messages.map(m => {
+          if (m.type === "me") {
+            return `<div class="msg is-me" id="msg-${m.id}">
+              <div>
+                <div class="msg-me-bubble">${m.body}</div>
+                <div class="msg-me-meta"><span class="tnum">${esc(m.time)}</span>${m.receipt ? `<span class="receipt-pill">${esc(m.receipt)}</span>` : ""}</div>
+              </div>
+            </div>`;
+          }
+          if (m.type === "human") {
+            const p = PEOPLE.find(x => x.id === m.who) || PEOPLE[0];
+            return `<div class="msg" id="msg-${m.id}">
+              ${renderAvatarHuman(p.id, 32)}
+              <div class="msg-col">
+                <div class="msg-head">
+                  <span class="msg-author">${esc(p.name)}</span>
+                  <span class="msg-meta">${esc(p.orgs[0])}</span>
+                  <span class="msg-meta tnum">${esc(m.time)}</span>
+                </div>
+                <div class="msg-body"><p>${m.body}</p></div>
+              </div>
+            </div>`;
+          }
+          const owner = PEOPLE.find(x => x.id === m.owner) || PEOPLE[0];
+          const traceHtml = m.trace ? `
+            <div class="trace" data-trace="${m.id}">
+              <button type="button" class="trace-head press" data-toggle-trace="${m.id}">
+                <span class="ico trace-chev">${ICO.chevR}</span>
+                <span class="trace-title trunc">${esc(m.trace.label)}</span>
+                <span class="trace-status ${m.trace.status === "ok" ? "" : m.trace.status}">${m.trace.status === "ok" ? "退出码 0" : "异常退出"}</span>
+              </button>
+              <div class="trace-body">
+                ${m.trace.lines.map(l => `<div class="trace-line"><span class="${l.k === "ok" ? "tl-ok" : "tl-err"}">${l.k === "ok" ? "OK" : "ERR"}</span><span>${esc(l.cmd)}</span><span class="tl-dur">${esc(l.dur)}</span></div>`).join("")}
+              </div>
+            </div>` : "";
+
+          const impactHtml = m.impact ? `
+            <div class="acard">
+              <div class="acard-head">
+                <span>影响优先变更摘要（${m.impact.files} 个文件）</span>
+                <button type="button" class="btn sm primary press" data-open-diff-tab="1">审查 Diff</button>
+              </div>
+              <div class="acard-desc">${esc(m.impact.summary)}</div>
+              <div class="impact-stats tnum">
+                <span class="st-add">+${m.impact.add} 新增</span>
+                <span class="st-del">-${m.impact.del} 删除</span>
+                <span style="color:var(--muted);">已通过本地 typecheck 与 cargo check（模拟）</span>
+              </div>
+            </div>` : "";
+
+          const qaHtml = m.qa ? `
+            <div class="acard is-amber">
+              <div class="acard-head">
+                <span>需要你拍板 · ${esc(m.qa.from)}</span>
+                <span style="font-size:12px;color:var(--amber);font-weight:500;">${m.qa.chosen !== null ? "已答复" : "待决策"}</span>
+              </div>
+              <div class="acard-desc"><strong>原因：</strong>${esc(m.qa.why)}<br/><strong>影响：</strong>${esc(m.qa.impact)}</div>
+              <div class="qa-opts">
+                ${m.qa.options.map((opt, idx) => `<button type="button" class="qa-opt press${m.qa.chosen === idx ? " is-chosen" : ""}" data-qa-id="${m.qa.id}" data-qa-idx="${idx}">
+                  <span class="qa-num tnum">${m.qa.chosen === idx ? "✓" : idx + 1}</span>
+                  <span>${esc(opt)}</span>
+                </button>`).join("")}
+              </div>
+            </div>` : "";
+
+          const offHtml = m.offlineCard ? `
+            <div class="acard ${m.offlineCard.migrated ? "" : "is-red"}">
+              <div class="acard-head">
+                <span>${m.offlineCard.migrated ? "任务已迁至在线备选节点" : "执行节点离线 · " + esc(m.offlineCard.node)}</span>
+                <span style="font-size:12px;color:${m.offlineCard.migrated ? "var(--emerald)" : "var(--red)"};">${m.offlineCard.migrated ? "恢复中" : "需处置"}</span>
+              </div>
+              <div class="acard-desc"><strong>受影响对象：</strong>${esc(m.offlineCard.affected)}<br/><strong>检查点：</strong>已保留完整进度，不会丢失未完成状态。</div>
+              <div class="acard-actions">
+                ${m.offlineCard.migrated
+                  ? `<span style="font-size:12px;color:var(--emerald);">已在「${esc(m.offlineCard.backup)}」接管执行（原型模拟）</span>`
+                  : `<button type="button" class="btn sm primary press" data-migrate-node="${m.offlineCard.id}">迁移到「${esc(m.offlineCard.backup)}」重试</button>`}
+              </div>
+            </div>` : "";
+
+          return `<div class="msg" id="msg-${m.id}">
+            ${renderAvatarAgent(owner.id, m.cli)}
+            <div class="msg-col">
+              <div class="msg-head">
+                <span class="msg-author">${esc(owner.name)} · ${esc(m.handle)}</span>
+                <span class="msg-meta">${esc(m.device)} · ${esc(m.model)}</span>
+                <span class="msg-meta tnum">${esc(m.time)}</span>
+              </div>
+              <div class="msg-body"><p>${m.body}</p></div>
+              ${traceHtml}
+              ${impactHtml}
+              ${qaHtml}
+              ${offHtml}
+              ${m.receipt ? `<div class="receipt-strip"><span class="receipt-pill">已汇报送达</span><span>${esc(m.receipt)}</span></div>` : ""}
+            </div>
+          </div>`;
+        }).join("");
+
+        $("streamInner").innerHTML = `<div class="day-divider tnum">今天 · 2026年12月24日</div>${msgsHtml}`;
+
+        // Bind inline interactions
+        $("streamInner").querySelectorAll("[data-toggle-trace]").forEach(btn => {
+          btn.onclick = () => btn.closest(".trace").classList.toggle("is-open");
+        });
+        $("streamInner").querySelectorAll("[data-open-diff-tab]").forEach(btn => {
+          btn.onclick = () => {
+            state.wbOpen = true;
+            state.wbTab = "diff";
+            syncWorkbenchVisibility();
+            renderWorkbench();
+          };
+        });
+        $("streamInner").querySelectorAll("[data-open-doc]").forEach(btn => {
+          btn.onclick = () => {
+            state.wbOpen = true;
+            state.wbTab = "knowledge";
+            syncWorkbenchVisibility();
+            renderWorkbench();
+            toast("已定位知识引用文档");
+          };
+        });
+        $("streamInner").querySelectorAll("[data-qa-id]").forEach(btn => {
+          btn.onclick = () => {
+            const idx = Number(btn.dataset.qaIdx);
+            const msg = ws.messages.find(x => x.qa && x.qa.id === btn.dataset.qaId);
+            if (!msg) return;
+            msg.qa.chosen = idx;
+            renderStream();
+            renderRail();
+            renderTopbar();
+            toast("已提交你的决策并通知原 Agent（示例模拟）");
+          };
+        });
+        $("streamInner").querySelectorAll("[data-migrate-node]").forEach(btn => {
+          btn.onclick = () => {
+            const msg = ws.messages.find(x => x.offlineCard && x.offlineCard.id === btn.dataset.migrateNode);
+            if (!msg) return;
+            msg.offlineCard.migrated = true;
+            ws.badges = [{ t: "已迁移恢复", c: "ok" }];
+            ws.tasks.forEach(t => { t.dev = "家里台式机"; t.status = "run"; t.lock = "从检查点续跑"; });
+            renderStream();
+            renderRail();
+            renderTopbar();
+            renderWorkbench();
+            toast("已将 2 个任务迁至家里台式机续跑（示例模拟）");
+          };
+        });
+      }
+
+      /* -------------------- Composer & People-First @ Picker -------------------- */
+      function renderTokens() {
+        $("tokenRow").innerHTML = state.tokens.map((t, i) => `
+          <span class="tok${t.kind === "doc" ? " doc" : ""}">
+            <span>${esc(t.label)}</span>
+            <button type="button" aria-label="移除" data-rm-tok="${i}"><span class="ico" style="width:12px;height:12px;">${ICO.x}</span></button>
+          </span>`).join("");
+        $("tokenRow").querySelectorAll("[data-rm-tok]").forEach(b => {
+          b.onclick = () => {
+            state.tokens.splice(Number(b.dataset.rmTok), 1);
+            renderTokens();
+            renderRoutePreview();
+          };
+        });
+        renderRoutePreview();
+      }
+
+      function renderRoutePreview() {
+        const modeTxt = state.expertMode ? "专家模式 · 显式节点与模型路由" : "简洁模式 · 自动选择最佳在线协作者";
+        const targets = state.tokens.filter(t => t.kind !== "doc").map(t => t.label);
+        const route = targets.length ? `将发送给：${targets.join("、")}` : `默认发送至「${currentWS().title}」当前在室成员`;
+        $("routePreview").innerHTML = `<span class="trunc">${esc(route)}</span><span>${esc(modeTxt)}</span>`;
+        $("btnModeToggle").textContent = state.expertMode ? "专家模式" : "简洁模式";
+        $("btnModeToggle").classList.toggle("is-on", state.expertMode);
+      }
+
+      function openMentionPop(mode = "mention", initialQ = "") {
+        const pop = $("mentionPop");
+        pop.dataset.mode = mode;
+        pop.innerHTML = `
+          <div class="pop-head">
+            <span>${mode === "slash" ? "引用知识文档或项目文件" : "选择在室成员、Agent 或模型"}</span>
+            <button type="button" class="ico" id="closeMentionPop" aria-label="关闭">${ICO.x}</button>
+          </div>
+          <input type="text" class="pop-search" id="mentionSearch" value="${esc(initialQ)}" placeholder="${mode === "slash" ? "搜索知识文档…" : "输入姓名（如 周远）、组织或模型…"}" />
+          <div class="pop-list" id="mentionList"></div>`;
+        pop.classList.add("is-open");
+        $("closeMentionPop").onclick = () => pop.classList.remove("is-open");
+        const input = $("mentionSearch");
+        renderMentionList(mode, initialQ);
+        input.focus();
+        input.oninput = () => renderMentionList(mode, input.value);
+      }
+
+      function renderMentionList(mode, query) {
+        const q = String(query || "").trim().toLowerCase();
+        const box = $("mentionList");
+        if (mode === "slash") {
+          const hits = DOCS.filter(d => !q || (d.title + d.space + d.summary).toLowerCase().includes(q));
+          box.innerHTML = hits.length ? hits.map(d => `
+            <button type="button" class="p-row" style="width:100%;text-align:left;" data-pick-doc="${d.id}">
+              <span class="ico" style="color:var(--blue);margin-top:2px;">${ICO.book}</span>
+              <div class="p-info">
+                <div class="p-name">${esc(d.title)}</div>
+                <div class="p-sub">${esc(d.space)} · ${esc(d.summary)}</div>
+              </div>
+            </button>`).join("") : `<div style="padding:12px;color:var(--muted);font-size:12px;">未找到匹配文档</div>`;
+          box.querySelectorAll("[data-pick-doc]").forEach(b => {
+            b.onclick = () => {
+              const d = DOCS.find(x => x.id === b.dataset.pickDoc);
+              if (d && !state.tokens.some(t => t.key === d.id)) {
+                state.tokens.push({ kind: "doc", key: d.id, label: `/${d.title}` });
+                renderTokens();
+              }
+              $("mentionPop").classList.remove("is-open");
+              $("composerInput").focus();
+            };
+          });
+          return;
+        }
+
+        const inRoom = PEOPLE.filter(p => p.inRoom && (!q || `${p.name} ${p.orgs.join(" ")} ${p.devices.map(d => d.name + " " + d.agents.map(a => a.label + " " + a.models.join(" ")).join(" ")).join(" ")}`.toLowerCase().includes(q)));
+        const outRoom = PEOPLE.filter(p => !p.inRoom && (!q || `${p.name} ${p.orgs.join(" ")}`.toLowerCase().includes(q)));
+
+        let html = `<div class="pop-sec">当前在室（可直接 @ 派单）</div>`;
+        html += inRoom.length ? inRoom.map(p => `
+          <div class="p-row">
+            ${renderAvatarHuman(p.id, 30)}
+            <div class="p-info">
+              <div class="p-name">
+                <span>${esc(p.name)}</span>
+                <button type="button" class="m-chip press" data-pick-tok="human:${p.id}">@真人</button>
+                <span style="font-size:12px;color:var(--muted);font-weight:400;">${p.orgs.length} 个组织</span>
+              </div>
+              <div class="p-sub">${esc(p.orgs.join(" · "))}</div>
+              ${p.devices.map(d => `
+                <div class="p-models">
+                  <span style="font-size:12px;color:var(--muted);align-self:center;">${esc(d.name)}：</span>
+                  ${d.agents.map(a => a.models.map(md => `
+                    <button type="button" class="m-chip press" data-pick-agent="${esc(p.name)}·${esc(a.handle)}" data-pick-model="${esc(md)}" data-pick-dev="${esc(d.name)}">
+                      <span class="ico" style="width:12px;height:12px;">${CLI_SVG[a.cli] || CLI_SVG.codex}</span>
+                      <span>${state.expertMode ? `${esc(a.handle)} · ${esc(md)}` : `${esc(a.label)} (${esc(md)})`}</span>
+                    </button>`).join("")).join("")}
+                </div>`).join("")}
+            </div>
+          </div>`).join("") : `<div style="padding:10px 12px;color:var(--muted);font-size:12px;">在室成员中无匹配结果</div>`;
+
+        if (outRoom.length) {
+          html += `<div class="pop-sec" style="margin-top:6px;">不在当前工作室（须先拉入才可 @）</div>`;
+          html += outRoom.map(p => `
+            <div class="out-room-note">
+              <span class="trunc">「${esc(p.name)}」（${esc(p.orgs[0])}）不在当前工作室，不能直接 @</span>
+              <button type="button" class="btn sm press" data-invite-in="${p.id}">+ 先拉入本室</button>
+            </div>`).join("");
+        }
+        box.innerHTML = html;
+
+        box.querySelectorAll("[data-pick-tok]").forEach(b => {
+          b.onclick = () => {
+            const id = b.dataset.pickTok.split(":")[1];
+            const p = PEOPLE.find(x => x.id === id);
+            if (p) state.tokens.push({ kind: "human", key: `h-${p.id}`, label: `@${p.name}` });
+            renderTokens();
+            $("mentionPop").classList.remove("is-open");
+            $("composerInput").focus();
+          };
+        });
+        box.querySelectorAll("[data-pick-agent]").forEach(b => {
+          b.onclick = () => {
+            const label = state.expertMode
+              ? `@${b.dataset.pickAgent} (${b.dataset.pickModel} · ${b.dataset.pickDev})`
+              : `@${b.dataset.pickAgent} · ${b.dataset.pickModel}`;
+            state.tokens.push({ kind: "agent", key: `${b.dataset.pickAgent}-${Date.now()}`, label });
+            renderTokens();
+            $("mentionPop").classList.remove("is-open");
+            $("composerInput").focus();
+          };
+        });
+        box.querySelectorAll("[data-invite-in]").forEach(b => {
+          b.onclick = () => {
+            const p = PEOPLE.find(x => x.id === b.dataset.inviteIn);
+            if (p) {
+              p.inRoom = true;
+              toast(`已将「${p.name}」拉入本室，现在可直接 @（示例模拟）`);
+              renderMentionList("mention", $("mentionSearch").value);
+            }
+          };
+        });
+      }
+
+      function sendMessage() {
+        const input = $("composerInput");
+        const text = input.value.trim();
+        if (!text && !state.tokens.length) return;
+        const ws = currentWS();
+        const chipHtml = state.tokens.map(t => `<span class="mention-chip" style="margin-right:4px;">${esc(t.label)}</span>`).join("");
+        const now = new Date();
+        const hh = String(now.getHours()).padStart(2, "0");
+        const mm = String(now.getMinutes()).padStart(2, "0");
+        ws.messages.push({
+          id: "u-" + Date.now(),
+          type: "me",
+          time: `${hh}:${mm}`,
+          body: `${chipHtml}${esc(text)}`,
+          receipt: state.tokens.length ? `已路由派发至 ${state.tokens.length} 个对象（示例模拟）` : "已发送至本室（示例模拟）"
+        });
+        ws.time = `${hh}:${mm}`;
+        ws.preview = text || state.tokens.map(t => t.label).join(" ");
+        input.value = "";
+        state.tokens = [];
+        state.drafts[state.activeId] = "";
+        renderTokens();
+        renderStream();
+        renderRail();
+        $("streamScroll").scrollTop = $("streamScroll").scrollHeight;
+        toast("消息已发送（示例原型模拟，不连接真实后端）");
+      }
+
+      /* -------------------- Right Draggable Workbench -------------------- */
+      function syncWorkbenchVisibility() {
+        $("workbench").classList.toggle("is-hidden", !state.wbOpen);
+        $("wbResizer").classList.toggle("is-hidden", !state.wbOpen);
+        $("btnWbToggle").classList.toggle("is-on", state.wbOpen);
+      }
+
+      function renderWorkbench() {
+        document.querySelectorAll("[data-wb]").forEach(t => t.classList.toggle("is-on", t.dataset.wb === state.wbTab));
+        const ws = currentWS();
+        const body = $("wbBody");
+
+        if (state.wbTab === "diff") {
+          const d = ws.diff;
+          if (!d.groups.length) {
+            body.innerHTML = `<div style="padding:20px 6px;color:var(--sub);font-size:13px;">${esc(d.summary)}</div>`;
+            return;
+          }
+          const allFiles = d.groups.flatMap(g => g.files);
+          if (!allFiles.some(f => f.path === state.activeFile)) state.activeFile = allFiles[0].path;
+          const rows = d.patches[state.activeFile] || d.patches.default || [];
+          const fileListHtml = d.groups.map(g => `
+            <div style="font-size:12px;color:var(--muted);font-weight:600;margin:8px 0 3px;">${esc(g.name)}</div>
+            ${g.files.map(f => `<button type="button" class="df-row press${f.path === state.activeFile ? " is-on" : ""}" data-diff-file="${esc(f.path)}">
+              <span class="df-flag ${f.flag}">${f.flag}</span>
+              <span class="mono trunc" style="flex:1;">${esc(f.path.split("/").pop())}</span>
+              <span class="tnum st-add">+${f.add}</span>
+              <span class="tnum st-del">-${f.del}</span>
+            </button>`).join("")}`).join("");
+
+          const patchHtml = state.diffView === "split"
+            ? `<div class="dv-split">
+                <div class="dv-split-col">
+                  ${rows.filter(r => r.t !== "add").map(r => `<div class="dv-row ${r.t}"><span class="dv-ln">${r.o ?? ""}</span><span class="dv-code">${r.hi ? `${esc(r.pre)}<span class="w-del">${esc(r.hi)}</span>${esc(r.post || "")}` : esc(r.c || r.pre || "")}</span></div>`).join("")}
+                </div>
+                <div class="dv-split-col">
+                  ${rows.filter(r => r.t !== "del").map(r => `<div class="dv-row ${r.t}"><span class="dv-ln">${r.n ?? ""}</span><span class="dv-code">${r.hi ? `${esc(r.pre)}<span class="w-add">${esc(r.hi)}</span>${esc(r.post || "")}` : esc(r.c || r.pre || "")}</span></div>`).join("")}
+                </div>
+              </div>`
+            : rows.map(r => `<div class="dv-row ${r.t}">
+                <span class="dv-ln">${r.o ?? ""}</span>
+                <span class="dv-ln">${r.n ?? ""}</span>
+                <span class="dv-sig">${r.t === "add" ? "+" : r.t === "del" ? "-" : " "}</span>
+                <span class="dv-code">${r.hi ? `${esc(r.pre)}<span class="${r.t === "add" ? "w-add" : "w-del"}">${esc(r.hi)}</span>${esc(r.post || "")}` : esc(r.c || r.pre || "")}</span>
+              </div>`).join("");
+
+          body.innerHTML = `
+            <div class="diff-summary">
+              <div class="diff-sum-top">
+                <span class="diff-sum-title">影响优先摘要</span>
+                <span class="tnum" style="font-size:12px;"><span class="st-add">+${d.totalAdd}</span> <span class="st-del">-${d.totalDel}</span></span>
+              </div>
+              <div style="font-size:12px;color:var(--sub);margin-top:4px;line-height:1.5;">${esc(d.summary)}</div>
+            </div>
+            <div class="diff-file-list">${fileListHtml}</div>
+            <div class="diff-viewer">
+              <div class="dv-head">
+                <span class="mono trunc" style="font-weight:600;">${esc(state.activeFile)}</span>
+                <div class="seg-bar">
+                  <button type="button" class="${state.diffView === "unified" ? "is-on" : ""}" data-dv="unified">逐行</button>
+                  <button type="button" class="${state.diffView === "split" ? "is-on" : ""}" data-dv="split">并排</button>
+                </div>
+              </div>
+              <div class="dv-scroll">${patchHtml}</div>
+            </div>
+            <div class="dv-comment-bar">
+              <input type="text" id="diffCommentIn" placeholder="添加行内审阅意见…" />
+              <button type="button" class="btn sm press" id="diffCommentBtn">提交</button>
+            </div>`;
+          body.querySelectorAll("[data-diff-file]").forEach(b => {
+            b.onclick = () => { state.activeFile = b.dataset.diffFile; renderWorkbench(); };
+          });
+          body.querySelectorAll("[data-dv]").forEach(b => {
+            b.onclick = () => { state.diffView = b.dataset.dv; renderWorkbench(); };
+          });
+          $("diffCommentBtn").onclick = () => {
+            const v = $("diffCommentIn").value.trim();
+            if (!v) return;
+            $("diffCommentIn").value = "";
+            toast("已记录审阅意见并关联到当前文件（示例模拟）");
+          };
+          return;
+        }
+
+        if (state.wbTab === "tasks") {
+          body.innerHTML = `
+            <div style="font-size:12px;color:var(--muted);margin-bottom:8px;">当前工作室实时并行雷达（严格随会话隔离）</div>
+            ${ws.tasks.map(t => `<div class="task-row">
+              <div class="task-top">
+                <span>${esc(t.title)}</span>
+                <span style="font-size:12px;color:${t.status === "done" ? "var(--emerald)" : t.status === "err" ? "var(--red)" : t.status === "wait" ? "var(--amber)" : "var(--blue)"};">${t.status === "done" ? "已完成" : t.status === "err" ? "异常" : t.status === "wait" ? "待拍板" : "执行中"}</span>
+              </div>
+              <div class="task-sub"><span>${esc(t.agent)}</span><span>·</span><span>${esc(t.dev)}</span><span>·</span><span>${esc(t.lock)}</span></div>
+              <div class="pbar"><span class="${t.status === "done" ? "ok" : t.status === "err" ? "err" : ""}" style="width:${t.pct}%;"></span></div>
+            </div>`).join("")}`;
+          return;
+        }
+
+        if (state.wbTab === "term") {
+          const log = state.termLogs[state.termWt] || "";
+          body.innerHTML = `
+            <div class="term-shell">
+              <div class="term-head">
+                <div class="term-wt-tabs">
+                  ${Object.keys(state.termLogs).map(wt => `<button type="button" class="term-wt-btn${wt === state.termWt ? " is-on" : ""}" data-wt="${wt}">${esc(wt)}</button>`).join("")}
+                </div>
+                <span>portable-pty 模拟</span>
+              </div>
+              <div class="term-out" id="termOut">${esc(log)}</div>
+              <div class="term-in-row">
+                <span style="color:#6ea0ff;">&gt;</span>
+                <input type="text" id="termIn" placeholder="输入 git status / go test / help / clear" />
+              </div>
+            </div>`;
+          body.querySelectorAll("[data-wt]").forEach(b => {
+            b.onclick = () => { state.termWt = b.dataset.wt; renderWorkbench(); };
+          });
+          const ti = $("termIn");
+          ti.onkeydown = e => {
+            if (e.key !== "Enter") return;
+            const cmd = ti.value.trim();
+            if (!cmd) return;
+            if (cmd === "clear") { state.termLogs[state.termWt] = ""; renderWorkbench(); return; }
+            let out = `命令已执行：${cmd}（原型模拟）`;
+            if (cmd === "help") out = "可用模拟命令：git status、go test、xingyu status、clear";
+            if (cmd === "git status") out = "On branch " + state.termWt + "\nChanges ready for review in Diff panel (20 files).";
+            if (cmd === "go test") out = "ok  github.com/xingyu/engine/internal/httpapi  0.15s\nok  github.com/xingyu/engine/internal/mcp      0.20s";
+            state.termLogs[state.termWt] += `> ${cmd}\n${out}\n`;
+            renderWorkbench();
+          };
+          return;
+        }
+
+        // Knowledge & 4-Layer Config
+        body.innerHTML = `
+          <div style="font-size:13px;font-weight:620;margin-bottom:6px;">关联知识文档</div>
+          ${DOCS.map(d => `<div style="padding:8px 0;border-bottom:1px solid var(--line);">
+            <div style="font-size:12.5px;font-weight:600;">${esc(d.title)}</div>
+            <div style="font-size:12px;color:var(--muted);margin-top:2px;">${esc(d.space)} · ${esc(d.updated)}</div>
+            <div style="font-size:12px;color:var(--sub);margin-top:3px;">${esc(d.summary)}</div>
+          </div>`).join("")}
+          <div style="font-size:13px;font-weight:620;margin:16px 0 4px;">四层 AI 配置继承链</div>
+          <div style="font-size:12px;color:var(--muted);margin-bottom:6px;">优先级从高到低，直观查看哪条规则正在生效。</div>
+          ${ws.layers.map(l => `<div class="layer-row">
+            <div class="layer-head"><span>${esc(l.level)}</span></div>
+            <div class="layer-src">${esc(l.src)}</div>
+            <div class="layer-val">${esc(l.val)}</div>
+          </div>`).join("")}`;
+      }
+
+      /* -------------------- Device Node Popover -------------------- */
+      function renderNodePop() {
+        $("nodePop").innerHTML = `
+          <div style="font-size:13px;font-weight:620;margin-bottom:8px;">我的计算设备与本地能力</div>
+          ${DEVICES.map(d => `<div style="padding:8px 0;border-bottom:1px solid var(--line);display:flex;flex-direction:column;gap:3px;">
+            <div style="display:flex;align-items:center;justify-content:space-between;font-size:12.5px;font-weight:600;">
+              <span>${esc(d.name)}</span>
+              <span style="font-size:12px;color:${d.online ? "var(--emerald)" : "var(--red)"};">${d.online ? "在线" : "离线"}</span>
+            </div>
+            <div style="font-size:12px;color:var(--muted);">${esc(d.os)} · ${d.tasks} 个任务</div>
+            <div style="font-size:12px;color:var(--sub);">已探测 CLI：${esc(d.clis.join(" · "))}</div>
+          </div>`).join("")}
+          <div style="margin-top:8px;font-size:12px;color:var(--muted);">节点权限与共享范围实时同步至云端协调层（示例模拟）。</div>`;
+      }
+
+      /* -------------------- Governance Secondary Drawer -------------------- */
+      function renderGovDrawer() {
+        const ws = currentWS();
+        const qr = `<svg width="68" height="68" viewBox="0 0 21 21" style="flex:none;border-radius:6px;background:#fff;padding:4px;" aria-label="邀请二维码示例">
+          <path fill="#16181d" d="M0 0h7v7H0zM1 1v5h5V1H1zm1 1h3v3H2zm12-2h7v7h-7zm1 1v5h5V1h-5zm1 1h3v3h-3zM0 14h7v7H0zm1 1v5h5v-5H1zm1 1h3v3H2zm7-14h2v2H9zm4 2h2v2h-2zm-4 3h2v3H9zm3 1h3v2h-3zm4 1h2v3h-2zm-7 3h3v2H9zm5 2h2v2h-2zm3 0h4v2h-4zm-6 2h3v3h-3zm4 2h2v3h-2zm3 1h2v2h-2z"/>
+        </svg>`;
+        $("govBody").innerHTML = `
+          <div class="gov-sec">
+            <div class="gov-title">工作室公告</div>
+            <div style="font-size:12.5px;color:var(--sub);line-height:1.55;">${esc(ws.notice)}</div>
+          </div>
+          <div class="gov-sec">
+            <div class="gov-title">成员与角色（${esc(ws.memberCount)}）</div>
+            ${PEOPLE.filter(p => p.inRoom).map((p, idx) => `<div class="gov-row">
+              <div style="display:flex;align-items:center;gap:8px;">${renderAvatarHuman(p.id, 24)}<span>${esc(p.name)}</span></div>
+              <span style="color:var(--muted);font-size:12px;">${idx === 0 ? "负责人" : "成员"}</span>
+            </div>`).join("")}
+          </div>
+          <div class="gov-sec">
+            <div class="gov-title">邀请链接与二维码</div>
+            <div class="qr-box">
+              ${qr}
+              <div style="min-width:0;flex:1;">
+                <div style="font-size:12.5px;font-weight:600;">扫码或复制链接入室</div>
+                <div class="mono trunc" style="font-size:12px;color:var(--muted);margin:3px 0 6px;">xingyu.app/j/${esc(ws.id)}</div>
+                <button type="button" class="btn sm press" id="btnCopyInv">复制邀请链接</button>
+              </div>
+            </div>
+          </div>
+          <div class="gov-sec">
+            <div class="gov-title">秩序与审计</div>
+            <div class="gov-row"><span>全员禁言</span><button type="button" class="btn sm press" id="govMuteBtn">已关闭</button></div>
+            <div class="gov-row"><span>慢速模式</span><span style="color:var(--muted);">关闭</span></div>
+            <div style="font-size:12px;color:var(--muted);margin-top:8px;line-height:1.55;">
+              15:16 · 林澈 发起 Q&A 决策卡<br/>
+              15:08 · 周远 · zy-claude 回传 20 文件变更摘要<br/>
+              14:52 · 周远 派单至 @cf-codex 与 @lc-claude
+            </div>
+          </div>`;
+        $("btnCopyInv").onclick = () => toast("已复制邀请链接（示例模拟）");
+        $("govMuteBtn").onclick = e => {
+          const btn = e.currentTarget;
+          const on = btn.textContent === "已开启";
+          btn.textContent = on ? "已关闭" : "已开启";
+          toast(on ? "已解除全员禁言（模拟）" : "已开启全员禁言（模拟）");
+        };
+      }
+
+      /* -------------------- Instant Command Palette (0ms) -------------------- */
+      function openCmd() {
+        $("cmdScrim").classList.add("is-open");
+        const inp = $("cmdInput");
+        inp.value = "";
+        state.cmdIdx = 0;
+        renderCmdList("");
+        inp.focus();
+      }
+
+      function closeCmd() {
+        $("cmdScrim").classList.remove("is-open");
+      }
+
+      function renderCmdList(query) {
+        const q = String(query || "").trim().toLowerCase();
+        const items = [];
+        PEOPLE.forEach(p => items.push({ grp: "成员", title: `${p.name}（${p.inRoom ? "在室" : "可拉入"}）`, sub: p.orgs[0], run: () => selectWorkspace("dm-zhouyuan") }));
+        Object.values(WORKSPACES).forEach(w => items.push({ grp: "空间", title: w.title, sub: w.org, run: () => selectWorkspace(w.id) }));
+        LOCAL_HISTORY.forEach(h => items.push({ grp: "历史", title: h.title, sub: `${h.agent} · ${h.device}`, run: () => { selectWorkspace("multi-agent"); toast(`已续接本地会话：${h.title}（模拟）`); } }));
+        DOCS.forEach(d => items.push({ grp: "知识", title: d.title, sub: d.space, run: () => { state.wbOpen = true; state.wbTab = "knowledge"; syncWorkbenchVisibility(); renderWorkbench(); } }));
+        state.cmdItems = items.filter(it => !q || `${it.grp} ${it.title} ${it.sub}`.toLowerCase().includes(q));
+        state.cmdIdx = Math.min(state.cmdIdx, Math.max(0, state.cmdItems.length - 1));
+        $("cmdList").innerHTML = state.cmdItems.length ? state.cmdItems.map((it, idx) => `
+          <button type="button" class="cmd-item${idx === state.cmdIdx ? " is-sel" : ""}" data-cmd-i="${idx}">
+            <span style="font-size:12px;color:var(--muted);width:34px;flex:none;">${it.grp}</span>
+            <span class="trunc" style="font-weight:550;">${esc(it.title)}</span>
+            <span class="cmd-item-sub trunc">${esc(it.sub)}</span>
+          </button>`).join("") : `<div style="padding:14px;color:var(--muted);font-size:13px;">未找到匹配结果</div>`;
+        $("cmdList").querySelectorAll("[data-cmd-i]").forEach(b => {
+          b.onclick = () => {
+            const it = state.cmdItems[Number(b.dataset.cmdI)];
+            closeCmd();
+            if (it) it.run();
+          };
+        });
+      }
+
+      /* -------------------- Mobile Companion View -------------------- */
+      function renderMobile() {
+        document.querySelectorAll("[data-ph-tab]").forEach(t => t.classList.toggle("is-on", t.dataset.phTab === state.phTab));
+        const body = $("phBody");
+        const offCard = WORKSPACES["incident-room"].messages[0].offlineCard;
+        const qa = WORKSPACES["multi-agent"].messages.find(m => m.qa).qa;
+
+        if (state.phTab === "focus") {
+          body.innerHTML = `
+            <div class="ph-card">
+              <div style="font-size:14px;font-weight:640;">早安，张望</div>
+              <div style="font-size:12px;color:var(--sub);margin-top:3px;">10 个项目运行中 · ${offCard.migrated ? "设备全部在线" : "1 台远程节点离线"}</div>
+            </div>
+            <div class="ph-card" style="border-color:color-mix(in srgb, ${offCard.migrated ? "var(--emerald)" : "var(--red)"} 40%, var(--line));">
+              <div style="font-size:13px;font-weight:620;color:${offCard.migrated ? "var(--emerald)" : "var(--red)"};">${offCard.migrated ? "异常已处理" : "远程计算节点离线"}</div>
+              <div style="font-size:12px;color:var(--sub);margin-top:4px;">${offCard.migrated ? "已迁至家里台式机续跑" : "影响回归测试 #56R 等 2 个任务"}</div>
+              ${offCard.migrated ? "" : `<button type="button" class="btn sm primary press" style="margin-top:9px;" id="phQuickMig">一键迁至家里台式机</button>`}
+            </div>
+            <div class="ph-card">
+              <div style="font-size:13px;font-weight:620;">${qa.chosen !== null ? "已答复移动端 Sheet 决策" : "林澈 · lc-claude 等你拍板"}</div>
+              <div style="font-size:12px;color:var(--sub);margin-top:4px;">移动端异常提醒采用半屏 Sheet 还是跳转会话？</div>
+              <button type="button" class="btn sm press" style="margin-top:9px;" id="phOpenQaSheet">${qa.chosen !== null ? "修改选择" : "打开半屏处置"}</button>
+            </div>`;
+          const mq = $("phQuickMig");
+          if (mq) mq.onclick = () => {
+            offCard.migrated = true;
+            renderTopbar(); renderRail(); renderStream(); renderMobile();
+            toast("已迁移到家里台式机（模拟）");
+          };
+          $("phOpenQaSheet").onclick = () => openPhoneSheet("qa");
+          return;
+        }
+        if (state.phTab === "chats") {
+          body.innerHTML = Object.values(WORKSPACES).map(w => `
+            <div class="ph-card">
+              <div style="display:flex;justify-content:space-between;font-size:13px;font-weight:620;"><span>${esc(w.title)}</span><span class="tnum" style="color:var(--muted);font-weight:400;">${esc(w.time)}</span></div>
+              <div style="font-size:12px;color:var(--sub);margin-top:3px;">${esc(w.preview)}</div>
+            </div>`).join("");
+          return;
+        }
+        if (state.phTab === "nodes") {
+          body.innerHTML = DEVICES.map(d => `
+            <div class="ph-card">
+              <div style="display:flex;justify-content:space-between;font-size:13px;font-weight:620;"><span>${esc(d.name)}</span><span style="color:${d.online ? "var(--emerald)" : "var(--red)"};">${d.online ? "在线" : "离线"}</span></div>
+              <div style="font-size:12px;color:var(--sub);margin-top:3px;">${esc(d.os)} · ${d.tasks} 个任务 · ${esc(d.clis.join(" / "))}</div>
+            </div>`).join("");
+          return;
+        }
+        body.innerHTML = DOCS.map(d => `
+          <div class="ph-card">
+            <div style="font-size:13px;font-weight:620;">${esc(d.title)}</div>
+            <div style="font-size:12px;color:var(--muted);margin-top:2px;">${esc(d.space)}</div>
+            <div style="font-size:12px;color:var(--sub);margin-top:4px;">${esc(d.summary)}</div>
+          </div>`).join("");
+      }
+
+      function openPhoneSheet(type) {
+        const qa = WORKSPACES["multi-agent"].messages.find(m => m.qa).qa;
+        $("phSheet").innerHTML = `
+          <div class="ph-grab"></div>
+          <div style="font-size:14px;font-weight:650;margin-bottom:4px;">${type === "qa" ? "移动端 Sheet 交互拍板" : "实时脉冲总览"}</div>
+          <div style="font-size:12px;color:var(--sub);margin-bottom:10px;">${type === "qa" ? esc(qa.why) : "点击即可快速处置或回复，单手即可闭环。"}</div>
+          <div class="qa-opts">
+            ${qa.options.map((opt, idx) => `<button type="button" class="qa-opt press${qa.chosen === idx ? " is-chosen" : ""}" data-ph-qa="${idx}">
+              <span class="qa-num">${qa.chosen === idx ? "✓" : idx + 1}</span><span>${esc(opt)}</span>
+            </button>`).join("")}
+          </div>
+          <button type="button" class="btn press" style="width:100%;justify-content:center;margin-top:12px;" id="phSheetClose">收起</button>`;
+        $("phSheetScrim").classList.add("is-open");
+        $("phSheet").classList.add("is-open");
+        $("phSheet").querySelectorAll("[data-ph-qa]").forEach(b => {
+          b.onclick = () => {
+            qa.chosen = Number(b.dataset.phQa);
+            closePhoneSheet();
+            renderTopbar(); renderRail(); renderStream(); renderMobile();
+            toast("已从手机端拍板（示例模拟）");
+          };
+        });
+        $("phSheetClose").onclick = closePhoneSheet;
+      }
+
+      function closePhoneSheet() {
+        $("phSheetScrim").classList.remove("is-open");
+        $("phSheet").classList.remove("is-open");
+      }
+
+      /* -------------------- Navigation & Isolation -------------------- */
+      function selectWorkspace(id, highlightMsgId) {
+        if (!WORKSPACES[id]) return;
+        state.drafts[state.activeId] = $("composerInput").value;
+        state.activeId = id;
+        state.tokens = [];
+        $("composerInput").value = state.drafts[id] || "";
+        $("mentionPop").classList.remove("is-open");
+        renderTopbar();
+        renderRail();
+        renderStream();
+        renderTokens();
+        renderWorkbench();
+        renderGovDrawer();
+        if (highlightMsgId) {
+          requestAnimationFrame(() => {
+            const target = document.getElementById("msg-" + highlightMsgId);
+            if (target) {
+              target.scrollIntoView({ block: "center", behavior: "smooth" });
+              target.classList.add("is-highlight");
+              setTimeout(() => target.classList.remove("is-highlight"), 1900);
+            }
+          });
+        }
+      }
+
+      function closeAllPops() {
+        $("pulsePop").classList.remove("is-open");
+        $("nodePop").classList.remove("is-open");
+        $("mentionPop").classList.remove("is-open");
+      }
+
+      /* -------------------- Init & Event Wiring -------------------- */
+      $("icoSearchRail").innerHTML = ICO.search;
+      $("icoNodeChev").innerHTML = ICO.chevUp;
+      $("icoCmdSearch").innerHTML = ICO.search;
+      $("phIcoFocus").innerHTML = ICO.bell;
+      $("phIcoChats").innerHTML = ICO.chat;
+      $("phIcoNodes").innerHTML = ICO.cpu;
+      $("phIcoDocs").innerHTML = ICO.book;
+
+      renderTopbar();
+      renderRail();
+      renderStream();
+      renderTokens();
+      renderWorkbench();
+      renderNodePop();
+      renderGovDrawer();
+      renderMobile();
+
+      // Topbar controls
+      document.querySelectorAll("[data-set-device]").forEach(btn => {
+        btn.onclick = () => {
+          document.documentElement.setAttribute("data-device", btn.dataset.setDevice);
+          document.querySelectorAll("[data-set-device]").forEach(x => x.classList.toggle("is-on", x === btn));
+          closeAllPops();
+          if (btn.dataset.setDevice === "mobile") renderMobile();
+        };
+      });
+      $("btnTheme").onclick = () => {
+        const next = document.documentElement.getAttribute("data-theme") === "dark" ? "light" : "dark";
+        document.documentElement.setAttribute("data-theme", next);
+        renderTopbar();
+      };
+      $("btnWbToggle").onclick = () => {
+        state.wbOpen = !state.wbOpen;
+        syncWorkbenchVisibility();
+      };
+      $("btnGov").onclick = () => {
+        renderGovDrawer();
+        $("govScrim").classList.add("is-open");
+        $("govDrawer").classList.add("is-open");
+      };
+      $("btnGovClose").onclick = $("govScrim").onclick = () => {
+        $("govScrim").classList.remove("is-open");
+        $("govDrawer").classList.remove("is-open");
+      };
+
+      // Pulse Orbit & Node popovers
+      document.querySelectorAll("[data-pulse]").forEach(b => {
+        b.onclick = e => {
+          e.stopPropagation();
+          renderPulsePop();
+          const open = !$("pulsePop").classList.contains("is-open");
+          closeAllPops();
+          if (open) $("pulsePop").classList.add("is-open");
+        };
+      });
+      $("nodeCapsuleBtn").onclick = e => {
+        e.stopPropagation();
+        const open = !$("nodePop").classList.contains("is-open");
+        closeAllPops();
+        if (open) $("nodePop").classList.add("is-open");
+      };
+
+      // Workbench Tabs
+      document.querySelectorAll("[data-wb]").forEach(tab => {
+        tab.onclick = () => { state.wbTab = tab.dataset.wb; renderWorkbench(); };
+      });
+
+      // Resizable Right Workbench
+      const resizer = $("wbResizer");
+      resizer.addEventListener("pointerdown", e => {
+        resizer.setPointerCapture(e.pointerId);
+        resizer.classList.add("is-drag");
+        const startX = e.clientX;
+        const startW = $("workbench").getBoundingClientRect().width;
+        const onMove = ev => {
+          const next = Math.max(280, Math.min(640, startW + (startX - ev.clientX)));
+          document.documentElement.style.setProperty("--wb-width", `${next}px`);
+        };
+        const onUp = () => {
+          resizer.classList.remove("is-drag");
+          resizer.removeEventListener("pointermove", onMove);
+          resizer.removeEventListener("pointerup", onUp);
+        };
+        resizer.addEventListener("pointermove", onMove);
+        resizer.addEventListener("pointerup", onUp);
+      });
+
+      // Composer
+      $("btnTriggerMention").onclick = e => { e.stopPropagation(); openMentionPop("mention", ""); };
+      $("btnTriggerSlash").onclick = e => { e.stopPropagation(); openMentionPop("slash", ""); };
+      $("btnModeToggle").onclick = () => {
+        state.expertMode = !state.expertMode;
+        renderRoutePreview();
+        if ($("mentionPop").classList.contains("is-open")) {
+          renderMentionList($("mentionPop").dataset.mode, $("mentionSearch").value);
+        }
+      };
+      $("btnSend").onclick = sendMessage;
+      $("composerInput").addEventListener("keydown", e => {
+        if (e.key === "@") { setTimeout(() => openMentionPop("mention", ""), 0); }
+        if (e.key === "/" && !$("composerInput").value.trim()) { e.preventDefault(); openMentionPop("slash", ""); }
+        if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); sendMessage(); }
+      });
+
+      // Command Palette
+      $("railSearchBtn").onclick = openCmd;
+      $("cmdScrim").onclick = e => { if (e.target === $("cmdScrim")) closeCmd(); };
+      $("cmdInput").oninput = () => { state.cmdIdx = 0; renderCmdList($("cmdInput").value); };
+      $("cmdInput").onkeydown = e => {
+        if (e.key === "ArrowDown") { e.preventDefault(); state.cmdIdx = Math.min(state.cmdIdx + 1, Math.max(0, state.cmdItems.length - 1)); renderCmdList($("cmdInput").value); }
+        if (e.key === "ArrowUp") { e.preventDefault(); state.cmdIdx = Math.max(0, state.cmdIdx - 1); renderCmdList($("cmdInput").value); }
+        if (e.key === "Enter") {
+          e.preventDefault();
+          const it = state.cmdItems[state.cmdIdx];
+          closeCmd();
+          if (it) it.run();
+        }
+      };
+
+      // Mobile controls
+      document.querySelectorAll("[data-ph-tab]").forEach(t => {
+        t.onclick = () => { state.phTab = t.dataset.phTab; renderMobile(); };
+      });
+      $("phPulseBtn").onclick = () => openPhoneSheet("pulse");
+      $("phSheetScrim").onclick = closePhoneSheet;
+      $("phSendBtn").onclick = () => {
+        const v = $("phInput").value.trim();
+        if (!v) return;
+        $("phInput").value = "";
+        WORKSPACES["multi-agent"].messages.push({ id: "ph-" + Date.now(), type: "me", time: "现在", body: esc(v), receipt: "已从手机端远程派单至办公室工作站（示例模拟）" });
+        renderStream();
+        toast("已远程派单至办公室工作站（示例模拟）");
+      };
+
+      // Global keyboard shortcuts & click-outside dismiss
+      document.addEventListener("keydown", e => {
+        if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+          e.preventDefault();
+          if ($("cmdScrim").classList.contains("is-open")) closeCmd();
+          else openCmd();
+        }
+        if (e.key === "Escape") {
+          closeCmd();
+          closeAllPops();
+          closePhoneSheet();
+          $("govScrim").classList.remove("is-open");
+          $("govDrawer").classList.remove("is-open");
+        }
+      });
+      document.addEventListener("click", e => {
+        if (!e.target.closest("#pulsePop") && !e.target.closest(".pulse-orbit")) $("pulsePop").classList.remove("is-open");
+        if (!e.target.closest("#nodePop") && !e.target.closest("#nodeCapsuleBtn")) $("nodePop").classList.remove("is-open");
+        if (!e.target.closest("#mentionPop") && !e.target.closest("#btnTriggerMention") && !e.target.closest("#btnTriggerSlash")) $("mentionPop").classList.remove("is-open");
+      });
+    })();
+  </script>
+</body>
+</html>

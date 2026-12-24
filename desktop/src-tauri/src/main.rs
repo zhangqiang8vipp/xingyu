@@ -607,7 +607,12 @@ fn cockpit_url_from(cfg: &serde_json::Value) -> String {
 
 /// In-app Studio API proxy (uses the desktop node PAT; avoids browser CORS and external tabs).
 #[tauri::command]
-fn studio_api(method: String, path: String, body: Option<serde_json::Value>) -> Result<serde_json::Value, String> {
+async fn studio_api(method: String, path: String, body: Option<serde_json::Value>) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || studio_request(method, path, body))
+        .await.map_err(|e| e.to_string())?
+}
+
+fn studio_request(method: String, path: String, body: Option<serde_json::Value>) -> Result<serde_json::Value, String> {
     let cfg = read_config();
     let pat = cfg.get("pat").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
     if pat.is_empty() {
@@ -722,7 +727,7 @@ fn studio_sse_start(app: AppHandle) -> Result<(), String> {
     let Some(base) = api_base(&cfg) else {
         return Err("服务地址为空".into());
     };
-    let url = format!("{base}/events/stream?access_token={pat}");
+    let url = format!("{base}/events/stream");
     let generation = SSE_GEN.fetch_add(1, Ordering::SeqCst) + 1;
     std::thread::spawn(move || loop {
         if SSE_GEN.load(Ordering::SeqCst) != generation {
@@ -732,7 +737,7 @@ fn studio_sse_start(app: AppHandle) -> Result<(), String> {
             .timeout_connect(Duration::from_secs(6))
             .timeout_read(Duration::from_secs(120))
             .build();
-        let resp = match agent.get(&url).set("Accept", "text/event-stream").call() {
+        let resp = match agent.get(&url).set("Authorization", &format!("Bearer {pat}")).set("Accept", "text/event-stream").call() {
             Ok(r) => r,
             Err(_) => {
                 std::thread::sleep(Duration::from_secs(3));
@@ -1162,6 +1167,9 @@ fn parse_unified_diff_files(raw: &str) -> Vec<serde_json::Value> {
 #[tauri::command]
 fn get_project_git_diff(project_dir: String) -> Result<serde_json::Value, String> {
     let dir = PathBuf::from(project_dir.trim());
+    if !config_projects(&read_config()).iter().any(|p| PathBuf::from(&p.path) == dir) {
+        return Err("只能查看已绑定的本地项目".into());
+    }
     if !dir.is_dir() {
         return Err(format!("项目目录不存在：{}", dir.display()));
     }
@@ -1196,9 +1204,9 @@ fn get_project_git_diff(project_dir: String) -> Result<serde_json::Value, String
 
     let diff_raw = run_git_silent(&dir, &["diff", "HEAD", "--unified=3"])
         .or_else(|| run_git_silent(&dir, &["diff", "--unified=3"]))
-        .unwrap_or_default();
+        .ok_or_else(|| "无法读取 Git 变更，请检查项目目录和 Git 安装".to_string())?;
     let capped = if diff_raw.len() > 512 * 1024 {
-        &diff_raw[..512 * 1024]
+        &diff_raw[..diff_raw.floor_char_boundary(512 * 1024)]
     } else {
         diff_raw.as_str()
     };
@@ -1221,6 +1229,9 @@ fn get_project_git_diff(project_dir: String) -> Result<serde_json::Value, String
                 continue;
             }
             let full = dir.join(&rel);
+            if !matches!((full.canonicalize(), dir.canonicalize()), (Ok(file), Ok(root)) if file.starts_with(&root)) {
+                continue;
+            }
             let mut rows: Vec<serde_json::Value> = Vec::new();
             let mut add_cnt: usize = 0;
             if let Ok(meta) = std::fs::metadata(&full) {
@@ -1249,6 +1260,7 @@ fn get_project_git_diff(project_dir: String) -> Result<serde_json::Value, String
 
     Ok(serde_json::json!({
         "project_dir": dir.to_string_lossy().to_string(),
+        "truncated": capped.len() < diff_raw.len(),
         "branch": branch,
         "worktrees": worktrees,
         "files": files,

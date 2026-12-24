@@ -1,0 +1,22 @@
+{
+  "compilerOptions": {
+    "strict": true,
+    "noEmit": true,
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "jsx": "react-jsx",
+    "skipLibCheck": true,
+    "types": ["vite/client"],
+    "paths": {
+      "react-markdown": ["../node_modules/react-markdown/index.d.ts"],
+      "remark-gfm": ["../node_modules/remark-gfm/index.d.ts"],
+      "react": ["../node_modules/@types/react/index.d.ts"],
+      "react/*": ["../node_modules/@types/react/*"],
+      "react-dom": ["../node_modules/@types/react-dom/index.d.ts"],
+      "react-dom/*": ["../node_modules/@types/react-dom/*"],
+      "lucide-react": ["../node_modules/lucide-react/dist/lucide-react.d.ts"]
+    }
+  },
+  "include": ["main.tsx", "../../site/packages/studio/**/*.tsx"]
+}

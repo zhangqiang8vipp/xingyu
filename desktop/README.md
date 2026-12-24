@@ -12,10 +12,18 @@
 
 ## 开发与构建
 
-前端位于 `desktop/ui/`，为纯静态 HTML / CSS / JS，无需额外前端打包。构建原生宿主需要 Rust `x86_64-pc-windows-gnu` 工具链（MinGW `gcc` / `windres` 在 `PATH` 中）：
+原版前端位于 `desktop/ui/`。从侧栏「新版工作台」进入 V9，底部「原版工作台」可返回。V9 使用 `site/packages/studio/` 的共享组件和 `desktop/studio/` 的 Tauri 适配器。Vite 将 V9 写入 `desktop/dist/v9/`，原版资源保留在 dist 根目录。运行 EXE 时无需 Node 或演示服务器。
+
+在 desktop 目录运行 `npm ci` 安装构建依赖。使用 `npm run build` 时 Tauri 自动准备前端资源。直接调用 Cargo 前需先运行 `npm run ui`，每次改动前端后需重新生成。`npm run check` 可单独检查桌面端类型。
+
+构建原生宿主需要 Rust `x86_64-pc-windows-gnu` 工具链（MinGW `gcc` / `windres` 在 `PATH` 中）：
 
 ```powershell
-cd desktop/src-tauri
+cd desktop
+npm ci
+npm run check
+npm run ui
+cd src-tauri
 cargo +1.95.0-x86_64-pc-windows-gnu check            # 快速检查
 cargo +1.95.0-x86_64-pc-windows-gnu build --release  # 产物：target\release\xingyu-node.exe
 ```

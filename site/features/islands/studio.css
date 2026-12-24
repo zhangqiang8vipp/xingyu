@@ -781,3 +781,8 @@ html[data-theme=dark] .ui-select-popover {
   font-weight: 560;
   line-height: 1;
 }
+
+/* Full-width tools mounted in the shared V9 workspace. */
+.xy-tool-frame .st-tool-v9.st-shell {display:flex; width:100%; height:100%; min-height:0; overflow:hidden;}
+.xy-tool-frame .st-tool-v9>.st-main {flex:1; width:100%; min-width:0; margin:0; height:100%; display:flex;flex-direction:column}
+.xy-tool-frame .st-tool-v9 .st-page {height:100%;max-width:none;flex:1;overflow:auto}

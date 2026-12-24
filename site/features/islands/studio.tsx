@@ -21,11 +21,12 @@ const Search = lazy(() => import("./studio-search"));
 const Templates = lazy(() => import("./studio-templates"));
 const Reviews = lazy(() => import("./studio-reviews"));
 const Rooms = lazy(() => import("./rooms"));
+const StudioV9 = lazy(() => import("./studio-v9"));
 const AgentChat = lazy(() => import("./chat"));
 const Health = lazy(() => import("./studio-health"));
 const subscribe = () => () => {};
 
-function Content(props: StudioProps) {
+function Content(props: StudioProps & {initialConversation?:string}) {
   const { view } = props;
   if (view === "library" || view === "editor" || view === "publish") return <Writing {...props} />;
   if (view === "settings" || view === "notifications" || view === "team") return <Community {...props} />;
@@ -148,6 +149,19 @@ export default function Studio({ demo, language, view: initialView, account, ini
     };
   }, [demo,title,t,view]);
   const loading = <div className="st-muted" role="status">{t("正在打开…","Opening…")}</div>;
+  const query=mounted?new URLSearchParams(window.location.search):null;
+  if (mounted && view === "chat" && !demo && !query?.has("invite") && query?.get("ui") !== "classic") {
+    return <Suspense fallback={loading}><StudioV9 english={locale.lang === "en"} renderTool={(tool,conversation)=>
+      <div className="is-shell st-shell st-tool-v9" lang={locale.lang}>
+        <div className="st-main">
+        <main className="st-page" data-view={tool}><Suspense fallback={loading}>
+          <Content {...props} view={tool} initialConversation={conversation}/>
+        </Suspense></main></div>
+      </div>}/>
+      {cmdOpen && <CommandPalette demo={demo} locale={locale} close={()=>setCmdOpen(false)} onReadDoc={setReadDocId}/>}
+      {readerId && <StudioReader key={readerId} docId={readerId} standalone={!!linkedDoc} demo={demo} locale={locale} close={closeReader}/>}
+    </Suspense>;
+  }
   return <div className={"is-shell st-shell" + (open ? " st-open" : "")} lang={locale.lang}>
     {open && <button className="st-scrim st-mobile" aria-label={t("关闭导航","Close navigation")} onClick={() => setOpen(false)}/>}
     <Sidebar {...props} close={() => setOpen(false)} />

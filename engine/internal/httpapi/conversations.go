@@ -589,6 +589,7 @@ type conversationMessage struct {
 	Kind           string    `json:"kind"`
 	Status         string    `json:"status"`
 	From           string    `json:"from_agent"`
+	SenderID       string    `json:"sender_id,omitempty"`
 	To             string    `json:"to_agent,omitempty"`
 	ToAgents       []string  `json:"to_agents,omitempty"`
 	Broadcast      bool      `json:"broadcast,omitempty"`
@@ -1290,7 +1291,7 @@ func (r *Router) getConversation(w http.ResponseWriter, req *http.Request, pc *d
 }
 
 const conversationMessageCols = `
-	id, conversation_id, room, kind, status, from_agent, to_agent, to_agents, mentions, body,
+	id, conversation_id, room, kind, status, from_agent, CASE WHEN from_agent = 'human' THEN COALESCE(metadata->>'sender_id', actor_id::text, '') ELSE '' END, to_agent, to_agents, mentions, body,
 	target_node, claimed_by_node, created_at,
 	metadata->>'reply_to_id', metadata->>'session', metadata->>'session_title', metadata->>'model', metadata->>'effort',
 	COALESCE((metadata->>'retracted')::boolean, FALSE),
@@ -1301,7 +1302,7 @@ const conversationMessageCols = `
 
 func scanConversationMessage(row pgx.Row) (conversationMessage, error) {
 	var m conversationMessage
-	err := row.Scan(&m.ID, &m.ConversationID, &m.Room, &m.Kind, &m.Status, &m.From, &m.To, &m.ToAgents, &m.Mentions, &m.Body,
+	err := row.Scan(&m.ID, &m.ConversationID, &m.Room, &m.Kind, &m.Status, &m.From, &m.SenderID, &m.To, &m.ToAgents, &m.Mentions, &m.Body,
 		&m.TargetNode, &m.ClaimedBy, &m.At, &m.ReplyTo, &m.Session, &m.Title, &m.Model, &m.Effort, &m.Retracted,
 		&m.References, &m.Sources, &m.ClientMsgID, &m.EditedAt, &m.EditCount)
 	if err == nil {
@@ -1844,7 +1845,7 @@ func (r *Router) searchAllConversationMessages(w http.ResponseWriter, req *http.
 		}
 		args = append(args, userID, limit+1)
 		rows, err := tx.Query(req.Context(), fmt.Sprintf(`
-			SELECT m.id, m.conversation_id, m.room, m.kind, m.status, m.from_agent, m.to_agent, m.to_agents, m.mentions, m.body,
+			SELECT m.id, m.conversation_id, m.room, m.kind, m.status, m.from_agent, CASE WHEN m.from_agent = 'human' THEN COALESCE(m.metadata->>'sender_id', m.actor_id::text, '') ELSE '' END, m.to_agent, m.to_agents, m.mentions, m.body,
 			       m.target_node, m.claimed_by_node, m.created_at,
 			       m.metadata->>'reply_to_id', m.metadata->>'session', m.metadata->>'session_title', m.metadata->>'model', m.metadata->>'effort',
 			       COALESCE((m.metadata->>'retracted')::boolean, FALSE),
@@ -1865,7 +1866,7 @@ func (r *Router) searchAllConversationMessages(w http.ResponseWriter, req *http.
 		for rows.Next() {
 			var m conversationMessage
 			var title, convKind string
-			if err := rows.Scan(&m.ID, &m.ConversationID, &m.Room, &m.Kind, &m.Status, &m.From, &m.To, &m.ToAgents, &m.Mentions, &m.Body,
+			if err := rows.Scan(&m.ID, &m.ConversationID, &m.Room, &m.Kind, &m.Status, &m.From, &m.SenderID, &m.To, &m.ToAgents, &m.Mentions, &m.Body,
 				&m.TargetNode, &m.ClaimedBy, &m.At, &m.ReplyTo, &m.Session, &m.Title, &m.Model, &m.Effort, &m.Retracted, &m.EditedAt, &m.EditCount, &title, &convKind); err != nil {
 				return err
 			}
@@ -2432,7 +2433,7 @@ func (r *Router) postConversationMessage(w http.ResponseWriter, req *http.Reques
 			`, pc.EffectiveUserID()).Scan(&notifySenderName)
 		}
 		replyTo := strings.TrimSpace(in.ReplyToID)
-		meta := map[string]any{}
+		meta := map[string]any{"sender_id": pc.EffectiveUserID().String()}
 		if mentionAllActive {
 			meta["mention_all"] = true
 		}

@@ -7,9 +7,22 @@
     "tauri": "tauri",
     "dev": "tauri dev",
     "build": "tauri build --no-bundle",
-    "build:bundle": "tauri build"
+    "build:bundle": "tauri build",
+    "ui": "node studio/build.mjs",
+    "check": "tsc -p studio"
   },
   "devDependencies": {
-    "@tauri-apps/cli": "^2.13.1"
+    "@tauri-apps/cli": "^2.13.1",
+    "@types/react": "19.2.14",
+    "@types/react-dom": "19.2.3",
+    "typescript": "5.9.3",
+    "vite": "7.3.8"
+  },
+  "dependencies": {
+    "lucide-react": "0.552.0",
+    "react": "19.2.8",
+    "react-dom": "19.2.8",
+    "react-markdown": "^10.1.0",
+    "remark-gfm": "^4.0.1"
   }
 }

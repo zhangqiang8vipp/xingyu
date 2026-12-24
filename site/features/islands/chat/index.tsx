@@ -377,7 +377,7 @@ const DEFAULT_FEATURES: FeatureFlags = {
   conv_mention_guard: true,
 };
 
-export default function AgentChat({ demo, locale }: StudioProps) {
+export default function AgentChat({ demo, locale, initialConversation }: StudioProps & {initialConversation?:string}) {
   const { t } = locale;
   const scopeLabel = (a: AgentProfile) => a.scope === "mine"
     ? t("我的", "Mine")
@@ -1063,6 +1063,14 @@ export default function AgentChat({ demo, locale }: StudioProps) {
       if (activeIdRef.current === id) setMsgLoading(false);
     }
   }, [demo, scrollToBottom]);
+
+  const loadedInitial = useRef("");
+  useEffect(() => {
+    if (!initialConversation || loadedInitial.current === initialConversation || convLoading || demo) return;
+    loadedInitial.current = initialConversation;
+    setMobileThread(true);
+    void selectConversation(initialConversation);
+  }, [convLoading, initialConversation, demo, selectConversation]);
 
   const toggleMentionOnly = useCallback(async () => {
     if (!activeId || demo || msgLoading) return;
@@ -2332,7 +2340,7 @@ export default function AgentChat({ demo, locale }: StudioProps) {
     <aside className="xm-side">
       <div className="xm-side-head">
         <div>
-          <h2>{t("Agent 台", "Agent Desk")}</h2>
+          <h2>{t("Agent 台", "Agent Desk")} {!demo && !initialConversation && <a className="xm-chip-textbtn" href="/studio?view=chat&ui=v9">V9 ↗</a>}</h2>
           <p>{t("人 + 智能体共用的会话", "Humans & agents together")}</p>
         </div>
         <button className="xm-new-btn" onClick={() => { setNewOpen(true); setNewPicked([]); setNewTitle(""); setNewKind("dm"); }} title={t("新建会话", "New conversation")}>

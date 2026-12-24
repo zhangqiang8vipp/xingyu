@@ -4,13 +4,16 @@
   "version": "0.1.0",
   "identifier": "click.zhangwansen.xingyu-node",
   "build": {
-    "frontendDist": "../ui"
+    "frontendDist": "../dist",
+    "beforeBuildCommand": "npm run ui",
+    "beforeDevCommand": "npm run ui"
   },
   "app": {
     "withGlobalTauri": true,
     "windows": [
       {
         "label": "main",
+        "url": "v9/index.html",
         "title": "星屿 · Xingyu",
         "width": 1320,
         "height": 860,
