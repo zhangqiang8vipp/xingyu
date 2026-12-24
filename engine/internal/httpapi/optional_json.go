@@ -22,6 +22,8 @@ const (
 	documentRollbackBodyMaxBytes = 16 << 10
 	templateApplyBodyMaxBytes    = 32 << 10
 	messageRetractBodyMaxBytes   = 4 << 10
+	warRoomDeleteBodyMaxBytes    = 32 << 10
+	templateMutationBodyMaxBytes = 64 << 10
 )
 
 // decodeOptionalJSONBody decodes a JSON body into dst when one is present.
@@ -45,6 +47,31 @@ func decodeOptionalJSONBody(r io.Reader, maxBytes int64, dst any) error {
 	}
 	if strings.TrimSpace(string(raw)) == "" {
 		return nil
+	}
+	if err := json.Unmarshal(raw, dst); err != nil {
+		return domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid JSON", nil)
+	}
+	return nil
+}
+
+// decodeRequiredJSONBody decodes a mandatory JSON body. It differs from
+// decodeOptionalJSONBody only in that an empty or whitespace-only body is
+// rejected with 400 `invalid JSON`, matching handlers that historically fed
+// the body straight to json.NewDecoder. Bodies larger than maxBytes return
+// 413 `request body too large` instead of being truncated into a parse error.
+func decodeRequiredJSONBody(r io.Reader, maxBytes int64, dst any) error {
+	if r == nil {
+		return domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid JSON", nil)
+	}
+	raw, err := io.ReadAll(io.LimitReader(r, maxBytes+1))
+	if err != nil {
+		return domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid JSON", nil)
+	}
+	if int64(len(raw)) > maxBytes {
+		return domain.NewError(http.StatusRequestEntityTooLarge, domain.ErrBadRequest, "request body too large", nil)
+	}
+	if strings.TrimSpace(string(raw)) == "" {
+		return domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid JSON", nil)
 	}
 	if err := json.Unmarshal(raw, dst); err != nil {
 		return domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid JSON", nil)

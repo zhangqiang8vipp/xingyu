@@ -5,7 +5,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -511,29 +510,7 @@ func (r *Router) registerRoutes() {
 		}
 		domain.WriteJSON(w, http.StatusOK, res)
 	}))
-	r.mux.HandleFunc("DELETE /api/v1/war-room/rooms/{room}", r.withAuth(func(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
-		var in struct {
-			DeleteKnowledge bool   `json:"delete_knowledge"`
-			ConfirmName     string `json:"confirm_name"`
-		}
-		if req.Body != nil {
-			if err := json.NewDecoder(io.LimitReader(req.Body, 32*1024)).Decode(&in); err != nil && !errors.Is(err, io.EOF) {
-				domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid JSON", nil))
-				return
-			}
-		}
-		room, roomErr := parseRoomQueryParam(req.PathValue("room"))
-		if roomErr != nil {
-			domain.WriteError(w, pc.RequestID, roomErr)
-			return
-		}
-		res, err := r.svc.MCP.DeleteRoom(req.Context(), pc, room, in.DeleteKnowledge, in.ConfirmName)
-		if err != nil {
-			domain.WriteError(w, pc.RequestID, err)
-			return
-		}
-		domain.WriteJSON(w, http.StatusOK, res)
-	}))
+	r.mux.HandleFunc("DELETE /api/v1/war-room/rooms/{room}", r.withAuth(r.deleteWarRoomRoom))
 	r.mux.HandleFunc("GET /api/v1/war-room/stream", r.withAuth(func(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
 		w.Header().Set("Cache-Control", "no-store")
 		room, roomErr := parseRoomQueryParam(req.URL.Query().Get("room"))
@@ -1020,4 +997,29 @@ func (r *Router) writeBlobResponse(w http.ResponseWriter, rec *storage.BlobRecor
 		w.Header().Set("Content-Disposition", `attachment; filename="`+rec.OriginalFilename+`"`)
 	}
 	_, _ = io.Copy(w, rc)
+}
+
+// deleteWarRoomRoom handles DELETE /api/v1/war-room/rooms/{room}. The JSON body
+// is optional (empty or {} keeps zero values); malformed JSON is rejected with
+// 400 and a body over warRoomDeleteBodyMaxBytes with 413.
+func (r *Router) deleteWarRoomRoom(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
+	var in struct {
+		DeleteKnowledge bool   `json:"delete_knowledge"`
+		ConfirmName     string `json:"confirm_name"`
+	}
+	if err := decodeOptionalJSONBody(req.Body, warRoomDeleteBodyMaxBytes, &in); err != nil {
+		domain.WriteError(w, pc.RequestID, err)
+		return
+	}
+	room, roomErr := parseRoomQueryParam(req.PathValue("room"))
+	if roomErr != nil {
+		domain.WriteError(w, pc.RequestID, roomErr)
+		return
+	}
+	res, err := r.svc.MCP.DeleteRoom(req.Context(), pc, room, in.DeleteKnowledge, in.ConfirmName)
+	if err != nil {
+		domain.WriteError(w, pc.RequestID, err)
+		return
+	}
+	domain.WriteJSON(w, http.StatusOK, res)
 }

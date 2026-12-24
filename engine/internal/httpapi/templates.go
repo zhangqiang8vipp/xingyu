@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"io"
 	"net/http"
 	"strconv"
 	"strings"
@@ -42,6 +41,17 @@ type templateView = workflowtpl.View
 type templateRendered = workflowtpl.Rendered
 
 func templateValidationErr(msg string) error { return workflowtpl.ValidationErr(msg) }
+
+// writeTemplateMutationBodyErr keeps the historical 400 `invalid JSON`
+// template validation error while letting a 413 oversized body through as-is.
+func writeTemplateMutationBodyErr(w http.ResponseWriter, pc *domain.PrincipalContext, err error) {
+	var appErr *domain.AppError
+	if errors.As(err, &appErr) && appErr.HTTPStatus == http.StatusRequestEntityTooLarge {
+		domain.WriteError(w, pc.RequestID, err)
+		return
+	}
+	domain.WriteError(w, pc.RequestID, templateValidationErr("invalid JSON"))
+}
 func templateIsAdmin(pc *domain.PrincipalContext) bool {
 	return workflowtpl.IsAdmin(pc)
 }
@@ -344,8 +354,8 @@ func (r *Router) createTemplate(w http.ResponseWriter, req *http.Request, pc *do
 		return
 	}
 	var in templateCreateInput
-	if err := json.NewDecoder(io.LimitReader(req.Body, 64*1024)).Decode(&in); err != nil {
-		domain.WriteError(w, pc.RequestID, templateValidationErr("invalid JSON"))
+	if err := decodeRequiredJSONBody(req.Body, templateMutationBodyMaxBytes, &in); err != nil {
+		writeTemplateMutationBodyErr(w, pc, err)
 		return
 	}
 	name, description, category, icon, tags, err := normalizeTemplateMeta(in.Name, in.Description, in.Category, in.Icon, in.Tags)
@@ -419,8 +429,8 @@ func (r *Router) updateTemplate(w http.ResponseWriter, req *http.Request, pc *do
 		return
 	}
 	var in templatePatchInput
-	if err := json.NewDecoder(io.LimitReader(req.Body, 64*1024)).Decode(&in); err != nil {
-		domain.WriteError(w, pc.RequestID, templateValidationErr("invalid JSON"))
+	if err := decodeRequiredJSONBody(req.Body, templateMutationBodyMaxBytes, &in); err != nil {
+		writeTemplateMutationBodyErr(w, pc, err)
 		return
 	}
 	if in.Definition != nil && len(bytes.TrimSpace(in.Definition)) == 0 {
