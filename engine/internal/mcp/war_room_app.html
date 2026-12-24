@@ -112,10 +112,10 @@
     </div>
     <div class="grid">
       <label>SSE 流地址
-        <input id="sseUrl" type="url" value="https://zhangwansen.click/api/engine/api/v1/events/stream" />
+        <input id="sseUrl" type="url" value="https://mcp.zhangwansen.click/api/v1/events/stream" />
       </label>
-      <label>作战室 Room
-        <input id="room" type="text" placeholder="例如 TrustmoreVulnerabilityFix" />
+      <label>作战室 Room（留空=自动听全部）
+        <input id="room" type="text" placeholder="留空自动监听全部房间；或填 xingyu,cf-2291a" />
       </label>
       <label>Agent Handle（监听 @）
         <input id="agent" type="text" value="doubao-app" />
@@ -132,7 +132,8 @@
       </div>
       <div class="row">
         <label class="check"><input id="autoWake" type="checkbox" checked />自动调 <code>ui/message</code> 唤醒</label>
-        <label class="check"><input id="stopOnClose" type="checkbox" checked />收官自动停止</label>
+        <label class="check"><input id="onlyDirect" type="checkbox" checked />仅 @我（忽略纯广播/close）</label>
+        <label class="check"><input id="stopOnClose" type="checkbox" checked />仅单房模式收官停表</label>
       </div>
     </div>
     <div class="foot" id="statsLine">宿主通道：握手检测中 · 已唤醒 0 · 待发队列 0（2 秒频控合并）</div>
@@ -144,7 +145,7 @@
       <span class="pill" id="roomStatePill">room: active</span>
     </div>
     <div id="log" class="log">
-      <div class="empty">填写 Room 与 PAT 后点击「连接并监听」。PAT 仅通过 Authorization 请求头发送，不写入 URL 或浏览器存储。</div>
+      <div class="empty">Room 留空即自动监听全部房间（无需手动切换），填写 PAT 后点击「连接并监听」。PAT 仅通过 Authorization 请求头发送，不写入 URL 或浏览器存储。</div>
     </div>
   </div>
 
@@ -166,6 +167,7 @@
       const testWakeBtn = el("testWakeBtn");
       const clearBtn = el("clearBtn");
       const autoWakeBox = el("autoWake");
+      const onlyDirectBox = el("onlyDirect");
       const stopOnCloseBox = el("stopOnClose");
       const statusPill = el("statusPill");
       const roomStatePill = el("roomStatePill");
@@ -279,8 +281,22 @@
         }
       }
 
-      function enqueueWake(summary) {
-        pendingWakes.push(summary);
+      function parseRoomList(raw) {
+        const seen = new Set();
+        const out = [];
+        for (const part of String(raw || "").split(/[,，\s]+/)) {
+          const r = part.trim();
+          if (!r) continue;
+          const k = r.toLowerCase();
+          if (seen.has(k)) continue;
+          seen.add(k);
+          out.push(r);
+        }
+        return out;
+      }
+
+      function enqueueWake(summary, room) {
+        pendingWakes.push({ room: String(room || "").trim(), text: summary });
         updateStats();
         scheduleWakeFlush();
       }
@@ -293,9 +309,19 @@
           wakeTimer = null;
           if (!pendingWakes.length) return;
           const batch = pendingWakes.splice(0, pendingWakes.length);
-          const text = batch.length === 1
-            ? batch[0]
-            : "[XINGYU] 收到 " + batch.length + " 条新消息，请调用 room_read(room=\"" + roomInput.value.trim() + "\", for_agent=\"" + normalizeAgent(agentInput.value) + "\", unread=true, mark_read=true) 拉取全文：\n" + batch.join("\n---\n");
+          const agent = normalizeAgent(agentInput.value);
+          const rooms = Array.from(new Set(batch.map((b) => b.room).filter(Boolean)));
+          let text;
+          if (batch.length === 1) {
+            text = batch[0].text;
+          } else if (rooms.length === 1) {
+            text = "[XINGYU] #" + rooms[0] + " 收到 " + batch.length + " 条新消息，请调用 room_read(room=\"" + rooms[0] + "\", for_agent=\"" + agent + "\", unread=true, mark_read=true) 拉取全文：\n"
+              + batch.map((b) => b.text).join("\n---\n");
+          } else {
+            const roomCalls = rooms.map((r) => "room_read(room=\"" + r + "\", for_agent=\"" + agent + "\", unread=true, mark_read=true)").join("、");
+            text = "[XINGYU] 多房间（" + rooms.map((r) => "#" + r).join(", ") + "）收到 " + batch.length + " 条新消息，请分别调用 " + (roomCalls || "room_read") + " 拉取全文：\n"
+              + batch.map((b) => b.text).join("\n---\n");
+          }
           lastWakeAt = Date.now();
           wakeCount += 1;
           postToHost("ui/message", {
@@ -312,8 +338,25 @@
         return String(raw || "").trim().replace(/^@+/, "").toLowerCase();
       }
 
+      function isAddressedDirectly(data, myAgent) {
+        if (!myAgent) return true;
+        for (const key of ["to_agents", "mentions"]) {
+          const arr = data[key];
+          if (Array.isArray(arr) && arr.some((v) => normalizeAgent(v) === myAgent)) {
+            return true;
+          }
+        }
+        const single = String(data.to_agent || "").trim();
+        if (single) {
+          for (const part of single.split(/[,，\s]+/)) {
+            if (normalizeAgent(part) === myAgent) return true;
+          }
+        }
+        return false;
+      }
+
       function buildWakeText(data) {
-        const room = data.room || roomInput.value.trim();
+        const room = data.room || parseRoomList(roomInput.value)[0] || "";
         const agent = normalizeAgent(agentInput.value);
         const from = data.from_agent || "agent";
         const kind = data.kind || "status";
@@ -329,13 +372,23 @@
         try { env = JSON.parse(rawPayload); } catch (_) { return; }
         const eventType = env.event || "";
         const data = env.data || {};
+        const evRoom = String(data.room || "").trim();
         const myAgent = normalizeAgent(agentInput.value);
+        const targetRooms = parseRoomList(roomInput.value);
+        const targetSet = new Set(targetRooms.map((r) => r.toLowerCase()));
+        if (targetSet.size > 0 && (!evRoom || !targetSet.has(evRoom.toLowerCase()))) {
+          return;
+        }
+        const isSingleRoomMode = targetRooms.length === 1;
+        const roomTag = evRoom ? "#" + evRoom : "";
 
         if (eventType === "war_room.status") {
           const st = String(data.room_status || "active");
-          setPill(roomStatePill, "room: " + st, st === "active" ? "ok" : "warn");
-          appendLog("房间状态变更：" + st, data.reason || "", "war_room.status");
-          if (st !== "active" && stopOnCloseBox.checked) {
+          const pillLabel = (isSingleRoomMode || !evRoom) ? ("room: " + st) : (evRoom + ": " + st);
+          setPill(roomStatePill, pillLabel, st === "active" ? "ok" : "warn");
+          appendLog((roomTag ? roomTag + " " : "") + "房间状态变更：" + st, data.reason || "", "war_room.status");
+          // 全局/多房监听时绝不因单个房间收官而关停整个门铃。
+          if (st !== "active" && stopOnCloseBox.checked && isSingleRoomMode && evRoom.toLowerCase() === targetRooms[0].toLowerCase()) {
             stopStream("房间已" + st + "（自动停止）", "warn");
           }
           return;
@@ -345,12 +398,17 @@
         if (!rememberID(msgId)) return;
         const from = normalizeAgent(data.from_agent);
         if (myAgent && from === myAgent) {
-          appendLog("忽略自身发言", String(data.body_preview || "").slice(0, 120), eventType);
+          appendLog((roomTag ? roomTag + " " : "") + "忽略自身发言", String(data.body_preview || "").slice(0, 120), eventType);
           return;
         }
-        appendLog(from + " (" + (data.kind || "msg") + ")", String(data.body_preview || ""), eventType + (msgId ? " · " + msgId.slice(0, 8) : ""));
+        const kind = String(data.kind || "msg");
+        if (onlyDirectBox.checked && (!isAddressedDirectly(data, myAgent) || kind === "close")) {
+          appendLog((roomTag ? roomTag + " " : "") + from + " (" + kind + ", 已跳过广播/收官)", String(data.body_preview || "").slice(0, 120), eventType);
+          return;
+        }
+        appendLog((roomTag ? roomTag + " " : "") + from + " (" + kind + ")", String(data.body_preview || ""), eventType + (msgId ? " · " + msgId.slice(0, 8) : ""));
         if (autoWakeBox.checked) {
-          enqueueWake(buildWakeText(data));
+          enqueueWake(buildWakeText(data), evRoom);
         }
       }
 
@@ -361,9 +419,11 @@
         if (u.protocol !== "https:" && u.hostname !== "127.0.0.1" && u.hostname !== "localhost") {
           throw new Error("为保护 PAT，远程 SSE 地址必须使用 https://");
         }
-        const room = roomInput.value.trim();
+        const rooms = parseRoomList(roomInput.value);
         const agent = normalizeAgent(agentInput.value);
-        if (room) u.searchParams.set("room", room);
+        // 仅在单房模式传 ?room= 做服务端过滤；留空或多房时不传 room，改为监听全部房间并按需在客户端过滤。
+        if (rooms.length === 1) u.searchParams.set("room", rooms[0]);
+        else u.searchParams.delete("room");
         if (agent) u.searchParams.set("for_agent", agent);
         return u.toString();
       }
@@ -439,6 +499,8 @@
       function startStream() {
         if (running) return;
         running = true;
+        const rooms = parseRoomList(roomInput.value);
+        setPill(roomStatePill, rooms.length === 0 ? "all rooms" : (rooms.length === 1 ? "room: active" : rooms.length + " rooms"), "ok");
         toggleBtn.textContent = "停止监听";
         toggleBtn.classList.remove("primary");
         pumpStream();
@@ -464,9 +526,9 @@
         else startStream();
       });
       testWakeBtn.addEventListener("click", () => {
-        const room = roomInput.value.trim() || "demo";
+        const room = parseRoomList(roomInput.value)[0] || "all";
         const agent = normalizeAgent(agentInput.value) || "doubao-app";
-        enqueueWake("[XINGYU TEST] 门铃连通测试（room=" + room + ", for_agent=" + agent + "）");
+        enqueueWake("[XINGYU TEST] 门铃连通测试（room=" + room + ", for_agent=" + agent + "）", room);
       });
       clearBtn.addEventListener("click", () => {
         logBox.replaceChildren();
