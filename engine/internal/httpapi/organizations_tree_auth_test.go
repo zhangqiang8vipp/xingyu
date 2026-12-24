@@ -36,13 +36,16 @@ func orgTreeAdminOnlyPC() *domain.PrincipalContext {
 	}
 }
 
-// TestOrgTreeWriteHandlersRequireAdmin verifies that all five organization
-// tree write handlers reject ordinary tenant members with 403 before any body
-// decoding or database access: organization member roles feed implicit tenant
-// role resolution, so non-admins must not be able to create or edit the tree.
+// TestOrgTreeWriteHandlersRequireAdmin verifies that all eight organization
+// tree write handlers (create/update/delete across orgs, units, teams,
+// members) reject ordinary tenant members with 403 before any body decoding or
+// database access: organization member roles feed implicit tenant role
+// resolution, so non-admins must not be able to create or edit the tree.
 func TestOrgTreeWriteHandlersRequireAdmin(t *testing.T) {
 	orgID := uuid.NewString()
 	memberID := uuid.NewString()
+	unitID := uuid.NewString()
+	teamID := uuid.NewString()
 	cases := []struct {
 		name     string
 		handler  func(*Router, http.ResponseWriter, *http.Request, *domain.PrincipalContext)
@@ -54,6 +57,9 @@ func TestOrgTreeWriteHandlersRequireAdmin(t *testing.T) {
 		{"create team", (*Router).createOrganizationTeam, "/api/v1/organizations/" + orgID + "/teams", map[string]string{"id": orgID}},
 		{"create member", (*Router).createOrganizationMember, "/api/v1/organizations/" + orgID + "/members", map[string]string{"id": orgID}},
 		{"update member", (*Router).updateOrganizationMember, "/api/v1/organizations/" + orgID + "/members/" + memberID, map[string]string{"id": orgID, "memberId": memberID}},
+		{"delete unit", (*Router).deleteOrganizationUnit, "/api/v1/organizations/" + orgID + "/units/" + unitID, map[string]string{"id": orgID, "unitId": unitID}},
+		{"delete team", (*Router).deleteOrganizationTeam, "/api/v1/organizations/" + orgID + "/teams/" + teamID, map[string]string{"id": orgID, "teamId": teamID}},
+		{"delete member", (*Router).deleteOrganizationMember, "/api/v1/organizations/" + orgID + "/members/" + memberID, map[string]string{"id": orgID, "memberId": memberID}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -282,7 +288,7 @@ func TestOrgTreeHandlersWireGuards(t *testing.T) {
 		needle string
 		want   int
 	}{
-		{"if !requireOrgTreeAdmin(w, pc) {", 5},
+		{"if !requireOrgTreeAdmin(w, pc) {", 8},
 		{"if !requireOrgOwnerGrant(w, pc, role) {", 2},
 		{"if err := requireOrgInTenant(req.Context(), tx, pc.TenantID, orgID); err != nil {", 3},
 		{"requireOrgUnitInOrganization(req.Context(), tx, pc.TenantID, orgID, *in.ParentUnitID, \"parent_unit_id\")", 1},
@@ -293,6 +299,20 @@ func TestOrgTreeHandlersWireGuards(t *testing.T) {
 	} {
 		if got := strings.Count(text, check.needle); got != check.want {
 			t.Errorf("organizations_tree.go count(%q) = %d, want %d", check.needle, got, check.want)
+		}
+	}
+	parity, err := os.ReadFile("router_parity.go")
+	if err != nil {
+		t.Fatalf("read router_parity.go: %v", err)
+	}
+	ptext := string(parity)
+	for _, needle := range []string{
+		`r.mux.HandleFunc("DELETE /api/v1/organizations/{id}/units/{unitId}", r.withAuth(r.deleteOrganizationUnit))`,
+		`r.mux.HandleFunc("DELETE /api/v1/organizations/{id}/teams/{teamId}", r.withAuth(r.deleteOrganizationTeam))`,
+		`r.mux.HandleFunc("DELETE /api/v1/organizations/{id}/members/{memberId}", r.withAuth(r.deleteOrganizationMember))`,
+	} {
+		if !strings.Contains(ptext, needle) {
+			t.Errorf("router_parity.go missing delegation %s", needle)
 		}
 	}
 }

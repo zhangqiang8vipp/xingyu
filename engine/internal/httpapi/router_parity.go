@@ -721,27 +721,7 @@ func (r *Router) registerParityRoutes() {
 
 	r.mux.HandleFunc("POST /api/v1/organizations/{id}/units", r.withAuth(r.createOrganizationUnit))
 
-	r.mux.HandleFunc("DELETE /api/v1/organizations/{id}/units/{unitId}", r.withAuth(func(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
-		orgID, err := uuid.Parse(req.PathValue("id"))
-		if err != nil {
-			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid org id", nil))
-			return
-		}
-		unitID, err := uuid.Parse(req.PathValue("unitId"))
-		if err != nil {
-			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid unit id", nil))
-			return
-		}
-		err = r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
-			_, err := tx.Exec(req.Context(), `DELETE FROM organization_units WHERE id = $1 AND organization_id = $2 AND tenant_id = $3`, unitID, orgID, pc.TenantID)
-			return err
-		})
-		if err != nil {
-			domain.WriteError(w, pc.RequestID, err)
-			return
-		}
-		domain.WriteJSON(w, http.StatusOK, map[string]any{"status": "deleted"})
-	}))
+	r.mux.HandleFunc("DELETE /api/v1/organizations/{id}/units/{unitId}", r.withAuth(r.deleteOrganizationUnit))
 
 	r.mux.HandleFunc("GET /api/v1/organizations/{id}/teams", r.withAuth(func(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
 		orgID, err := uuid.Parse(req.PathValue("id"))
@@ -779,27 +759,7 @@ func (r *Router) registerParityRoutes() {
 
 	r.mux.HandleFunc("POST /api/v1/organizations/{id}/teams", r.withAuth(r.createOrganizationTeam))
 
-	r.mux.HandleFunc("DELETE /api/v1/organizations/{id}/teams/{teamId}", r.withAuth(func(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
-		orgID, err := uuid.Parse(req.PathValue("id"))
-		if err != nil {
-			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid org id", nil))
-			return
-		}
-		teamID, err := uuid.Parse(req.PathValue("teamId"))
-		if err != nil {
-			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid team id", nil))
-			return
-		}
-		err = r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
-			_, err := tx.Exec(req.Context(), `DELETE FROM organization_teams WHERE id = $1 AND organization_id = $2 AND tenant_id = $3`, teamID, orgID, pc.TenantID)
-			return err
-		})
-		if err != nil {
-			domain.WriteError(w, pc.RequestID, err)
-			return
-		}
-		domain.WriteJSON(w, http.StatusOK, map[string]any{"status": "deleted"})
-	}))
+	r.mux.HandleFunc("DELETE /api/v1/organizations/{id}/teams/{teamId}", r.withAuth(r.deleteOrganizationTeam))
 
 	r.mux.HandleFunc("GET /api/v1/organizations/{id}/members", r.withAuth(func(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
 		orgID, err := uuid.Parse(req.PathValue("id"))
@@ -842,27 +802,7 @@ func (r *Router) registerParityRoutes() {
 
 	r.mux.HandleFunc("PATCH /api/v1/organizations/{id}/members/{memberId}", r.withAuth(r.updateOrganizationMember))
 
-	r.mux.HandleFunc("DELETE /api/v1/organizations/{id}/members/{memberId}", r.withAuth(func(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
-		orgID, err := uuid.Parse(req.PathValue("id"))
-		if err != nil {
-			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid org id", nil))
-			return
-		}
-		memberID, err := uuid.Parse(req.PathValue("memberId"))
-		if err != nil {
-			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid member id", nil))
-			return
-		}
-		err = r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
-			_, err := tx.Exec(req.Context(), `DELETE FROM organization_members WHERE id = $1 AND organization_id = $2 AND tenant_id = $3`, memberID, orgID, pc.TenantID)
-			return err
-		})
-		if err != nil {
-			domain.WriteError(w, pc.RequestID, err)
-			return
-		}
-		domain.WriteJSON(w, http.StatusOK, map[string]any{"status": "deleted"})
-	}))
+	r.mux.HandleFunc("DELETE /api/v1/organizations/{id}/members/{memberId}", r.withAuth(r.deleteOrganizationMember))
 
 	// ============================================================
 	// 7. Account Self-Service (Register, Forgot/Reset Password)
