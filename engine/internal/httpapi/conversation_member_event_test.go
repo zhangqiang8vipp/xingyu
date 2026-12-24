@@ -20,19 +20,21 @@ func TestConversationMemberEventWiring(t *testing.T) {
 		want []string
 	}{
 		{"conversation_sse.go", []string{
-			"func conversationMemberPayload(convID uuid.UUID, action string, members []map[string]any, actor uuid.UUID) map[string]any {",
+			"func conversationMemberPayload(convID uuid.UUID, room, action string, members []map[string]any, actor uuid.UUID) map[string]any {",
 			`"conversation_id": convID.String(),`,
+			`"room":            room,`,
+			`room = convID.String()`,
 			`"action":          action,`,
 			`"members":         members,`,
 			`payload["actor_principal_id"] = actor.String()`,
 		}},
 		{"conversations.go", []string{
-			`"conversation.member", conversationMemberPayload(convID, "added", membersPayload, pc.EffectiveUserID())`,
-			`"conversation.member", conversationMemberPayload(convID, "removed", []map[string]any{removedMember}, pc.EffectiveUserID()), recipients)`,
-			`"conversation.member", conversationMemberPayload(convID, "left", []map[string]any{{"member_type": "human", "member_id": actor}}, pc.EffectiveUserID()), recipients)`,
+			`"conversation.member", conversationMemberPayload(convID, convRoom, "added", membersPayload, pc.EffectiveUserID())`,
+			`"conversation.member", conversationMemberPayload(convID, convRoom, "removed", []map[string]any{removedMember}, pc.EffectiveUserID()), recipients)`,
+			`"conversation.member", conversationMemberPayload(convID, convRoom, "left", []map[string]any{{"member_type": "human", "member_id": actor}}, pc.EffectiveUserID()), recipients)`,
 		}},
 		{"conversation_invites.go", []string{
-			`"conversation.member", conversationMemberPayload(convID, "joined",`,
+			`"conversation.member", conversationMemberPayload(convID, convRoom, "joined",`,
 		}},
 	}
 	for _, c := range httpCases {
@@ -48,20 +50,22 @@ func TestConversationMemberEventWiring(t *testing.T) {
 		want []string
 	}{
 		{"conversations.go", []string{
-			"func conversationMemberEventPayload(convID uuid.UUID, action string, members []map[string]any, actor uuid.UUID) map[string]any {",
+			"func conversationMemberEventPayload(convID uuid.UUID, room, action string, members []map[string]any, actor uuid.UUID) map[string]any {",
 			`"conversation_id": convID.String(),`,
+			`"room":            room,`,
+			`room = convID.String()`,
 			`"action":          action,`,
 			`payload["actor_principal_id"] = actor.String()`,
 		}},
 		{"conversation_manage.go", []string{
-			`"conversation.member", conversationMemberEventPayload(convID, "added", added, pc.EffectiveUserID())`,
-			`"conversation.member", conversationMemberEventPayload(convID, "removed",`,
+			`"conversation.member", conversationMemberEventPayload(convID, target.Room, "added", added, pc.EffectiveUserID())`,
+			`"conversation.member", conversationMemberEventPayload(convID, target.Room, "removed",`,
 		}},
 		{"conversation_manage_members.go", []string{
-			`"conversation.member", conversationMemberEventPayload(convID, "left",`,
+			`"conversation.member", conversationMemberEventPayload(convID, target.Room, "left",`,
 		}},
 		{"conversation_invites.go", []string{
-			`"conversation.member", conversationMemberEventPayload(convID, "joined",`,
+			`"conversation.member", conversationMemberEventPayload(convID, convRoom, "joined",`,
 		}},
 	}
 	for _, c := range mcpCases {
@@ -75,7 +79,8 @@ func TestConversationMemberEventWiring(t *testing.T) {
 	manual := read("..", "mcp", "prompts_resources.go")
 	for _, want := range []string{
 		"`conversation.member`",
-		"`{conversation_id, action (added|removed|left|joined), members[], actor_principal_id?}`",
+		"`{conversation_id, room, action (added|removed|left|joined), members[], actor_principal_id?}`",
+		"room is the conversation room key (or conversation id when unset, so `?room=` SSE filters and the war-room doorbell auto-join wake match it",
 	} {
 		if !strings.Contains(manual, want) {
 			t.Errorf("product manual missing %q", want)

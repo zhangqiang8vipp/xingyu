@@ -354,6 +354,7 @@ func (r *Router) joinConversationByInvite(w http.ResponseWriter, req *http.Reque
 		return
 	}
 	var convID uuid.UUID
+	var convRoom string
 	var joined, pending bool
 	var requestID uuid.UUID
 	userID := pc.EffectiveUserID().String()
@@ -363,14 +364,16 @@ func (r *Router) joinConversationByInvite(w http.ResponseWriter, req *http.Reque
 		var expiresAt, revokedAt *time.Time
 		var maxUses, uses int
 		var archived bool
+		var inviteRoom string
 		err := tx.QueryRow(req.Context(), `
 			SELECT i.id, i.conversation_id, i.requires_approval, i.max_uses, i.uses, i.expires_at, i.revoked_at,
-			       COALESCE((c.metadata->>'archived')::boolean, FALSE)
+			       COALESCE((c.metadata->>'archived')::boolean, FALSE), COALESCE(NULLIF(c.room, ''), c.id::text)
 			FROM agent_conversation_invites i
 			JOIN agent_conversations c ON c.id = i.conversation_id AND c.tenant_id = i.tenant_id
 			WHERE i.tenant_id = $1 AND i.token = $2 AND c.deleted_at IS NULL AND c.kind = 'group'
 			FOR UPDATE OF i
-		`, pc.TenantID, token).Scan(&inviteID, &convID, &requiresApproval, &maxUses, &uses, &expiresAt, &revokedAt, &archived)
+		`, pc.TenantID, token).Scan(&inviteID, &convID, &requiresApproval, &maxUses, &uses, &expiresAt, &revokedAt, &archived, &inviteRoom)
+		convRoom = inviteRoom
 		if errors.Is(err, pgx.ErrNoRows) {
 			return domain.NewError(http.StatusNotFound, domain.ErrNotFound, "invite not found", nil)
 		}
@@ -451,7 +454,7 @@ func (r *Router) joinConversationByInvite(w http.ResponseWriter, req *http.Reque
 		return
 	}
 	if !pending {
-		r.broadcastConversationEvent(req.Context(), pc.TenantID, convID, "conversation.member", conversationMemberPayload(convID, "joined", []map[string]any{{"member_type": "human", "member_id": userID, "role": "member"}}, pc.EffectiveUserID()))
+		r.broadcastConversationEvent(req.Context(), pc.TenantID, convID, "conversation.member", conversationMemberPayload(convID, convRoom, "joined", []map[string]any{{"member_type": "human", "member_id": userID, "role": "member"}}, pc.EffectiveUserID()))
 	}
 	if r.svc.SSE != nil {
 		if pending {
@@ -593,6 +596,7 @@ func (r *Router) decideConversationJoinRequest(approve bool) func(http.ResponseW
 			return
 		}
 		var convID uuid.UUID
+		var convRoom string
 		var targetUser string
 		err = r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
 			c, err := r.requireConversationMember(req, tx, pc, req.PathValue("id"))
@@ -606,6 +610,7 @@ func (r *Router) decideConversationJoinRequest(approve bool) func(http.ResponseW
 				return domain.NewError(http.StatusForbidden, domain.ErrForbiddenACL, "only group owner or admin can decide join requests", nil)
 			}
 			convID = c.ID
+			convRoom = c.Room
 			var status string
 			var inviteID *uuid.UUID
 			err = tx.QueryRow(req.Context(), `
@@ -670,7 +675,7 @@ func (r *Router) decideConversationJoinRequest(approve bool) func(http.ResponseW
 		}
 		if approve {
 			memberPayload := map[string]any{"member_type": "human", "member_id": targetUser, "role": "member"}
-			r.broadcastConversationEvent(req.Context(), pc.TenantID, convID, "conversation.member", conversationMemberPayload(convID, "joined", []map[string]any{memberPayload}, pc.EffectiveUserID()))
+			r.broadcastConversationEvent(req.Context(), pc.TenantID, convID, "conversation.member", conversationMemberPayload(convID, convRoom, "joined", []map[string]any{memberPayload}, pc.EffectiveUserID()))
 			if r.svc.SSE != nil {
 				r.broadcastConversationEvent(req.Context(), pc.TenantID, convID, "conversation.updated", map[string]any{
 					"conversation_id": convID.String(),

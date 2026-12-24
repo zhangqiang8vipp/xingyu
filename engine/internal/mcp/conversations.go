@@ -104,16 +104,22 @@ func conversationRecipientIDsTx(ctx context.Context, tx pgx.Tx, tenantID, convID
 }
 
 // conversationMemberEventPayload builds the conversation.member SSE payload for membership
-// changes triggered through MCP tools (same shape as the REST helper).
-func conversationMemberEventPayload(convID uuid.UUID, action string, members []map[string]any, actor uuid.UUID) map[string]any {
+// changes triggered through MCP tools (same shape as the REST helper, including room so
+// connection-level ?room= SSE filters and the war-room doorbell auto-join wake match it).
+func conversationMemberEventPayload(convID uuid.UUID, room, action string, members []map[string]any, actor uuid.UUID) map[string]any {
 	if convID == uuid.Nil || action == "" {
 		return nil
 	}
 	if members == nil {
 		members = []map[string]any{}
 	}
+	room = strings.TrimSpace(room)
+	if room == "" {
+		room = convID.String()
+	}
 	payload := map[string]any{
 		"conversation_id": convID.String(),
+		"room":            room,
 		"action":          action,
 		"members":         members,
 	}

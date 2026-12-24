@@ -109,17 +109,25 @@ func (r *Router) broadcastConversationEventToRecipients(ctx context.Context, ten
 }
 
 // conversationMemberPayload builds the conversation.member SSE payload for membership changes
-// (add/remove/leave/join approval). members carries the affected entries; actor_principal_id is
-// omitted for system/unknown actors. Nil conversation id or empty action yields nil.
-func conversationMemberPayload(convID uuid.UUID, action string, members []map[string]any, actor uuid.UUID) map[string]any {
+// (add/remove/leave/join approval). room is the conversation's room key (conversations.room
+// falling back to the conversation id, mirroring requireConversationMember) so connection-level
+// ?room= SSE filters and the war-room doorbell auto-join wake can match membership events;
+// members carries the affected entries; actor_principal_id is omitted for system/unknown actors.
+// Nil conversation id or empty action yields nil.
+func conversationMemberPayload(convID uuid.UUID, room, action string, members []map[string]any, actor uuid.UUID) map[string]any {
 	if convID == uuid.Nil || action == "" {
 		return nil
 	}
 	if members == nil {
 		members = []map[string]any{}
 	}
+	room = strings.TrimSpace(room)
+	if room == "" {
+		room = convID.String()
+	}
 	payload := map[string]any{
 		"conversation_id": convID.String(),
+		"room":            room,
 		"action":          action,
 		"members":         members,
 	}

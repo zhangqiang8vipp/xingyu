@@ -3931,6 +3931,7 @@ func (r *Router) addConversationMembers(w http.ResponseWriter, req *http.Request
 		return
 	}
 	var convID uuid.UUID
+	var convRoom string
 	err := r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
 		c, err := r.requireConversationMember(req, tx, pc, req.PathValue("id"))
 		if err != nil {
@@ -3940,6 +3941,7 @@ func (r *Router) addConversationMembers(w http.ResponseWriter, req *http.Request
 			return domain.NewError(http.StatusForbidden, domain.ErrForbiddenACL, "only group owner or admin can add members", nil)
 		}
 		convID = c.ID
+		convRoom = c.Room
 		if err := requireActiveHumanMembers(req.Context(), tx, clean); err != nil {
 			return err
 		}
@@ -3964,7 +3966,7 @@ func (r *Router) addConversationMembers(w http.ResponseWriter, req *http.Request
 	for _, m := range clean {
 		membersPayload = append(membersPayload, map[string]any{"member_type": m.Type, "member_id": m.ID, "role": "member"})
 	}
-	r.broadcastConversationEvent(req.Context(), pc.TenantID, convID, "conversation.member", conversationMemberPayload(convID, "added", membersPayload, pc.EffectiveUserID()))
+	r.broadcastConversationEvent(req.Context(), pc.TenantID, convID, "conversation.member", conversationMemberPayload(convID, convRoom, "added", membersPayload, pc.EffectiveUserID()))
 	if r.svc.SSE != nil {
 		r.broadcastConversationEvent(req.Context(), pc.TenantID, convID, "conversation.updated", map[string]any{
 			"conversation_id": convID.String(),
@@ -3993,6 +3995,7 @@ func (r *Router) removeConversationMember(w http.ResponseWriter, req *http.Reque
 		return
 	}
 	var convID uuid.UUID
+	var convRoom string
 	var recipients map[uuid.UUID]struct{}
 	err := r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
 		c, err := r.requireConversationMember(req, tx, pc, req.PathValue("id"))
@@ -4000,6 +4003,7 @@ func (r *Router) removeConversationMember(w http.ResponseWriter, req *http.Reque
 			return err
 		}
 		convID = c.ID
+		convRoom = c.Room
 		// Resolve recipients before the row is closed so the removed member receives the event too.
 		if recipients, err = conversationEventRecipientsTx(req.Context(), tx, pc.TenantID, c.ID); err != nil {
 			return err
@@ -4040,7 +4044,7 @@ func (r *Router) removeConversationMember(w http.ResponseWriter, req *http.Reque
 		return
 	}
 	removedMember := map[string]any{"member_type": typ, "member_id": memberID}
-	r.broadcastConversationEventToRecipients(req.Context(), pc.TenantID, convID, "conversation.member", conversationMemberPayload(convID, "removed", []map[string]any{removedMember}, pc.EffectiveUserID()), recipients)
+	r.broadcastConversationEventToRecipients(req.Context(), pc.TenantID, convID, "conversation.member", conversationMemberPayload(convID, convRoom, "removed", []map[string]any{removedMember}, pc.EffectiveUserID()), recipients)
 	r.broadcastConversationEventToRecipients(req.Context(), pc.TenantID, convID, "conversation.updated", map[string]any{
 		"conversation_id": convID.String(),
 		"removed_member":  removedMember,
@@ -4689,6 +4693,7 @@ func (r *Router) leaveConversation(w http.ResponseWriter, req *http.Request, pc 
 	}
 	actor := pc.EffectiveUserID().String()
 	var convID uuid.UUID
+	var convRoom string
 	var recipients map[uuid.UUID]struct{}
 	err := r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
 		c, err := r.requireConversationMember(req, tx, pc, req.PathValue("id"))
@@ -4702,6 +4707,7 @@ func (r *Router) leaveConversation(w http.ResponseWriter, req *http.Request, pc 
 			return domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "group owner must transfer ownership before leaving", nil)
 		}
 		convID = c.ID
+		convRoom = c.Room
 		// Resolve recipients before the membership row is closed so the leaver receives the event too.
 		if recipients, err = conversationEventRecipientsTx(req.Context(), tx, pc.TenantID, c.ID); err != nil {
 			return err
@@ -4722,7 +4728,7 @@ func (r *Router) leaveConversation(w http.ResponseWriter, req *http.Request, pc 
 		domain.WriteError(w, pc.RequestID, err)
 		return
 	}
-	r.broadcastConversationEventToRecipients(req.Context(), pc.TenantID, convID, "conversation.member", conversationMemberPayload(convID, "left", []map[string]any{{"member_type": "human", "member_id": actor}}, pc.EffectiveUserID()), recipients)
+	r.broadcastConversationEventToRecipients(req.Context(), pc.TenantID, convID, "conversation.member", conversationMemberPayload(convID, convRoom, "left", []map[string]any{{"member_type": "human", "member_id": actor}}, pc.EffectiveUserID()), recipients)
 	r.broadcastConversationEventToRecipients(req.Context(), pc.TenantID, convID, "conversation.updated", map[string]any{
 		"conversation_id": convID.String(),
 		"left":            true,

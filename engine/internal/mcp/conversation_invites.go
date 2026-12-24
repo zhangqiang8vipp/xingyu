@@ -343,12 +343,14 @@ func (s *Server) conversationManageDecideJoinRequest(ctx context.Context, pc *do
 	if err != nil {
 		return nil, err
 	}
+	var convRoom string
 	var targetUser string
 	err = s.appPool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
 		t, err := loadConversationManageTarget(ctx, tx, pc.TenantID, convID, pc.EffectiveUserID(), agent)
 		if err != nil {
 			return err
 		}
+		convRoom = t.Room
 		if err := requireConversationGroupAdmin(t, "join requests", "decide join requests"); err != nil {
 			return err
 		}
@@ -411,7 +413,7 @@ func (s *Server) conversationManageDecideJoinRequest(ctx context.Context, pc *do
 	}
 	if approve {
 		memberPayload := map[string]any{"member_type": "human", "member_id": targetUser, "role": "member"}
-		s.broadcastConversationEvent(ctx, pc, convID, "conversation.member", conversationMemberEventPayload(convID, "joined", []map[string]any{memberPayload}, pc.EffectiveUserID()))
+		s.broadcastConversationEvent(ctx, pc, convID, "conversation.member", conversationMemberEventPayload(convID, convRoom, "joined", []map[string]any{memberPayload}, pc.EffectiveUserID()))
 		s.broadcastConversationEvent(ctx, pc, convID, "conversation.updated", map[string]any{
 			"conversation_id": convID.String(),
 			"member":          memberPayload,

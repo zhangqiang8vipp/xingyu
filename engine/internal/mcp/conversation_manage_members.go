@@ -233,7 +233,7 @@ func (s *Server) conversationManageLeave(ctx context.Context, pc *domain.Princip
 	if err != nil {
 		return nil, err
 	}
-	s.broadcastConversationEventToRecipients(ctx, pc, convID, "conversation.member", conversationMemberEventPayload(convID, "left", []map[string]any{{"member_type": "human", "member_id": actor}}, pc.EffectiveUserID()), recipients)
+	s.broadcastConversationEventToRecipients(ctx, pc, convID, "conversation.member", conversationMemberEventPayload(convID, target.Room, "left", []map[string]any{{"member_type": "human", "member_id": actor}}, pc.EffectiveUserID()), recipients)
 	s.broadcastConversationEventToRecipients(ctx, pc, convID, "conversation.updated", map[string]any{
 		"conversation_id": convID.String(),
 		"left":            true,

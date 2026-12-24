@@ -5,6 +5,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/google/uuid"
 )
 
 func TestParseSSEStreamFilter(t *testing.T) {
@@ -87,5 +89,40 @@ func TestSSEEventMatchesFilter(t *testing.T) {
 	})
 	if sseEventMatchesFilter(memberHumanBytes, "", "doubao-app") {
 		t.Fatal("human member with colliding id must not match agent filter")
+	}
+}
+
+func TestConversationMemberPayloadMatchesRoomAndAgentFilter(t *testing.T) {
+	convID := uuid.MustParse("01a2a809-0000-7000-8000-0000000000aa")
+	actor := uuid.MustParse("01a2a809-0000-7000-8000-0000000000bb")
+	payload := conversationMemberPayload(convID, "TrustmoreVulnerabilityFix", "added", []map[string]any{
+		{"member_type": "agent", "member_id": "@doubao-app", "role": "member"},
+	}, actor)
+	if payload == nil || payload["room"] != "TrustmoreVulnerabilityFix" {
+		t.Fatalf("payload must carry room, got %v", payload)
+	}
+	msg, err := json.Marshal(map[string]any{"event": "conversation.member", "data": payload})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !sseEventMatchesFilter(msg, "trustmorevulnerabilityfix", "doubao-app") {
+		t.Fatal("single-room war-room listener must receive room member event for its agent")
+	}
+	if sseEventMatchesFilter(msg, "other-room", "doubao-app") {
+		t.Fatal("member event from another room must be filtered out")
+	}
+	if sseEventMatchesFilter(msg, "TrustmoreVulnerabilityFix", "codex") {
+		t.Fatal("member event for another agent must be filtered out")
+	}
+	fallback := conversationMemberPayload(convID, "  ", "joined", nil, uuid.Nil)
+	fallbackMsg, err := json.Marshal(map[string]any{"event": "conversation.member", "data": fallback})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !sseEventMatchesFilter(fallbackMsg, convID.String(), "") {
+		t.Fatal("fallback room key must match ?room=<conversation id>")
+	}
+	if sseEventMatchesFilter(fallbackMsg, convID.String(), "any-agent") {
+		t.Fatal("nil-member event must not match a for_agent listener")
 	}
 }

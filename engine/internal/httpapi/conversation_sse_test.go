@@ -74,20 +74,23 @@ func TestConversationMemberPayload(t *testing.T) {
 	convID := uuid.New()
 	actor := uuid.New()
 	members := []map[string]any{{"member_type": "human", "member_id": actor.String(), "role": "member"}}
-	got := conversationMemberPayload(convID, "added", members, actor)
+	got := conversationMemberPayload(convID, "room-1", "added", members, actor)
 	if got == nil {
 		t.Fatal("expected payload")
 	}
-	if got["conversation_id"] != convID.String() || got["action"] != "added" || got["actor_principal_id"] != actor.String() {
+	if got["conversation_id"] != convID.String() || got["room"] != "room-1" || got["action"] != "added" || got["actor_principal_id"] != actor.String() {
 		t.Fatalf("unexpected member payload: %v", got)
 	}
 	if ms, ok := got["members"].([]map[string]any); !ok || len(ms) != 1 {
 		t.Fatalf("members = %#v", got["members"])
 	}
 	// Nil actor is omitted; nil members serialize as an empty list.
-	got = conversationMemberPayload(convID, "left", nil, uuid.Nil)
+	got = conversationMemberPayload(convID, "  ", "left", nil, uuid.Nil)
 	if got == nil {
 		t.Fatal("expected payload")
+	}
+	if got["room"] != convID.String() {
+		t.Fatalf("blank room must fall back to the conversation id, got %v", got["room"])
 	}
 	if _, ok := got["actor_principal_id"]; ok {
 		t.Fatalf("nil actor must be omitted: %v", got)
@@ -95,10 +98,10 @@ func TestConversationMemberPayload(t *testing.T) {
 	if ms, ok := got["members"].([]map[string]any); !ok || len(ms) != 0 {
 		t.Fatalf("nil members must become empty list: %#v", got["members"])
 	}
-	if conversationMemberPayload(uuid.Nil, "added", nil, actor) != nil {
+	if conversationMemberPayload(uuid.Nil, "room-1", "added", nil, actor) != nil {
 		t.Fatal("nil conversation id must yield nil payload")
 	}
-	if conversationMemberPayload(convID, "", nil, actor) != nil {
+	if conversationMemberPayload(convID, "room-1", "", nil, actor) != nil {
 		t.Fatal("empty action must yield nil payload")
 	}
 }
