@@ -1087,6 +1087,11 @@ func (s *Server) handleRoomRead(ctx context.Context, pc *domain.PrincipalContext
 	ascQuery := false
 
 	err := s.appPool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
+		// Bound rooms follow the project workspace ACL for reads/cursor writes/claims too; the
+		// explicit check prevents non-members from reading a bound room or mutating its state.
+		if aerr := s.authorizeRoomTx(ctx, tx, pc, room); aerr != nil {
+			return aerr
+		}
 		if st, serr := loadRoomStatusTx(ctx, tx, pc.TenantID, room); serr == nil {
 			roomStatus = st
 		}
@@ -1793,13 +1798,16 @@ func (s *Server) compactRoomMessages(ctx context.Context, pc *domain.PrincipalCo
 	}
 	var all []rawMsg
 	err := s.appPool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
+		if aerr := s.authorizeRoomTx(ctx, tx, pc, room); aerr != nil {
+			return aerr
+		}
 		rows, e := tx.Query(ctx, `
 			SELECT id, from_agent, to_agent, kind, body
 			FROM agent_room_messages
-			WHERE room = $1 AND COALESCE((metadata->>'compacted')::boolean, FALSE) = FALSE
+			WHERE tenant_id = $1 AND room = $2 AND COALESCE((metadata->>'compacted')::boolean, FALSE) = FALSE
 			ORDER BY created_at ASC
 			LIMIT 100
-		`, room)
+		`, pc.TenantID, room)
 		if e != nil {
 			return e
 		}
@@ -1833,8 +1841,17 @@ func (s *Server) compactRoomMessages(ctx context.Context, pc *domain.PrincipalCo
 		}
 	}
 	err = s.appPool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
+		if aerr := s.authorizeRoomTx(ctx, tx, pc, room); aerr != nil {
+			return aerr
+		}
 		for _, id := range foldIDs {
-			_, _ = tx.Exec(ctx, `UPDATE agent_room_messages SET status = 'done', metadata = metadata || '{"compacted":true}'::jsonb, updated_at = NOW() WHERE id = $1`, id)
+			if _, uerr := tx.Exec(ctx, `
+				UPDATE agent_room_messages
+				SET status = 'done', metadata = metadata || '{"compacted":true}'::jsonb, updated_at = NOW()
+				WHERE tenant_id = $1 AND id = $2 AND room = $3
+			`, pc.TenantID, id, room); uerr != nil {
+				return uerr
+			}
 		}
 		_, e := tx.Exec(ctx, `
 			INSERT INTO agent_room_messages (tenant_id, room, from_agent, to_agent, kind, status, body, metadata, actor_id)
@@ -1933,7 +1950,10 @@ func (s *Server) handleRoomLease(ctx context.Context, pc *domain.PrincipalContex
 
 	if action == "release" {
 		err := s.appPool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
-			_, e := tx.Exec(ctx, `DELETE FROM agent_resource_leases WHERE room = $1 AND resource_key = $2 AND LOWER(holder_agent) = LOWER($3)`, room, rk, agentName)
+			if aerr := s.authorizeRoomTx(ctx, tx, pc, room); aerr != nil {
+				return aerr
+			}
+			_, e := tx.Exec(ctx, `DELETE FROM agent_resource_leases WHERE tenant_id = $1 AND room = $2 AND resource_key = $3 AND LOWER(holder_agent) = LOWER($4)`, pc.TenantID, room, rk, agentName)
 			return e
 		})
 		if err == nil && s.sse != nil {
@@ -1944,13 +1964,16 @@ func (s *Server) handleRoomLease(ctx context.Context, pc *domain.PrincipalContex
 
 	var expiresAt time.Time
 	err := s.appPool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
+		if aerr := s.authorizeRoomTx(ctx, tx, pc, room); aerr != nil {
+			return aerr
+		}
 		// Check if someone else holds an unexpired lease
 		var existingHolder string
 		var existingExp time.Time
 		qerr := tx.QueryRow(ctx, `
 			SELECT holder_agent, expires_at FROM agent_resource_leases
-			WHERE room = $1 AND resource_key = $2 AND expires_at > NOW()
-		`, room, rk).Scan(&existingHolder, &existingExp)
+			WHERE tenant_id = $1 AND room = $2 AND resource_key = $3 AND expires_at > NOW()
+		`, pc.TenantID, room, rk).Scan(&existingHolder, &existingExp)
 		if qerr == nil && !strings.EqualFold(existingHolder, agentName) {
 			return domain.NewError(http.StatusConflict, domain.ErrConflict, fmt.Sprintf("resource %q is currently leased by %s until %s", rk, existingHolder, existingExp.Format(time.RFC3339)), nil)
 		}
