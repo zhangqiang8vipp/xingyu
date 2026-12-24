@@ -50,3 +50,11 @@
 - MCP：`templates` 工具集新增第 7 个工具 `template_run`（writer），action=`start|get|list|cancel`。start 校验模板可见性与必填变量，支持幂等键（租户内唯一，重复返回既有 run 且 `idempotent=true`），并写 `workflow_template_uses`；get 返回步骤卡、计数与派生状态（done==total→succeeded；failed>0 且无 open/claimed→failed；canceled 粘性）；list 按 (created_at,id) 倒序 keyset 分页（limit 1..50 默认 20）；cancel 仅允许未结束 run，活跃 dispatch 结为 failed(workflow_canceled)、open gate 置 resolved(canceled)、未完成卡置 failed 并写 `workflow_canceled=true`。
 - REST：`POST /api/v1/workflow-templates/{id}/runs`（201；幂等重放 200）、`GET /api/v1/workflow-runs/{runID}`、`POST /api/v1/workflow-runs/{runID}/cancel`、`GET /api/v1/conversations/{id}/workflow-runs`；全部受 `conv_tasks` 功能开关约束，OpenAPI 与 Playbook 手册同步更新。
 - 测试：新增 `workflowtpl/step_plan_test.go`（依赖/门校验与渲染、变量推断）、`mcp/workflow_templates_test.go`（template_run 参数校验与状态推导）；工具面总数 45→46（templates 6→7）。`go build ./...` 与 `go test ./... -count=1` 全绿。
+
+## Workflow Runs v3 生产部署与真实 PG 验收（2026-12-24）
+- 分支 `beta-fork/main` 已推送：`4595ff4`（Workflow Runs v3）、`42ba877`（修复 workflow_runs 幂等 INSERT 的 ON CONFLICT 位置）。
+- 生产 Oracle VPS 已重建 engine/migrator 镜像并执行迁移，日志确认应用 `0038_workflow_runs.sql`；重启 `xingyu-engine` 后 `doctor --quiet` 输出 `DOCTOR_OK`，`doctor` 健康检查 `healthy: true`，`workflow_runs` 表存在。
+- 真实 PG18 联调发现并修复：幂等 INSERT 的 `ON CONFLICT (...) WHERE ... DO NOTHING` 误拼在 `RETURNING` 之后导致 `syntax error at or near "ON"`，已调整为先 ON CONFLICT 再 RETURNING。
+- 生产端到端验收（真实 PAT 调生产 MCP `toolset=templates,rooms` 与 REST，临时私有模板 + 临时群聊，结束后已物理清理）：30 项断言全部 PASS——
+  创建 4 步模板（线性默认依赖 + 显式 `depends_on:[]` 并行 + 双前置依赖 `[0,1]` + 第 4 步决策门 `Approve/Reject`）；`template_run start` 初始状态 open/open/blocked/blocked，渲染变量与 gate 创建正确；同幂等键重放返回同一 run 且 `idempotent=true`、会话仍只有 4 张任务卡；缺少变量报错列出 `topic`；REST `GET /workflow-runs/{id}`、`GET /conversations/{id}/workflow-runs` 正常；批量认领只取两张并行卡；依次完成步骤 0/1 后步骤 2 解锁而步骤 3 仍被门阻塞；完成步骤 2 后门未解步骤 3 仍 blocked；`gate_resolve=Approve` 后步骤 3 变 open，认领并完成后 run 派生为 `succeeded`（done=4）；取消已完成 run 返回 409；新建第二个 run 后 REST cancel 返回 `canceled` + `canceled_at`，4 张卡全部 failed，重复 cancel 幂等；`limit=1&before=` 游标分页正确返回两条 run。
+- 部署前二进制备份：`/opt/xingyu/xingyu-engine.bak-workflow-<timestamp>`（首次部署与 SQL 修复部署各一份）。临时验证产物已清理：`wf-e2e-%`/`orch-e2e-%` 会话 0、`wf-e2e-tpl-%` 模板 0。
