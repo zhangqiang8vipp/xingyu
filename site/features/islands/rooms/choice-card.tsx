@@ -293,7 +293,8 @@ export default function ChoiceCard({
           <div className="rm-tags" style={{ gap: 7 }}>
             <span className="rm-dot is-warn" />
             <strong className="rm-choice-prompt">
-              @{question.from_agent}{" "}
+              @{question.from_agent}
+              {question.to_agent ? ` → @${question.to_agent}` : ""}{" "}
               {isMultiQuestion
                 ? t(`提出 ${totalQuestions} 个问题待确认`, `asks ${totalQuestions} questions`)
                 : t("等待方案选择", "awaiting choice")}

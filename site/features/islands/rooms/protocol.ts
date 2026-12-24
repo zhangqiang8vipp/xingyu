@@ -340,6 +340,15 @@ function extractSubOptionList(lines: string[], recommendationNote: string | unde
     if (lm || (bm && (/^\s{2,}[-*]\s+/.test(rawLine) || /^[-*]\s+/.test(trimmed)))) {
       const content = lm ? lm[2].trim() : bm![1].trim();
       if (!content || /^\*\*(?:建议|推荐|Recommendation)\*\*/i.test(content)) continue;
+      // Do not mistake open-ended sub-questions or follow-up instructions for selectable options.
+      const plainCheck = stripInlineFormatting(content);
+      if (
+        !lm &&
+        (/[?？]\s*$/.test(plainCheck) ||
+          /^(?:请你|请直接|请回复|回帖|对以上|请说明|请补充|please\s)/i.test(plainCheck))
+      ) {
+        continue;
+      }
       const splitIdx = content.search(/\s+[—–-]{1,2}\s+|[:：]\s*/);
       let rawTitle = content;
       let summary = "";
@@ -502,32 +511,11 @@ function extractMarkdownMultiQuestions(lines: string[], zh: boolean): DecisionQu
 
   if (sections.length < 2) return null;
 
-  return sections.map((sec, qi) => {
+  const parsedSections = sections.map((sec, qi) => {
     const recNote = extractRecommendationNote(sec.bodyLines);
     let options = extractTableOptions(sec.bodyLines, recNote, zh, `q${qi}-opt`);
     if (!options.length) {
       options = extractSubOptionList(sec.bodyLines, recNote, zh, `q${qi}-opt`);
-    }
-    if (!options.length) {
-      options = [
-        {
-          id: `q${qi}-opt-0`,
-          shortKey: zh ? "方案 A" : "Option A",
-          title: zh ? "是 / 按推荐方案执行" : "Yes / Follow proposed approach",
-          summary: recNote || (zh ? "确认并按该建议路径推进" : "Confirm and proceed as proposed"),
-          recommended: true,
-        },
-        {
-          id: `q${qi}-opt-1`,
-          shortKey: zh ? "方案 B" : "Option B",
-          title: zh ? "否 / 暂不调整" : "No / Skip for now",
-          summary: zh ? "保留现状或延后处理" : "Keep current behavior or defer",
-          recommended: false,
-        },
-      ];
-    }
-    if (!options.some(o => o.recommended) && options.length > 0) {
-      options[0].recommended = true;
     }
     return {
       id: `q-${qi}`,
@@ -537,6 +525,14 @@ function extractMarkdownMultiQuestions(lines: string[], zh: boolean): DecisionQu
       options,
     };
   });
+
+  // If no numbered section actually contains options, treat it as an open-ended prose question
+  // instead of fabricating a fake multi-step wizard with invented Yes/No options.
+  if (parsedSections.every(sec => sec.options.length === 0)) {
+    return null;
+  }
+
+  return parsedSections;
 }
 
 /**
@@ -573,19 +569,20 @@ export function extractDecisionSpec(rawBody: string, lang: string): DecisionSpec
     };
   }
 
-  // 2. Single-question Markdown comparison table -> bulleted options -> fallback presets
+  // 2. Single-question Markdown comparison table -> explicit bulleted options -> fallback presets
   let options = extractTableOptions(lines, recommendationNote, zh, "opt");
   if (!options.length) {
     options = extractSubOptionList(lines, recommendationNote, zh, "opt");
   }
-  if (!options.length) {
+  const hasExplicitOptions = options.length > 0;
+  if (!hasExplicitOptions) {
     options.push(
       {
         id: "opt-0",
         shortKey: zh ? "方案 A" : "Option A",
         title: zh ? "批准建议方案并继续执行" : "Approve proposed approach & continue",
         summary: recommendationNote || (zh ? "按 Agent 当前分析的推荐路径落盘实现并补齐验证测试" : "Proceed with the agent's proposed implementation and verification"),
-        recommended: true,
+        recommended: Boolean(recommendationNote),
       },
       {
         id: "opt-1",
@@ -595,11 +592,6 @@ export function extractDecisionSpec(rawBody: string, lang: string): DecisionSpec
         recommended: false,
       },
     );
-  }
-
-  // Ensure at most one primary recommended flag if none was explicitly marked
-  if (!options.some(o => o.recommended) && options.length > 0) {
-    options[0].recommended = true;
   }
 
   const singleQuestion: DecisionQuestionItem = {

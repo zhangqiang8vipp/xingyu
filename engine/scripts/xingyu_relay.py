@@ -741,7 +741,7 @@ def build_official_cli_cmd(
         if safe:
             tail += ["--sandbox", "read-only"]
         elif auto_approve:
-            tail += ["--approve-for-me"]
+            tail += ["--dangerously-bypass-approvals-and-sandbox"]
         prompt_arg = "-" if len(prompt) > CODEX_STDIN_PROMPT_THRESHOLD else prompt
         if native_session:
             return [*base, "exec", *tail, "resume", native_session, prompt_arg]
@@ -773,8 +773,11 @@ def build_official_cli_cmd(
             cmd += ["--resume", native_session]
             if fork_session:
                 cmd += ["--fork-session"]
+        if safe:
+            cmd += ["--approval-mode", "plan"]
+        elif auto_approve:
+            cmd += ["--approval-mode", "yolo"]
         return cmd
-    if agent == "dsh":
         cmd = [*base, "--profile", "headless", "--json"]
         if safe:
             cmd += ["--permission-mode", "read-only", "--approval-policy", "never"]
@@ -788,6 +791,8 @@ def build_official_cli_cmd(
         cmd = [*base, "run"]
         if m:
             cmd += ["--model", m]
+        if auto_approve and not safe:
+            cmd += ["--auto"]
         cmd.append(prompt)
         return cmd
     if agent == "qwen":
@@ -816,6 +821,8 @@ def build_official_cli_cmd(
             model=m,
             channels=["server:xingyu"] if os.environ.get("CODEBUDDY_ENABLE_CHANNELS") == "1" else None,
             print_mode=True,
+            safe=safe,
+            auto_approve=auto_approve,
         )
     if agent == "hermes":
         if shutil.which("hermes"):
