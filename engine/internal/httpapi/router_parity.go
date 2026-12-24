@@ -511,25 +511,19 @@ func (r *Router) registerParityRoutes() {
 			domain.WriteError(w, pc.RequestID, err)
 			return
 		}
-		var in struct {
-			Label    string `json:"label"`
-			TTLHours int    `json:"ttl_hours"`
-		}
-		_ = json.NewDecoder(req.Body).Decode(&in)
-		if strings.TrimSpace(in.Label) == "" {
-			in.Label = "限时审阅链接"
-		}
-		if in.TTLHours <= 0 || in.TTLHours > 720 {
-			in.TTLHours = 72
+		label, ttlHours, err := parsePreviewLinkInput(req.Body)
+		if err != nil {
+			domain.WriteError(w, pc.RequestID, err)
+			return
 		}
 		token := "prv_" + randomHexToken(20)
-		exp := time.Now().Add(time.Duration(in.TTLHours) * time.Hour)
+		exp := time.Now().Add(time.Duration(ttlHours) * time.Hour)
 		id := domain.NewID()
 		err = r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
 			_, err := tx.Exec(req.Context(), `
 				INSERT INTO preview_links (id, tenant_id, document_id, token, label, created_by, expires_at)
 				VALUES ($1, $2, $3, $4, $5, $6, $7)
-			`, id, pc.TenantID, docID, token, in.Label, pc.ActorID, exp)
+			`, id, pc.TenantID, docID, token, label, pc.ActorID, exp)
 			return err
 		})
 		if err != nil {
@@ -539,13 +533,17 @@ func (r *Router) registerParityRoutes() {
 		domain.WriteJSON(w, http.StatusCreated, map[string]any{
 			"id":         id,
 			"token":      token,
-			"label":      in.Label,
+			"label":      label,
 			"expires_at": exp,
 		})
 	}))
 
 	r.mux.HandleFunc("GET /public/v1/preview/{token}", func(w http.ResponseWriter, req *http.Request) {
 		token := strings.TrimSpace(req.PathValue("token"))
+		if !previewTokenAcceptable(token) {
+			domain.WriteError(w, "", domain.NewError(http.StatusNotFound, domain.ErrNotFound, "预览链接无效或已过期", nil))
+			return
+		}
 		var docID uuid.UUID
 		var label, title, summary, content string
 		var headVersion int
