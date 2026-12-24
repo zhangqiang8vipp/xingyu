@@ -1,15 +1,33 @@
 package httpapi
 
 import (
+	"errors"
+	"log/slog"
 	"net/http"
 	"strings"
 
 	"github.com/google/uuid"
 	"github.com/xingyu/engine/internal/domain"
+	"github.com/xingyu/engine/internal/events"
 )
 
-func (r *Router) webPushPublicKey(w http.ResponseWriter, _ *http.Request, _ *domain.PrincipalContext) {
+func (r *Router) webPushReadable(w http.ResponseWriter, pc *domain.PrincipalContext) bool {
+	return r.tenantReadOK(w, pc, "knowledge:read")
+}
+
+func webPushWriterOK(w http.ResponseWriter, pc *domain.PrincipalContext) bool {
+	if !pc.HasProfile("writer") {
+		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusForbidden, domain.ErrScopeInsufficient, "writer profile required", nil))
+		return false
+	}
+	return true
+}
+
+func (r *Router) webPushPublicKey(w http.ResponseWriter, _ *http.Request, pc *domain.PrincipalContext) {
 	w.Header().Set("Cache-Control", "no-store")
+	if !r.webPushReadable(w, pc) {
+		return
+	}
 	if r.svc.WebPush == nil || !r.svc.WebPush.Enabled() {
 		domain.WriteJSON(w, http.StatusOK, map[string]any{"enabled": false, "public_key": ""})
 		return
@@ -18,6 +36,13 @@ func (r *Router) webPushPublicKey(w http.ResponseWriter, _ *http.Request, _ *dom
 }
 
 func (r *Router) upsertWebPushSubscription(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
+	w.Header().Set("Cache-Control", "no-store")
+	if !r.webPushReadable(w, pc) {
+		return
+	}
+	if !webPushWriterOK(w, pc) {
+		return
+	}
 	if r.svc.WebPush == nil {
 		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusServiceUnavailable, domain.ErrInternal, "web push unavailable", nil))
 		return
@@ -50,7 +75,15 @@ func (r *Router) upsertWebPushSubscription(w http.ResponseWriter, req *http.Requ
 	}
 	sub, err := r.svc.WebPush.UpsertSubscription(req.Context(), pc.TenantID, pc.EffectiveUserID(), in.Endpoint, p256dh, auth, ua)
 	if err != nil {
-		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, err.Error(), nil))
+		switch {
+		case errors.Is(err, events.ErrWebPushInvalidInput):
+			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, err.Error(), nil))
+		case errors.Is(err, events.ErrWebPushEndpointTaken):
+			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusConflict, domain.ErrConflict, "push endpoint is already registered to another user", nil))
+		default:
+			slog.Error("webpush subscription upsert failed", "request_id", pc.RequestID, "error", err)
+			domain.WriteError(w, pc.RequestID, err)
+		}
 		return
 	}
 	domain.WriteJSON(w, http.StatusCreated, map[string]any{"subscription": sub, "enabled": r.svc.WebPush.Enabled()})
@@ -58,6 +91,9 @@ func (r *Router) upsertWebPushSubscription(w http.ResponseWriter, req *http.Requ
 
 func (r *Router) listWebPushSubscriptions(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
 	w.Header().Set("Cache-Control", "no-store")
+	if !r.webPushReadable(w, pc) {
+		return
+	}
 	if r.svc.WebPush == nil {
 		domain.WriteJSON(w, http.StatusOK, map[string]any{"enabled": false, "subscriptions": []any{}})
 		return
@@ -71,6 +107,13 @@ func (r *Router) listWebPushSubscriptions(w http.ResponseWriter, req *http.Reque
 }
 
 func (r *Router) deleteWebPushSubscription(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
+	w.Header().Set("Cache-Control", "no-store")
+	if !r.webPushReadable(w, pc) {
+		return
+	}
+	if !webPushWriterOK(w, pc) {
+		return
+	}
 	if r.svc.WebPush == nil {
 		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusServiceUnavailable, domain.ErrInternal, "web push unavailable", nil))
 		return
@@ -78,7 +121,7 @@ func (r *Router) deleteWebPushSubscription(w http.ResponseWriter, req *http.Requ
 	id := uuid.Nil
 	if rawID := strings.TrimSpace(req.URL.Query().Get("id")); rawID != "" {
 		parsed, err := uuid.Parse(rawID)
-		if err != nil {
+		if err != nil || parsed == uuid.Nil {
 			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid subscription id", nil))
 			return
 		}
@@ -91,10 +134,13 @@ func (r *Router) deleteWebPushSubscription(w http.ResponseWriter, req *http.Requ
 			Endpoint string `json:"endpoint"`
 		}
 		if err := decodeRequiredJSONBody(req.Body, compactMutationBodyBytes, &in); err == nil {
-			if in.ID != "" {
-				if parsed, perr := uuid.Parse(strings.TrimSpace(in.ID)); perr == nil {
-					id = parsed
+			if rawID := strings.TrimSpace(in.ID); rawID != "" {
+				parsed, perr := uuid.Parse(rawID)
+				if perr != nil || parsed == uuid.Nil {
+					domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid subscription id", nil))
+					return
 				}
+				id = parsed
 			}
 			if endpoint == "" {
 				endpoint = strings.TrimSpace(in.Endpoint)
