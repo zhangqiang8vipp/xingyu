@@ -549,6 +549,8 @@ type conversationMessage struct {
 	Handoff        json.RawMessage `json:"handoff,omitempty"`
 	Usage          json.RawMessage `json:"usage,omitempty"`
 	Canceled       bool            `json:"canceled,omitempty"`
+	RetryCount     int             `json:"retry_count,omitempty"`
+	RetryAfter     string          `json:"retry_after,omitempty"`
 }
 
 // validConversationAgentHandle reports whether h (already trimmed, '@'-stripped and
@@ -1242,15 +1244,17 @@ const conversationMessageCols = `
 	CASE WHEN kind IN ('dispatch','handoff','question') THEN (CASE WHEN COALESCE(metadata->>'priority','') ~ '^[1-5]$' THEN (metadata->>'priority')::int ELSE 3 END) ELSE 0 END,
 	CASE WHEN kind IN ('dispatch','handoff','question') THEN COALESCE(metadata->>'due_at','') ELSE '' END,
 	metadata->'handoff', metadata->'usage',
-	COALESCE((metadata->>'canceled')::boolean, FALSE)`
+	COALESCE((metadata->>'canceled')::boolean, FALSE),
+	COALESCE((metadata->>'retry_count')::int, 0), COALESCE(metadata->>'retry_after_epoch', '')`
 
 func scanConversationMessage(row pgx.Row) (conversationMessage, error) {
 	var m conversationMessage
 	var handoffRaw, usageRaw []byte
+	var retryAfterEpoch string
 	err := row.Scan(&m.ID, &m.ConversationID, &m.Room, &m.Kind, &m.Status, &m.From, &m.SenderID, &m.To, &m.ToAgents, &m.Mentions, &m.Body,
 		&m.TargetNode, &m.ClaimedBy, &m.At, &m.ReplyTo, &m.Session, &m.Title, &m.Model, &m.Effort, &m.Retracted,
 		&m.References, &m.Sources, &m.ClientMsgID, &m.EditedAt, &m.EditCount,
-		&m.Priority, &m.DueAt, &handoffRaw, &usageRaw, &m.Canceled)
+		&m.Priority, &m.DueAt, &handoffRaw, &usageRaw, &m.Canceled, &m.RetryCount, &retryAfterEpoch)
 	if err == nil {
 		if m.To == "" && len(m.ToAgents) == 0 {
 			m.Broadcast = true
@@ -1260,6 +1264,9 @@ func scanConversationMessage(row pgx.Row) (conversationMessage, error) {
 		}
 		if len(usageRaw) > 0 {
 			m.Usage = json.RawMessage(append([]byte(nil), usageRaw...))
+		}
+		if epoch, perr := strconv.ParseInt(strings.TrimSpace(retryAfterEpoch), 10, 64); perr == nil && epoch > 0 {
+			m.RetryAfter = time.Unix(epoch, 0).UTC().Format(time.RFC3339)
 		}
 		if m.DueAt != "" && (m.Status == "open" || m.Status == "blocked" || m.Status == "claimed") {
 			if t, perr := time.Parse(time.RFC3339, m.DueAt); perr == nil && t.Before(time.Now().UTC()) {
