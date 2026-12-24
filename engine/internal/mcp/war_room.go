@@ -504,12 +504,23 @@ func (s *Server) handleRoomPost(ctx context.Context, pc *domain.PrincipalContext
 			}
 		}
 
-		// Close parent message when replying with a result, or when a human/coordinator answers an open [NEED_DECISION] question
+		initStatus := "open"
+		switch kind {
+		case "result", "status", "decision", "review", "checkpoint":
+			initStatus = "done"
+		}
+		// Close parent message when replying with a result/review/decision/handoff/status, or when a human/coordinator answers an open [NEED_DECISION] question
 		if rid, err := uuid.Parse(strings.TrimSpace(in.ReplyToID)); err == nil {
-			if kind == "result" {
-				_, _ = tx.Exec(ctx, `UPDATE agent_room_messages SET status = 'done', updated_at = NOW() WHERE id = $1`, rid)
-			} else if kind == "dispatch" || kind == "decision" || kind == "handoff" {
-				_, _ = tx.Exec(ctx, `UPDATE agent_room_messages SET status = 'done', updated_at = NOW() WHERE id = $1 AND kind = 'question' AND status = 'open'`, rid)
+			if kind == "result" || kind == "review" || kind == "decision" || kind == "handoff" || kind == "status" {
+				_, _ = tx.Exec(ctx, `
+					UPDATE agent_room_messages
+					SET status = 'done',
+					    metadata = COALESCE(metadata, '{}'::jsonb) || jsonb_build_object('completed_by_agent', $2::text),
+					    updated_at = NOW()
+					WHERE id = $1 AND room = $3 AND kind IN ('dispatch', 'handoff', 'question') AND status IN ('open', 'claimed')
+				`, rid, fromAgent, room)
+			} else if kind == "dispatch" {
+				_, _ = tx.Exec(ctx, `UPDATE agent_room_messages SET status = 'done', updated_at = NOW() WHERE id = $1 AND room = $2 AND kind = 'question' AND status = 'open'`, rid, room)
 			}
 		}
 		var convPtr *uuid.UUID
@@ -520,10 +531,10 @@ func (s *Server) handleRoomPost(ctx context.Context, pc *domain.PrincipalContext
 			storedMentions = []string{}
 		}
 		if err := tx.QueryRow(ctx, `
-			INSERT INTO agent_room_messages (tenant_id, room, from_agent, to_agent, to_agents, mentions, target_node, kind, status, document_id, body, metadata, actor_id, assignee_principal_id, conversation_id, client_msg_id)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'open', $9, $10, $11::jsonb, $12, $13, $14, NULLIF($15, ''))
+INSERT INTO agent_room_messages (tenant_id, room, from_agent, to_agent, to_agents, mentions, target_node, kind, status, document_id, body, metadata, actor_id, assignee_principal_id, conversation_id, client_msg_id)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12::jsonb, $13, $14, $15, NULLIF($16, ''))
 			RETURNING id, created_at
-		`, pc.TenantID, room, fromAgent, toAgent, toAgents, storedMentions, targetNode, kind, docPtr, body, string(metaJSON), pc.ActorID, assigneeID, convPtr, clientMsgID).Scan(&msgID, &createdAt); err != nil {
+		`, pc.TenantID, room, fromAgent, toAgent, toAgents, storedMentions, targetNode, kind, initStatus, docPtr, body, string(metaJSON), pc.ActorID, assigneeID, convPtr, clientMsgID).Scan(&msgID, &createdAt); err != nil {
 			return err
 		}
 		if convID != uuid.Nil {
@@ -564,6 +575,11 @@ func (s *Server) handleRoomPost(ctx context.Context, pc *domain.PrincipalContext
 	if existingPost != nil {
 		return roomPostDeduplicatedOutput(*existingPost), nil
 	}
+	initStatusOut := "open"
+	switch kind {
+	case "result", "status", "decision", "review", "checkpoint":
+		initStatusOut = "done"
+	}
 	out := map[string]any{
 		"message_id": msgID,
 		"room":       room,
@@ -572,7 +588,7 @@ func (s *Server) handleRoomPost(ctx context.Context, pc *domain.PrincipalContext
 		"to_agents":  toAgents,
 		"broadcast":  len(toAgents) == 0,
 		"kind":       kind,
-		"status":     "open",
+		"status":     initStatusOut,
 		"created_at": createdAt.Format(time.RFC3339),
 	}
 	if targetNode != "" {
@@ -1230,6 +1246,17 @@ func (s *Server) handleRoomRead(ctx context.Context, pc *domain.PrincipalContext
 	}
 	if markedReadID != uuid.Nil {
 		s.announceHumanConversationRead(ctx, pc, room, readerKey, markedReadID, remainingUnread)
+	}
+	if claimFor != "" && s.sse != nil && len(messages) > 0 {
+		for _, item := range messages {
+			s.sse.Broadcast(pc.TenantID, "war_room.message", map[string]any{
+				"room":            room,
+				"message_id":      item["id"],
+				"kind":            item["kind"],
+				"status":          "claimed",
+				"claimed_by_node": nodeID,
+			})
+		}
 	}
 	storedCursor := ""
 	if storedReadID != nil {

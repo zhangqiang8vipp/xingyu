@@ -230,7 +230,167 @@ def cmd_up(args: argparse.Namespace) -> int:
         sys.argv = old_argv
 
 
+def _add_unique_model(out: list[str], seen: set[str], value: object) -> None:
+    s = str(value or "").strip()
+    if not s or len(s) > 120:
+        return
+    # Guard against accidentally picking up URLs or credential strings
+    if "://" in s or "sk-" in s or "bearer " in s.lower():
+        return
+    key = s.lower()
+    if key in seen:
+        return
+    seen.add(key)
+    out.append(s)
+
+
+def detect_local_models(cfg: dict | None = None) -> dict[str, list[str]]:
+    """探测本机各 CLI 实际配置的模型 ID 列表（严禁读取或返回任何 API Key/Token/auth.json）。"""
+    cfg = cfg if isinstance(cfg, dict) else {}
+    defaults = cfg.get("default_models") if isinstance(cfg.get("default_models"), dict) else {}
+    home = Path.home()
+    result: dict[str, list[str]] = {}
+
+    def bucket(name: str) -> tuple[list[str], set[str]]:
+        if name not in result:
+            result[name] = []
+        arr = result[name]
+        return arr, {x.lower() for x in arr}
+
+    def add(name: str, val: object) -> None:
+        arr, seen = bucket(name)
+        _add_unique_model(arr, seen, val)
+
+    # 1. Seed configured defaults from ~/.xingyu/config.json first
+    for ag, mdl in defaults.items():
+        ak = str(ag or "").strip().lower()
+        if ak and mdl:
+            add(ak, mdl)
+
+    # 2. Codex: ~/.codex/config.toml (model = "...") + ~/.codex/models_cache.json
+    codex_dir = home / ".codex"
+    codex_toml = codex_dir / "config.toml"
+    if codex_toml.is_file():
+        try:
+            for ln in codex_toml.read_text(encoding="utf-8", errors="ignore").splitlines():
+                m = re.match(r'^\s*model\s*=\s*["\']([^"\']+)["\']', ln)
+                if m:
+                    add("codex", m.group(1))
+                    break
+        except Exception:
+            pass
+    codex_cache = codex_dir / "models_cache.json"
+    if codex_cache.is_file():
+        try:
+            obj = json.loads(codex_cache.read_text(encoding="utf-8", errors="ignore"))
+            models = obj.get("models") if isinstance(obj, dict) else []
+            if isinstance(models, list):
+                for item in models:
+                    if isinstance(item, dict):
+                        add("codex", item.get("slug") or item.get("id") or item.get("name"))
+        except Exception:
+            pass
+
+    # 3. Claude / claude-us / claude-zh: ~/.claude/settings.json (models only, never tokens)
+    claude_settings = home / ".claude" / "settings.json"
+    claude_models: list[str] = []
+    if claude_settings.is_file():
+        try:
+            obj = json.loads(claude_settings.read_text(encoding="utf-8", errors="ignore"))
+            seen_c: set[str] = set()
+            if isinstance(obj, dict):
+                _add_unique_model(claude_models, seen_c, obj.get("model"))
+                env_map = obj.get("env") if isinstance(obj.get("env"), dict) else {}
+                for k in (
+                    "ANTHROPIC_MODEL",
+                    "ANTHROPIC_DEFAULT_SONNET_MODEL",
+                    "ANTHROPIC_DEFAULT_OPUS_MODEL",
+                    "ANTHROPIC_DEFAULT_HAIKU_MODEL",
+                    "ANTHROPIC_SMALL_FAST_MODEL",
+                ):
+                    _add_unique_model(claude_models, seen_c, env_map.get(k))
+                caps = str(env_map.get("CLAUDE_CODE_MODEL_CAPABILITIES") or "")
+                for part in caps.split(";"):
+                    mid = part.split("=", 1)[0].strip()
+                    if mid:
+                        _add_unique_model(claude_models, seen_c, mid)
+        except Exception:
+            pass
+    for alias in ("claude", "claude-us", "claude-zh"):
+        for mid in claude_models:
+            add(alias, mid)
+
+    # 4. Grok: ~/.grok/config.toml (model / default_model)
+    grok_toml = home / ".grok" / "config.toml"
+    if grok_toml.is_file():
+        try:
+            for ln in grok_toml.read_text(encoding="utf-8", errors="ignore").splitlines():
+                m = re.match(r'^\s*(?:default_model|model)\s*=\s*["\']([^"\']+)["\']', ln)
+                if m:
+                    add("grok", m.group(1))
+        except Exception:
+            pass
+
+    # 5. Antigravity: extract real model IDs from recent brain transcript.jsonl headers
+    agy_brain = home / ".gemini" / "antigravity" / "brain"
+    if agy_brain.is_dir():
+        try:
+            dirs = sorted(
+                (d for d in agy_brain.iterdir() if d.is_dir() and d.name != "tempmediaStorage"),
+                key=lambda p: p.stat().st_mtime,
+                reverse=True,
+            )[:15]
+            for d in dirs:
+                tf = d / ".system_generated" / "logs" / "transcript.jsonl"
+                if not tf.is_file():
+                    continue
+                try:
+                    with tf.open("r", encoding="utf-8", errors="ignore") as fp:
+                        for i in range(40):
+                            ln = fp.readline()
+                            if not ln:
+                                break
+                            if '"model"' not in ln:
+                                continue
+                            try:
+                                row = json.loads(ln)
+                                add("agy", row.get("model"))
+                            except Exception:
+                                pass
+                except Exception:
+                    pass
+        except Exception:
+            pass
+
+    # 6. Gemini CLI & OpenCode config model fields
+    gemini_settings = home / ".gemini" / "settings.json"
+    if gemini_settings.is_file():
+        try:
+            obj = json.loads(gemini_settings.read_text(encoding="utf-8", errors="ignore"))
+            if isinstance(obj, dict):
+                if isinstance(obj.get("model"), str):
+                    add("gemini", obj.get("model"))
+                elif isinstance(obj.get("model"), dict):
+                    add("gemini", obj["model"].get("name"))
+                if isinstance(obj.get("selectedModel"), str):
+                    add("gemini", obj.get("selectedModel"))
+        except Exception:
+            pass
+    oc_cfg = home / ".config" / "opencode" / "opencode.json"
+    if oc_cfg.is_file():
+        try:
+            obj = json.loads(oc_cfg.read_text(encoding="utf-8", errors="ignore"))
+            if isinstance(obj, dict):
+                add("opencode", obj.get("model"))
+                add("opencode", obj.get("small_model"))
+        except Exception:
+            pass
+
+    return result
+
+
 def cmd_agents(args: argparse.Namespace) -> int:
+    cfg = load_config()
     active, report = xy_relay.probe_available_agents(None)
     custom = xy_relay.load_custom_agents()
     print(json.dumps({
@@ -238,6 +398,8 @@ def cmd_agents(args: argparse.Namespace) -> int:
         "custom_adapters": list(custom.keys()),
         "active_agents": active,
         "probe_report": report,
+        "local_models": detect_local_models(cfg),
+        "default_models": cfg.get("default_models") or {},
     }, ensure_ascii=False, indent=2))
     return 0
 
@@ -367,9 +529,8 @@ def cmd_session_query(args: argparse.Namespace) -> int:
     except Exception:
         req = {}
     project_dir = str(req.get("project_dir") or req.get("cwd") or "").strip()
-    if not project_dir:
-        print(json.dumps({"total": 0, "page": 1, "page_size": 25, "pages": 1, "has_more": False, "agents": [], "sessions": [], "error": "缺少 project_dir"}, ensure_ascii=False))
-        return 0
+    if not project_dir or project_dir == "__all__":
+        project_dir = "*"
     try:
         page = int(req.get("page") or 1)
     except Exception:

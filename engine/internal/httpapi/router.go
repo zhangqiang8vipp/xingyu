@@ -633,6 +633,17 @@ func (r *Router) registerRoutes() {
 		}
 		domain.WriteJSON(w, http.StatusOK, res)
 	}))
+	for _, act := range []string{"claim", "complete", "retry"} {
+		action := act
+		r.mux.HandleFunc("POST /api/v1/war-room/messages/{messageID}/"+action, r.withAuth(func(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
+			res, err := r.svc.MCP.TransitionRoomTask(req.Context(), pc, req.PathValue("messageID"), action)
+			if err != nil {
+				domain.WriteError(w, pc.RequestID, err)
+				return
+			}
+			domain.WriteJSON(w, http.StatusOK, res)
+		}))
+	}
 	r.mux.HandleFunc("GET /api/v1/spaces", r.withAuth(func(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
 		spaces, err := r.svc.Space.ListReadableSpaces(req.Context(), pc, nil, 50)
 		if err != nil {

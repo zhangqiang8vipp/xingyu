@@ -156,6 +156,24 @@
       html += `<button class="conv-load-more" id="btnDirFriendsMore">加载更多联系人 (剩余 ${filteredFriends.length - shownFriends.length} 人)</button>`;
     }
 
+    if (!fq && !(ct.friends || []).length) {
+      const relays = (app.dir && Array.isArray(app.dir.relays)) ? app.dir.relays : [];
+      if (relays.length) {
+        html += `<div class="dir-section-head" style="margin-top:16px"><div class="dir-section-title">已接入在线协作节点 (${relays.length})</div></div><div class="dir-grid">
+          ${relays.map((rl) => `<div class="contact-card">
+            <div class="contact-card-top">
+              ${renderHumanAvatar(rl.node_id || "节点", rl.node_id || "node", 36, Boolean(rl.online !== false))}
+              <div class="contact-card-info">
+                <div class="contact-card-name trunc">${esc(rl.node_id || "未知节点")}</div>
+                <div class="contact-card-sub trunc">${rl.online !== false ? "在线" : "离线"}${(rl.rooms || []).length ? ` · 工作室 ${(rl.rooms || []).join(", ")}` : ""}</div>
+              </div>
+            </div>
+            ${(rl.agents || []).length ? `<div class="contact-card-agents">${(rl.agents || []).map((ag) => `<span class="meta-chip" style="display:inline-flex;align-items:center;gap:4px">${bSvg(ag, 11)}${esc(ag)}</span>`).join("")}</div>` : `<div class="muted-note">暂未挂载智能体</div>`}
+          </div>`).join("")}
+        </div>`;
+      }
+    }
+
     if ((ct.outgoing_requests || []).length) {
       html += `<div class="dir-section-head"><div class="dir-section-title">已发出的申请 (${ct.outgoing_requests.length})</div></div><div class="dir-grid">
         ${ct.outgoing_requests.map((o) => `<div class="contact-card"><div class="contact-card-top">${renderHumanAvatar(o.display_name, o.contact_principal_id, 32, false)}<div class="contact-card-info"><div class="contact-card-name">${esc(o.display_name)}</div><div class="contact-card-sub">等待对方通过</div></div><button class="btn-xs" data-ct-del="${esc(o.id)}">撤回</button></div></div>`).join("")}
@@ -544,7 +562,18 @@
     const app = S();
     const wrap = document.getElementById("projectsBody");
     if (!wrap) return;
-    const allRooms = (app.account && app.account.rooms) || (app.localState && app.localState.projects || []).map((p) => ({ room: p.room, local_path: p.path, enabled: p.exists !== false, has_relay: true, session_count: 0, session_agents: [], document_count: 0 }));
+    const realRooms = (app.account && app.account.rooms) || (app.localState && app.localState.projects || []).map((p) => ({ room: p.room, local_path: p.path, enabled: p.exists !== false, has_relay: true, session_count: 0, session_agents: [], document_count: 0 }));
+    const allEntry = {
+      room: "全部本机会话",
+      local_path: "*",
+      enabled: true,
+      has_relay: Boolean(app.localState && app.localState.running),
+      session_count: Number(app.localSessionTotal || (app.localSessions || []).length || 0),
+      session_agents: app.localSessionAgents || [],
+      document_count: (app.allDocs || []).length,
+      is_all: true,
+    };
+    const allRooms = [allEntry, ...realRooms];
     const pq = String(state.projQuery || "").toLowerCase().trim();
     const rooms = pq ? allRooms.filter((r) => `${r.room} ${r.local_path || ""}`.toLowerCase().includes(pq)) : allRooms;
     if (!state.activeRoomName && rooms.length) {
@@ -552,7 +581,7 @@
       state.activeRoomPath = rooms[0].local_path || "";
     }
     const sumEl = document.getElementById("projectsSummary");
-    if (sumEl) sumEl.textContent = `${allRooms.length} 个项目工作室 · 本机 CLI 会话全文检索与终端恢复`;
+    if (sumEl) sumEl.textContent = `${realRooms.length} 个项目工作室 · 全盘 ${allEntry.session_count} 条本地 CLI 会话（FTS5 全文检索与终端恢复）`;
 
     wrap.innerHTML = `<div class="projects-list-pane">
       <div style="padding:10px 10px 4px">
@@ -787,6 +816,7 @@
         <div style="display:flex;gap:5px;flex-wrap:wrap">
           <button class="btn-xs primary" id="btnResumeSess">终端继续</button>
           <button class="btn-xs" id="btnAttachToStudio">带入工作室续聊</button>
+          <button class="btn-xs" id="btnCopySessId">复制会话 ID</button>
           <button class="btn-xs" id="btnCopyResumeCmd">复制恢复命令</button>
           <button class="btn-xs danger" id="btnDelSess">删除</button>
         </div>
@@ -799,11 +829,12 @@
       </div>
       <div class="session-detail-scroll">
         ${state.activeSessionHasOlder ? `<button class="chat-older" id="btnSessLoadOlder" style="width:100%;margin-bottom:8px">↑ 加载更早的 30 条消息</button>` : ""}
-        ${msgs.map((m) => `<div class="session-msg-item"><div class="role">${esc(m.role || "msg")}${m.time ? ` · ${esc(fmtTimeShort(m.time))}` : ""}</div><pre>${esc(m.text || m.content || "")}</pre></div>`).join("") || `<div class="empty-block">无消息记录</div>`}
+        ${msgs.map((m) => `<div class="session-msg-item"><div class="role">${esc(m.role || "msg")}${m.time ? ` · ${esc(fmtTimeShort(m.time))}` : ""}</div>${root.XYMarkdown ? root.XYMarkdown.render(m.text || m.content || "") : `<pre>${esc(m.text || m.content || "")}</pre>`}</div>`).join("") || `<div class="empty-block">无消息记录</div>`}
       </div>`;
 
       const sc = box.querySelector(".session-detail-scroll");
       if (appendOlder && sc) sc.scrollTop = sc.scrollHeight - prevH;
+      if (root.XYMarkdown) root.XYMarkdown.bindCodeCopy(box);
 
       const olderBtn = document.getElementById("btnSessLoadOlder");
       if (olderBtn) olderBtn.onclick = () => openSessionDetail(agent, id, cwd, state.activeSessionFirstSeq, true);
@@ -812,6 +843,11 @@
       };
       document.getElementById("btnCopyResumeCmd").onclick = async () => {
         try { await navigator.clipboard.writeText(resumeCmd); S().toast("已复制恢复命令"); } catch { S().toast(resumeCmd); }
+      };
+      const cpIdBtn = document.getElementById("btnCopySessId");
+      if (cpIdBtn) cpIdBtn.onclick = async () => {
+        const sid = det.id || id;
+        try { await navigator.clipboard.writeText(sid); S().toast("已复制会话 ID：" + sid); } catch { S().toast(sid); }
       };
       document.getElementById("btnAttachToStudio").onclick = () => {
         S().switchView("chat");

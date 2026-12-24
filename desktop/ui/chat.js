@@ -6,14 +6,72 @@
 (function (root) {
   "use strict";
 
-  const { I, bSvg, esc, orgColor, resolveCliBrand, getModelsForBrand, renderHumanAvatar, renderCompositeAvatar, renderGroupMosaic, renderQrSvg, fmtTimeShort, fmtDateTime } = root.XYIcons;
+  const { I, bSvg, esc, orgColor, resolveCliBrand, getModelsForBrand, renderHumanAvatar, renderCompositeAvatar, renderGroupMosaic, renderQrSvg, parseTimeMs, fmtTimeShort, fmtDateTime } = root.XYIcons;
   const Bridge = root.XYBridge;
 
   const S = () => root.XYApp;
 
+  const TASK_KINDS = new Set(["dispatch", "handoff", "task"]);
+  const REPLY_CLOSE_KINDS = new Set(["result", "review", "decision", "handoff", "status"]);
+
+  function sortMessagesChronologically(list) {
+    const byId = new Map();
+    (Array.isArray(list) ? list : []).forEach((m) => {
+      if (!m) return;
+      const key = String(m.id || "");
+      if (key) byId.set(key, m);
+      else byId.set(`__anon_${byId.size}`, m);
+    });
+    return [...byId.values()].sort((a, b) => {
+      const ta = parseTimeMs ? parseTimeMs(a.at || a.created_at) : (Date.parse(a.at || a.created_at || "") || 0);
+      const tb = parseTimeMs ? parseTimeMs(b.at || b.created_at) : (Date.parse(b.at || b.created_at || "") || 0);
+      if (ta !== tb) return ta - tb;
+      return String(a.id || "").localeCompare(String(b.id || ""));
+    });
+  }
+
+  function isRealTaskMsg(msg) {
+    return Boolean(msg && !msg.retracted && TASK_KINDS.has(String(msg.kind || "").toLowerCase()));
+  }
+
+  function normalizeTaskState(msg, allMessages) {
+    const raw = String((msg && msg.status) || "open").toLowerCase();
+    if (raw === "done" || raw === "completed") return { status: "done", repliedBy: "" };
+    if (raw === "claimed") return { status: "claimed", repliedBy: "" };
+    if (raw === "failed") return { status: "failed", repliedBy: "" };
+    const id = msg && msg.id ? String(msg.id) : "";
+    if (id && Array.isArray(allMessages)) {
+      const rep = allMessages.find((r) =>
+        r && !r.retracted && String(r.reply_to_id || "") === id && REPLY_CLOSE_KINDS.has(String(r.kind || "").toLowerCase())
+      );
+      if (rep) return { status: "done", repliedBy: String(rep.from_agent || "") };
+    }
+    return { status: "open", repliedBy: "" };
+  }
+
+  function kindLabelZh(kind) {
+    const map = {
+      dispatch: "派单",
+      handoff: "交接",
+      result: "结果",
+      decision: "决策",
+      review: "审阅",
+      status: "状态",
+      question: "问答",
+      checkpoint: "检查点",
+      task: "任务",
+    };
+    return map[String(kind || "").toLowerCase()] || "";
+  }
+
   const state = {
     filter: "all",
     convSearchQuery: "",
+    sideSearchTimer: null,
+    sideSearchHits: null,
+    activeLocalSession: null, // { agent, id, cwd, detail, messages, firstSeq, hasMoreOlder }
+    loadSeq: 0,
+    sessionThreadFilter: "",
     collapsedAgents: new Set(),
     expandedTreeAgents: new Set(),
     mentionOnly: false,
@@ -168,49 +226,107 @@
   /* -----------------------------------------------------------------------
      Sidebar: Multi-Org No-Switch Conversation List + Agent→Sessions Tree
   ----------------------------------------------------------------------- */
+  function highlightBracketText(raw) {
+    return esc(String(raw || "")).replace(/⟦([\s\S]*?)⟧/g, "<mark>$1</mark>");
+  }
+
+  function folderBase(p) {
+    const clean = String(p || "").replace(/[\\/]+$/, "");
+    if (!clean) return "本地";
+    const parts = clean.split(/[\\/]/);
+    return parts[parts.length - 1] || clean;
+  }
+
   function collectAgentSessionTree(query) {
     const app = S();
     const q = String(query || "").toLowerCase().trim();
+    const canonHandle = (raw) => {
+      const k = String(raw || "").toLowerCase().trim().replace(/^@/, "");
+      return k === "claude-us" ? "claude-zh" : k;
+    };
+    const localCountMap = new Map();
+    (Array.isArray(app.localSessionAgents) ? app.localSessionAgents : []).forEach((it) => {
+      if (!it || !it.agent) return;
+      const ck = canonHandle(it.agent);
+      localCountMap.set(ck, (localCountMap.get(ck) || 0) + Number(it.count || 0));
+    });
     const groups = new Map();
     const ensure = (handle, label) => {
-      const k = String(handle || "").toLowerCase().replace(/^@/, "");
+      const k = canonHandle(handle);
       if (!k) return null;
       if (!groups.has(k)) {
-        const prof = findAgentByHandle(k);
+        const prof = findAgentByHandle(k) || (k === "claude-zh" ? findAgentByHandle("claude-us") : null);
+        const cliInfo = app.localCliMap && (app.localCliMap.get(k) || (k === "claude-zh" ? app.localCliMap.get("claude-us") : null));
+        const localInstalled = cliInfo ? Boolean(cliInfo.ok) : Boolean(prof && prof.local_installed);
+        const localProbedMissing = cliInfo ? !cliInfo.ok : Boolean(prof && prof.local_probed_missing);
         groups.set(k, {
           handle: k,
-          label: label || (prof && prof.display_name) || k,
-          online: Boolean(prof && prof.online),
+          label: k === "claude-zh" ? "claude-zh" : (label || (prof && prof.display_name) || k),
+          online: Boolean(localInstalled || (prof && prof.online && !localProbedMissing)),
+          localInstalled,
+          localProbedMissing,
+          trueLocalCount: localCountMap.get(k) || 0,
           convs: [],
           cliSessions: [],
         });
       }
       return groups.get(k);
     };
-    ((app.dir && app.dir.agents) || []).forEach((a) => ensure(a.handle, a.display_name));
+    // Seed ONLY locally detected & ready CLIs on this computer
+    ((app.dir && app.dir.agents) || []).forEach((a) => {
+      if (a.local_installed === true) ensure(a.local_handle || a.handle, a.display_name);
+    });
+    // 1. Real full-disk local CLI sessions (or live FTS5 search hits)
+    const cliSource = q && Array.isArray(state.sideSearchHits) ? state.sideSearchHits : (app.localSessions || []);
+    const seenCli = new Set();
+    cliSource.forEach((s) => {
+      const ck = canonHandle(s.agent);
+      const sk = `${ck}:${s.id}`;
+      if (seenCli.has(sk)) return;
+      seenCli.add(sk);
+      const g = ensure(ck, ck);
+      if (!g) return;
+      g.cliSessions.push({
+        ...s,
+        agent: s.agent,
+        room: s.cwd ? folderBase(s.cwd) : (ck === "claude-zh" ? "桌面镜像" : "本地"),
+        local_path: s.cwd || "",
+      });
+    });
+    // Also merge any per-room sessions from account cache not already present
+    const rooms = (app.account && app.account.rooms) || [];
+    rooms.forEach((r) => {
+      (r.sessions || []).forEach((s) => {
+        const ck = canonHandle(s.agent);
+        const sk = `${ck}:${s.id}`;
+        if (seenCli.has(sk)) return;
+        const stitle = s.title || s.id;
+        if (q && !`${stitle} ${s.id} ${s.snippet || ""} ${r.room || ""}`.toLowerCase().includes(q)) return;
+        seenCli.add(sk);
+        const g = ensure(ck, ck);
+        if (!g) return;
+        g.cliSessions.push({ ...s, room: r.room, local_path: r.local_path || "" });
+      });
+    });
+    // 2. Cloud conversations / studios where the agent is actually a participant
     (app.conversations || []).forEach((c) => {
       const cTitle = c.title || c.room || "未命名会话";
       const agMems = (c.members || []).filter((m) => m.member_type === "agent");
       agMems.forEach((m) => {
         const g = ensure(m.member_id, m.display_name);
         if (!g) return;
-        if (q && !cTitle.toLowerCase().includes(q) && !g.label.toLowerCase().includes(q) && !g.handle.includes(q) && !String(c.last_message || "").toLowerCase().includes(q)) return;
+        if (q && !cTitle.toLowerCase().includes(q) && !g.label.toLowerCase().includes(q) && !g.handle.includes(q) && !String(c.last_message || "").toLowerCase().includes(q) && !String(c.id || "").toLowerCase().includes(q)) return;
         if (!g.convs.some((x) => x.id === c.id)) g.convs.push(c);
       });
     });
-    const rooms = (app.account && app.account.rooms) || [];
-    rooms.forEach((r) => {
-      (r.sessions || []).forEach((s) => {
-        const g = ensure(s.agent, s.agent);
-        if (!g) return;
-        const stitle = s.title || s.id;
-        if (q && !stitle.toLowerCase().includes(q) && !g.label.toLowerCase().includes(q) && !g.handle.includes(q) && !String(r.room || "").toLowerCase().includes(q)) return;
-        g.cliSessions.push({ ...s, room: r.room, local_path: r.local_path || "" });
-      });
-    });
     return [...groups.values()]
-      .filter((g) => !q || g.convs.length > 0 || g.cliSessions.length > 0)
-      .sort((a, b) => (b.convs.length + b.cliSessions.length) - (a.convs.length + a.cliSessions.length));
+      .filter((g) => g.cliSessions.length > 0 || g.convs.length > 0 || (!q && g.localInstalled))
+      .sort((a, b) => {
+        if (a.localInstalled !== b.localInstalled) return Number(b.localInstalled) - Number(a.localInstalled);
+        const ta = Math.max(a.trueLocalCount, a.cliSessions.length) + a.convs.length;
+        const tb = Math.max(b.trueLocalCount, b.cliSessions.length) + b.convs.length;
+        return tb - ta;
+      });
   }
 
   function renderConvRowHtml(c, activeId) {
@@ -263,39 +379,48 @@
         const total = g.convs.length + g.cliSessions.length;
         const closed = state.collapsedAgents.has(g.handle);
         const allItems = [
-          ...g.convs.map((c) => ({ kind: "conv", data: c })),
           ...g.cliSessions.map((s) => ({ kind: "cli", data: s })),
+          ...g.convs.map((c) => ({ kind: "conv", data: c })),
         ];
         const expandedAll = state.expandedTreeAgents.has(g.handle);
         const limit = expandedAll ? allItems.length : 8;
         const shownItems = allItems.slice(0, limit);
         const hiddenCount = Math.max(0, allItems.length - shownItems.length);
+        const localCnt = q ? g.cliSessions.length : Math.max(g.trueLocalCount || 0, g.cliSessions.length);
+        const countParts = [];
+        if (localCnt) countParts.push(`${localCnt} 本地`);
+        if (g.convs.length) countParts.push(`${g.localInstalled ? "" : "远端 · "}${g.convs.length} 工作室`);
+        const countText = countParts.length ? countParts.join(" · ") : (g.localInstalled ? "本机就绪" : "远端");
         return `<div class="ag-tree-group">
           <button type="button" class="ag-tree-head" data-ag-toggle="${esc(g.handle)}" aria-expanded="${closed ? "false" : "true"}">
             <span>${closed ? "▸" : "▾"}</span>
             ${bSvg(g.handle, 14)}
             <span class="trunc">${esc(g.label)}</span>
-            <span class="ag-tree-count">${total} 个会话</span>
+            <span class="ag-tree-count">${esc(countText)}</span>
           </button>
           ${closed ? "" : `<div class="ag-tree-list">
             ${shownItems.map((it) => {
               if (it.kind === "conv") {
                 const c = it.data;
                 const title = c.title || c.room || "未命名会话";
-                return `<button type="button" class="ag-sess-row ag-sess-row-2${c.id === app.activeConvId ? " active" : ""}" data-conv-id="${esc(c.id)}" title="${esc(title)}">
+                const isAct = !state.activeLocalSession && c.id === app.activeConvId;
+                return `<button type="button" class="ag-sess-row ag-sess-row-2${isAct ? " active" : ""}" data-conv-id="${esc(c.id)}" title="${esc(title)}">
                   <span class="clamp-2" style="color:var(--label);font-weight:500">${esc(title)}</span>
                   <span class="ag-sess-meta"><span>${c.kind === "dm" ? "直连对话" : "工作室"}</span><span>${esc(fmtTimeShort(c.last_at || c.updated_at))}</span></span>
                 </button>`;
               }
               const s = it.data;
               const stitle = s.title || s.id;
-              return `<button type="button" class="ag-sess-row ag-sess-row-2" data-cli-open-room="${esc(s.room)}" data-cli-open-path="${esc(s.local_path)}" data-cli-open-ag="${esc(s.agent)}" data-cli-open-id="${esc(s.id)}" title="${esc(stitle)}">
-                <span class="clamp-2" style="color:var(--label)">${esc(stitle)}</span>
-                <span class="ag-sess-meta"><span>本地 · #${esc(s.room)}</span><span>${s.message_count || 0} 轮</span></span>
+              const shortId = String(s.id || "").slice(0, 8);
+              const isAct = state.activeLocalSession && state.activeLocalSession.id === s.id && state.activeLocalSession.agent === s.agent;
+              return `<button type="button" class="ag-sess-row ag-sess-row-2${isAct ? " active" : ""}" data-cli-open-room="${esc(s.room)}" data-cli-open-path="${esc(s.local_path)}" data-cli-open-ag="${esc(s.agent)}" data-cli-open-id="${esc(s.id)}" title="${esc(stitle + " · ID: " + s.id)}">
+                <span class="clamp-2" style="color:var(--label);font-weight:500">${esc(stitle)}</span>
+                ${q && s.snippet ? `<span class="ag-sess-hit">${highlightBracketText(s.snippet)}</span>` : ""}
+                <span class="ag-sess-meta"><span class="ag-sid-pill">#${esc(shortId)} · ${esc(s.room || "本地")}</span><span>${s.message_count || 0} 条 · ${esc(fmtTimeShort(s.updated_at))}</span></span>
               </button>`;
             }).join("")}
             ${hiddenCount > 0 ? `<button type="button" class="ag-tree-more" data-ag-expand="${esc(g.handle)}">展开其余 ${hiddenCount} 个会话</button>` : (expandedAll && allItems.length > 8 ? `<button type="button" class="ag-tree-more" data-ag-expand="${esc(g.handle)}">收起会话列表</button>` : "")}
-            ${total === 0 ? `<div class="muted-note" style="padding:3px 8px">暂无会话</div>` : ""}
+            ${total === 0 ? `<div class="muted-note" style="padding:3px 8px">本机已就绪 · 暂无本地会话</div>` : ""}
           </div>`}
         </div>`;
       }).join("");
@@ -320,11 +445,7 @@
         btn.onclick = () => selectConversation(btn.dataset.convId);
       });
       el.querySelectorAll("[data-cli-open-id]").forEach((btn) => {
-        btn.onclick = () => {
-          if (root.XYDir && typeof root.XYDir.openProjectSession === "function") {
-            root.XYDir.openProjectSession(btn.dataset.cliOpenRoom, btn.dataset.cliOpenPath, btn.dataset.cliOpenAg, btn.dataset.cliOpenId);
-          }
-        };
+        btn.onclick = () => selectLocalCliSession(btn.dataset.cliOpenAg, btn.dataset.cliOpenId, btn.dataset.cliOpenPath);
       });
       return;
     }
@@ -362,14 +483,29 @@
     let html = "";
     buckets.forEach((b) => {
       html += `<div class="org-group-head"><span class="org-dot" style="background:${b.color}"></span><span class="trunc">${esc(b.label)}</span><span class="org-group-count">${b.items.length}</span></div>`;
-      b.items.forEach((c) => { html += renderConvRowHtml(c, app.activeConvId); });
+      b.items.forEach((c) => { html += renderConvRowHtml(c, state.activeLocalSession ? "" : app.activeConvId); });
     });
+
+    if (q && Array.isArray(state.sideSearchHits) && state.sideSearchHits.length) {
+      html += `<div class="sb-search-hits-head"><span>本地 CLI 全文命中</span><span>${state.sideSearchHits.length}</span></div>`;
+      html += state.sideSearchHits.slice(0, 30).map((s) => {
+        const shortId = String(s.id || "").slice(0, 8);
+        return `<button type="button" class="ag-sess-row ag-sess-row-2" data-cli-open-ag="${esc(s.agent)}" data-cli-open-id="${esc(s.id)}" data-cli-open-path="${esc(s.cwd || "")}">
+          <span style="display:flex;align-items:center;gap:5px;color:var(--label);font-weight:500;min-width:0">${bSvg(s.agent, 12)}<span class="clamp-2">${esc(s.title || s.id)}</span></span>
+          ${s.snippet ? `<span class="ag-sess-hit">${highlightBracketText(s.snippet)}</span>` : ""}
+          <span class="ag-sess-meta"><span class="ag-sid-pill">#${esc(shortId)} · ${esc(folderBase(s.cwd))}</span><span>${s.message_count || 0} 条</span></span>
+        </button>`;
+      }).join("");
+    }
 
     if (app.convHasMore && !q) {
       html += `<button class="conv-load-more" id="btnLoadMoreConvs">加载更多会话</button>`;
     }
 
     el.innerHTML = html;
+    el.querySelectorAll("[data-cli-open-id]").forEach((btn) => {
+      btn.onclick = () => selectLocalCliSession(btn.dataset.cliOpenAg, btn.dataset.cliOpenId, btn.dataset.cliOpenPath);
+    });
     el.querySelectorAll(".conv-row").forEach((btn) => {
       btn.onclick = () => selectConversation(btn.dataset.convId);
     });
@@ -473,41 +609,217 @@
   /* -----------------------------------------------------------------------
      Select & Load Conversation
   ----------------------------------------------------------------------- */
-  async function selectConversation(convId) {
+  async function selectLocalCliSession(agent, id, cwd = "", beforeSeq = null, appendOlder = false) {
     const app = S();
-    if (!convId) return;
+    if (!agent || !id) return;
     state.stressCount = 0;
     document.getElementById("stressBanner").hidden = true;
-    app.activeConvId = convId;
     app.switchView("chat");
     state.replyTo = null;
     state.searchHits = null;
     state.collabSub = null;
-    state.messages = [];
     closePopovers();
-    renderConvList();
-    renderChatHeader();
-    renderComposerReply();
     const box = document.getElementById("chatMessages");
-    if (box) box.innerHTML = `<div class="empty-block">正在加载消息…</div>`;
+    const mySeq = ++state.loadSeq;
+    const composerWrap = document.getElementById("composerWrap");
+    if (composerWrap) composerWrap.hidden = false;
+    if (!appendOlder) {
+      state.activeLocalSession = { agent, id, cwd, detail: null, messages: [], firstSeq: 0, hasMoreOlder: false };
+      renderConvList();
+      if (box) box.innerHTML = `<div class="empty-block">正在读取 @${esc(agent)} 本地真实会话 #${esc(String(id).slice(0, 8))}…</div>`;
+    }
+    try {
+      const det = await Bridge.getSessionDetail(agent, id, cwd || "*", beforeSeq, 80);
+      if (mySeq !== state.loadSeq) return;
+      if (det && det.error) {
+        if (box) box.innerHTML = `<div class="empty-block">${esc(det.error)}</div>`;
+        return;
+      }
+      const batch = Array.isArray(det.messages) ? det.messages : [];
+      const cur = state.activeLocalSession || { agent, id, cwd, messages: [] };
+      const prevH = box ? box.scrollHeight : 0;
+      const messages = appendOlder ? batch.concat(cur.messages || []) : batch;
+      state.activeLocalSession = {
+        agent: det.agent || agent,
+        id: det.id || id,
+        cwd: det.cwd || cwd || "",
+        detail: det,
+        messages,
+        firstSeq: (det.first_seq !== undefined && det.first_seq !== null) ? det.first_seq : 0,
+        hasMoreOlder: Boolean(det.has_more_older || det.truncated),
+      };
+      renderLocalCliSessionStage(appendOlder ? prevH : null);
+    } catch (err) {
+      if (mySeq !== state.loadSeq) return;
+      if (box) box.innerHTML = `<div class="empty-block">读取本地会话失败：${esc(err.message || err)}</div>`;
+    }
+  }
+
+  function renderLocalCliSessionStage(prevScrollHeight = null) {
+    const ls = state.activeLocalSession;
+    const box = document.getElementById("chatMessages");
+    const titleEl = document.getElementById("chatTitle");
+    const subEl = document.getElementById("chatSub");
+    const avaEl = document.getElementById("chatHeadAva");
+    const pinEl = document.getElementById("pinStrip");
+    const annEl = document.getElementById("announcementStrip");
+    const renameBtn = document.getElementById("btnRenameConv");
+    if (!ls || !box) return;
+    const det = ls.detail || {};
+    const title = det.title || ls.id;
+    const resumeCmd = det.resume_command || `${ls.agent} --resume ${ls.id}`;
+    if (avaEl) avaEl.innerHTML = `<span class="ava-wrap" style="width:32px;height:32px;display:inline-flex;align-items:center;justify-content:center;border-radius:50%;background:var(--fill-1)">${bSvg(ls.agent, 18)}</span>`;
+    if (titleEl) titleEl.textContent = title;
+    if (subEl) subEl.textContent = `@${ls.agent} · 会话 ID ${ls.id} · ${det.message_count || ls.messages.length} 条真实消息${ls.cwd ? " · " + ls.cwd : ""}`;
+    if (pinEl) pinEl.hidden = true;
+    if (annEl) annEl.hidden = true;
+    if (renameBtn) renameBtn.hidden = true;
+
+    const metaHtml = `<div class="cli-stage-bar">
+      <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+        <button type="button" class="cli-id-btn" id="btnStageCopySid" title="点击复制完整会话 ID">ID: ${esc(ls.id)}</button>
+        <button type="button" class="btn-xs primary" id="btnStageResume">终端继续 ↗</button>
+        <button type="button" class="btn-xs" id="btnStageCopyCmd">复制恢复命令</button>
+        <button type="button" class="btn-xs" id="btnStageAttach">带入工作室续聊</button>
+        <button type="button" class="btn-xs danger" id="btnStageDelCli">删除会话</button>
+      </div>
+      <div class="cli-stage-meta">
+        ${ls.cwd ? `<span>目录 <code>${esc(ls.cwd)}</code></span>` : ""}
+        ${det.storage_path ? `<span>文件 <code>${esc(det.storage_path)}</code></span>` : ""}
+        <span>恢复 <code>${esc(resumeCmd)}</code></span>
+      </div>
+    </div>`;
+
+    const olderHtml = ls.hasMoreOlder
+      ? `<button type="button" class="chat-older" id="btnStageOlderCli">↑ 加载更早的 80 条消息</button>`
+      : "";
+
+    const msgsHtml = ls.messages.map((m, idx) => {
+      const isUser = String(m.role || "").toLowerCase() === "user";
+      const author = isUser ? "你" : `@${ls.agent}`;
+      const ava = isUser
+        ? renderHumanAvatar((S().me && S().me.display_name) || "我", "me", 30, true)
+        : renderCompositeAvatar((S().me && S().me.display_name) || "我", ls.agent, 30);
+      const rendered = root.XYMarkdown ? root.XYMarkdown.render(m.text || m.content || "") : `<div class="msg-prose">${esc(m.text || m.content || "")}</div>`;
+      return `<div class="chat-msg${isUser ? " is-human" : ""}" data-msg-id="cli-${idx}">
+        ${ava}
+        <div class="msg-col">
+          <div class="msg-head">
+            <span class="msg-author">${esc(author)}</span>
+            <span class="msg-meta-plain">${esc(fmtDateTime(m.time || ""))}</span>
+          </div>
+          <div class="msg-body-wrap">${rendered}</div>
+        </div>
+      </div>`;
+    }).join("") || `<div class="empty-block">该会话暂无可显示的正文消息。</div>`;
+
+    box.classList.remove("is-virtual");
+    box.innerHTML = metaHtml + olderHtml + msgsHtml;
+    if (root.XYMarkdown) root.XYMarkdown.bindCodeCopy(box);
+    bindMessageEvents(box);
+    if (prevScrollHeight !== null) {
+      box.scrollTop = box.scrollHeight - prevScrollHeight;
+    } else {
+      requestAnimationFrame(() => { box.scrollTop = box.scrollHeight; });
+    }
+
+    const cpSid = document.getElementById("btnStageCopySid");
+    if (cpSid) cpSid.onclick = async () => {
+      try { await navigator.clipboard.writeText(ls.id); S().toast("已复制会话 ID：" + ls.id); } catch { S().toast(ls.id); }
+    };
+    const cpCmd = document.getElementById("btnStageCopyCmd");
+    if (cpCmd) cpCmd.onclick = async () => {
+      try { await navigator.clipboard.writeText(resumeCmd); S().toast("已复制恢复命令"); } catch { S().toast(resumeCmd); }
+    };
+    const resBtn = document.getElementById("btnStageResume");
+    if (resBtn) resBtn.onclick = async () => {
+      try { await Bridge.resumeSession(ls.agent, ls.id, ls.cwd); S().toast("已在新终端恢复会话"); } catch (err) { S().toast(err.message); }
+    };
+    const attBtn = document.getElementById("btnStageAttach");
+    if (attBtn) attBtn.onclick = () => {
+      attachCliSession({ agent: ls.agent, id: ls.id, title, cwd: ls.cwd });
+      const firstCloud = (S().conversations || [])[0];
+      if (firstCloud) selectConversation(firstCloud.id);
+    };
+    const delBtn = document.getElementById("btnStageDelCli");
+    if (delBtn) delBtn.onclick = async () => {
+      if (!window.confirm(`确认永久删除本地会话「${title}」（ID: ${ls.id}）？`)) return;
+      try {
+        await Bridge.deleteSession(ls.agent, ls.id, ls.cwd);
+        state.activeLocalSession = null;
+        await S().refreshAllLocalSessions("", true);
+        renderConvList();
+        renderMessages(false);
+        S().toast("已删除本地会话");
+      } catch (err) { S().toast(err.message); }
+    };
+    const olderBtn = document.getElementById("btnStageOlderCli");
+    if (olderBtn) olderBtn.onclick = () => selectLocalCliSession(ls.agent, ls.id, ls.cwd, ls.firstSeq, true);
+  }
+
+  async function selectConversation(convId, opts = {}) {
+    const app = S();
+    if (!convId) return;
+    const silent = Boolean(opts && opts.silent);
+    const mySeq = ++state.loadSeq;
+    state.activeLocalSession = null;
+    state.stressCount = 0;
+    document.getElementById("stressBanner").hidden = true;
+    const switched = app.activeConvId !== convId;
+    app.activeConvId = convId;
+    if (!silent) {
+      app.switchView("chat");
+      state.replyTo = null;
+      state.searchHits = null;
+      state.collabSub = null;
+      if (switched) {
+        state.messages = [];
+        state.sessionThreadFilter = "";
+      }
+      closePopovers();
+      renderConvList();
+      renderChatHeader();
+      renderComposerReply();
+      const box = document.getElementById("chatMessages");
+      if (box && switched) box.innerHTML = `<div class="empty-block">正在加载消息…</div>`;
+    }
 
     try {
-      const q = state.mentionOnly ? "?limit=80&mention=me" : "?limit=80";
-      const res = await Bridge.api("GET", `/conversations/${encodeURIComponent(convId)}/messages${q}`);
-      const list = (res.messages || res.data || []).slice().reverse();
-      state.messages = list;
-      state.hasMoreOlder = Boolean(res.has_more);
-      state.olderCursor = res.next_cursor || "";
+      const isRoom = String(convId).startsWith("room:");
+      let res;
+      if (isRoom) {
+        const rk = String(convId).slice(5);
+        res = await Bridge.api("GET", `/war-room/activity?room=${encodeURIComponent(rk)}&limit=80`);
+      } else {
+        const q = state.mentionOnly ? "?limit=80&mention=me" : "?limit=80";
+        res = await Bridge.api("GET", `/conversations/${encodeURIComponent(convId)}/messages${q}`);
+      }
+      if (mySeq !== state.loadSeq || app.activeConvId !== convId) return;
+      const incoming = (res.messages || res.data || []).map((m) => isRoom ? { ...m, conversation_id: convId } : m);
+      const merged = silent ? state.messages.concat(incoming) : incoming;
+      state.messages = sortMessagesChronologically(merged);
+      if (!silent) {
+        state.hasMoreOlder = Boolean(res.has_more);
+        state.olderCursor = res.next_cursor || "";
+      }
       collectExtractedDiffs();
-      renderMessages(true);
+      const box = document.getElementById("chatMessages");
+      const nearBottom = !box || (box.scrollHeight - box.scrollTop - box.clientHeight < 180);
+      renderMessages(!silent || nearBottom);
       const conv = activeConv();
       if (conv && conv.unread > 0) {
         conv.unread = 0;
         renderConvList();
-        Bridge.api("POST", `/conversations/${encodeURIComponent(convId)}/read`, {}).catch(() => {});
+        if (isRoom) {
+          Bridge.api("POST", "/war-room/read", { room: String(convId).slice(5), message_id: "" }).catch(() => {});
+        } else {
+          Bridge.api("POST", `/conversations/${encodeURIComponent(convId)}/read`, {}).catch(() => {});
+        }
       }
-      if (state.inspectorOpen) loadInspectorData();
+      if (state.inspectorOpen && !silent) loadInspectorData();
     } catch (err) {
+      if (mySeq !== state.loadSeq || silent) return;
+      const box = document.getElementById("chatMessages");
       if (box) box.innerHTML = `<div class="empty-block">加载消息失败：${esc(err.message || err)}</div>`;
     }
   }
@@ -640,59 +952,17 @@
     let html = esc(text);
     html = html.replace(/`([^`\n]+)`/g, '<code class="inline-code">$1</code>');
     html = html.replace(/\[\[([^\]]+)\]\]/g, '<button class="cite-chip" data-doc-title="$1">' + I.book + '<span>$1</span></button>');
-    html = html.replace(/(^|\s)(@[a-zA-Z0-9._\-\u4e00-\u9fa5]+)/g, '$1<span class="mention-tag">$2</span>');
+    html = html.replace(/(^|[^A-Za-z0-9._\-@])(@(?:全体成员|所有人|全体|[A-Za-z0-9][A-Za-z0-9._\-]*))/g, '$1<span class="mention-tag">$2</span>');
     html = html.replace(/\n/g, "<br>");
     return html;
   }
 
   function renderRichBody(body, msg) {
     const raw = String(body || "");
-    const parts = [];
-    const fenceRe = /```([a-zA-Z0-9_-]*)\n([\s\S]*?)```/g;
-    let lastIdx = 0;
-    let m;
-    while ((m = fenceRe.exec(raw)) !== null) {
-      if (m.index > lastIdx) {
-        const txt = raw.slice(lastIdx, m.index).trim();
-        if (txt) parts.push(`<div class="msg-prose">${formatInlineText(txt)}</div>`);
-      }
-      const lang = (m[1] || "").toLowerCase();
-      const code = m[2].replace(/\n$/, "");
-      if (lang === "diff" || lang === "patch") {
-        const parsed = parseInlineDiff(code, `变更片段`);
-        const f = parsed.files[0];
-        if (f) {
-      const rowsHtml = f.rows.map((r) => `<div class="ud-row ${r.t}"><span class="ud-ln">${r.o ?? ""}</span><span class="ud-ln">${r.n ?? ""}</span><span class="ud-sig">${r.t === "add" ? "+" : r.t === "del" ? "-" : " "}</span><span class="ud-code">${esc(r.c)}</span></div>`).join("");
-      parts.push(`<div class="fold-card diff-card">
-        <button class="fold-head" data-fold="toggle">
-          ${I.file}<span class="trunc mono" style="flex:1;text-align:left">${esc(f.path)}</span>
-          <span class="diff-stat-mini"><span class="add">+${f.add}</span><span class="del">-${f.del}</span></span>
-          <span class="pin-link" data-open-diff="1">并排对比</span>
-        </button>
-        <div class="fold-body open"><div class="ud-table">${rowsHtml}</div></div>
-      </div>`);
-        }
-      } else if (["bash", "sh", "shell", "pwsh", "powershell", "console"].includes(lang)) {
-        const lineCnt = code.split("\n").length;
-        const ok = !/FAIL|exit status [1-9]|错误|Error:/i.test(code);
-        parts.push(`<div class="fold-card">
-          <button class="fold-head" data-fold="toggle">
-            ${I.term}<span style="flex:1;text-align:left">已运行命令（${lineCnt} 行输出）</span>
-            <span class="status-pill ${ok ? "ok" : "err"}">${ok ? "退出码 0" : "异常退出"}</span>
-            ${I.chevR}
-          </button>
-          <div class="fold-body"><pre class="shell-pre mono">${esc(code)}</pre></div>
-        </div>`);
-      } else {
-        parts.push(`<pre class="code-block mono"><code>${esc(code)}</code></pre>`);
-      }
-      lastIdx = m.index + m[0].length;
-    }
-    if (lastIdx < raw.length) {
-      const tail = raw.slice(lastIdx).trim();
-      if (tail) parts.push(`<div class="msg-prose">${formatInlineText(tail)}</div>`);
-    }
-    if (Array.isArray(msg.references) && msg.references.length) {
+    let html = root.XYMarkdown
+      ? root.XYMarkdown.render(raw)
+      : `<div class="msg-prose">${formatInlineText(raw)}</div>`;
+    if (msg && Array.isArray(msg.references) && msg.references.length) {
       const app = S();
       const chips = msg.references.map((rid) => {
         const doc = (app.allDocs || []).find((d) => d.id === rid || d.slug === rid || d.title === rid);
@@ -700,9 +970,9 @@
         if (raw.includes("[[" + label + "]]")) return "";
         return `<button class="cite-chip" data-doc-id="${esc(doc ? doc.id : rid)}">${I.book}<span>${esc(label)}</span></button>`;
       }).filter(Boolean).join("");
-      if (chips) parts.push(`<div class="msg-cites">${chips}</div>`);
+      if (chips) html += `<div class="msg-cites">${chips}</div>`;
     }
-    return parts.join("") || `<div class="msg-prose">${esc(raw)}</div>`;
+    return html;
   }
 
   /* -----------------------------------------------------------------------
@@ -765,19 +1035,47 @@
 
     const qaHtml = renderQuestionCard(msg);
 
-    const taskHtml = (!qaHtml && (msg.kind === "task" || (msg.to_agents && msg.to_agents.length)))
+    const recipients = Array.isArray(msg.to_agents) && msg.to_agents.length ? msg.to_agents : (msg.to_agent ? [msg.to_agent] : []);
+    const msgKindLower = String(msg.kind || "").toLowerCase();
+    const isTask = !qaHtml && isRealTaskMsg(msg);
+    const taskState = isTask ? normalizeTaskState(msg, state.messages) : null;
+    const taskLabel = taskState
+      ? (taskState.status === "done" ? (taskState.repliedBy ? `已完成 · @${taskState.repliedBy} 已汇报` : "已完成") : taskState.status === "claimed" ? "已认领 · 执行中" : taskState.status === "failed" ? "执行失败" : "待认领")
+      : "";
+    const taskPillCls = taskState
+      ? (taskState.status === "done" ? "ok" : taskState.status === "claimed" ? "warn" : taskState.status === "failed" ? "err" : "")
+      : "";
+    const taskHtml = isTask
       ? `<div class="task-card">
           <div class="task-card-meta">
-            <span class="status-pill ${msg.status === "completed" ? "ok" : msg.status === "claimed" ? "warn" : msg.status === "failed" ? "err" : ""}">${msg.status === "completed" ? "已完成" : msg.status === "claimed" ? "执行中" : msg.status === "failed" ? "执行失败" : "待认领"}</span>
+            <span class="status-pill ${taskPillCls}">${esc(taskLabel)}</span>
             <span class="muted-note trunc">${msg.to_agents && msg.to_agents.length ? "派单给 @" + esc(msg.to_agents.join(" @")) : (msg.to_agent ? "派单给 @" + esc(msg.to_agent) : "广播任务")}${msg.claimed_by_node ? " · " + esc(msg.claimed_by_node) : ""}</span>
           </div>
           <div class="task-card-actions">
-            ${msg.status === "pending" ? `<button class="btn-xs" data-task-act="claim" data-msg-id="${esc(msg.id)}">认领</button>` : ""}
-            ${msg.status !== "completed" ? `<button class="btn-xs ok" data-task-act="complete" data-msg-id="${esc(msg.id)}">标记完成</button>` : `<button class="btn-xs" data-task-act="retry" data-msg-id="${esc(msg.id)}">重派</button>`}
-            ${msg.status === "failed" ? `<button class="btn-xs primary" data-task-act="retry" data-msg-id="${esc(msg.id)}">重试</button>` : ""}
+            ${taskState.status === "open" ? `<button class="btn-xs" data-task-act="claim" data-msg-id="${esc(msg.id)}">认领</button>` : ""}
+            ${(taskState.status === "open" || taskState.status === "claimed") ? `<button class="btn-xs ok" data-task-act="complete" data-msg-id="${esc(msg.id)}">标记完成</button>` : `<button class="btn-xs" data-task-act="retry" data-msg-id="${esc(msg.id)}">重派</button>`}
+            ${taskState.status === "failed" ? `<button class="btn-xs primary" data-task-act="retry" data-msg-id="${esc(msg.id)}">重试</button>` : ""}
           </div>
         </div>`
       : "";
+    const isReceiptReport = !qaHtml && !isTask && ["status", "result", "decision", "review"].includes(msgKindLower) && recipients.length > 0;
+    const receiptRep = isReceiptReport && msg.id
+      ? state.messages.find((r) => r && !r.retracted && r.id !== msg.id && String(r.reply_to_id || "") === String(msg.id))
+      : null;
+    const receiptLabel = ["decision", "review"].includes(msgKindLower) ? "已审阅汇报" : "已汇报送达";
+    const receiptMeta = `同步给 @${recipients.join(" @")}${receiptRep && receiptRep.from_agent ? ` · @${receiptRep.from_agent} 已确认` : ""}`;
+    const receiptHtml = isReceiptReport
+      ? `<div class="task-card task-receipt">
+          <div class="task-card-meta">
+            <span class="status-pill ok">${esc(receiptLabel)}</span>
+            <span class="muted-note trunc">${esc(receiptMeta)}</span>
+          </div>
+        </div>`
+      : "";
+    const footerCardHtml = taskHtml || receiptHtml;
+    const kLabel = kindLabelZh(msg.kind);
+    const routeHint = (!isTask && !isReceiptReport && recipients.length) ? `→ @${recipients.join(" @")}` : "";
+    const sessionBadge = (msg.session && msg.session !== "default") ? `<span class="msg-meta-plain mono">#${esc(msg.session)}</span>` : "";
 
     const hoverBar = `<div class="msg-actions">
       <button title="引用回复" data-msg-act="reply" data-msg-id="${esc(msg.id)}">${I.reply}</button>
@@ -794,7 +1092,7 @@
           <div class="me-bubble">
             ${replyHtml}
             ${renderRichBody(msg.body, msg)}
-            ${taskHtml}
+            ${footerCardHtml}
             <div class="msg-time-me">${esc(fmtTimeShort(msg.at))}${msg.model ? " · " + esc(msg.model) : ""}</div>
           </div>
         </div>
@@ -814,6 +1112,9 @@
       <div class="msg-col">
         <div class="msg-meta">
           <button class="msg-author" data-open-person="${esc(personKey)}" data-person-type="${personType}">${esc(displayName)}</button>
+          ${kLabel ? `<span class="msg-meta-plain">${esc(kLabel)}</span>` : ""}
+          ${routeHint ? `<span class="msg-meta-plain">${esc(routeHint)}</span>` : ""}
+          ${sessionBadge}
           ${isAgentMsg && msg.model ? `<span class="msg-meta-plain mono">${esc(msg.model)}</span>` : ""}
           <span class="msg-meta-plain">${esc(fmtTimeShort(msg.at))}</span>
         </div>
@@ -822,7 +1123,7 @@
           ${replyHtml}
           ${renderRichBody(msg.body, msg)}
           ${qaHtml}
-          ${taskHtml}
+          ${footerCardHtml}
         </div>
       </div>
     </div>`;
@@ -884,12 +1185,23 @@
       renderEmptyHero(box);
       return;
     }
-    const list = state.searchHits !== null ? state.searchHits : state.messages;
+    const baseList = state.searchHits !== null ? state.searchHits : state.messages;
+    const threadSet = new Set();
+    baseList.forEach((m) => { if (m && m.session && m.session !== "default") threadSet.add(String(m.session)); });
+    const threads = [...threadSet];
+    const activeThread = state.sessionThreadFilter && threadSet.has(state.sessionThreadFilter) ? state.sessionThreadFilter : "";
+    const list = activeThread ? baseList.filter((m) => String(m.session || "") === activeThread) : baseList;
     if (!list.length) {
       box.classList.remove("is-virtual");
       box.innerHTML = `<div class="empty-block">${state.searchHits !== null ? "未找到匹配的消息" : "还没有消息，输入内容或使用 @ 派单开始协作。"}</div>`;
       return;
     }
+    const threadBarHtml = (state.searchHits === null && threads.length >= 2)
+      ? `<div class="insp-org-chips" style="padding:4px 0 8px;flex-wrap:wrap">
+          <button type="button" class="org-pill${!activeThread ? " active" : ""}" data-sess-thread="">全部子会话 (${baseList.length})</button>
+          ${threads.map((th) => `<button type="button" class="org-pill${activeThread === th ? " active" : ""}" data-sess-thread="${esc(th)}">#${esc(th)}</button>`).join("")}
+        </div>`
+      : "";
     const allById = new Map(state.messages.map((m) => [m.id, m]));
     const olderBtn = state.hasMoreOlder && state.searchHits === null
       ? `<button class="chat-older" id="btnLoadOlder">加载更早消息</button>`
@@ -902,7 +1214,10 @@
     }
 
     box.classList.remove("is-virtual");
-    box.innerHTML = olderBtn + list.map((m) => buildMessageHtml(m, allById)).join("");
+    box.innerHTML = threadBarHtml + olderBtn + list.map((m) => buildMessageHtml(m, allById)).join("");
+    box.querySelectorAll("[data-sess-thread]").forEach((btn) => {
+      btn.onclick = () => { state.sessionThreadFilter = btn.dataset.sessThread || ""; renderMessages(false); };
+    });
     const loadBtn = document.getElementById("btnLoadOlder");
     if (loadBtn) loadBtn.onclick = loadOlderMessages;
     bindMessageEvents(box);
@@ -1034,17 +1349,24 @@
     box.querySelectorAll("[data-msg-act]").forEach((btn) => {
       btn.onclick = () => handleMsgAction(btn.dataset.msgId, btn.dataset.msgAct);
     });
+    if (root.XYMarkdown) root.XYMarkdown.bindCodeCopy(box);
   }
 
   async function loadOlderMessages() {
     const c = activeConv();
     if (!c || !state.olderCursor) return;
+    const reqConvId = c.id;
+    const mySeq = state.loadSeq;
     try {
       const box = document.getElementById("chatMessages");
       const prevH = box.scrollHeight;
-      const res = await Bridge.api("GET", `/conversations/${encodeURIComponent(c.id)}/messages?limit=50&before=${encodeURIComponent(state.olderCursor)}`);
-      const older = (res.messages || res.data || []).slice().reverse();
-      state.messages = older.concat(state.messages);
+      const isRoom = String(c.id).startsWith("room:");
+      const res = isRoom
+        ? await Bridge.api("GET", `/war-room/activity?room=${encodeURIComponent(String(c.id).slice(5))}&limit=50&before=${encodeURIComponent(state.olderCursor)}`)
+        : await Bridge.api("GET", `/conversations/${encodeURIComponent(c.id)}/messages?limit=50&before=${encodeURIComponent(state.olderCursor)}`);
+      if (mySeq !== state.loadSeq || (activeConv() && activeConv().id) !== reqConvId) return;
+      const older = (res.messages || res.data || []).map((m) => isRoom ? { ...m, conversation_id: c.id } : m);
+      state.messages = sortMessagesChronologically(older.concat(state.messages));
       state.hasMoreOlder = Boolean(res.has_more);
       state.olderCursor = res.next_cursor || "";
       renderMessages(false);
@@ -1203,15 +1525,50 @@
   async function handleTaskAction(msgId, act) {
     const c = activeConv();
     if (!c) return;
+    const isRoom = String(c.id).startsWith("room:");
+    const nextStatus = act === "claim" ? "claimed" : act === "complete" ? "done" : "open";
     try {
-      await Bridge.api("POST", `/conversations/${encodeURIComponent(c.id)}/messages/${encodeURIComponent(msgId)}/${act}`, {});
+      if (isRoom) {
+        try {
+          await Bridge.api("POST", `/war-room/messages/${encodeURIComponent(msgId)}/${act}`, {});
+        } catch (firstErr) {
+          if (act === "claim") {
+            await Bridge.api("POST", "/war-room/claim", { message_id: msgId });
+          } else if (act === "complete") {
+            const rk = String(c.id).slice(5);
+            const mcpRes = await Bridge.api("POST", "/__mcp", {
+              jsonrpc: "2.0",
+              id: `xy-${Date.now()}`,
+              method: "tools/call",
+              params: {
+                name: "room_post",
+                arguments: {
+                  room: rk,
+                  kind: "result",
+                  from_agent: (S().me && S().me.handle) || "human",
+                  reply_to_id: msgId,
+                  body: "✅ 已确认完成",
+                },
+              },
+            });
+            if (mcpRes && mcpRes.error) throw new Error(mcpRes.error.message || "MCP 回写失败");
+          } else {
+            throw firstErr;
+          }
+        }
+      } else {
+        await Bridge.api("POST", `/conversations/${encodeURIComponent(c.id)}/messages/${encodeURIComponent(msgId)}/${act}`, {});
+      }
       const m = state.messages.find((x) => x.id === msgId);
-      if (m) m.status = act === "claim" ? "claimed" : act === "complete" ? "completed" : "pending";
+      if (m) m.status = nextStatus;
+      if (act === "claim" && (state.taskFilter === "open" || state.taskFilter === "pending")) {
+        state.taskFilter = "all";
+      }
       renderMessages(false);
       if (state.inspectorOpen && state.inspectorTab === "tasks") loadInspectorData();
       S().toast(act === "claim" ? "已认领任务" : act === "complete" ? "已标记完成" : "已重新派单");
     } catch (err) {
-      S().toast(err.message);
+      S().toast("操作失败：" + (err.message || err));
     }
   }
 
@@ -1362,7 +1719,10 @@
     const body = input.value.trim();
     if (!body) return;
     const broadcast = state.dispatchTargets.some((t) => t.type === "broadcast");
-    const toAgents = [...new Set(state.dispatchTargets.filter((t) => t.type === "agent").map((t) => t.agentHandle))];
+    const toAgents = [...new Set(state.dispatchTargets.filter((t) => t.type === "agent").map((t) => {
+      const h = String(t.agentHandle || "").toLowerCase();
+      return h === "claude-zh" ? "claude-us" : t.agentHandle;
+    }))];
     const mentions = [...new Set(state.dispatchTargets.map((t) => t.type === "agent" ? t.agentHandle : t.ownerName).filter(Boolean))];
     const chosenModel = (state.dispatchTargets.find((t) => t.type === "agent" && t.model) || {}).model || c.model || "";
     const payload = {
@@ -1381,12 +1741,31 @@
     input.style.height = "auto";
     closePopovers();
     try {
-      const res = await Bridge.api("POST", `/conversations/${encodeURIComponent(c.id)}/messages`, payload);
+      let targetConv = c;
+      if (String(c.id).startsWith("room:")) {
+        const members = (c.members || [])
+          .filter((m) => m.member_type === "agent")
+          .map((m) => ({ type: "agent", id: m.member_id }));
+        const promoted = await Bridge.api("POST", "/conversations", {
+          kind: "room",
+          room: c.room,
+          title: c.title || c.room,
+          members,
+        });
+        if (promoted && promoted.id) {
+          const nextObj = promoted.conversation || { ...c, id: promoted.id };
+          const idx = S().conversations.findIndex((x) => x.id === c.id);
+          if (idx >= 0) S().conversations[idx] = nextObj;
+          S().activeConvId = promoted.id;
+          targetConv = nextObj;
+        }
+      }
+      const res = await Bridge.api("POST", `/conversations/${encodeURIComponent(targetConv.id)}/messages`, payload);
       const msg = res.message || res.data || { id: "m-" + Date.now(), from_agent: (S().me && S().me.handle) || "human", body, at: new Date().toISOString(), ...payload };
       state.messages.push(msg);
-      c.last_message = body;
-      c.last_from = msg.from_agent;
-      c.last_at = msg.at;
+      targetConv.last_message = body;
+      targetConv.last_from = msg.from_agent;
+      targetConv.last_at = msg.at;
       state.replyTo = null;
       state.dispatchTargets = [];
       state.attachedRefs = [];
@@ -1396,7 +1775,7 @@
       collectExtractedDiffs();
       renderMessages(true);
       renderConvList();
-      Bridge.api("POST", `/conversations/${encodeURIComponent(c.id)}/read`, {}).catch(() => {});
+      Bridge.api("POST", `/conversations/${encodeURIComponent(targetConv.id)}/read`, {}).catch(() => {});
     } catch (err) {
       input.value = body;
       S().toast("发送失败：" + err.message);
@@ -1416,12 +1795,31 @@
       mentions: fromAgent ? [fromAgent] : [],
     };
     try {
-      const res = await Bridge.api("POST", `/conversations/${encodeURIComponent(c.id)}/messages`, payload);
+      let targetConv = c;
+      if (String(c.id).startsWith("room:")) {
+        const members = (c.members || [])
+          .filter((m) => m.member_type === "agent")
+          .map((m) => ({ type: "agent", id: m.member_id }));
+        const promoted = await Bridge.api("POST", "/conversations", {
+          kind: "room",
+          room: c.room,
+          title: c.title || c.room,
+          members,
+        });
+        if (promoted && promoted.id) {
+          const nextObj = promoted.conversation || { ...c, id: promoted.id };
+          const idx = S().conversations.findIndex((x) => x.id === c.id);
+          if (idx >= 0) S().conversations[idx] = nextObj;
+          S().activeConvId = promoted.id;
+          targetConv = nextObj;
+        }
+      }
+      const res = await Bridge.api("POST", `/conversations/${encodeURIComponent(targetConv.id)}/messages`, payload);
       const replyMsg = res.message || res.data || { id: "m-" + Date.now(), from_agent: (S().me && S().me.handle) || "human", body, at: new Date().toISOString(), ...payload };
       state.messages.push(replyMsg);
-      c.last_message = body;
-      c.last_from = replyMsg.from_agent;
-      c.last_at = replyMsg.at;
+      targetConv.last_message = body;
+      targetConv.last_from = replyMsg.from_agent;
+      targetConv.last_at = replyMsg.at;
       renderMessages(true);
       renderConvList();
       S().toast("已发送问答回复");
@@ -1455,14 +1853,23 @@
         memberHumans.push(m);
       }
     });
-    // Also include agents attached by active relay nodes strictly to this studio room.
+    // Also include agents attached by ONLINE relay nodes strictly to this studio room
+    // (excluding any CLI already probed as missing on this computer).
     const app = S();
     if (c.room && app.dir && Array.isArray(app.dir.relays)) {
       const rKey = String(c.room).toLowerCase();
+      const localNodeId = String((app.localState && app.localState.node_id) || "").toLowerCase();
       app.dir.relays.forEach((rel) => {
+        if (rel.online === false) return;
         const inThisRoom = Array.isArray(rel.rooms) && rel.rooms.some((r) => String(r).toLowerCase() === rKey);
         if (inThisRoom && Array.isArray(rel.agents)) {
-          rel.agents.forEach((ah) => { if (ah) agentHandles.add(String(ah).toLowerCase()); });
+          const isLocalNode = localNodeId && String(rel.node_id || "").toLowerCase() === localNodeId;
+          rel.agents.forEach((ah) => {
+            if (!ah) return;
+            const k = String(ah).toLowerCase();
+            if (isLocalNode && app.localCliMap && app.localCliMap.has(k) && !app.localCliMap.get(k).ok) return;
+            agentHandles.add(k);
+          });
         }
       });
     }
@@ -2100,23 +2507,30 @@
     }
 
     try {
+      const isRoom = String(c.id).startsWith("room:");
       if (state.inspectorTab === "find") {
         renderInspectorFindPeople(c);
       } else if (state.inspectorTab === "sessions") {
         await renderInspectorSessions(c);
       } else if (state.inspectorTab === "members") {
-        const jrRes = c.kind === "group" ? await Bridge.api("GET", `/conversations/${encodeURIComponent(c.id)}/join-requests`).catch(() => ({ data: [] })) : { data: [] };
+        const jrRes = !isRoom && c.kind === "group" ? await Bridge.api("GET", `/conversations/${encodeURIComponent(c.id)}/join-requests`).catch(() => ({ data: [] })) : { data: [] };
         state.joinRequests = jrRes.data || [];
         renderInspectorMembers(c);
       } else if (state.inspectorTab === "tasks") {
-        const tRes = await Bridge.api("GET", `/conversations/${encodeURIComponent(c.id)}/tasks`).catch(() => ({ data: [] }));
-        state.tasks = tRes.data || tRes.tasks || [];
+        if (isRoom) {
+          state.tasks = state.messages.filter(isRealTaskMsg).slice().reverse();
+        } else {
+          const tRes = await Bridge.api("GET", `/conversations/${encodeURIComponent(c.id)}/tasks`).catch(() => ({ data: [] }));
+          state.tasks = tRes.data || tRes.tasks || [];
+        }
         renderInspectorTasks(c);
       } else {
-        const [invRes, evRes] = await Promise.all([
-          c.kind === "group" ? Bridge.api("GET", `/conversations/${encodeURIComponent(c.id)}/invites`).catch(() => ({ data: [] })) : Promise.resolve({ data: [] }),
-          Bridge.api("GET", `/conversations/${encodeURIComponent(c.id)}/events?limit=20`).catch(() => ({ data: [] })),
-        ]);
+        const [invRes, evRes] = isRoom
+          ? [{ data: [] }, { data: [], has_more: false }]
+          : await Promise.all([
+              c.kind === "group" ? Bridge.api("GET", `/conversations/${encodeURIComponent(c.id)}/invites`).catch(() => ({ data: [] })) : Promise.resolve({ data: [] }),
+              Bridge.api("GET", `/conversations/${encodeURIComponent(c.id)}/events?limit=20`).catch(() => ({ data: [] })),
+            ]);
         state.invites = invRes.data || [];
         state.events = evRes.data || [];
         state.eventsHasMore = Boolean(evRes.has_more);
@@ -2574,19 +2988,20 @@
 
   function renderInspectorTasks() {
     const body = document.getElementById("inspectorBody");
-    let list = state.tasks.slice();
-    if (state.taskFilter !== "all") list = list.filter((t) => t.status === state.taskFilter);
+    const enriched = state.tasks.map((t) => ({ raw: t, st: normalizeTaskState(t, state.messages) }));
+    const f = state.taskFilter === "pending" ? "open" : state.taskFilter === "completed" ? "done" : state.taskFilter;
+    const list = f && f !== "all" ? enriched.filter((x) => x.st.status === f) : enriched;
     body.innerHTML = `<div class="seg-ctrl" style="margin-bottom:10px;width:100%">
-      <button class="seg-btn${state.taskFilter === "all" ? " active" : ""}" data-tf="all">全部</button>
-      <button class="seg-btn${state.taskFilter === "pending" ? " active" : ""}" data-tf="pending">待认领</button>
-      <button class="seg-btn${state.taskFilter === "claimed" ? " active" : ""}" data-tf="claimed">处理中</button>
-      <button class="seg-btn${state.taskFilter === "completed" ? " active" : ""}" data-tf="completed">已完成</button>
-    </div>` + (list.length ? list.map((t) => `<div class="insp-row" style="flex-direction:column;align-items:stretch;gap:6px">
-      <div style="display:flex;justify-content:space-between;gap:6px"><span class="status-pill ${t.status === "completed" ? "ok" : t.status === "claimed" ? "warn" : ""}">${esc(t.status)}</span><span class="muted-note">${esc(fmtTimeShort(t.at))}</span></div>
+      <button class="seg-btn${!f || f === "all" ? " active" : ""}" data-tf="all">全部</button>
+      <button class="seg-btn${f === "open" ? " active" : ""}" data-tf="open">待认领</button>
+      <button class="seg-btn${f === "claimed" ? " active" : ""}" data-tf="claimed">处理中</button>
+      <button class="seg-btn${f === "done" ? " active" : ""}" data-tf="done">已完成</button>
+    </div>` + (list.length ? list.map(({ raw: t, st }) => `<div class="insp-row" style="flex-direction:column;align-items:stretch;gap:6px">
+      <div style="display:flex;justify-content:space-between;gap:6px"><span class="status-pill ${st.status === "done" ? "ok" : st.status === "claimed" ? "warn" : ""}">${st.status === "done" ? "已完成" : st.status === "claimed" ? "处理中" : "待认领"}</span><span class="muted-note">${esc(fmtTimeShort(t.at))}</span></div>
       <div style="font-size:0.75rem;line-height:1.4">${esc(String(t.body || "").slice(0, 110))}</div>
       <div style="display:flex;gap:6px;justify-content:flex-end">
-        ${t.status === "pending" ? `<button class="btn-xs" data-itask="claim" data-tid="${esc(t.id)}">认领</button>` : ""}
-        ${t.status !== "completed" ? `<button class="btn-xs ok" data-itask="complete" data-tid="${esc(t.id)}">完成</button>` : `<button class="btn-xs" data-itask="retry" data-tid="${esc(t.id)}">重试</button>`}
+        ${st.status === "open" ? `<button class="btn-xs" data-itask="claim" data-tid="${esc(t.id)}">认领</button>` : ""}
+        ${st.status !== "done" ? `<button class="btn-xs ok" data-itask="complete" data-tid="${esc(t.id)}">完成</button>` : `<button class="btn-xs" data-itask="retry" data-tid="${esc(t.id)}">重试</button>`}
       </div>
     </div>`).join("") : `<div class="empty-block">暂无派单任务</div>`);
     body.querySelectorAll("[data-tf]").forEach((b) => { b.onclick = () => { state.taskFilter = b.dataset.tf; renderInspectorTasks(); }; });
@@ -2927,8 +3342,25 @@
     const sideSrch = document.getElementById("sideConvSearch");
     if (sideSrch) {
       sideSrch.addEventListener("input", () => {
-        state.convSearchQuery = sideSrch.value;
+        const val = sideSrch.value;
+        state.convSearchQuery = val;
+        clearTimeout(state.sideSearchTimer);
+        const trimmed = val.trim();
+        if (!trimmed) {
+          state.sideSearchHits = null;
+          renderConvList();
+          return;
+        }
         renderConvList();
+        state.sideSearchTimer = setTimeout(async () => {
+          try {
+            const res = await S().refreshAllLocalSessions(trimmed, false);
+            if (state.convSearchQuery.trim() === trimmed) {
+              state.sideSearchHits = Array.isArray(res.sessions) ? res.sessions : [];
+              renderConvList();
+            }
+          } catch {}
+        }, 220);
       });
     }
     const joinInvBtn = document.getElementById("btnJoinByInvite");
@@ -3040,6 +3472,7 @@
     renderChatHeader,
     renderMessages,
     selectConversation,
+    selectLocalCliSession,
     toggleInspector,
     startDirectHuman,
     startDirectAgent,
@@ -3063,10 +3496,14 @@
       const ev = String(payload.event || (payload.data && payload.data.type) || "");
       const data = payload.data || {};
       if (ev === "contact.updated") { S().refreshDirectory(); return; }
-      if (ev === "room.message" || ev === "conversation.updated") {
+      if (ev === "war_room.message" || ev === "room.message" || ev === "conversation.message" || ev === "conversation.task" || ev === "conversation.updated") {
         S().refreshConversations();
-        if (data.conversation_id && data.conversation_id === S().activeConvId) {
-          selectConversation(S().activeConvId);
+        if (state.activeLocalSession) return;
+        const activeId = S().activeConvId;
+        const matchesConv = data.conversation_id && data.conversation_id === activeId;
+        const matchesRoom = data.room && activeId === "room:" + data.room;
+        if (matchesConv || matchesRoom) {
+          selectConversation(activeId, { silent: true });
         }
       }
     },

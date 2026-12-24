@@ -69,16 +69,21 @@ def _norm_path(p: str | Path) -> str:
         return str(p).lower().rstrip("\\/")
 
 
+def _is_all_projects(repo_dir: Path | str) -> bool:
+    return str(repo_dir or "").strip() in ("", "*", "__all__")
+
+
 def _cwd_matches_repo(cwd: str, repo_dir: Path) -> bool:
+    if _is_all_projects(repo_dir):
+        return True
     if not cwd:
         return False
     nc = _norm_path(cwd)
     nr = _norm_path(repo_dir)
     if nc == nr:
         return True
-    # Also match git worktrees created under <repo_dir>/.xingyu-worktrees/...
-    wt_prefix = nr + os.sep + ".xingyu-worktrees"
-    if nc.startswith(wt_prefix + os.sep) or nc == wt_prefix:
+    # Match subdirectories (e.g. desktop/src-tauri) and git worktrees under the repo root
+    if nc.startswith(nr + os.sep):
         return True
     return False
 
@@ -374,30 +379,123 @@ def _agy_api_call(method: str, body: dict) -> dict | None:
         return None
 
 
-def _scan_agy_sessions(limit: int = 15) -> list[dict]:
+def _extract_agy_user_text(content: str) -> str:
+    raw = str(content or "")
+    m = re.search(r"<USER_REQUEST>\s*([\s\S]*?)\s*</USER_REQUEST>", raw, flags=re.IGNORECASE)
+    if m:
+        return m.group(1).strip()
+    if "<SYSTEM_MESSAGE>" in raw and "<USER_REQUEST>" not in raw:
+        return ""
+    cleaned = re.sub(r"<ADDITIONAL_METADATA>[\s\S]*?</ADDITIONAL_METADATA>", "", raw, flags=re.IGNORECASE)
+    cleaned = re.sub(r"<[^>]+>", " ", cleaned)
+    return re.sub(r"\s+", " ", cleaned).strip()
+
+
+def _extract_agy_cwd(content: str) -> str:
+    m = re.search(r"Active Workspaces:\s*[\r\n]+-\s*([^\r\n]+)", str(content or ""))
+    if m:
+        return m.group(1).strip()
+    return ""
+
+
+def _scan_agy_sessions(repo_dir: Path | None = None, limit: int = 30) -> list[dict]:
     req_body: dict = {"pageSize": limit, "includeArchived": False}
     proj_id = os.environ.get("ANTIGRAVITY_PROJECT_ID", "").strip()
     if proj_id:
         req_body["projectId"] = proj_id
-    data = _agy_api_call("ListConversations", req_body)
-    if not data or not isinstance(data.get("conversations"), list):
-        return []
     out: list[dict] = []
-    for c in data["conversations"]:
-        cid = str(c.get("id") or "").strip()
-        if not cid:
+    seen_ids: set[str] = set()
+    data = _agy_api_call("ListConversations", req_body)
+    if data and isinstance(data.get("conversations"), list):
+        for c in data["conversations"]:
+            cid = str(c.get("id") or "").strip()
+            if not cid or cid in seen_ids:
+                continue
+            seen_ids.add(cid)
+            ann = c.get("annotations") or {}
+            st = c.get("state") or {}
+            title = str(ann.get("title") or st.get("summary") or "(untitled)").strip()
+            out.append({
+                "agent": "agy",
+                "id": cid,
+                "title": title,
+                "xy_tagged": bool(parse_xy_title(title)),
+                "cwd": "",
+                "updated_at": str(st.get("updateTime") or ""),
+                "snippet": str(st.get("summary") or "")[:120],
+            })
+
+    # Always merge disk transcripts (~/.gemini/antigravity/brain/<sid>/.system_generated/logs/transcript.jsonl)
+    # so historical Antigravity sessions are visible even when the live API only returns 1 active session.
+    brain_root = Path.home() / ".gemini" / "antigravity" / "brain"
+    if not brain_root.is_dir():
+        return out[:limit]
+    candidates: list[tuple[float, Path, Path]] = []
+    for d in brain_root.iterdir():
+        if not d.is_dir() or d.name == "tempmediaStorage" or d.name in seen_ids:
             continue
-        ann = c.get("annotations") or {}
-        st = c.get("state") or {}
-        title = str(ann.get("title") or st.get("summary") or "(untitled)").strip()
+        tf = d / ".system_generated" / "logs" / "transcript.jsonl"
+        if tf.is_file():
+            try:
+                candidates.append((tf.stat().st_mtime, d, tf))
+            except Exception:
+                continue
+    candidates.sort(key=lambda x: x[0], reverse=True)
+    scan_all = repo_dir is None or _is_all_projects(repo_dir)
+    for _mt, d, tf in candidates:
+        if len(out) >= limit:
+            break
+        sid = d.name
+        title = ""
+        snippet = ""
+        cwd = ""
+        updated = _mtime_iso(tf)
+        msg_count = 0
+        try:
+            with tf.open("r", encoding="utf-8", errors="ignore") as fp:
+                for line in fp:
+                    if not line.strip():
+                        continue
+                    try:
+                        obj = json.loads(line)
+                    except Exception:
+                        continue
+                    typ = obj.get("type")
+                    if typ == "USER_INPUT":
+                        raw = str(obj.get("content") or "")
+                        if not cwd:
+                            cwd = _extract_agy_cwd(raw)
+                        txt = _extract_agy_user_text(raw)
+                        if txt:
+                            msg_count += 1
+                            if not title:
+                                first_ln = next((x.strip() for x in txt.splitlines() if x.strip()), "")
+                                title = first_ln[:80]
+                                snippet = re.sub(r"\s+", " ", txt).strip()[:160]
+                        if obj.get("created_at"):
+                            updated = str(obj["created_at"])
+                    elif typ == "PLANNER_RESPONSE" and str(obj.get("source") or "").upper() == "MODEL":
+                        if str(obj.get("content") or "").strip():
+                            msg_count += 1
+                            if obj.get("created_at"):
+                                updated = str(obj["created_at"])
+        except Exception:
+            continue
+        if not scan_all and cwd and not _cwd_matches_repo(cwd, repo_dir):
+            continue
+        if not scan_all and not cwd:
+            continue
+        if msg_count == 0 and not title:
+            continue
         out.append({
             "agent": "agy",
-            "id": cid,
-            "title": title,
+            "id": sid,
+            "title": title or f"Antigravity 会话 {sid[:8]}",
             "xy_tagged": bool(parse_xy_title(title)),
-            "cwd": "",
-            "updated_at": str(st.get("updateTime") or ""),
-            "snippet": str(st.get("summary") or "")[:120],
+            "cwd": cwd,
+            "updated_at": updated,
+            "snippet": snippet,
+            "message_count": msg_count,
         })
     return out
 
@@ -423,8 +521,12 @@ def _scan_grok_sessions(repo_dir: Path, limit: int = 20) -> list[dict]:
     if not root.is_dir():
         return []
     matched_dirs: list[Path] = []
+    scan_all = _is_all_projects(repo_dir)
     for pdir in root.iterdir():
         if not pdir.is_dir():
+            continue
+        if scan_all:
+            matched_dirs.append(pdir)
             continue
         try:
             decoded = urllib.parse.unquote(pdir.name).replace("/", os.sep)
@@ -446,6 +548,8 @@ def _scan_grok_sessions(repo_dir: Path, limit: int = 20) -> list[dict]:
                     pass
             session_dirs.append((mtime, sdir))
     session_dirs.sort(key=lambda x: x[0], reverse=True)
+    if scan_all:
+        session_dirs = session_dirs[:120]
     results: list[dict] = []
     for _mtime, sdir in session_dirs:
         if len(results) >= limit:
@@ -683,7 +787,156 @@ def _scan_opencode_sessions(repo_dir: Path, limit: int = 20) -> list[dict]:
     return results
 
 
-SESSION_SCAN_AGENTS = ["claude", "codex", "grok", "dsh", "opencode"]
+CLAUDE_ZH_CACHE_DB = Path(os.environ.get("CLAUDE_ZH_CACHE_DB") or r"D:\dev\wsl\claude\mirror-ui\session-cache.db")
+
+
+def _ms_to_iso_utc(val) -> str:
+    try:
+        ms = float(val)
+        if ms <= 0:
+            return ""
+        if ms > 1e12:
+            ms /= 1000.0
+        return datetime.fromtimestamp(ms, tz=timezone.utc).isoformat().replace("+00:00", "Z")
+    except Exception:
+        return ""
+
+
+def _extract_claude_zh_msg_text(m: dict) -> str:
+    if not isinstance(m, dict):
+        return ""
+    zh = str(m.get("zhText") or "").strip()
+    if zh:
+        return _clean_for_display(zh)
+    blks = m.get("blocks")
+    if isinstance(blks, list) and blks:
+        parts: list[str] = []
+        for b in blks:
+            if not isinstance(b, dict):
+                continue
+            txt = str(b.get("zhBody") or b.get("body") or "").strip()
+            if txt:
+                parts.append(txt)
+        if parts:
+            return _clean_for_display("\n\n".join(parts))
+    en = str(m.get("enText") or m.get("rawEn") or "").strip()
+    return _clean_for_display(en)
+
+
+def _scan_claude_zh_sessions(repo_dir: Path, limit: int = 30) -> list[dict]:
+    """Read local Claude ZH (:99 Desktop mirror) cached sessions without mutating the DB."""
+    if not _is_all_projects(repo_dir):
+        return []
+    db = CLAUDE_ZH_CACHE_DB
+    if not db.is_file():
+        return []
+    results: list[dict] = []
+    con = None
+    try:
+        try:
+            con = sqlite3.connect(f"file:{db.as_posix()}?mode=ro", uri=True, timeout=2)
+        except sqlite3.Error:
+            con = sqlite3.connect(str(db), timeout=2)
+        title_map: dict[str, str] = {}
+        try:
+            for raw_t, zh_t in con.execute("SELECT raw_title, zh_title FROM session_title_translations"):
+                if raw_t and zh_t:
+                    title_map[str(raw_t).strip()] = str(zh_t).strip()
+        except sqlite3.Error:
+            pass
+        rows = con.execute(
+            "SELECT uuid, saved_at, data FROM session_history ORDER BY saved_at DESC LIMIT ?",
+            (max(1, min(int(limit), 100)),),
+        ).fetchall()
+        for sid, saved_at, raw_json in rows:
+            sid_s = str(sid or "").strip()
+            if not sid_s:
+                continue
+            try:
+                obj = json.loads(raw_json) if isinstance(raw_json, str) else {}
+            except Exception:
+                obj = {}
+            if not isinstance(obj, dict):
+                obj = {}
+            raw_name = str(obj.get("name") or "").strip()
+            title = str(obj.get("nameZh") or "").strip() or title_map.get(raw_name, "") or raw_name or f"Claude ZH 会话 {sid_s[-8:]}"
+            msgs = obj.get("messages") if isinstance(obj.get("messages"), list) else []
+            snippet = ""
+            for m in msgs:
+                if isinstance(m, dict) and str(m.get("role") or "").lower() == "user":
+                    t = _extract_claude_zh_msg_text(m)
+                    if t:
+                        snippet = _clean_prompt_text(t)
+                        break
+            updated = _ms_to_iso_utc(saved_at) or str(obj.get("updated_at") or "") or _mtime_iso(db)
+            results.append({
+                "agent": "claude-zh",
+                "id": sid_s,
+                "title": title,
+                "xy_tagged": bool(parse_xy_title(title)),
+                "cwd": "",
+                "storage_path": str(db),
+                "updated_at": updated,
+                "snippet": snippet,
+                "message_count": int(obj.get("message_count") or len(msgs)),
+            })
+    except Exception:
+        return []
+    finally:
+        if con is not None:
+            con.close()
+    return results
+
+
+def _detail_claude_zh(sid: str, repo_dir: Path, full: bool = False) -> dict:
+    db = CLAUDE_ZH_CACHE_DB
+    if not db.is_file():
+        return {"error": f"未找到 Claude ZH 会话库：{db}"}
+    con = None
+    try:
+        try:
+            con = sqlite3.connect(f"file:{db.as_posix()}?mode=ro", uri=True, timeout=2)
+        except sqlite3.Error:
+            con = sqlite3.connect(str(db), timeout=2)
+        row = con.execute("SELECT saved_at, data FROM session_history WHERE uuid = ?", (sid,)).fetchone()
+        if not row:
+            return {"error": f"未找到 Claude ZH 会话：{sid}"}
+        saved_at, raw_json = row
+        obj = json.loads(raw_json) if isinstance(raw_json, str) else {}
+        if not isinstance(obj, dict):
+            obj = {}
+        raw_name = str(obj.get("name") or "").strip()
+        title = str(obj.get("nameZh") or "").strip()
+        if not title and raw_name:
+            try:
+                trow = con.execute("SELECT zh_title FROM session_title_translations WHERE raw_title = ? LIMIT 1", (raw_name,)).fetchone()
+                if trow and trow[0]:
+                    title = str(trow[0]).strip()
+            except sqlite3.Error:
+                pass
+        title = title or raw_name or f"Claude ZH 会话 {sid[-8:]}"
+        messages: list[dict] = []
+        for m in (obj.get("messages") or []):
+            if not isinstance(m, dict):
+                continue
+            role = str(m.get("role") or "").lower()
+            if role not in ("user", "assistant"):
+                continue
+            txt = _extract_claude_zh_msg_text(m)
+            if txt:
+                messages.append({"role": role, "text": txt, "time": _ms_to_iso_utc(m.get("ts"))})
+        res = _detail_result("claude-zh", sid, title, "", str(db), messages, int(obj.get("message_count") or len(messages)), full=full)
+        if not res.get("updated_at"):
+            res["updated_at"] = _ms_to_iso_utc(saved_at)
+        return res
+    except Exception as e:
+        return {"error": f"读取 Claude ZH 会话失败：{e}"}
+    finally:
+        if con is not None:
+            con.close()
+
+
+SESSION_SCAN_AGENTS = ["claude", "claude-zh", "codex", "grok", "agy", "dsh", "opencode"]
 
 
 def summarize_project_sessions(repo_dir: Path, limit: int = 300) -> dict:
@@ -1029,6 +1282,41 @@ def _detail_opencode(sid: str, repo_dir: Path, full: bool = False) -> dict:
     return _detail_result("opencode", sid, title, cwd, str(db), messages, count, full=full)
 
 
+def _detail_agy(sid: str, repo_dir: Path, full: bool = False) -> dict:
+    tf = Path.home() / ".gemini" / "antigravity" / "brain" / sid / ".system_generated" / "logs" / "transcript.jsonl"
+    if not tf.is_file():
+        return {"error": f"未找到 Antigravity 会话记录：{sid}"}
+    messages: list[dict] = []
+    title = ""
+    cwd = "" if _is_all_projects(repo_dir) else str(repo_dir)
+    try:
+        for line in tf.read_text(encoding="utf-8", errors="ignore").splitlines():
+            if not line.strip():
+                continue
+            try:
+                obj = json.loads(line)
+            except Exception:
+                continue
+            typ = obj.get("type")
+            ts = str(obj.get("created_at") or "")
+            if typ == "USER_INPUT":
+                raw = str(obj.get("content") or "")
+                if not cwd:
+                    cwd = _extract_agy_cwd(raw)
+                txt = _clean_for_display(_extract_agy_user_text(raw))
+                if txt:
+                    if not title:
+                        title = next((x.strip() for x in txt.splitlines() if x.strip()), "")[:80]
+                    messages.append({"role": "user", "text": txt, "time": ts})
+            elif typ == "PLANNER_RESPONSE" and str(obj.get("source") or "").upper() == "MODEL":
+                txt = _clean_for_display(str(obj.get("content") or ""))
+                if txt:
+                    messages.append({"role": "assistant", "text": txt, "time": ts})
+    except Exception as e:
+        return {"error": f"读取 Antigravity 会话失败：{e}"}
+    return _detail_result("agy", sid, title, cwd, str(tf), messages, full=full)
+
+
 def read_session_detail(agent: str, sid: str, repo_dir: Path, full: bool = False) -> dict:
     a = (agent or "").strip().lower()
     sid = (sid or "").strip()
@@ -1037,10 +1325,14 @@ def read_session_detail(agent: str, sid: str, repo_dir: Path, full: bool = False
     try:
         if a == "claude":
             return _detail_claude(sid, repo_dir, full=full)
+        if a in ("claude-zh", "claude-us"):
+            return _detail_claude_zh(sid, repo_dir, full=full)
         if a == "codex":
             return _detail_codex(sid, repo_dir, full=full)
         if a == "grok":
             return _detail_grok(sid, repo_dir, full=full)
+        if a == "agy":
+            return _detail_agy(sid, repo_dir, full=full)
         if a == "dsh":
             return _detail_dsh(sid, repo_dir, full=full)
         if a == "opencode":
@@ -1056,6 +1348,8 @@ def discover_sessions(repo_dir: Path, agents: list[str] | None = None, limit: in
     found: list[dict] = []
     if "claude" in wanted:
         found.extend(_scan_claude_sessions(repo_dir, limit=limit))
+    if "claude-zh" in wanted or "claude-us" in wanted:
+        found.extend(_scan_claude_zh_sessions(repo_dir, limit=min(limit, 40)))
     if "codex" in wanted:
         found.extend(_scan_codex_sessions(repo_dir, limit=limit))
     if "grok" in wanted:
@@ -1065,7 +1359,7 @@ def discover_sessions(repo_dir: Path, agents: list[str] | None = None, limit: in
     if "opencode" in wanted:
         found.extend(_scan_opencode_sessions(repo_dir, limit=limit))
     if "agy" in wanted:
-        found.extend(_scan_agy_sessions(limit=min(limit, 10)))
+        found.extend(_scan_agy_sessions(repo_dir, limit=min(limit, 40)))
 
     # Overlay any unified titles from ~/.xingyu/relay-sessions.json
     with _REGISTRY_LOCK:

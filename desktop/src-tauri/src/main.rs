@@ -29,6 +29,12 @@ mod single_instance {
     extern "system" {
         fn CreateMutexW(attrs: *mut c_void, initial_owner: i32, name: *const u16) -> Handle;
         fn GetLastError() -> u32;
+        fn CreateEventW(attrs: *mut c_void, manual_reset: i32, initial_state: i32, name: *const u16) -> Handle;
+        fn OpenEventW(desired_access: u32, inherit_handle: i32, name: *const u16) -> Handle;
+        fn SetEvent(event: Handle) -> i32;
+        fn ResetEvent(event: Handle) -> i32;
+        fn WaitForSingleObject(handle: Handle, milliseconds: u32) -> u32;
+        fn CloseHandle(handle: Handle) -> i32;
     }
 
     #[link(name = "user32")]
@@ -38,9 +44,37 @@ mod single_instance {
         fn SetForegroundWindow(hwnd: Handle) -> i32;
     }
 
-    pub struct Guard(Handle);
+    pub struct Guard(#[allow(dead_code)] Handle);
     // The mutex handle is process-wide and only released when the process exits.
     unsafe impl Send for Guard {}
+
+    const QUIT_EVENT_NAME: &str = "Local\\XingyuNode.Quit.v1";
+
+    pub fn signal_quit() -> bool {
+        let name: Vec<u16> = QUIT_EVENT_NAME.encode_utf16().chain(std::iter::once(0)).collect();
+        unsafe {
+            let h = OpenEventW(0x0002, 0, name.as_ptr()); // EVENT_MODIFY_STATE
+            if h.is_null() {
+                return false;
+            }
+            let ok = SetEvent(h) != 0;
+            let _ = CloseHandle(h);
+            ok
+        }
+    }
+
+    pub fn wait_for_quit() {
+        let name: Vec<u16> = QUIT_EVENT_NAME.encode_utf16().chain(std::iter::once(0)).collect();
+        unsafe {
+            let h = CreateEventW(std::ptr::null_mut(), 1, 0, name.as_ptr());
+            if h.is_null() {
+                return;
+            }
+            let _ = ResetEvent(h);
+            let _ = WaitForSingleObject(h, 0xFFFF_FFFF);
+            let _ = CloseHandle(h);
+        }
+    }
 
     pub fn acquire() -> Option<Guard> {
         let name: Vec<u16> = "Local\\XingyuNode.SingleInstance.v1"
@@ -62,15 +96,18 @@ mod single_instance {
     }
 
     pub fn focus_existing() {
-        let title: Vec<u16> = "星屿节点 · Xingyu Node"
-            .encode_utf16()
-            .chain(std::iter::once(0))
-            .collect();
-        unsafe {
-            let hwnd = FindWindowW(std::ptr::null(), title.as_ptr());
-            if !hwnd.is_null() {
-                ShowWindow(hwnd, 5); // SW_SHOW
-                SetForegroundWindow(hwnd);
+        for title_str in ["星屿 · Xingyu", "星屿节点 · Xingyu Node"] {
+            let title: Vec<u16> = title_str
+                .encode_utf16()
+                .chain(std::iter::once(0))
+                .collect();
+            unsafe {
+                let hwnd = FindWindowW(std::ptr::null(), title.as_ptr());
+                if !hwnd.is_null() {
+                    ShowWindow(hwnd, 5); // SW_SHOW
+                    SetForegroundWindow(hwnd);
+                    return;
+                }
             }
         }
     }
@@ -87,6 +124,8 @@ struct Inner {
     logs: VecDeque<String>,
     last_error: Option<String>,
     clis: Option<Vec<CliDto>>,
+    local_models: serde_json::Value,
+    default_models: serde_json::Value,
     clis_at: Option<Instant>,
     probing: bool,
     autostart: Option<bool>,
@@ -130,6 +169,8 @@ struct StateDto {
     runner: String,
     engine_ready: bool,
     clis: Vec<CliDto>,
+    local_models: serde_json::Value,
+    default_models: serde_json::Value,
     uptime_secs: u64,
     relay_pid: Option<u32>,
 }
@@ -144,6 +185,10 @@ struct SessionAgentDto {
 struct SessionBriefDto {
     agent: String,
     id: String,
+    #[serde(default)]
+    cwd: String,
+    #[serde(default)]
+    storage_path: String,
     title: String,
     updated_at: String,
     #[serde(default)]
@@ -360,15 +405,23 @@ fn pick_python_in_root(root: &PathBuf) -> Option<PathBuf> {
     let rd = std::fs::read_dir(root).ok()?;
     for entry in rd.flatten() {
         let name = entry.file_name().to_string_lossy().to_string();
-        if !name.chars().next().map(|c| c.is_ascii_digit()).unwrap_or(false) {
+        let ver_part = name.strip_prefix("cpython-").unwrap_or(&name);
+        let ver_head = ver_part.split('-').next().unwrap_or("");
+        if !ver_head.chars().next().map(|c| c.is_ascii_digit()).unwrap_or(false) {
             continue; // 跳过 latest / 3.13 之类的别名目录
         }
         let cand = entry.path().join("python.exe");
         if cand.is_file() {
-            let ver: Vec<u32> = name
+            let ver: Vec<u32> = ver_head
                 .split('.')
                 .filter_map(|s| s.parse::<u32>().ok())
                 .collect();
+            // xingyu.py / xingyu_sessions.py require Python 3.10+ (union syntax, modern stdlib)
+            if ver.first().copied().unwrap_or(0) < 3
+                || (ver.first().copied() == Some(3) && ver.get(1).copied().unwrap_or(0) < 10)
+            {
+                continue;
+            }
             versions.push((ver, cand));
         }
     }
@@ -402,7 +455,14 @@ fn find_python() -> Option<PathBuf> {
                 );
             }
             if let Ok(l) = std::env::var("LOCALAPPDATA") {
-                roots.push(PathBuf::from(l).join("mise").join("installs").join("python"));
+                roots.push(PathBuf::from(&l).join("mise").join("installs").join("python"));
+                roots.push(PathBuf::from(&l).join("uv").join("python"));
+            }
+            if let Ok(a) = std::env::var("APPDATA") {
+                roots.push(PathBuf::from(a).join("uv").join("python"));
+            }
+            if let Ok(h) = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")) {
+                roots.push(PathBuf::from(h).join(".local").join("share").join("uv").join("python"));
             }
             // PATH 里的 mise shims 目录（…\data\shims）→ 推断同级 installs\python
             if let Some(paths) = std::env::var_os("PATH") {
@@ -557,6 +617,35 @@ fn studio_api(method: String, path: String, body: Option<serde_json::Value>) -> 
         return Err("服务地址为空".into());
     };
     let clean = path.trim();
+    if clean == "/__mcp" {
+        let mcp_url = cfg
+            .get("url")
+            .and_then(|v| v.as_str())
+            .unwrap_or("https://zhangwansen.click/mcp")
+            .trim()
+            .to_string();
+        let agent = ureq::AgentBuilder::new()
+            .timeout_connect(std::time::Duration::from_secs(6))
+            .timeout(std::time::Duration::from_secs(30))
+            .build();
+        let auth = format!("Bearer {pat}");
+        let req = agent.post(&mcp_url).set("Authorization", &auth).set("Accept", "application/json");
+        let res = match body {
+            Some(b) => req.send_json(b),
+            None => return Err("MCP 请求缺少 body".into()),
+        };
+        return match res {
+            Ok(resp) => {
+                let text = resp.into_string().map_err(|e| format!("读取响应失败：{e}"))?;
+                serde_json::from_str::<serde_json::Value>(&text).map_err(|e| format!("响应不是合法 JSON：{e}"))
+            }
+            Err(ureq::Error::Status(code, resp)) => {
+                let text = resp.into_string().unwrap_or_default();
+                Err(if text.trim().is_empty() { format!("MCP 返回错误（HTTP {code}）") } else { text })
+            }
+            Err(ureq::Error::Transport(t)) => Err(format!("无法连接 MCP：{t}")),
+        };
+    }
     if !clean.starts_with('/') || clean.contains("://") {
         return Err("非法的接口路径".into());
     }
@@ -707,11 +796,12 @@ fn open_studio_view(view: String) -> Result<String, String> {
 
 // ---------------------------------------------------------------- cli probe
 
-fn probe_clis() -> Vec<CliDto> {
+fn probe_clis() -> (Vec<CliDto>, serde_json::Value, serde_json::Value) {
+    let empty_obj = serde_json::json!({});
     let (py, args) = match resolve_script("agents") {
         Ok(v) => v,
         Err(e) => {
-            return vec![CliDto { name: "probe".into(), ok: false, note: e }];
+            return (vec![CliDto { name: "probe".into(), ok: false, note: e }], empty_obj.clone(), empty_obj);
         }
     };
     let mut cmd = Command::new(&py);
@@ -726,14 +816,16 @@ fn probe_clis() -> Vec<CliDto> {
     }
     let output = match cmd.output() {
         Ok(o) => o,
-        Err(e) => return vec![CliDto { name: "probe".into(), ok: false, note: format!("探测失败: {e}") }],
+        Err(e) => return (vec![CliDto { name: "probe".into(), ok: false, note: format!("探测失败: {e}") }], empty_obj.clone(), empty_obj),
     };
     let text = String::from_utf8_lossy(&output.stdout);
     let json_start = text.find('{').unwrap_or(0);
     let parsed: Option<serde_json::Value> = serde_json::from_str(&text[json_start..]).ok();
     let Some(v) = parsed else {
-        return vec![CliDto { name: "probe".into(), ok: false, note: "探测输出无法解析".into() }];
+        return (vec![CliDto { name: "probe".into(), ok: false, note: "探测输出无法解析".into() }], empty_obj.clone(), empty_obj);
     };
+    let local_models = v.get("local_models").cloned().unwrap_or_else(|| empty_obj.clone());
+    let default_models = v.get("default_models").cloned().unwrap_or_else(|| empty_obj.clone());
     let active: Vec<String> = v
         .get("active_agents")
         .and_then(|a| a.as_array())
@@ -779,7 +871,7 @@ fn probe_clis() -> Vec<CliDto> {
     if clis.is_empty() {
         clis.push(CliDto { name: "probe".into(), ok: false, note: "没有探测结果".into() });
     }
-    clis
+    (clis, local_models, default_models)
 }
 
 // ---------------------------------------------------------------- local sessions
@@ -1757,9 +1849,11 @@ fn get_state(state: State<'_, AppState>) -> StateDto {
     if need_probe {
         let arc = state.0.clone();
         std::thread::spawn(move || {
-            let clis = probe_clis();
+            let (clis, local_models, default_models) = probe_clis();
             if let Ok(mut inner) = arc.lock() {
                 inner.clis = Some(clis);
+                inner.local_models = local_models;
+                inner.default_models = default_models;
                 inner.clis_at = Some(Instant::now());
                 inner.probing = false;
             }
@@ -1799,6 +1893,8 @@ fn get_state(state: State<'_, AppState>) -> StateDto {
         runner,
         engine_ready,
         clis: inner.clis.clone().unwrap_or_default(),
+        local_models: inner.local_models.clone(),
+        default_models: inner.default_models.clone(),
         uptime_secs,
         relay_pid,
     }
@@ -1824,9 +1920,11 @@ fn restart_relay(state: State<'_, AppState>) -> Result<(), String> {
 
 #[tauri::command]
 fn refresh_clis(state: State<'_, AppState>) -> Vec<CliDto> {
-    let clis = probe_clis();
+    let (clis, local_models, default_models) = probe_clis();
     if let Ok(mut inner) = state.0.lock() {
         inner.clis = Some(clis.clone());
+        inner.local_models = local_models;
+        inner.default_models = default_models;
         inner.clis_at = Some(Instant::now());
         inner.probing = false;
     }
@@ -1980,6 +2078,12 @@ fn autostart_enabled() -> bool {
 // ---------------------------------------------------------------- app
 
 fn main() {
+    #[cfg(windows)]
+    if std::env::args().any(|a| a == "--quit") {
+        let _ = single_instance::signal_quit();
+        return;
+    }
+
     // Only one tray client may run per Windows session. A second launch brings
     // the existing window forward instead of stacking duplicate tray icons/relays.
     #[cfg(windows)]
@@ -1996,6 +2100,8 @@ fn main() {
         logs: VecDeque::new(),
         last_error: None,
         clis: None,
+        local_models: serde_json::json!({}),
+        default_models: serde_json::json!({}),
         clis_at: None,
         probing: false,
         autostart: None,
@@ -2031,6 +2137,18 @@ fn main() {
         .setup(move |app| {
             let handle = app.handle().clone();
             build_tray(&handle)?;
+            let _ = app.remove_tray_by_id("main");
+
+            #[cfg(windows)]
+            {
+                let handle_for_quit = app.handle().clone();
+                let st_for_quit = state_for_setup.clone();
+                std::thread::spawn(move || {
+                    single_instance::wait_for_quit();
+                    stop_relay_inner(&st_for_quit.0);
+                    handle_for_quit.exit(0);
+                });
+            }
 
             if let Some(w) = app.get_webview_window("main") {
                 if std::env::args().any(|a| a == "--minimized") {
@@ -2038,12 +2156,21 @@ fn main() {
                 }
             }
 
-            // 启动时：缓存开机自启状态 + 若有配置则自动拉起 relay（失败写入日志，不阻塞界面）
+            // 启动时：缓存开机自启状态 + 立即探测本机 CLI 与真实模型 + 自动拉起 relay
             let st = state_for_setup.clone();
             std::thread::spawn(move || {
                 let enabled = autostart_enabled();
                 if let Ok(mut inner) = st.0.lock() {
                     inner.autostart = Some(enabled);
+                    inner.probing = true;
+                }
+                let (clis, local_models, default_models) = probe_clis();
+                if let Ok(mut inner) = st.0.lock() {
+                    inner.clis = Some(clis);
+                    inner.local_models = local_models;
+                    inner.default_models = default_models;
+                    inner.clis_at = Some(Instant::now());
+                    inner.probing = false;
                 }
                 if let Err(e) = spawn_relay(&st) {
                     push_log(&st.0, format!("[node] 自动启动跳过：{e}"));

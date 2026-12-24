@@ -1059,7 +1059,7 @@
     getSessionDetail: (agent, id, cwd, beforeSeq, limit) =>
       useDemo()
         ? demo.getSessionDetail(agent, id, cwd, beforeSeq, limit)
-        : tauriInvoke("get_session_detail", { agent, id, cwd, beforeSeq: beforeSeq || null, limit: limit || 80 }),
+        : tauriInvoke("get_session_detail", { agent, id, cwd, beforeSeq: (beforeSeq !== undefined && beforeSeq !== null && beforeSeq !== "") ? beforeSeq : null, limit: limit || 80 }),
     resumeSession: (agent, id, cwd) => (useDemo() ? demo.resumeSession(agent, id, cwd) : tauriInvoke("resume_session", { agent, id, cwd })),
     deleteSession: (agent, id, cwd) => (useDemo() ? demo.deleteSession(agent, id, cwd) : tauriInvoke("delete_session", { agent, id, cwd })),
     getProjectGitDiff: (projectDir) => (useDemo() ? demo.getProjectGitDiff(projectDir) : tauriInvoke("get_project_git_diff", { projectDir })),

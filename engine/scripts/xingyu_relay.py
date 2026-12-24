@@ -1932,7 +1932,6 @@ def main() -> int:
                             res = mcp_call(args.url, args.pat, "room_read", {
                                 "room": room,
                                 "for_agent": agent,
-                                "kind": "dispatch",
                                 "only_open": True,
                                 "claim_for": agent,
                                 "node_id": node_id,

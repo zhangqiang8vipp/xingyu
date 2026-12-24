@@ -1,5 +1,9 @@
+import fs from "node:fs";
+import type { IncomingMessage, ServerResponse } from "node:http";
+import os from "node:os";
+import path from "node:path";
 import vinext from "vinext";
-import { defineConfig } from "vite";
+import { defineConfig, type ViteDevServer } from "vite";
 import hostingConfig from "./.openai/hosting.json" with { type: "json" };
 import { sites } from "./plugins/sites-vite-plugin.ts";
 
@@ -90,6 +94,66 @@ export default defineConfig(async ({ command, mode }) => {
             return "export default { initialize() {}, render: async () => ({ svg: '' }) };";
           }
           return null;
+        },
+      },
+      {
+        // Local dev convenience: auto-attach ~/.xingyu/config.json PAT into HttpOnly cookie
+        // on loopback requests so /studio opens directly into the real account.
+        name: "xingyu-local-node-session",
+        apply: "serve",
+        configureServer(server: ViteDevServer) {
+          if (appEnvironment !== "development") return;
+          const isLoopback = (addr: string | undefined) =>
+            addr === "127.0.0.1" || addr === "::1" || addr === "::ffff:127.0.0.1";
+          const readLocalPat = () => {
+            try {
+              const cfgPath = path.join(os.homedir(), ".xingyu", "config.json");
+              if (!fs.existsSync(cfgPath)) return "";
+              const cfg = JSON.parse(fs.readFileSync(cfgPath, "utf8")) as { pat?: unknown };
+              return typeof cfg?.pat === "string" ? cfg.pat.trim() : "";
+            } catch {
+              return "";
+            }
+          };
+          server.middlewares.use((req: IncomingMessage, res: ServerResponse, next: () => void) => {
+            if (!isLoopback(req.socket?.remoteAddress) || !req.url || req.method !== "GET") {
+              next();
+              return;
+            }
+            const parsed = new URL(req.url, "http://127.0.0.1");
+            const isLoginHook = parsed.pathname === "/__local_node_login";
+            const cookie = String(req.headers.cookie || "");
+            const hasSession = /(?:^|;\s*)xingyu_session=/.test(cookie);
+            const isRsc = Boolean(req.headers.rsc) || parsed.searchParams.has("_rsc");
+            const isAutoStudio =
+              parsed.pathname === "/studio" &&
+              !isRsc &&
+              parsed.searchParams.get("demo") !== "1" &&
+              !parsed.searchParams.has("mode") &&
+              !hasSession;
+            if (!isLoginHook && !isAutoStudio) {
+              next();
+              return;
+            }
+            const pat = readLocalPat();
+            if (!pat) {
+              next();
+              return;
+            }
+            const target = isLoginHook
+              ? "/studio?view=rooms"
+              : parsed.search
+                ? `${parsed.pathname}${parsed.search}`
+                : "/studio?view=rooms";
+            res.statusCode = 302;
+            res.setHeader(
+              "Set-Cookie",
+              `xingyu_session=${encodeURIComponent(pat)}; Path=/; HttpOnly; SameSite=Lax`,
+            );
+            res.setHeader("Cache-Control", "no-store");
+            res.setHeader("Location", target);
+            res.end();
+          });
         },
       },
       vinext(),

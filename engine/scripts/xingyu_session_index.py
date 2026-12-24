@@ -24,13 +24,13 @@ SCHEMA_VERSION = 1
 MAX_SESSIONS_PER_PROJECT = 20000
 MAX_BODY_CHARS = 4_000_000
 DEFAULT_PAGE_SIZE = 25
-MAX_PAGE_SIZE = 100
+MAX_PAGE_SIZE = 500
 SEARCH_MARK_START = "⟦"
 SEARCH_MARK_END = "⟧"
 # List/detail queries must never pull the multi-megabyte `body` column unless a
 # search fallback actually needs it; keeping this projection small is what makes
 # deep session lists fast once a project has tens of thousands of sessions.
-LIST_COLUMNS = "id, agent, sid, title, updated_at, snippet, message_count"
+LIST_COLUMNS = "id, agent, sid, cwd, storage_path, title, updated_at, snippet, message_count"
 
 
 def db_path() -> Path:
@@ -45,6 +45,9 @@ def _now_iso() -> str:
 
 
 def project_key(repo_dir: Path | str) -> str:
+    raw = str(repo_dir or "").strip()
+    if raw in ("", "*", "__all__"):
+        return "__all__"
     try:
         p = Path(repo_dir).resolve()
     except Exception:
@@ -248,9 +251,12 @@ def _delete_session(con: sqlite3.Connection, row: sqlite3.Row) -> None:
 
 
 def _brief_from_row(row: sqlite3.Row, snippet: str | None = None) -> dict:
+    keys = row.keys()
     return {
         "agent": str(row["agent"] or ""),
         "id": str(row["sid"] or ""),
+        "cwd": str(row["cwd"] or "") if "cwd" in keys else "",
+        "storage_path": str(row["storage_path"] or "") if "storage_path" in keys else "",
         "title": str(row["title"] or "(untitled)"),
         "updated_at": str(row["updated_at"] or ""),
         "snippet": snippet if snippet is not None else str(row["snippet"] or ""),
@@ -350,12 +356,16 @@ def sync_project(repo_dir: Path | str, force: bool = False) -> dict:
     """Incrementally index all native sessions for a project and return a compact summary."""
     import time
     key = project_key(repo_dir)
-    try:
-        rdir = Path(repo_dir).resolve()
-    except Exception:
-        rdir = Path(repo_dir)
-    if not rdir.is_dir():
-        return {"count": 0, "agents": [], "sessions": [], "indexed_at": "", "source": "sqlite-fts5"}
+    is_all = key == "__all__"
+    if is_all:
+        rdir = Path("*")
+    else:
+        try:
+            rdir = Path(repo_dir).resolve()
+        except Exception:
+            rdir = Path(repo_dir)
+        if not rdir.is_dir():
+            return {"count": 0, "agents": [], "sessions": [], "indexed_at": "", "source": "sqlite-fts5"}
     con = _connect()
     try:
         ts_key = f"project_sync_ts:{key}"
@@ -368,7 +378,8 @@ def sync_project(repo_dir: Path | str, force: bool = False) -> dict:
             if last and (time.time() - last) < 20:
                 return _summary(con, key)
         try:
-            items = xs.discover_sessions(rdir, agents=xs.SESSION_SCAN_AGENTS, limit=MAX_SESSIONS_PER_PROJECT)
+            scan_limit = 300 if is_all else MAX_SESSIONS_PER_PROJECT
+            items = xs.discover_sessions(rdir, agents=xs.SESSION_SCAN_AGENTS, limit=scan_limit)
         except Exception:
             items = []
         existing_rows = con.execute(
@@ -519,7 +530,7 @@ def _query_with_fts(con: sqlite3.Connection, project_dir: str, q: str, agent: st
     if cursor_pair:
         rows = con.execute(
             f"""
-            SELECT s.id, s.agent, s.sid, s.title, s.updated_at, s.snippet, s.message_count,
+            SELECT s.id, s.agent, s.sid, s.cwd, s.storage_path, s.title, s.updated_at, s.snippet, s.message_count,
                    snippet(sessions_fts, -1, '{SEARCH_MARK_START}', '{SEARCH_MARK_END}', '…', 18) AS hit
             {from_sql}
             WHERE {row_where}
@@ -531,7 +542,7 @@ def _query_with_fts(con: sqlite3.Connection, project_dir: str, q: str, agent: st
     else:
         rows = con.execute(
             f"""
-            SELECT s.id, s.agent, s.sid, s.title, s.updated_at, s.snippet, s.message_count,
+            SELECT s.id, s.agent, s.sid, s.cwd, s.storage_path, s.title, s.updated_at, s.snippet, s.message_count,
                    snippet(sessions_fts, -1, '{SEARCH_MARK_START}', '{SEARCH_MARK_END}', '…', 18) AS hit
             {from_sql}
             WHERE {where_sql}
@@ -547,9 +558,9 @@ def _query_with_like(con: sqlite3.Connection, project_dir: str, q: str, agent: s
     lq = q.lower()
     where = [
         "project_dir = ?",
-        "(instr(lower(title), ?) > 0 OR instr(lower(snippet), ?) > 0 OR instr(lower(body), ?) > 0)",
+        "(instr(lower(sid), ?) > 0 OR instr(lower(title), ?) > 0 OR instr(lower(snippet), ?) > 0 OR instr(lower(body), ?) > 0)",
     ]
-    params: list = [project_dir, lq, lq, lq]
+    params: list = [project_dir, lq, lq, lq, lq]
     if agent:
         where.append("agent = ?")
         params.append(agent)
@@ -587,7 +598,15 @@ def query_sessions(
     """
     key = project_key(project_dir)
     if refresh:
-        sync_project(project_dir)
+        sync_project(project_dir, force=True)
+    else:
+        _c0 = _connect()
+        try:
+            _has_meta = _c0.execute("SELECT 1 FROM index_meta WHERE key=?", (f"project:{key}",)).fetchone() is not None
+        finally:
+            _c0.close()
+        if not _has_meta:
+            sync_project(project_dir, force=True)
     try:
         page = max(1, int(page))
     except Exception:
@@ -611,6 +630,9 @@ def query_sessions(
             try:
                 total, raw_rows = _query_with_fts(con, key, q, agent, page_size, offset, cursor_pair)
                 used_fts = True
+                if total == 0:
+                    total, raw_rows = _query_with_like(con, key, q, agent, page_size, offset, cursor_pair)
+                    used_fts = False
             except sqlite3.Error:
                 total, raw_rows = _query_with_like(con, key, q, agent, page_size, offset, cursor_pair)
         elif q:
@@ -696,6 +718,11 @@ def get_indexed_detail(
             "SELECT * FROM sessions WHERE agent=? AND sid=? AND project_dir=?",
             (a, sid, key),
         ).fetchone()
+        if not row:
+            row = con.execute(
+                "SELECT * FROM sessions WHERE agent=? AND sid=? ORDER BY updated_at DESC, id DESC LIMIT 1",
+                (a, sid),
+            ).fetchone()
         if not row:
             return None
         if not str(row["storage_path"] or "") and not str(row["source_updated_at"] or ""):

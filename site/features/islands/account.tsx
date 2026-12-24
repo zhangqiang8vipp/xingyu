@@ -104,7 +104,7 @@ export default function Account({ language, initial, unavailable }: { language: 
           {forgot && <button disabled={busy} type="button" onClick={() => show("reset-password")}>{t("已有重置码", "I have a code")}</button>}
         </div>
         <a className="ac-demo" href="/studio?demo=1" data-route-transition="none"><Icon name="compass" size={17} />
-          {t("进入本地工作台", "Open local workspace")}<Icon name="external" size={15} /></a>
+          {t("预览示例数据（Demo）", "Try demo preview")}<Icon name="external" size={15} /></a>
       </div>
     </main>
   </div>;

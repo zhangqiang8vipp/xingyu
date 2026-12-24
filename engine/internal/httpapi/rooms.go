@@ -352,32 +352,74 @@ func (r *Router) roomList(w http.ResponseWriter, req *http.Request, pc *domain.P
 		return
 	}
 	type roomSummary struct {
-		Room      string `json:"room"`
-		LastAt    string `json:"last_at"`
-		Messages  int    `json:"messages"`
-		NextAfter string `json:"-"`
+		Room         string   `json:"room"`
+		LastAt       string   `json:"last_at"`
+		Messages     int      `json:"messages"`
+		LastMessage  string   `json:"last_message,omitempty"`
+		LastFrom     string   `json:"last_from,omitempty"`
+		Participants []string `json:"participants,omitempty"`
+		NextAfter    string   `json:"-"`
 	}
 	items := make([]roomSummary, 0)
 	hasMore := false
 	nextCursor := ""
+	orderSQL := "ORDER BY MAX(m.created_at) DESC, m.room ASC"
+	if cursor != "" {
+		orderSQL = "ORDER BY m.room ASC"
+	}
 	err = r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
-		rows, err := tx.Query(req.Context(), `
-			SELECT room, MAX(created_at)::text, COUNT(*)::int
-			FROM agent_room_messages
-			WHERE tenant_id = $1 AND ($2 = '' OR room > $2)
-			GROUP BY room
-			ORDER BY room ASC
+		rows, err := tx.Query(req.Context(), fmt.Sprintf(`
+			SELECT m.room, MAX(m.created_at), COUNT(*)::int,
+			       COALESCE((
+			           SELECT lm.body FROM agent_room_messages lm
+			           WHERE lm.tenant_id = $1 AND lm.room = m.room
+			             AND COALESCE((lm.metadata->>'compacted')::boolean, FALSE) = FALSE
+			             AND COALESCE((lm.metadata->>'retracted')::boolean, FALSE) = FALSE
+			           ORDER BY lm.created_at DESC, lm.id DESC LIMIT 1
+			       ), ''),
+			       COALESCE((
+			           SELECT lm.from_agent FROM agent_room_messages lm
+			           WHERE lm.tenant_id = $1 AND lm.room = m.room
+			             AND COALESCE((lm.metadata->>'compacted')::boolean, FALSE) = FALSE
+			             AND COALESCE((lm.metadata->>'retracted')::boolean, FALSE) = FALSE
+			           ORDER BY lm.created_at DESC, lm.id DESC LIMIT 1
+			       ), ''),
+			       COALESCE((
+			           SELECT ARRAY(
+			               SELECT DISTINCT p FROM (
+			                   SELECT NULLIF(TRIM(pm.from_agent), '') AS p
+			                   FROM agent_room_messages pm
+			                   WHERE pm.tenant_id = $1 AND pm.room = m.room
+			                     AND COALESCE((pm.metadata->>'retracted')::boolean, FALSE) = FALSE
+			                   UNION
+			                   SELECT NULLIF(TRIM(LEADING '@' FROM TRIM(ta)), '') AS p
+			                   FROM agent_room_messages pm, unnest(pm.to_agents) ta
+			                   WHERE pm.tenant_id = $1 AND pm.room = m.room
+			                     AND COALESCE((pm.metadata->>'retracted')::boolean, FALSE) = FALSE
+			               ) sub
+			               WHERE p IS NOT NULL
+			                 AND LOWER(p) NOT IN ('human', 'system', 'orchestrator', 'xingyu-compactor', 'xingyu-engine', 'agent')
+			               ORDER BY p ASC
+			               LIMIT 32
+			           )
+			       ), ARRAY[]::text[])
+			FROM agent_room_messages m
+			WHERE m.tenant_id = $1 AND ($2 = '' OR m.room > $2)
+			GROUP BY m.room
+			%s
 			LIMIT $3
-		`, pc.TenantID, cursor, limit+1)
+		`, orderSQL), pc.TenantID, cursor, limit+1)
 		if err != nil {
 			return err
 		}
 		defer rows.Close()
 		for rows.Next() {
 			var item roomSummary
-			if err := rows.Scan(&item.Room, &item.LastAt, &item.Messages); err != nil {
+			var lastAt time.Time
+			if err := rows.Scan(&item.Room, &lastAt, &item.Messages, &item.LastMessage, &item.LastFrom, &item.Participants); err != nil {
 				return err
 			}
+			item.LastAt = lastAt.UTC().Format(time.RFC3339Nano)
 			items = append(items, item)
 		}
 		if err := rows.Err(); err != nil {

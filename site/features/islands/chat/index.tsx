@@ -31,6 +31,7 @@ import {
   listConversationTasks,
   listMessages,
   markRead,
+  parseTimeMs,
   postMessage,
   recipientList,
   removeMember,
@@ -226,13 +227,24 @@ function escapeMentionPattern(value: string) {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
+function sortMessagesChronologically(list: ChatMessage[]): ChatMessage[] {
+  const byId = new Map<string, ChatMessage>();
+  for (const m of list) byId.set(m.id, m);
+  return [...byId.values()].sort((a, b) => {
+    const ta = parseTimeMs(a.at);
+    const tb = parseTimeMs(b.at);
+    if (ta !== tb) return ta - tb;
+    return String(a.id || "").localeCompare(String(b.id || ""));
+  });
+}
+
 function buildBodyMentionRegex(humanNames: string[] = []) {
   const names = [...new Set(humanNames.map(n => n.trim()).filter(Boolean))]
     .sort((a, b) => b.length - a.length)
     .map(escapeMentionPattern);
   const nameAlternatives = names.length ? "|" + names.join("|") : "";
   return new RegExp(
-    "(?<![\\p{L}\\p{N}])@(?:[A-Za-z0-9_.-]+|全体成员|所有人|all" + nameAlternatives + ")(?![\\p{L}\\p{N}])",
+    "(?<![A-Za-z0-9._\\-@])@(?:[A-Za-z0-9][A-Za-z0-9_.-]*|全体成员|所有人|all" + nameAlternatives + ")",
     "giu",
   );
 }
@@ -1039,19 +1051,10 @@ export default function AgentChat({ demo, locale }: StudioProps) {
     try {
       const page = await listMessages(id, { limit: 60 });
       if (activeIdRef.current !== id) return;
-      const fresh = [...page.data].reverse();
+      const fresh = sortMessagesChronologically(page.data);
       if (cached) {
         // Refresh the newest page in place without dropping older pages already loaded from cache.
-        setMessages(prev => {
-          const byId = new Map(prev.map(m => [m.id, m]));
-          const merged = prev.slice();
-          for (const m of fresh) {
-            const cur = byId.get(m.id);
-            if (cur) Object.assign(cur, m);
-            else { merged.push(m); byId.set(m.id, m); }
-          }
-          return merged;
-        });
+        setMessages(prev => sortMessagesChronologically([...prev, ...fresh]));
       } else {
         setMessages(fresh);
         setMsgHasMore(page.has_more);
@@ -1142,11 +1145,7 @@ export default function AgentChat({ demo, locale }: StudioProps) {
         hasMore = page.has_more;
         setMsgCursor(page.next_cursor);
       }
-      const prepend = (prev: ChatMessage[]) => {
-        const ids = new Set(prev.map(m => m.id));
-        const add = older.filter(m => !ids.has(m.id));
-        return add.length ? [...add, ...prev] : prev;
-      };
+      const prepend = (prev: ChatMessage[]) => sortMessagesChronologically([...older, ...prev]);
       if (demo) demoMore.current[activeId] = prepend(demoMore.current[activeId] ?? []);
       setMessages(prepend);
       setMsgHasMore(hasMore);
@@ -1198,11 +1197,7 @@ export default function AgentChat({ demo, locale }: StudioProps) {
         ? await listMessages(id, { after: latest, limit: 100, ...mentionOpts })
         : await listMessages(id, { limit: 60, ...mentionOpts });
       if (activeIdRef.current !== id || page.data.length === 0) return;
-      setMessages(prev => {
-        const seen = new Set(prev.map(m => m.id));
-        const add = page.data.filter(m => !seen.has(m.id)).reverse();
-        return add.length ? [...prev, ...add] : prev;
-      });
+      setMessages(prev => sortMessagesChronologically([...prev, ...page.data]));
       const newest = page.data[0]?.id;
       if (newest) markRead(id, newest).catch(() => {});
       if (stickBottomRef.current) scrollToBottom();
@@ -1224,7 +1219,7 @@ export default function AgentChat({ demo, locale }: StudioProps) {
     });
     es.onmessage = (ev) => {
       try {
-        const parsed = JSON.parse(String(ev.data || "")) as { event?: string; data?: { conversation_id?: string } };
+        const parsed = JSON.parse(String(ev.data || "")) as { event?: string; data?: { conversation_id?: string; room?: string } };
         const name = parsed?.event || "";
         if (name !== "conversation.message" && name !== "conversation.task" && name !== "conversation.updated" && name !== "conversation.deleted" && name !== "war_room.message" && name !== "war_room.people") return;
         if (name === "conversation.deleted") {
@@ -1242,7 +1237,9 @@ export default function AgentChat({ demo, locale }: StudioProps) {
         if (name === "conversation.updated") return;
         const id = activeIdRef.current;
         if (!id) return;
-        if (!parsed.data?.conversation_id || parsed.data.conversation_id === id) void syncLatest(id);
+        const matchConv = parsed.data?.conversation_id && parsed.data.conversation_id === id;
+        const matchRoom = parsed.data?.room && id === "room:" + parsed.data.room;
+        if (matchConv || matchRoom || (!parsed.data?.conversation_id && !parsed.data?.room)) void syncLatest(id);
       } catch {
         /* ignore malformed events */
       }
@@ -1324,13 +1321,17 @@ export default function AgentChat({ demo, locale }: StudioProps) {
       if (demo) {
         const nextStatus = action === "claim" ? "claimed" : action === "complete" ? "done" : "open";
         setMessages(prev => prev.map(m => (m.id === messageId ? { ...m, status: nextStatus } : m)));
+        if (action === "claim" && taskFilter === "open") setTaskFilter("");
       } else {
         const updated = await taskAction(activeId, messageId, action);
-        setMessages(prev => prev.map(m => (m.id === messageId ? updated : m)));
+        setMessages(prev => prev.map(m => (m.id === messageId ? { ...m, status: updated.status || m.status } : m)));
+        const switchToAll = action === "claim" && taskFilter === "open";
+        if (switchToAll) setTaskFilter("");
         setTasks(prev => prev.flatMap(m => {
           if (m.id !== messageId) return [m];
           const nextStatus = String(updated.status || "open");
-          return taskFilter && taskFilter !== nextStatus ? [] : [updated];
+          const merged = { ...m, status: nextStatus };
+          return (!switchToAll && taskFilter && taskFilter !== nextStatus) ? [] : [merged];
         }));
         void refreshConversations();
       }
@@ -2272,8 +2273,19 @@ export default function AgentChat({ demo, locale }: StudioProps) {
     const retracted = m.retracted === true;
     const rec = recipientList(m);
     const kindText = msgKindLabel(m.kind, t);
-    const isTaskCard = !retracted && (m.kind === "dispatch" || m.kind === "handoff" || m.kind === "question" || m.kind === "result");
-    const taskStatus = (m.status || "open").toLowerCase();
+    const msgKindLower = String(m.kind || "").toLowerCase();
+    const isTaskCard = !retracted && (msgKindLower === "dispatch" || msgKindLower === "handoff");
+    const isReceiptReport = !retracted && !isTaskCard && ["status", "result", "decision", "review"].includes(msgKindLower) && rec.length > 0;
+    const receiptReplier = isReceiptReport
+      ? messages.find(r => !r.retracted && r.id !== m.id && r.reply_to_id === m.id)?.from_agent
+      : undefined;
+    const receiptLabel = (msgKindLower === "decision" || msgKindLower === "review")
+      ? t("已审阅汇报", "Reviewed")
+      : t("已汇报送达", "Delivered");
+    const receiptMeta = `${t("同步给", "Sent to")} @${rec.join(" @")}${receiptReplier ? ` · @${receiptReplier} ${t("已确认", "acknowledged")}` : ""}`;
+    const rawStatus = (m.status || "open").toLowerCase();
+    const hasReplyClose = isTaskCard && rawStatus !== "done" && messages.some(r => !r.retracted && r.reply_to_id === m.id && ["result", "review", "decision", "handoff", "status"].includes(String(r.kind || "").toLowerCase()));
+    const taskStatus = (rawStatus === "done" || hasReplyClose) ? "done" : rawStatus === "claimed" ? "claimed" : "open";
     const statusText = taskStatus === "done" ? t("已完成", "Done") : taskStatus === "claimed" ? t("处理中", "Claimed") : t("待认领", "Open");
     const prev = messages[idx - 1];
     const showDay = !prev || new Date(prev.at).toDateString() !== new Date(m.at).toDateString();
@@ -2355,6 +2367,10 @@ export default function AgentChat({ demo, locale }: StudioProps) {
               {taskStatus !== "done" && <button disabled={Boolean(taskBusy)} onClick={() => void runTask(m.id, "complete")}>{t("完成", "Complete")}</button>}
               {taskStatus !== "open" && <button disabled={Boolean(taskBusy)} onClick={() => void runTask(m.id, "retry")}>{t("重试", "Retry")}</button>}
             </div>}
+          </div>}
+          {isReceiptReport && <div className="xm-task-foot is-done">
+            <span className="xm-task-status">{receiptLabel}</span>
+            <span className="xm-route">{receiptMeta}</span>
           </div>}
         </div>
       </div>

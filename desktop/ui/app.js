@@ -24,6 +24,10 @@
     convHasMore: false,
     spaces: [],
     allDocs: [],
+    localSessions: [],
+    localSessionAgents: [],
+    localSessionTotal: 0,
+    localCliMap: new Map(),
 
     setTheme(next) {
       App.theme = next === "dark" ? "dark" : "light";
@@ -96,9 +100,113 @@
       }
     },
 
+    mergeLocalClisIntoDir() {
+      if (!Bridge.isDesktop() || Bridge.isDemoMode()) return;
+      const st = App.localState || {};
+      const clis = Array.isArray(st.clis) ? st.clis : [];
+      App.localCliMap = new Map();
+      clis.forEach((cli) => {
+        const raw = String(cli.name || "").trim().toLowerCase();
+        if (!raw || raw === "probe") return;
+        const entry = { ok: Boolean(cli.ok), note: cli.note || "" };
+        App.localCliMap.set(raw, entry);
+        if (raw === "claude-zh") App.localCliMap.set("claude-us", entry);
+        if (raw === "claude-us") App.localCliMap.set("claude-zh", entry);
+      });
+      if (!clis.length) return;
+      if (!App.dir) App.dir = { organizations: [], humans: [], agents: [], relays: [] };
+      if (!Array.isArray(App.dir.agents)) App.dir.agents = [];
+      const myId = (App.me && (App.me.user_id || App.me.ActorID || App.me.id)) || "";
+      const myName = (App.me && (App.me.display_name || App.me.email)) || "我";
+      const nodeId = st.node_id || "本机";
+      const localModels = (st.local_models && typeof st.local_models === "object") ? st.local_models : {};
+      const byHandle = new Map(App.dir.agents.map((a) => [String(a.handle || "").toLowerCase(), a]));
+      clis.forEach((cli) => {
+        const raw = String(cli.name || "").trim();
+        if (!raw || raw === "probe") return;
+        const h = raw.toLowerCase();
+        const alt = h === "claude-zh" ? "claude-us" : h;
+        const existing = byHandle.get(h) || byHandle.get(alt);
+        const models = localModels[h] || localModels[alt] || (h === "claude-zh" ? (localModels.claude || []) : []);
+        if (existing) {
+          existing.local_installed = Boolean(cli.ok);
+          existing.local_probed_missing = !cli.ok;
+          existing.local_note = cli.note || "";
+          if (h === "claude-zh") {
+            existing.display_name = "claude-zh";
+            existing.local_handle = "claude-zh";
+            existing.dispatch_handle = existing.handle;
+          }
+          if (cli.ok) {
+            existing.online = true;
+            const nodes = Array.isArray(existing.nodes) ? existing.nodes : [];
+            if (!nodes.includes(nodeId)) existing.nodes = [nodeId, ...nodes];
+            if (models.length) {
+              existing.capabilities = { ...(existing.capabilities || {}), models };
+            }
+          }
+        } else if (cli.ok) {
+          const created = {
+            id: `local-${h}`,
+            handle: h,
+            display_name: raw,
+            local_handle: h,
+            runtime_kind: "cli",
+            visibility: "private",
+            status: "active",
+            scope: "mine",
+            owner_principal_id: myId,
+            owner_name: myName,
+            online: true,
+            local_installed: true,
+            local_probed_missing: false,
+            local_note: cli.note || "ready",
+            nodes: [nodeId],
+            rooms: (st.projects || []).map((p) => p.room).filter(Boolean),
+            capabilities: { models },
+            source: "local-cli",
+          };
+          App.dir.agents.push(created);
+          byHandle.set(h, created);
+        }
+      });
+      // Mark any cloud-known agent whose handle matches a missing local CLI
+      App.dir.agents.forEach((a) => {
+        const ak = String(a.handle || "").toLowerCase();
+        const cli = App.localCliMap.get(ak);
+        if (cli && !cli.ok) {
+          a.local_installed = false;
+          a.local_probed_missing = true;
+        }
+      });
+    },
+
+    async refreshAllLocalSessions(query = "", refresh = false) {
+      try {
+        const res = await Bridge.listProjectSessions("*", query, "", 1, 300, refresh);
+        if (!query) {
+          App.localSessions = Array.isArray(res.sessions) ? res.sessions : [];
+          App.localSessionAgents = Array.isArray(res.agents) ? res.agents : [];
+          App.localSessionTotal = Number(res.total || App.localSessions.length);
+        }
+        return res;
+      } catch {
+        return { sessions: [], agents: [], total: 0 };
+      }
+    },
+
     async refreshNative() {
       try {
-        App.localState = await Bridge.getState();
+        let st = await Bridge.getState();
+        if (Bridge.isDesktop() && !Bridge.isDemoMode() && (!Array.isArray(st.clis) || !st.clis.length)) {
+          await Bridge.refreshClis().catch(() => null);
+          st = await Bridge.getState();
+        }
+        App.localState = st;
+        if (root.XYIcons && typeof root.XYIcons.setRealModels === "function") {
+          root.XYIcons.setRealModels(st.local_models, st.default_models, Bridge.isDesktop() && !Bridge.isDemoMode());
+        }
+        App.mergeLocalClisIntoDir();
         App.updateFooter();
         if (App.localState.has_pat || Bridge.isDemoMode()) {
           App.account = await Bridge.fetchAccount(false).catch(() => App.account);
@@ -157,13 +265,98 @@
     async refreshConversations(append = false) {
       try {
         const cursorQ = append && App.convNextCursor ? `&cursor=${encodeURIComponent(App.convNextCursor)}` : "";
-        const res = await Bridge.api("GET", `/conversations?limit=80${cursorQ}`);
+        const parseMs = root.XYIcons.parseTimeMs || ((v) => Date.parse(v || "") || 0);
+        const [res, roomsRes, actRes] = await Promise.all([
+          Bridge.api("GET", `/conversations?limit=80${cursorQ}`),
+          !append && !Bridge.isDemoMode()
+            ? Bridge.api("GET", "/war-room/rooms").catch(() => ({ rooms: [] }))
+            : Promise.resolve({ rooms: [] }),
+          !append && !Bridge.isDemoMode()
+            ? Bridge.api("GET", "/war-room/activity?limit=100").catch(() => ({ messages: [] }))
+            : Promise.resolve({ messages: [] }),
+        ]);
         const incoming = res.data || [];
         if (append) {
           const seen = new Set(App.conversations.map((c) => c.id));
           incoming.forEach((c) => { if (!seen.has(c.id)) App.conversations.push(c); });
         } else {
-          App.conversations = incoming;
+          const existingRooms = new Set(incoming.map((c) => String(c.room || "").toLowerCase()).filter(Boolean));
+          const allAgents = (App.dir && Array.isArray(App.dir.agents)) ? App.dir.agents : [];
+          const byAg = new Map(allAgents.map((a) => [String(a.handle || "").toLowerCase(), a]));
+          const myId = (App.me && (App.me.user_id || App.me.ActorID || App.me.id)) || "";
+          const myName = (App.me && (App.me.display_name || App.me.email)) || "我";
+          const pseudo = new Set(["human", "system", "orchestrator", "xingyu-compactor", "xingyu-engine", "agent", ""]);
+          const roomStats = new Map();
+          const ensureStat = (rk) => {
+            const lk = String(rk || "").toLowerCase();
+            if (!roomStats.has(lk)) roomStats.set(lk, { participants: new Set(), lastMsg: "", lastFrom: "", lastAt: "", lastMs: 0 });
+            return roomStats.get(lk);
+          };
+          ((actRes && actRes.messages) || []).forEach((m) => {
+            const rk = String(m.room || "").trim();
+            if (!rk || m.retracted) return;
+            const st = ensureStat(rk);
+            const fromA = String(m.from_agent || "").trim().replace(/^@/, "");
+            if (fromA && !pseudo.has(fromA.toLowerCase())) st.participants.add(fromA);
+            const tos = Array.isArray(m.to_agents) ? m.to_agents : (m.to_agent ? String(m.to_agent).split(",") : []);
+            tos.forEach((raw) => {
+              const t = String(raw || "").trim().replace(/^@/, "");
+              if (t && !pseudo.has(t.toLowerCase())) st.participants.add(t);
+            });
+            const ms = parseMs(m.at);
+            if (ms >= st.lastMs) {
+              st.lastMs = ms;
+              st.lastAt = m.at || "";
+              st.lastFrom = fromA;
+              st.lastMsg = String(m.body || "").replace(/\s+/g, " ").trim().slice(0, 120);
+            }
+          });
+          const roomConvs = ((roomsRes && roomsRes.rooms) || [])
+            .filter((r) => r.room && !existingRooms.has(String(r.room).toLowerCase()))
+            .map((r) => {
+              const rk = r.room;
+              const stat = ensureStat(rk);
+              if (Array.isArray(r.participants)) {
+                r.participants.forEach((p) => {
+                  const clean = String(p || "").trim().replace(/^@/, "");
+                  if (clean && !pseudo.has(clean.toLowerCase())) stat.participants.add(clean);
+                });
+              }
+              const realParticipants = [...stat.participants];
+              const ts = r.last_at || stat.lastAt || new Date().toISOString();
+              const members = [];
+              if (myId) members.push({ member_type: "human", member_id: myId, role: "owner", display_name: myName });
+              realParticipants.forEach((h) => {
+                const prof = byAg.get(h.toLowerCase());
+                members.push({
+                  member_type: "agent",
+                  member_id: h,
+                  role: "member",
+                  display_name: (prof && prof.display_name) || h,
+                  handle: h,
+                });
+              });
+              const lastMsg = String(r.last_message || stat.lastMsg || "").replace(/\s+/g, " ").trim().slice(0, 120);
+              const lastFrom = r.last_from || stat.lastFrom || "";
+              return {
+                id: "room:" + rk,
+                kind: "room",
+                room: rk,
+                title: rk,
+                created_at: ts,
+                updated_at: ts,
+                last_at: ts,
+                last_from: lastFrom,
+                last_message: lastMsg || `${r.messages ?? 0} 条工作室协作消息`,
+                unread: 0,
+                my_role: "owner",
+                my_member_id: myId,
+                members,
+              };
+            });
+          App.conversations = [...incoming, ...roomConvs].sort((a, b) =>
+            parseMs(b.last_at || b.updated_at) - parseMs(a.last_at || a.updated_at),
+          );
         }
         App.convNextCursor = res.next_cursor || "";
         App.convHasMore = Boolean(res.has_more && App.convNextCursor);
@@ -194,7 +387,9 @@
       }
       try {
         App.me = await Bridge.api("GET", "/me").catch(() => null);
-        await Promise.all([App.refreshDirectory(), App.refreshConversations(), App.refreshKnowledge()]);
+        await App.refreshDirectory();
+        App.mergeLocalClisIntoDir();
+        await Promise.all([App.refreshConversations(), App.refreshKnowledge(), App.refreshAllLocalSessions("", false)]);
         App.updateFooter();
         root.XYChat.renderConvList();
         if (!App.activeConvId && App.conversations.length) {
@@ -204,6 +399,15 @@
           root.XYChat.renderMessages(false);
         }
         Bridge.startSSE((payload) => root.XYChat.handleSSE(payload));
+        window.setTimeout(async () => {
+          await App.refreshNative();
+          root.XYChat.renderConvList();
+        }, 1800);
+        if (!App._nativePollTimer) {
+          App._nativePollTimer = window.setInterval(() => {
+            if (!document.hidden) void App.refreshNative();
+          }, 15000);
+        }
       } catch (err) {
         App.toast("连接失败：" + err.message);
       }

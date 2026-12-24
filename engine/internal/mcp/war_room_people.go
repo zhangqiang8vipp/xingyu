@@ -409,8 +409,9 @@ func (s *Server) InviteRoomMember(ctx context.Context, pc *domain.PrincipalConte
 	return result, nil
 }
 
-// ClaimRoomMessage lets a human assignee claim an open dispatch/handoff aimed at them.
-func (s *Server) ClaimRoomMessage(ctx context.Context, pc *domain.PrincipalContext, messageID string) (map[string]any, error) {
+// TransitionRoomTask transitions a War Room task message (dispatch/handoff/question)
+// across claim / complete / retry with row-level locking and SSE fan-out.
+func (s *Server) TransitionRoomTask(ctx context.Context, pc *domain.PrincipalContext, messageID, action string) (map[string]any, error) {
 	if s.appPool == nil {
 		return nil, domain.NewError(http.StatusServiceUnavailable, domain.ErrInternal, "db unavailable", nil)
 	}
@@ -421,19 +422,27 @@ func (s *Server) ClaimRoomMessage(ctx context.Context, pc *domain.PrincipalConte
 	if err != nil {
 		return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid message id", nil)
 	}
+	action = strings.ToLower(strings.TrimSpace(action))
+	if action != "claim" && action != "complete" && action != "retry" {
+		return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "unsupported task action", nil)
+	}
 	var out map[string]any
 	err = s.appPool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
-		var room, status, toAgent string
+		var room, kind, status, toAgent string
 		var assignee *uuid.UUID
+		var retracted bool
 		err := tx.QueryRow(ctx, `
-			SELECT room, status, to_agent, assignee_principal_id
+			SELECT room, kind, status, to_agent, assignee_principal_id, COALESCE((metadata->>'retracted')::boolean, FALSE)
 			FROM agent_room_messages WHERE id = $1 FOR UPDATE
-		`, id).Scan(&room, &status, &toAgent, &assignee)
+		`, id).Scan(&room, &kind, &status, &toAgent, &assignee, &retracted)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return domain.NewError(http.StatusNotFound, domain.ErrNotFound, "message not found", nil)
 		}
 		if err != nil {
 			return err
+		}
+		if retracted || (kind != "dispatch" && kind != "handoff" && kind != "question") {
+			return domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "message is not a task card", nil)
 		}
 		wsID, err := s.roomWorkspaceTx(ctx, tx, room)
 		if err != nil {
@@ -448,29 +457,77 @@ func (s *Server) ClaimRoomMessage(ctx context.Context, pc *domain.PrincipalConte
 				return domain.NewError(http.StatusForbidden, domain.ErrForbiddenACL, "not a member of this room's project", nil)
 			}
 		}
-		if assignee != nil && *assignee != pc.EffectiveUserID() {
+		if action == "claim" && assignee != nil && *assignee != pc.EffectiveUserID() {
 			return domain.NewError(http.StatusForbidden, domain.ErrForbiddenACL, "this task is assigned to another member", nil)
 		}
-		if status == "done" {
-			return domain.NewError(http.StatusConflict, domain.ErrConflict, "task is already closed", nil)
+		switch action {
+		case "claim":
+			if status == "done" {
+				return domain.NewError(http.StatusConflict, domain.ErrConflict, "task is already closed", nil)
+			}
+			if status == "claimed" {
+				return domain.NewError(http.StatusConflict, domain.ErrConflict, "task is already claimed", nil)
+			}
+		case "complete":
+			if status == "done" {
+				return domain.NewError(http.StatusConflict, domain.ErrConflict, "task is already closed", nil)
+			}
+		case "retry":
+			if status == "open" {
+				return domain.NewError(http.StatusConflict, domain.ErrConflict, "task is already open", nil)
+			}
 		}
 		var displayName string
 		_ = tx.QueryRow(ctx, `SELECT display_name FROM principals WHERE id = $1`, pc.EffectiveUserID()).Scan(&displayName)
-		if _, err := tx.Exec(ctx, `
-			UPDATE agent_room_messages
-			SET status = 'claimed',
-			    metadata = COALESCE(metadata, '{}'::jsonb) || jsonb_build_object(
-			      'claimed_by_human', $2::text,
-			      'claimed_by_name', $3::text,
-			      'claimed_at', NOW()::text
-			    ),
-			    updated_at = NOW()
-			WHERE id = $1
-		`, id, pc.EffectiveUserID().String(), displayName); err != nil {
+		if displayName == "" {
+			displayName = pc.EffectiveUserID().String()
+		}
+		nextStatus := "open"
+		switch action {
+		case "claim":
+			nextStatus = "claimed"
+			_, err = tx.Exec(ctx, `
+				UPDATE agent_room_messages
+				SET status = 'claimed',
+				    metadata = COALESCE(metadata, '{}'::jsonb) || jsonb_build_object(
+				      'claimed_by_human', $2::text,
+				      'claimed_by_name', $3::text,
+				      'claimed_at', NOW()::text
+				    ),
+				    updated_at = NOW()
+				WHERE id = $1
+			`, id, pc.EffectiveUserID().String(), displayName)
+		case "complete":
+			nextStatus = "done"
+			_, err = tx.Exec(ctx, `
+				UPDATE agent_room_messages
+				SET status = 'done',
+				    metadata = (COALESCE(metadata, '{}'::jsonb) - 'retry_at') || jsonb_build_object(
+				      'completed_by_human', $2::text,
+				      'completed_by_name', $3::text,
+				      'completed_at', NOW()::text
+				    ),
+				    updated_at = NOW()
+				WHERE id = $1
+			`, id, pc.EffectiveUserID().String(), displayName)
+		case "retry":
+			nextStatus = "open"
+			_, err = tx.Exec(ctx, `
+				UPDATE agent_room_messages
+				SET status = 'open',
+				    claimed_by_node = '',
+				    metadata = ((COALESCE(metadata, '{}'::jsonb) - 'claimed_by_human' - 'claimed_by_name' - 'claimed_at'
+				      - 'completed_by_human' - 'completed_by_name' - 'completed_at')
+				      || jsonb_build_object('retry_count', COALESCE((metadata->>'retry_count')::int, 0) + 1, 'retried_at', NOW()::text)),
+				    updated_at = NOW()
+				WHERE id = $1
+			`, id)
+		}
+		if err != nil {
 			return err
 		}
 		out = map[string]any{
-			"ok": true, "message_id": id, "room": room, "status": "claimed", "claimed_by": displayName,
+			"ok": true, "message_id": id, "room": room, "status": nextStatus, "action": action, "claimed_by": displayName,
 		}
 		return nil
 	})
@@ -478,7 +535,14 @@ func (s *Server) ClaimRoomMessage(ctx context.Context, pc *domain.PrincipalConte
 		return nil, err
 	}
 	if s.sse != nil {
-		s.sse.Broadcast(pc.TenantID, "war_room.message", map[string]any{"room": out["room"], "message_id": id, "status": "claimed"})
+		s.sse.Broadcast(pc.TenantID, "war_room.message", map[string]any{
+			"room": out["room"], "message_id": id, "status": out["status"], "action": action,
+		})
 	}
 	return out, nil
+}
+
+// ClaimRoomMessage lets a human assignee claim an open dispatch/handoff aimed at them.
+func (s *Server) ClaimRoomMessage(ctx context.Context, pc *domain.PrincipalContext, messageID string) (map[string]any, error) {
+	return s.TransitionRoomTask(ctx, pc, messageID, "claim")
 }

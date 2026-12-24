@@ -544,14 +544,14 @@ type conversationMemberRow struct {
 }
 
 type conversationRow struct {
-	ID        uuid.UUID `json:"id"`
-	Kind           string `json:"kind"`
-	Room           string `json:"room"`
-	ProjectID      string `json:"project_id,omitempty"`
-	OrganizationID string `json:"organization_id,omitempty"`
-	Title          string `json:"title"`
-	CreatedAt string    `json:"created_at"`
-	UpdatedAt string    `json:"updated_at"`
+	ID             uuid.UUID `json:"id"`
+	Kind           string    `json:"kind"`
+	Room           string    `json:"room"`
+	ProjectID      string    `json:"project_id,omitempty"`
+	OrganizationID string    `json:"organization_id,omitempty"`
+	Title          string    `json:"title"`
+	CreatedAt      string    `json:"created_at"`
+	UpdatedAt      string    `json:"updated_at"`
 	// UpdatedAtRaw keeps sub-second precision for keyset cursors (updated_at is RFC3339 text in JSON).
 	UpdatedAtRaw    time.Time               `json:"-"`
 	Members         []conversationMemberRow `json:"members"`
@@ -822,7 +822,7 @@ func (r *Router) loadConversations(req *http.Request, tx pgx.Tx, tenantID uuid.U
 		var createdAt, updatedAt time.Time
 		var pinnedAt *time.Time
 		if err := rows.Scan(&c.ID, &c.Kind, &c.Room, &c.ProjectID, &c.Title, &createdAt, &updatedAt,
-&c.LastBody, &c.LastFrom, &c.LastAt, &c.Unread, &c.AutoDigest, &c.Announcement, &c.Description, &c.AvatarURL, &c.Model, &c.OrganizationID, &c.MutedAll, &c.MutedAllUntil, &c.SlowModeSeconds,
+			&c.LastBody, &c.LastFrom, &c.LastAt, &c.Unread, &c.AutoDigest, &c.Announcement, &c.Description, &c.AvatarURL, &c.Model, &c.OrganizationID, &c.MutedAll, &c.MutedAllUntil, &c.SlowModeSeconds,
 			&c.PinnedMessageID, &c.PinnedBy, &c.PinnedAt, &c.PinnedBody, &c.PinnedFrom, &c.Archived, &c.MyRole, &c.MyMemberID,
 			&c.Pinned, &pinnedAt, &c.NotifyMuted); err != nil {
 			return nil, err
@@ -2491,8 +2491,8 @@ func (r *Router) postConversationMessage(w http.ResponseWriter, req *http.Reques
 		}
 		if replyTo != "" {
 			if rid, perr := uuid.Parse(replyTo); perr == nil {
-				if kind == "result" {
-					_, _ = tx.Exec(req.Context(), `UPDATE agent_room_messages SET status = 'done', updated_at = NOW() WHERE id = $1 AND conversation_id = $2`, rid, c.ID)
+				if kind == "result" || kind == "review" || kind == "decision" || kind == "handoff" {
+					_, _ = tx.Exec(req.Context(), `UPDATE agent_room_messages SET status = 'done', updated_at = NOW() WHERE id = $1 AND conversation_id = $2 AND kind IN ('dispatch', 'handoff', 'question') AND status IN ('open', 'claimed')`, rid, c.ID)
 				} else {
 					_, _ = tx.Exec(req.Context(), `UPDATE agent_room_messages SET status = 'done', updated_at = NOW() WHERE id = $1 AND conversation_id = $2 AND kind = 'question' AND status = 'open'`, rid, c.ID)
 				}

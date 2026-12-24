@@ -311,16 +311,37 @@
       if (tnSel) tnSel.onchange = async () => { await Bridge.api("POST", "/auth/switch-tenant", { tenant_id: tnSel.value }); await app.hydrateAll(); app.toast("已切换租户"); };
     } else if (state.prefTab === "cli") {
       const patsRes = await Bridge.api("GET", "/pats").catch(() => ({ pats: [] }));
-      const clis = st.clis || [];
-      const allBrands = ["claude", "codex", "gemini", "agy", "dsh", "qwen", "kimi", "grok", "opencode", "hermes", "openclaw", "agent"];
-      body.innerHTML = `<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px"><strong>12 项官方 CLI 集成状态</strong><button class="btn-xs" id="pfRefreshClis">${I.refresh} 重新探测</button></div>
-      <div class="cli-grid">${allBrands.map((b) => {
-        const hit = clis.find((c) => resolveCliBrand(c.name) === b);
-        const ok = Boolean(hit && hit.ok);
+      const clis = (Array.isArray(st.clis) ? st.clis : []).filter((c) => c && c.name && c.name !== "probe");
+      const baseClis = ["claude", "claude-zh", "codex", "gemini", "agy", "grok", "opencode", "dsh", "qwen", "kimi", "hermes", "openclaw"];
+      const seenKeys = new Set();
+      const rows = [];
+      const findCli = (key) => clis.find((c) => {
+        const cn = String(c.name || "").toLowerCase();
+        return cn === key || (key === "claude-zh" && cn === "claude-us");
+      });
+      baseClis.forEach((b) => {
+        const hit = findCli(b);
+        seenKeys.add(b);
+        if (b === "claude-zh") seenKeys.add("claude-us");
+        rows.push({ key: b, hit, ok: Boolean(hit && hit.ok) });
+      });
+      clis.forEach((c) => {
+        const cn = String(c.name || "").toLowerCase();
+        if (seenKeys.has(cn)) return;
+        seenKeys.add(cn);
+        rows.push({ key: cn, hit: c, ok: Boolean(c.ok) });
+      });
+      rows.sort((a, b) => Number(b.ok) - Number(a.ok));
+      const readyCount = rows.filter((r) => r.ok).length;
+      body.innerHTML = `<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px"><strong>官方与本机 CLI 智能体检测（已就绪 ${readyCount} / ${rows.length}）</strong><button class="btn-xs" id="pfRefreshClis">${I.refresh} 重新探测</button></div>
+      <div class="cli-grid">${rows.map(({ key: b, hit, ok }) => {
+        const brandKey = resolveCliBrand(b);
+        const label = (root.XYIcons.BRANDS[b] || root.XYIcons.BRANDS[brandKey] || {}).name || b;
+        const models = getModelsForBrand(b);
         return `<div class="cli-card">
-          <div style="display:flex;align-items:center;gap:8px">${bSvg(b, 18)}<strong style="font-size:0.8125rem">${esc((root.XYIcons.BRANDS[b] || {}).name || b)}</strong><span class="status-pill ${ok ? "ok" : ""}" style="margin-left:auto">${ok ? "就绪" : "未就绪"}</span></div>
+          <div style="display:flex;align-items:center;gap:8px">${bSvg(b, 18)}<strong style="font-size:0.8125rem">${esc(label)}</strong><span class="status-pill ${ok ? "ok" : ""}" style="margin-left:auto">${ok ? "就绪" : "未就绪"}</span></div>
           <div class="muted-note mono trunc">${esc(hit ? hit.note : "待探测 / 可选安装")}</div>
-          <div class="muted-note">默认模型：<span class="mono">${esc((getModelsForBrand(b)[0] || {}).id || "")}</span></div>
+          <div class="muted-note">默认模型：<span class="mono">${esc((models[0] || {}).id || "未配置")}</span>${models.length > 1 ? `（共 ${models.length} 个）` : ""}</div>
         </div>`;
       }).join("")}</div>
       <div class="pref-group" style="margin-top:16px">
@@ -426,6 +447,12 @@
     const q = String(query || "").toLowerCase().trim();
     const items = [];
     app.conversations.forEach((c) => items.push({ grp: "会话", title: c.title || c.room, sub: c.kind === "dm" ? "私聊" : "工作室", run: () => root.XYChat.selectConversation(c.id) }));
+    (app.localSessions || []).slice(0, 60).forEach((s) => items.push({
+      grp: `本地 · ${s.agent}`,
+      title: s.title || s.id,
+      sub: `${String(s.id || "").slice(0, 10)}${s.cwd ? " · " + s.cwd : ""}`,
+      run: () => root.XYChat.selectLocalCliSession(s.agent, s.id, s.cwd || ""),
+    }));
     ((app.contacts && app.contacts.friends) || []).forEach((f) => items.push({ grp: "好友", title: f.alias || f.display_name, sub: f.email || "", run: () => root.XYChat.startDirectHuman(f.contact_principal_id) }));
     ((app.dir && app.dir.agents) || []).forEach((a) => items.push({ grp: "智能体", title: `@${a.handle} · ${a.display_name}`, sub: a.owner_name || "", run: () => root.XYChat.startDirectAgent(a.handle) }));
     (app.allDocs || []).forEach((d) => items.push({ grp: "知识文库", title: d.title, sub: `v${d.version || 1}`, run: () => { app.switchView("knowledge"); root.XYDir.openDoc(d.id, d.space_id); } }));
