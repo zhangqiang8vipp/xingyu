@@ -263,7 +263,11 @@ func validateContactTags(tags []string) ([]string, error) {
 	return out, nil
 }
 
-func (r *Router) loadMergedAgentsAndRelays(ctx context.Context, tx pgx.Tx, pc *domain.PrincipalContext) ([]*agentProfileRow, []directoryRelayOverview, error) {
+// loadMergedAgentsAndRelays merges agent profiles and relay registrations into
+// one deduplicated list. limits caps each query with a probe row (LIMIT max+1);
+// a zero field keeps the stream unbounded. The returned truncated flags report
+// whether a probe row was dropped, so callers can surface partial results.
+func (r *Router) loadMergedAgentsAndRelays(ctx context.Context, tx pgx.Tx, pc *domain.PrincipalContext, limits agentLoadLimits) ([]*agentProfileRow, []directoryRelayOverview, bool, bool, error) {
 	myID := strings.ToLower(pc.EffectiveUserID().String())
 	byHandle := map[string]*agentProfileRow{}
 	order := make([]string, 0)
@@ -279,24 +283,33 @@ func (r *Router) loadMergedAgentsAndRelays(ctx context.Context, tx pgx.Tx, pc *d
 		order = append(order, key)
 		return row
 	}
-	q, err := tx.Query(ctx, `
+	profilesSQL := `
 		SELECT a.id, a.handle, a.display_name, a.avatar_url, a.runtime_kind, a.capabilities, a.visibility, a.status,
 		       COALESCE(a.owner_principal_id::text, ''), COALESCE(p.display_name, '')
 		FROM agent_profiles a
 		LEFT JOIN principals p ON p.id = a.owner_principal_id
 		WHERE a.tenant_id = $1 AND a.status = 'active'
 		  AND (a.visibility = 'workspace' OR a.owner_principal_id IS NULL OR LOWER(a.owner_principal_id::text) = $2)
-		ORDER BY a.display_name, a.handle
-	`, pc.TenantID, myID)
-	if err != nil {
-		return nil, nil, err
+		ORDER BY a.display_name, a.handle`
+	profileArgs := []any{pc.TenantID, myID}
+	if limits.profiles > 0 {
+		profilesSQL += "\n\t\tLIMIT $3"
+		profileArgs = append(profileArgs, limits.profiles+1)
 	}
+	q, err := tx.Query(ctx, profilesSQL, profileArgs...)
+	if err != nil {
+		return nil, nil, false, false, err
+	}
+	profileBudget := agentLoadBudget{max: limits.profiles}
 	for q.Next() {
+		if !profileBudget.accept() {
+			break
+		}
 		var a agentProfileRow
 		var caps []byte
 		if err := q.Scan(&a.ID, &a.Handle, &a.DisplayName, &a.AvatarURL, &a.RuntimeKind, &caps, &a.Visibility, &a.Status, &a.OwnerPrincipalID, &a.OwnerName); err != nil {
 			q.Close()
-			return nil, nil, err
+			return nil, nil, false, false, err
 		}
 		_ = json.Unmarshal(caps, &a.Capabilities)
 		a.Source = "profile"
@@ -309,25 +322,34 @@ func (r *Router) loadMergedAgentsAndRelays(ctx context.Context, tx pgx.Tx, pc *d
 	}
 	q.Close()
 	if err := q.Err(); err != nil {
-		return nil, nil, err
+		return nil, nil, false, false, err
 	}
 
-	nq, err := tx.Query(ctx, `
+	relaysSQL := `
 		SELECT node_id, agents, rooms, status, COALESCE(worktree_mode, FALSE), last_seen_at
 		FROM agent_relay_nodes
 		WHERE tenant_id = $1
-		ORDER BY last_seen_at DESC
-	`, pc.TenantID)
+		ORDER BY last_seen_at DESC`
+	relayArgs := []any{pc.TenantID}
+	if limits.relays > 0 {
+		relaysSQL += "\n\t\tLIMIT $2"
+		relayArgs = append(relayArgs, limits.relays+1)
+	}
+	nq, err := tx.Query(ctx, relaysSQL, relayArgs...)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, false, false, err
 	}
 	relays := make([]directoryRelayOverview, 0)
+	relayBudget := agentLoadBudget{max: limits.relays}
 	for nq.Next() {
+		if !relayBudget.accept() {
+			break
+		}
 		var n directoryRelayOverview
 		var seen time.Time
 		if err := nq.Scan(&n.NodeID, &n.Agents, &n.Rooms, &n.Status, &n.WorktreeMode, &seen); err != nil {
 			nq.Close()
-			return nil, nil, err
+			return nil, nil, false, false, err
 		}
 		n.Online = n.Status == "online" && time.Since(seen) < 5*time.Minute
 		n.LastSeenAt = seen.UTC().Format(time.RFC3339)
@@ -341,7 +363,7 @@ func (r *Router) loadMergedAgentsAndRelays(ctx context.Context, tx pgx.Tx, pc *d
 	}
 	nq.Close()
 	if err := nq.Err(); err != nil {
-		return nil, nil, err
+		return nil, nil, false, false, err
 	}
 
 	for _, n := range relays {
@@ -383,7 +405,7 @@ func (r *Router) loadMergedAgentsAndRelays(ctx context.Context, tx pgx.Tx, pc *d
 		}
 		return strings.ToLower(agents[i].DisplayName) < strings.ToLower(agents[j].DisplayName)
 	})
-	return agents, relays, nil
+	return agents, relays, profileBudget.truncated, relayBudget.truncated, nil
 }
 
 func toAgentSummary(a *agentProfileRow) contactAgentSummary {
@@ -401,16 +423,17 @@ func toAgentSummary(a *agentProfileRow) contactAgentSummary {
 	}
 }
 
-func (r *Router) loadHumanPresence(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID) (map[string]struct {
+// humanPresenceEntry is one row of agent_room_presence keyed by principal id.
+type humanPresenceEntry struct {
 	online bool
 	room   string
 	seenAt string
-}, error) {
-	out := map[string]struct {
-		online bool
-		room   string
-		seenAt string
-	}{}
+}
+
+// loadHumanPresence loads every presence row in the tenant. Callers that render
+// a bounded set of principals should prefer loadHumanPresenceFor.
+func (r *Router) loadHumanPresence(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID) (map[string]humanPresenceEntry, error) {
+	out := map[string]humanPresenceEntry{}
 	rows, err := tx.Query(ctx, `
 		SELECT principal_id::text, COALESCE(room, ''), status, last_seen_at
 		FROM agent_room_presence
@@ -429,11 +452,42 @@ func (r *Router) loadHumanPresence(ctx context.Context, tx pgx.Tx, tenantID uuid
 		if err := rows.Scan(&pid, &room, &status, &seen); err != nil {
 			return nil, err
 		}
-		out[strings.ToLower(pid)] = struct {
-			online bool
-			room   string
-			seenAt string
-		}{
+		out[strings.ToLower(pid)] = humanPresenceEntry{
+			online: status == "online" && time.Since(seen) < 5*time.Minute,
+			room:   room,
+			seenAt: seen.UTC().Format(time.RFC3339),
+		}
+	}
+	return out, rows.Err()
+}
+
+// loadHumanPresenceFor restricts the presence lookup to the principals the
+// caller is about to render (for example one human directory page), so the
+// query never scans the whole tenant. An empty id set skips the query.
+func (r *Router) loadHumanPresenceFor(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, principalIDs []uuid.UUID) (map[string]humanPresenceEntry, error) {
+	out := map[string]humanPresenceEntry{}
+	if len(principalIDs) == 0 {
+		return out, nil
+	}
+	rows, err := tx.Query(ctx, `
+		SELECT principal_id::text, COALESCE(room, ''), status, last_seen_at
+		FROM agent_room_presence
+		WHERE tenant_id = $1 AND principal_id = ANY($2::uuid[])
+	`, tenantID, principalIDs)
+	if err != nil {
+		if isUndefinedTableErr(err) {
+			return out, nil
+		}
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var pid, room, status string
+		var seen time.Time
+		if err := rows.Scan(&pid, &room, &status, &seen); err != nil {
+			return nil, err
+		}
+		out[strings.ToLower(pid)] = humanPresenceEntry{
 			online: status == "online" && time.Since(seen) < 5*time.Minute,
 			room:   room,
 			seenAt: seen.UTC().Format(time.RFC3339),
@@ -455,7 +509,7 @@ func (r *Router) listContacts(w http.ResponseWriter, req *http.Request, pc *doma
 	starred := 0
 
 	err := r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
-		agents, relays, err := r.loadMergedAgentsAndRelays(req.Context(), tx, pc)
+		agents, relays, _, _, err := r.loadMergedAgentsAndRelays(req.Context(), tx, pc, agentLoadLimits{})
 		if err != nil {
 			return err
 		}
@@ -937,15 +991,21 @@ func (r *Router) directoryOverview(w http.ResponseWriter, req *http.Request, pc 
 		return
 	}
 	dirHumans, humansHasMore, humansNextCursor := humanPage.humans, humanPage.hasMore, humanPage.nextCursor
+	humanIDs := make([]uuid.UUID, 0, len(dirHumans))
+	for _, dh := range dirHumans {
+		humanIDs = append(humanIDs, dh.ID)
+	}
 
 	orgs := make([]directoryOrgOverview, 0)
 	orgTreeTruncated := false
+	agentsTruncated := false
+	relaysTruncated := false
 	humans := make([]directoryHumanOverview, 0, len(dirHumans))
 	agentsOut := make([]*agentProfileRow, 0)
 	relaysOut := make([]directoryRelayOverview, 0)
 
 	err = r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
-		agentsOut, relaysOut, err = r.loadMergedAgentsAndRelays(req.Context(), tx, pc)
+		agentsOut, relaysOut, agentsTruncated, relaysTruncated, err = r.loadMergedAgentsAndRelays(req.Context(), tx, pc, directoryOverviewAgentLoadLimits)
 		if err != nil {
 			return err
 		}
@@ -956,12 +1016,14 @@ func (r *Router) directoryOverview(w http.ResponseWriter, req *http.Request, pc 
 				agentsByOwner[k] = append(agentsByOwner[k], toAgentSummary(a))
 			}
 		}
-		presence, err := r.loadHumanPresence(req.Context(), tx, pc.TenantID)
+		presence, err := r.loadHumanPresenceFor(req.Context(), tx, pc.TenantID, humanIDs)
 		if err != nil {
 			return err
 		}
 
 		// Load caller's contact annotations (graceful if migration 0027 hasn't been applied yet).
+		// Only annotations for the humans on this page are ever read, so the
+		// query is scoped to humanIDs instead of loading every contact row.
 		type cAnn struct {
 			id      string
 			status  string
@@ -969,22 +1031,25 @@ func (r *Router) directoryOverview(w http.ResponseWriter, req *http.Request, pc 
 			starred bool
 		}
 		contactMap := map[string]cAnn{}
-		cq, err := tx.Query(req.Context(), `
-			SELECT id::text, contact_principal_id::text, status, alias, starred
-			FROM user_contacts
-			WHERE tenant_id = $1 AND owner_principal_id = $2 AND contact_principal_id IS NOT NULL
-		`, pc.TenantID, me)
-		if err == nil {
-			for cq.Next() {
-				var pid string
-				var ann cAnn
-				if cq.Scan(&ann.id, &pid, &ann.status, &ann.alias, &ann.starred) == nil {
-					contactMap[strings.ToLower(pid)] = ann
+		if len(humanIDs) > 0 {
+			cq, err := tx.Query(req.Context(), `
+				SELECT id::text, contact_principal_id::text, status, alias, starred
+				FROM user_contacts
+				WHERE tenant_id = $1 AND owner_principal_id = $2 AND contact_principal_id IS NOT NULL
+				  AND contact_principal_id = ANY($3::uuid[])
+			`, pc.TenantID, me, humanIDs)
+			if err == nil {
+				for cq.Next() {
+					var pid string
+					var ann cAnn
+					if cq.Scan(&ann.id, &pid, &ann.status, &ann.alias, &ann.starred) == nil {
+						contactMap[strings.ToLower(pid)] = ann
+					}
 				}
+				cq.Close()
+			} else if !isUndefinedTableErr(err) {
+				return err
 			}
-			cq.Close()
-		} else if !isUndefinedTableErr(err) {
-			return err
 		}
 
 		humanByID := map[string]*directoryHumanOverview{}
@@ -1193,6 +1258,8 @@ func (r *Router) directoryOverview(w http.ResponseWriter, req *http.Request, pc 
 		"me_id":                   me.String(),
 		"organizations":           orgs,
 		"organizations_truncated": orgTreeTruncated,
+		"agents_truncated":        agentsTruncated,
+		"relays_truncated":        relaysTruncated,
 		"humans":                  humans,
 		"agents":                  agentsOut,
 		"relays":                  relaysOut,
