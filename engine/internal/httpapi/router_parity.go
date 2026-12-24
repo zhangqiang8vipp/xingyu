@@ -653,150 +653,23 @@ func (r *Router) registerParityRoutes() {
 	// ============================================================
 	// 6. Organizations / Units / Teams / Members
 	// ============================================================
-	r.mux.HandleFunc("GET /api/v1/organizations", r.withAuth(func(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
-		type orgRow struct {
-			ID          uuid.UUID `json:"id"`
-			Name        string    `json:"name"`
-			Slug        string    `json:"slug"`
-			Description string    `json:"description"`
-			CreatedAt   time.Time `json:"created_at"`
-		}
-		out := []orgRow{}
-		err := r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
-			rows, err := tx.Query(req.Context(), `SELECT id, name, slug, description, created_at FROM organizations ORDER BY created_at ASC`)
-			if err != nil {
-				return err
-			}
-			defer rows.Close()
-			for rows.Next() {
-				var o orgRow
-				if rows.Scan(&o.ID, &o.Name, &o.Slug, &o.Description, &o.CreatedAt) == nil {
-					out = append(out, o)
-				}
-			}
-			return rows.Err()
-		})
-		if err != nil {
-			domain.WriteError(w, pc.RequestID, err)
-			return
-		}
-		domain.WriteJSON(w, http.StatusOK, map[string]any{"organizations": out})
-	}))
+	r.mux.HandleFunc("GET /api/v1/organizations", r.withAuth(r.listOrganizations))
 
 	r.mux.HandleFunc("POST /api/v1/organizations", r.withAuth(r.createOrganization))
 
-	r.mux.HandleFunc("GET /api/v1/organizations/{id}/units", r.withAuth(func(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
-		orgID, err := uuid.Parse(req.PathValue("id"))
-		if err != nil {
-			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid org id", nil))
-			return
-		}
-		type unitRow struct {
-			ID           uuid.UUID  `json:"id"`
-			ParentUnitID *uuid.UUID `json:"parent_unit_id,omitempty"`
-			Name         string     `json:"name"`
-			Description  string     `json:"description"`
-		}
-		out := []unitRow{}
-		err = r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
-			rows, err := tx.Query(req.Context(), `SELECT id, parent_unit_id, name, description FROM organization_units WHERE organization_id = $1 ORDER BY created_at ASC`, orgID)
-			if err != nil {
-				return err
-			}
-			defer rows.Close()
-			for rows.Next() {
-				var u unitRow
-				if rows.Scan(&u.ID, &u.ParentUnitID, &u.Name, &u.Description) == nil {
-					out = append(out, u)
-				}
-			}
-			return rows.Err()
-		})
-		if err != nil {
-			domain.WriteError(w, pc.RequestID, err)
-			return
-		}
-		domain.WriteJSON(w, http.StatusOK, map[string]any{"units": out})
-	}))
+	r.mux.HandleFunc("GET /api/v1/organizations/{id}/units", r.withAuth(r.listOrganizationUnits))
 
 	r.mux.HandleFunc("POST /api/v1/organizations/{id}/units", r.withAuth(r.createOrganizationUnit))
 
 	r.mux.HandleFunc("DELETE /api/v1/organizations/{id}/units/{unitId}", r.withAuth(r.deleteOrganizationUnit))
 
-	r.mux.HandleFunc("GET /api/v1/organizations/{id}/teams", r.withAuth(func(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
-		orgID, err := uuid.Parse(req.PathValue("id"))
-		if err != nil {
-			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid org id", nil))
-			return
-		}
-		type teamRow struct {
-			ID          uuid.UUID  `json:"id"`
-			UnitID      *uuid.UUID `json:"unit_id,omitempty"`
-			Name        string     `json:"name"`
-			Description string     `json:"description"`
-		}
-		out := []teamRow{}
-		err = r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
-			rows, err := tx.Query(req.Context(), `SELECT id, unit_id, name, description FROM organization_teams WHERE organization_id = $1 ORDER BY created_at ASC`, orgID)
-			if err != nil {
-				return err
-			}
-			defer rows.Close()
-			for rows.Next() {
-				var t teamRow
-				if rows.Scan(&t.ID, &t.UnitID, &t.Name, &t.Description) == nil {
-					out = append(out, t)
-				}
-			}
-			return rows.Err()
-		})
-		if err != nil {
-			domain.WriteError(w, pc.RequestID, err)
-			return
-		}
-		domain.WriteJSON(w, http.StatusOK, map[string]any{"teams": out})
-	}))
+	r.mux.HandleFunc("GET /api/v1/organizations/{id}/teams", r.withAuth(r.listOrganizationTeams))
 
 	r.mux.HandleFunc("POST /api/v1/organizations/{id}/teams", r.withAuth(r.createOrganizationTeam))
 
 	r.mux.HandleFunc("DELETE /api/v1/organizations/{id}/teams/{teamId}", r.withAuth(r.deleteOrganizationTeam))
 
-	r.mux.HandleFunc("GET /api/v1/organizations/{id}/members", r.withAuth(func(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
-		orgID, err := uuid.Parse(req.PathValue("id"))
-		if err != nil {
-			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid org id", nil))
-			return
-		}
-		type memberRow struct {
-			ID          uuid.UUID  `json:"id"`
-			UnitID      *uuid.UUID `json:"unit_id,omitempty"`
-			TeamID      *uuid.UUID `json:"team_id,omitempty"`
-			Email       string     `json:"email"`
-			DisplayName string     `json:"display_name"`
-			Role        string     `json:"role"`
-			Status      string     `json:"status"`
-		}
-		out := []memberRow{}
-		err = r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
-			rows, err := tx.Query(req.Context(), `SELECT id, unit_id, team_id, email, display_name, role, status FROM organization_members WHERE organization_id = $1 ORDER BY created_at ASC`, orgID)
-			if err != nil {
-				return err
-			}
-			defer rows.Close()
-			for rows.Next() {
-				var m memberRow
-				if rows.Scan(&m.ID, &m.UnitID, &m.TeamID, &m.Email, &m.DisplayName, &m.Role, &m.Status) == nil {
-					out = append(out, m)
-				}
-			}
-			return rows.Err()
-		})
-		if err != nil {
-			domain.WriteError(w, pc.RequestID, err)
-			return
-		}
-		domain.WriteJSON(w, http.StatusOK, map[string]any{"members": out})
-	}))
+	r.mux.HandleFunc("GET /api/v1/organizations/{id}/members", r.withAuth(r.listOrganizationMembers))
 
 	r.mux.HandleFunc("POST /api/v1/organizations/{id}/members", r.withAuth(r.createOrganizationMember))
 
