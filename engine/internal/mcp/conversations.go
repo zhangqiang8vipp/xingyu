@@ -214,11 +214,14 @@ func (s *Server) handleConversationRead(ctx context.Context, pc *domain.Principa
 	if maxBodyErr != nil {
 		return nil, maxBodyErr
 	}
+	forAgent, forAgentErr := parseMCPAgentHandle("for_agent", in.ForAgent)
+	if forAgentErr != nil {
+		return nil, forAgentErr
+	}
 	room, convID, err := s.resolveConversationRoom(ctx, pc, in.ConversationID, in.Room)
 	if err != nil {
 		return nil, err
 	}
-	forAgent := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(in.ForAgent), "@"))
 	forwardMap := map[string]any{
 		"room": room, "for_agent": in.ForAgent, "mention": in.Mention,
 		"kind": in.Kind, "only_open": in.OnlyOpen, "unread": in.Unread, "after": in.After, "before": in.Before,

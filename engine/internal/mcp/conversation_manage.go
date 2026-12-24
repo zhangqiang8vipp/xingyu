@@ -57,7 +57,7 @@ func conversationManageTool() ToolDef {
 			"action=get (conversation_id or room, optional from_agent) reads one conversation's metadata and settings like REST GET /api/v1/conversations/{id}: title, kind, project_id, created_at/updated_at, archived, auto_digest, muted_all/muted_all_until, slow_mode_seconds, announcement/description/avatar_url/model, pinned_message_id/pinned_by/pinned_at, readable by any active member (human caller or for_agent), non-members get conversation not found; it returns my_role (best of human_role and agent_role), the calling human's pinned/notify_muted/muted_until/conversation_pinned_at preferences, unread + reader (agent:<handle> when from_agent is set, else user:<uuid>) and members[] with member_type/member_id/role/muted/muted_until/notify_muted/pinned/joined_at (+display_name for humans). " +
 			"action=digest (conversation_id or room, optional space_id, optional title, optional from_agent) distills the conversation into a traceable knowledge document like REST POST /api/v1/conversations/{id}/digest: it reads up to the latest 500 messages (decisions/results/reviews highlighted first, full chronological timeline with message ids and references/sources, secrets auto-redacted), then creates the document in space_id (or the first readable space when omitted) or updates the single existing digest document for that conversation (legacy_source_system=xingyu-conversation, so re-digesting never duplicates); any active member may digest (human caller or the for_agent agent), non-members get conversation not found; returns message_count, highlights, redacted, redaction_findings, source_conversation_id, source_room, document_id, space_id, title, slug, head_version, head_version_id, updated (on re-digest) and hint. " +
 			"action=mark_unread (conversation_id or room, optional message_id, optional from_agent) resets the effective reader's read cursor backwards like REST DELETE /api/v1/conversations/{id}/read: without message_id the cursor is cleared so every visible message is unread again; with message_id the cursor moves to the message just before it so that message and newer are unread (404 message not found in conversation when unknown); without for_agent the caller's human cursor user:<uuid> is reset (same key as conversation_list/get/REST), with for_agent the agent:<handle> cursor is reset and unread counts only messages addressed to that agent or broadcasts; any active member may reset their own cursor, non-members get conversation not found; returns ok, conversation_id, room, reader, reset, unread, via, last_read_id/last_read_at (when a cursor remains) and hint. " +
-			"Group owner/admin may add, remove and rename; for agents pass from_agent (its agent role counts too); non-members get conversation not found. Returns conversation_id, room and the active members.",
+			"Group owner/admin may add, remove and rename; for agents pass from_agent (its agent role counts too; `from_agent` must be an agent handle: optional leading @, at most 64 bytes, no whitespace, anything else is rejected with 400 `from_agent must be an agent handle`); non-members get conversation not found. Returns conversation_id, room and the active members.",
 		InputSchema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
@@ -396,6 +396,10 @@ func (s *Server) handleConversationManage(ctx context.Context, pc *domain.Princi
 	default:
 		return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, actionList, nil)
 	}
+	callerAgent, callerAgentErr := parseMCPAgentHandle("from_agent", in.FromAgent)
+	if callerAgentErr != nil {
+		return nil, callerAgentErr
+	}
 	var createKind string
 	if action == "create" {
 		createKind = strings.ToLower(strings.TrimSpace(in.Kind))
@@ -452,7 +456,7 @@ func (s *Server) handleConversationManage(ctx context.Context, pc *domain.Princi
 		if _, err := normalizeMCPMessageEditBody(in.Body); err != nil {
 			return nil, err
 		}
-		if conversationCallerAgentHandle(in.FromAgent) == "" {
+		if callerAgent == "" {
 			return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "from_agent is required for edit_message", nil)
 		}
 	}
@@ -528,7 +532,7 @@ func (s *Server) handleConversationManage(ctx context.Context, pc *domain.Princi
 	if s.appPool == nil {
 		return nil, domain.NewError(http.StatusServiceUnavailable, domain.ErrInternal, "db unavailable", nil)
 	}
-	agent := conversationCallerAgentHandle(in.FromAgent)
+	agent := callerAgent
 	switch action {
 	case "create":
 		return s.conversationManageCreate(ctx, pc, createKind, in.Title, in.Room, in.ProjectID, in.Members)

@@ -104,9 +104,6 @@ func (s *Server) handleRoomPost(ctx context.Context, pc *domain.PrincipalContext
 	if !pc.HasProfile("writer") {
 		return nil, domain.NewError(http.StatusForbidden, domain.ErrScopeInsufficient, "writer profile required", nil)
 	}
-	if s.appPool == nil {
-		return nil, domain.NewError(http.StatusServiceUnavailable, domain.ErrInternal, "db unavailable", nil)
-	}
 	var in struct {
 		Room                 string         `json:"room"`
 		Session              string         `json:"session"`
@@ -151,7 +148,10 @@ func (s *Server) handleRoomPost(ctx context.Context, pc *domain.PrincipalContext
 		return nil, cerr
 	}
 	room := normalizeRoom(in.Room)
-	fromAgent := strings.TrimSpace(in.FromAgent)
+	fromAgent, fromAgentErr := parseMCPAgentHandle("from_agent", in.FromAgent)
+	if fromAgentErr != nil {
+		return nil, fromAgentErr
+	}
 	if fromAgent == "" {
 		fromAgent = "agent"
 	}
@@ -169,6 +169,9 @@ func (s *Server) handleRoomPost(ctx context.Context, pc *domain.PrincipalContext
 	case "handoff", "decision", "question", "status", "review", "dispatch", "result", "checkpoint", "chat":
 	default:
 		return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "kind must be handoff, decision, question, status, review, dispatch, result, checkpoint, or chat", nil)
+	}
+	if s.appPool == nil {
+		return nil, domain.NewError(http.StatusServiceUnavailable, domain.ErrInternal, "db unavailable", nil)
 	}
 	if err := s.authorizeRoom(ctx, pc, room); err != nil {
 		return nil, err
@@ -725,14 +728,20 @@ func (s *Server) handleRoomRead(ctx context.Context, pc *domain.PrincipalContext
 	if maxBodyErr != nil {
 		return nil, maxBodyErr
 	}
-	forAgent := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(in.ForAgent), "@"))
+	forAgent, forAgentErr := parseMCPAgentHandle("for_agent", in.ForAgent)
+	if forAgentErr != nil {
+		return nil, forAgentErr
+	}
+	claimFor, claimForErr := parseMCPAgentHandle("claim_for", in.ClaimFor)
+	if claimForErr != nil {
+		return nil, claimForErr
+	}
 	readerKey := resolveRoomReaderKey(pc, forAgent, in.Reader)
 	if s.appPool == nil {
 		return map[string]any{"room": "default", "messages": []any{}, "active_leases": []any{}, "reader": readerKey}, nil
 	}
 	room := normalizeRoom(in.Room)
 	sessionFilter := strings.TrimSpace(in.Session)
-	claimFor := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(in.ClaimFor), "@"))
 	nodeID := strings.TrimSpace(in.NodeID)
 	if nodeID == "" && claimFor != "" {
 		nodeID = "unnamed-node"
