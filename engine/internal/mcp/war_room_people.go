@@ -417,7 +417,7 @@ func (s *Server) InviteRoomMember(ctx context.Context, pc *domain.PrincipalConte
 		return nil, err
 	}
 	if s.sse != nil {
-		s.sse.Broadcast(pc.TenantID, "war_room.people", map[string]any{"room": room, "event": "member.invited"})
+		s.broadcastRoomEvent(ctx, pc, room, "war_room.people", map[string]any{"room": room, "event": "member.invited"})
 	}
 	return result, nil
 }
@@ -553,7 +553,8 @@ func (s *Server) TransitionRoomTask(ctx context.Context, pc *domain.PrincipalCon
 		return nil, err
 	}
 	if s.sse != nil {
-		s.sse.Broadcast(pc.TenantID, "war_room.message", map[string]any{
+		roomOut, _ := out["room"].(string)
+		s.broadcastRoomEvent(ctx, pc, roomOut, "war_room.message", map[string]any{
 			"room": out["room"], "message_id": id, "status": out["status"], "action": action,
 		})
 	}

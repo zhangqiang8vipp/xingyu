@@ -99,7 +99,7 @@ func TestAgentStatusEventWiring(t *testing.T) {
 		`"status":       ch.Status,`,
 		`"node_id":      nid,`,
 		`"last_seen_at": seen.UTC().Format(time.RFC3339),`,
-		`s.sse.Broadcast(pc.TenantID, "war_room.heartbeat", map[string]any{`,
+		`s.broadcastRoomHeartbeat(ctx, pc, nid, st, normRooms)`,
 	} {
 		if !strings.Contains(src, want) {
 			t.Errorf("war_room.go missing %q", want)

@@ -647,7 +647,7 @@ INSERT INTO agent_room_messages (tenant_id, room, from_agent, to_agent, to_agent
 	// Conversation-bound messages fan out through the member-scoped conversation.message
 	// event below; the tenant-wide war_room.message is for real War Rooms only.
 	if s.sse != nil && convID == uuid.Nil {
-		s.sse.Broadcast(pc.TenantID, "war_room.message", map[string]any{
+		s.broadcastRoomEvent(ctx, pc, room, "war_room.message", map[string]any{
 			"room":       room,
 			"message_id": msgID,
 			"kind":       kind,
@@ -1263,7 +1263,7 @@ func (s *Server) handleRoomRead(ctx context.Context, pc *domain.PrincipalContext
 	}
 	if claimFor != "" && s.sse != nil && len(messages) > 0 {
 		for _, item := range messages {
-			s.sse.Broadcast(pc.TenantID, "war_room.message", map[string]any{
+			s.broadcastRoomEvent(ctx, pc, room, "war_room.message", map[string]any{
 				"room":            room,
 				"message_id":      item["id"],
 				"kind":            item["kind"],
@@ -1501,11 +1501,8 @@ func (s *Server) RelayHeartbeat(ctx context.Context, pc *domain.PrincipalContext
 		return nil, err
 	}
 	if s.sse != nil {
-		s.sse.Broadcast(pc.TenantID, "war_room.heartbeat", map[string]any{
-			"node_id": nid,
-			"status":  st,
-			"rooms":   normRooms,
-		})
+		// §153: bound rooms are announced only to their project's members.
+		s.broadcastRoomHeartbeat(ctx, pc, nid, st, normRooms)
 		for _, ch := range statusChanges {
 			s.sse.Broadcast(pc.TenantID, "agent.status", map[string]any{
 				"agent":        ch.Agent,
@@ -1682,7 +1679,7 @@ func (s *Server) handleRoomLease(ctx context.Context, pc *domain.PrincipalContex
 			return e
 		})
 		if err == nil && s.sse != nil {
-			s.sse.Broadcast(pc.TenantID, "war_room.lease", map[string]any{"room": room, "resource_key": rk, "released": true})
+			s.broadcastRoomEvent(ctx, pc, room, "war_room.lease", map[string]any{"room": room, "resource_key": rk, "released": true})
 		}
 		return map[string]any{"room": room, "resource_key": rk, "released": true}, err
 	}
@@ -1711,7 +1708,7 @@ func (s *Server) handleRoomLease(ctx context.Context, pc *domain.PrincipalContex
 		return nil, err
 	}
 	if s.sse != nil {
-		s.sse.Broadcast(pc.TenantID, "war_room.lease", map[string]any{
+		s.broadcastRoomEvent(ctx, pc, room, "war_room.lease", map[string]any{
 			"room":         room,
 			"resource_key": rk,
 			"holder_agent": agentName,

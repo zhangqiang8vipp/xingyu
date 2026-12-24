@@ -47,6 +47,7 @@ func (s *Server) DeleteRoom(ctx context.Context, pc *domain.PrincipalContext, ro
 		"workspace_name":     "",
 		"workspace_archived": false,
 	}
+	aud := roomAudience{}
 
 	err := s.appPool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
 		wsID, err := s.roomWorkspaceTx(ctx, tx, room)
@@ -61,6 +62,11 @@ func (s *Server) DeleteRoom(ctx context.Context, pc *domain.PrincipalContext, ro
 			if !roleAllowsAdmin(role) {
 				return domain.NewError(http.StatusForbidden, domain.ErrForbiddenACL, "只有项目负责人或管理员可以删除项目", nil)
 			}
+			recipients, rerr := roomWorkspaceRecipientsTx(ctx, tx, wsID)
+			if rerr != nil {
+				return rerr
+			}
+			aud = roomAudience{bound: true, recipients: recipients}
 		} else if !pc.HasScope("admin:manage") {
 			return domain.NewError(http.StatusForbidden, domain.ErrForbiddenACL, "没有删除项目的权限", nil)
 		}
@@ -167,10 +173,10 @@ func (s *Server) DeleteRoom(ctx context.Context, pc *domain.PrincipalContext, ro
 	s.streamMu.Unlock()
 
 	if s.sse != nil {
-		s.sse.Broadcast(pc.TenantID, "war_room.room_deleted", map[string]any{
+		s.broadcastRoomEventTo(pc.TenantID, "war_room.room_deleted", map[string]any{
 			"room":             room,
 			"delete_knowledge": deleteKnowledge,
-		})
+		}, aud)
 	}
 	return out, nil
 }

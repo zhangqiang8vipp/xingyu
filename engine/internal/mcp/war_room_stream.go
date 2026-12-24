@@ -207,8 +207,9 @@ func (s *Server) HandleWarRoomStreamPost(ctx context.Context, pc *domain.Princip
 	}
 	s.streamMu.Unlock()
 
+	// §153: bound rooms fan out only to the project's workspace members (see broadcastRoomEvent).
 	if s.sse != nil {
-		s.sse.Broadcast(pc.TenantID, "war_room.stream", map[string]any{
+		s.broadcastRoomEvent(ctx, pc, in.Room, "war_room.stream", map[string]any{
 			"done":   isDone,
 			"stream": in,
 		})
