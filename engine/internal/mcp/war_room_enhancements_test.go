@@ -190,3 +190,24 @@ func TestRoomReadMessageItemIncludesStructuredFields(t *testing.T) {
 		t.Fatalf("full item must not truncate: len=%d trunc=%v", len([]rune(full["body"].(string))), full["truncated"])
 	}
 }
+
+func TestRoomWaitInMemoryDoorbellNotify(t *testing.T) {
+	srv := NewServer(nil, nil, nil, nil, nil, nil, nil, nil)
+	ch, unsub := srv.subscribeRoomWait("Trustmore")
+	srv.notifyRoomWaiters("trustmore")
+	select {
+	case <-ch:
+	case <-time.After(100 * time.Millisecond):
+		t.Fatal("expected immediate case-insensitive room wake-up")
+	}
+	unsub()
+	srv.notifyRoomWaiters("Trustmore")
+	select {
+	case <-ch:
+		t.Fatal("unsubscribed waiter must not be notified")
+	default:
+	}
+	if roomWaitDefaultPoll < 10*time.Second || roomWaitDefaultPoll > 15*time.Second {
+		t.Fatalf("roomWaitDefaultPoll = %v, want 10..15s", roomWaitDefaultPoll)
+	}
+}

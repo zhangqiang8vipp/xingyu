@@ -704,6 +704,7 @@ INSERT INTO agent_room_messages (tenant_id, room, from_agent, to_agent, to_agent
 			s.emitWarRoomEventWebhook(ctx, pc.TenantID, warRoomMentionWebhookEvent, msgID, wrPayload, createdAt)
 		}
 	}
+	s.notifyRoomWaiters(room)
 	if convID != uuid.Nil {
 		out["conversation_id"] = convID.String()
 		if len(storedMentions) > 0 {
