@@ -30,16 +30,25 @@ const (
 		WHERE tenant_id=$1 AND conversation_id=$2 AND member_type='agent'
 		  AND LOWER(member_id)=$3 AND left_at IS NULL LIMIT 1`
 	conversationTaskClaimSQL = `UPDATE agent_room_messages
-		SET status='claimed', updated_at=NOW(),
-		    metadata=COALESCE(metadata,'{}'::jsonb) || jsonb_build_object('claimed_by_human',$2::text,'claimed_by_name',$3::text,'claimed_at',NOW()::text)
+		SET status='claimed', updated_at=NOW(), claimed_by_node='',
+		    metadata=((COALESCE(metadata,'{}'::jsonb) - 'completed_by_human' - 'completed_by_name' - 'completed_at' - 'last_error')
+		      || jsonb_build_object('claimed_by_human',$2::text,'claimed_by_name',$3::text,'claimed_at',NOW()::text,
+		        'dispatch_id',$6::text,'lease_seconds',$7::int,'lease_expires_at',(NOW()+make_interval(secs=>$7::int))::text))
 		WHERE tenant_id=$1 AND id=$4 AND conversation_id=$5`
 	conversationTaskCompleteSQL = `UPDATE agent_room_messages
 		SET status='done', updated_at=NOW(),
 		    metadata=(COALESCE(metadata,'{}'::jsonb) - 'retry_at') || jsonb_build_object('completed_by_human',$2::text,'completed_by_name',$3::text,'completed_at',NOW()::text)
 		WHERE tenant_id=$1 AND id=$4 AND conversation_id=$5`
+	conversationTaskFailSQL = `UPDATE agent_room_messages
+		SET status='failed', updated_at=NOW(),
+		    metadata=(COALESCE(metadata,'{}'::jsonb) || jsonb_build_object('failed_by_human',$2::text,'failed_by_name',$3::text,'failed_at',NOW()::text,'last_error',$5::text))
+		WHERE tenant_id=$1 AND id=$4 AND conversation_id=$6`
+	// conversationTaskRetrySQL clears the attempt and parks the task as blocked; the caller then
+	// refreshes it to open or blocked based on dependencies and gates.
 	conversationTaskRetrySQL = `UPDATE agent_room_messages
-		SET status='open', updated_at=NOW(), claimed_by_node='',
-		    metadata=((COALESCE(metadata,'{}'::jsonb) - 'claimed_by_human' - 'claimed_by_name' - 'claimed_at' - 'completed_by_human' - 'completed_by_name' - 'completed_at') || jsonb_build_object('retry_count', COALESCE((metadata->>'retry_count')::int,0)+1,'retried_at',NOW()::text))
+		SET status='blocked', updated_at=NOW(), claimed_by_node='', claimed_at=NULL,
+		    metadata=((COALESCE(metadata,'{}'::jsonb) - 'claimed_by_human' - 'claimed_by_name' - 'claimed_at' - 'completed_by_human' - 'completed_by_name' - 'completed_at' - 'dispatch_id' - 'lease_seconds' - 'lease_expires_at' - 'last_error')
+		      || jsonb_build_object('retry_count', COALESCE((metadata->>'retry_count')::int,0)+1,'retried_at',NOW()::text))
 		WHERE tenant_id=$1 AND id=$2 AND conversation_id=$3`
 )
 
@@ -65,12 +74,13 @@ func buildConversationTaskListQuery(tenantID, convID uuid.UUID, status, agent st
 		args = append(args, beforeAt, beforeID)
 	}
 	args = append(args, limit+1)
-	query := `SELECT id, kind, status, COALESCE(body,''), COALESCE(to_agent,''), to_agents, COALESCE(NULLIF((metadata->>'claimed_by_name'),''), COALESCE(metadata->>'claimed_by_human','')), COALESCE(NULLIF((metadata->>'completed_by_name'),''), COALESCE(metadata->>'completed_by_human','')), COALESCE((metadata->>'retry_count')::int, 0), created_at, updated_at
+	query := `SELECT id, kind, status, COALESCE(body,''), COALESCE(to_agent,''), to_agents, COALESCE(NULLIF((metadata->>'claimed_by_name'),''), COALESCE(metadata->>'claimed_by_human','')), COALESCE(NULLIF((metadata->>'completed_by_name'),''), COALESCE(metadata->>'completed_by_human','')), COALESCE((metadata->>'retry_count')::int, 0), created_at, updated_at, depends_on, COALESCE(metadata->>'dispatch_id',''), COALESCE(metadata->>'lease_expires_at','')
 		FROM agent_room_messages WHERE ` + where + ` ORDER BY created_at DESC, id DESC LIMIT $` + strconv.Itoa(len(args))
 	return query, args
 }
 
-// handleConversationTask lists task cards or advances one through open -> claimed -> done -> open.
+// handleConversationTask lists task cards or advances one through
+// open -> claimed -> done | failed | blocked, and manages decision gates.
 // It mirrors the REST task lifecycle (which requires active conversation membership) so an agent
 // brought back online can drain its queue via MCP without seeing or mutating other conversations.
 // The conversation is selected by conversation_id or room; non-members get conversation not found.
@@ -79,14 +89,21 @@ func (s *Server) handleConversationTask(ctx context.Context, pc *domain.Principa
 		return nil, domain.NewError(http.StatusNotFound, domain.ErrNotFound, "feature disabled: conv_tasks", nil)
 	}
 	var in struct {
-		ConversationID string `json:"conversation_id"`
-		Room           string `json:"room"`
-		Action         string `json:"action"`
-		MessageID      string `json:"message_id"`
-		Status         string `json:"status"`
-		ForAgent       string `json:"for_agent"`
-		Before         string `json:"before"`
-		Limit          *int   `json:"limit"`
+		ConversationID string   `json:"conversation_id"`
+		Room           string   `json:"room"`
+		Action         string   `json:"action"`
+		MessageID      string   `json:"message_id"`
+		Status         string   `json:"status"`
+		ForAgent       string   `json:"for_agent"`
+		Before         string   `json:"before"`
+		Limit          *int     `json:"limit"`
+		LeaseSeconds   *int     `json:"lease_seconds"`
+		DispatchID     string   `json:"dispatch_id"`
+		Outcome        string   `json:"outcome"`
+		Question       string   `json:"question"`
+		Options        []string `json:"options"`
+		GateID         string   `json:"gate_id"`
+		Resolution     string   `json:"resolution"`
 	}
 	if err := json.Unmarshal(raw, &in); err != nil {
 		return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid arguments", nil)
@@ -96,13 +113,42 @@ func (s *Server) handleConversationTask(ctx context.Context, pc *domain.Principa
 		action = "list"
 	}
 	switch action {
-	case "list", "claim", "complete", "retry":
+	case "list", "claim", "complete", "fail", "retry", "gate_create", "gate_resolve", "reclaim":
 	default:
-		return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "unsupported task action (list|claim|complete|retry)", nil)
+		return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "unsupported task action (list|claim|complete|fail|retry|gate_create|gate_resolve|reclaim)", nil)
 	}
 	status := strings.ToLower(strings.TrimSpace(in.Status))
-	if action == "list" && status != "" && status != "open" && status != "claimed" && status != "done" {
-		return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid status (open|claimed|done)", nil)
+	if action == "list" && status != "" && !isValidTaskStatus(status) {
+		return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid status (open|blocked|claimed|done|failed)", nil)
+	}
+	leaseSec, leaseErr := taskLeaseSeconds(in.LeaseSeconds)
+	if leaseErr != nil {
+		return nil, leaseErr
+	}
+	outcome := strings.TrimSpace(in.Outcome)
+	if len([]rune(outcome)) > 500 {
+		return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "outcome must be at most 500 characters", nil)
+	}
+	question := strings.TrimSpace(in.Question)
+	options := make([]string, 0, len(in.Options))
+	if action == "gate_create" {
+		if question == "" || len([]rune(question)) > 500 {
+			return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "question is required and must be at most 500 characters", nil)
+		}
+		if len(in.Options) > maxGateOptions {
+			return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "options accepts at most 8 items", nil)
+		}
+		for _, opt := range in.Options {
+			v := strings.TrimSpace(opt)
+			if v == "" || len([]rune(v)) > 120 {
+				return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "each gate option must be 1..120 characters", nil)
+			}
+			options = append(options, v)
+		}
+	}
+	resolution := strings.TrimSpace(in.Resolution)
+	if action == "gate_resolve" && (resolution == "" || len([]rune(resolution)) > 120) {
+		return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "resolution is required and must be at most 120 characters", nil)
 	}
 	convID := uuid.Nil
 	hasConvID := false
@@ -118,12 +164,20 @@ func (s *Server) handleConversationTask(ctx context.Context, pc *domain.Principa
 		return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "conversation_id or room is required", nil)
 	}
 	msgID := uuid.Nil
-	if action != "list" {
+	if action != "list" && action != "reclaim" && action != "gate_resolve" {
 		id, err := uuid.Parse(strings.TrimSpace(in.MessageID))
 		if err != nil || id == uuid.Nil {
 			return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "message_id must be a uuid", nil)
 		}
 		msgID = id
+	}
+	gateID := uuid.Nil
+	if action == "gate_resolve" {
+		id, err := uuid.Parse(strings.TrimSpace(in.GateID))
+		if err != nil || id == uuid.Nil {
+			return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "gate_id must be a uuid", nil)
+		}
+		gateID = id
 	}
 	limit := 50
 	if in.Limit != nil {
@@ -153,6 +207,11 @@ func (s *Server) handleConversationTask(ctx context.Context, pc *domain.Principa
 	eventKind := ""
 	var eventAt time.Time
 	err := s.appPool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
+		// Lazy lease sweep: expired dispatch attempts are abandoned and their tasks reopened.
+		reclaimed, rerr := reclaimStaleTasksTx(ctx, tx, pc.TenantID)
+		if rerr != nil {
+			return rerr
+		}
 		if !hasConvID {
 			err := tx.QueryRow(ctx, conversationTaskRoomLookupSQL, pc.TenantID, roomSel).Scan(&convID)
 			if errors.Is(err, pgx.ErrNoRows) {
@@ -188,6 +247,67 @@ func (s *Server) handleConversationTask(ctx context.Context, pc *domain.Principa
 		if gateErr != nil {
 			return gateErr
 		}
+		if action == "reclaim" {
+			result = map[string]any{"conversation_id": convID.String(), "room": room, "action": "reclaim", "reclaimed": reclaimed}
+			return nil
+		}
+		if action == "gate_resolve" {
+			var taskID uuid.UUID
+			var gstatus, existingResolution string
+			var optionsBytes []byte
+			gerr := tx.QueryRow(ctx, `
+				SELECT task_id, status, COALESCE(resolution,''), options
+				FROM agent_task_gates
+				WHERE tenant_id=$1 AND id=$2 AND conversation_id=$3
+				FOR UPDATE`, pc.TenantID, gateID, convID).Scan(&taskID, &gstatus, &existingResolution, &optionsBytes)
+			if errors.Is(gerr, pgx.ErrNoRows) {
+				return domain.NewError(http.StatusNotFound, domain.ErrNotFound, "gate not found", nil)
+			}
+			if gerr != nil {
+				return gerr
+			}
+			var gateOptions []string
+			_ = json.Unmarshal(optionsBytes, &gateOptions)
+			if len(gateOptions) > 0 {
+				valid := false
+				for _, opt := range gateOptions {
+					if strings.EqualFold(strings.TrimSpace(opt), resolution) {
+						valid = true
+						break
+					}
+				}
+				if !valid {
+					return domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "resolution must be one of the gate options", nil)
+				}
+			}
+			if gstatus == "resolved" {
+				if strings.EqualFold(existingResolution, resolution) {
+					result = map[string]any{"conversation_id": convID.String(), "room": room, "action": "gate_resolve", "gate_id": gateID.String(), "task_id": taskID.String(), "status": "resolved", "resolution": existingResolution, "idempotent": true}
+					return nil
+				}
+				return domain.NewError(http.StatusConflict, domain.ErrConflict, "answer_conflict: gate already resolved as "+existingResolution, nil)
+			}
+			if _, uerr := tx.Exec(ctx, `
+				UPDATE agent_task_gates
+				SET status='resolved', resolution=$3, resolved_by=$4, resolved_at=NOW()
+				WHERE tenant_id=$1 AND id=$2 AND status='open'`, pc.TenantID, gateID, resolution, pc.EffectiveUserID()); uerr != nil {
+				return uerr
+			}
+			if rerr := refreshTaskGateStateTx(ctx, tx, pc.TenantID, taskID); rerr != nil {
+				return rerr
+			}
+			var taskStatus string
+			if serr := tx.QueryRow(ctx, `SELECT status FROM agent_room_messages WHERE tenant_id=$1 AND id=$2`, pc.TenantID, taskID).Scan(&taskStatus); serr != nil {
+				return serr
+			}
+			if _, uerr := tx.Exec(ctx, `UPDATE agent_conversations SET updated_at=NOW() WHERE id=$1 AND tenant_id=$2`, convID, pc.TenantID); uerr != nil {
+				return uerr
+			}
+			eventKind = "gate"
+			eventAt = time.Now().UTC()
+			result = map[string]any{"conversation_id": convID.String(), "room": room, "action": "gate_resolve", "gate_id": gateID.String(), "task_id": taskID.String(), "status": "resolved", "resolution": resolution, "task_status": taskStatus}
+			return nil
+		}
 		if action == "list" {
 			var beforeAt time.Time
 			if beforeID != uuid.Nil {
@@ -208,19 +328,28 @@ func (s *Server) handleConversationTask(ctx context.Context, pc *domain.Principa
 			items := make([]map[string]any, 0)
 			for rows.Next() {
 				var id uuid.UUID
-				var kind, st, body, toAgent, claimedBy, completedBy string
+				var kind, st, body, toAgent, claimedBy, completedBy, dispatchID, leaseExp string
 				var toAgents []string
 				var retries int
 				var created, updated any
-				if err := rows.Scan(&id, &kind, &st, &body, &toAgent, &toAgents, &claimedBy, &completedBy, &retries, &created, &updated); err != nil {
+				var dependsOn []uuid.UUID
+				if err := rows.Scan(&id, &kind, &st, &body, &toAgent, &toAgents, &claimedBy, &completedBy, &retries, &created, &updated, &dependsOn, &dispatchID, &leaseExp); err != nil {
 					return err
 				}
-				items = append(items, map[string]any{
+				item := map[string]any{
 					"message_id": id.String(), "conversation_id": convID.String(), "room": room, "kind": kind, "status": st,
 					"body": body, "to_agent": toAgent, "to_agents": toAgents, "broadcast": toAgent == "" && len(toAgents) == 0,
 					"claimed_by": claimedBy, "completed_by": completedBy, "retry_count": retries,
+					"depends_on": uuidStrings(dependsOn),
 					"created_at": created, "updated_at": updated,
-				})
+				}
+				if dispatchID != "" {
+					item["dispatch_id"] = dispatchID
+				}
+				if leaseExp != "" {
+					item["lease_expires_at"] = leaseExp
+				}
+				items = append(items, item)
 			}
 			if err := rows.Err(); err != nil {
 				return err
@@ -238,8 +367,8 @@ func (s *Server) handleConversationTask(ctx context.Context, pc *domain.Principa
 			}
 			result = map[string]any{
 				"conversation_id": convID.String(), "room": room, "tasks": items, "total": len(items), "action": "list",
-				"limit": limit, "has_more": hasMore, "next_cursor": nextCursor,
-				"hint": "Tasks are newest first; pass before=next_cursor for older task cards (cursor is a message_id from this conversation).",
+				"limit": limit, "has_more": hasMore, "next_cursor": nextCursor, "reclaimed": reclaimed,
+				"hint": "Tasks are newest first; pass before=next_cursor for older task cards (cursor is a message_id from this conversation). status=open|blocked|claimed|done|failed filters; depends_on lists blocking task ids.",
 			}
 			return nil
 		}
@@ -252,7 +381,7 @@ func (s *Server) handleConversationTask(ctx context.Context, pc *domain.Principa
 		if err != nil {
 			return err
 		}
-		if retracted || (kind != "dispatch" && kind != "handoff" && kind != "question") {
+		if retracted || !isTaskKind(kind) {
 			return domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "message is not a task card", nil)
 		}
 		switch action {
@@ -263,13 +392,33 @@ func (s *Server) handleConversationTask(ctx context.Context, pc *domain.Principa
 			if st == "done" {
 				return domain.NewError(http.StatusConflict, domain.ErrConflict, "task is already done", nil)
 			}
+			if st == "blocked" {
+				return domain.NewError(http.StatusConflict, domain.ErrConflict, "task is blocked on dependencies or gates", nil)
+			}
+			if st == "failed" {
+				return domain.NewError(http.StatusConflict, domain.ErrConflict, "task has failed; retry it before claiming", nil)
+			}
 		case "complete":
 			if st == "done" {
 				return domain.NewError(http.StatusConflict, domain.ErrConflict, "task is already done", nil)
 			}
+			if st == "blocked" {
+				return domain.NewError(http.StatusConflict, domain.ErrConflict, "task is blocked on dependencies or gates", nil)
+			}
+		case "fail":
+			if st != "claimed" && st != "failed" {
+				return domain.NewError(http.StatusConflict, domain.ErrConflict, "task is not claimed", nil)
+			}
 		case "retry":
 			if st == "open" {
 				return domain.NewError(http.StatusConflict, domain.ErrConflict, "task is already open", nil)
+			}
+			if st == "blocked" {
+				return domain.NewError(http.StatusConflict, domain.ErrConflict, "task is blocked on dependencies or gates", nil)
+			}
+		case "gate_create":
+			if st == "done" {
+				return domain.NewError(http.StatusConflict, domain.ErrConflict, "task is already done", nil)
 			}
 		}
 		displayName := ""
@@ -277,13 +426,82 @@ func (s *Server) handleConversationTask(ctx context.Context, pc *domain.Principa
 		if displayName == "" {
 			displayName = pc.EffectiveUserID().String()
 		}
+		extra := map[string]any{}
 		switch action {
 		case "claim":
-			_, err = tx.Exec(ctx, conversationTaskClaimSQL, pc.TenantID, pc.EffectiveUserID().String(), displayName, msgID, convID)
+			assignee := agent
+			if assignee == "" {
+				assignee = pc.EffectiveUserID().String()
+			}
+			dispatchID, attemptNo, expires, derr := createDispatchAttemptTx(ctx, tx, pc.TenantID, msgID, &convID, assignee, "", "claim", leaseSec)
+			if derr != nil {
+				return derr
+			}
+			_, err = tx.Exec(ctx, conversationTaskClaimSQL, pc.TenantID, pc.EffectiveUserID().String(), displayName, msgID, convID, dispatchID.String(), leaseSec)
+			extra["dispatch_id"] = dispatchID.String()
+			extra["attempt_no"] = attemptNo
+			extra["lease_seconds"] = leaseSec
+			extra["lease_expires_at"] = expires.UTC().Format(time.RFC3339)
 		case "complete":
+			if want := strings.ToLower(strings.TrimSpace(in.DispatchID)); want != "" {
+				var activeID uuid.UUID
+				aerr := tx.QueryRow(ctx, `SELECT id FROM agent_task_dispatches WHERE tenant_id=$1 AND task_id=$2 AND status='active'`, pc.TenantID, msgID).Scan(&activeID)
+				if errors.Is(aerr, pgx.ErrNoRows) {
+					return domain.NewError(http.StatusConflict, domain.ErrConflict, "no active dispatch for this task", nil)
+				}
+				if aerr != nil {
+					return aerr
+				}
+				if activeID.String() != want {
+					return domain.NewError(http.StatusConflict, domain.ErrConflict, "dispatch is stale: active dispatch is "+activeID.String(), map[string]any{"active_dispatch_id": activeID.String()})
+				}
+			}
+			finalOutcome := outcome
+			if finalOutcome == "" {
+				finalOutcome = "succeeded"
+			}
+			if ferr := finalizeDispatchTx(ctx, tx, pc.TenantID, msgID, "succeeded", finalOutcome); ferr != nil {
+				return ferr
+			}
 			_, err = tx.Exec(ctx, conversationTaskCompleteSQL, pc.TenantID, pc.EffectiveUserID().String(), displayName, msgID, convID)
+			if err == nil {
+				var unlocked int
+				if unlocked, err = unlockDependentsTx(ctx, tx, pc.TenantID, msgID); err == nil {
+					extra["unlocked"] = unlocked
+				}
+			}
+		case "fail":
+			finalOutcome := outcome
+			if finalOutcome == "" {
+				finalOutcome = "failed"
+			}
+			if ferr := finalizeDispatchTx(ctx, tx, pc.TenantID, msgID, "failed", finalOutcome); ferr != nil {
+				return ferr
+			}
+			_, err = tx.Exec(ctx, conversationTaskFailSQL, pc.TenantID, pc.EffectiveUserID().String(), displayName, msgID, finalOutcome, convID)
+			extra["outcome"] = finalOutcome
 		case "retry":
-			_, err = tx.Exec(ctx, conversationTaskRetrySQL, pc.TenantID, msgID, convID)
+			if ferr := finalizeDispatchTx(ctx, tx, pc.TenantID, msgID, "released", "retried"); ferr != nil {
+				return ferr
+			}
+			if _, err = tx.Exec(ctx, conversationTaskRetrySQL, pc.TenantID, msgID, convID); err == nil {
+				err = refreshTaskGateStateTx(ctx, tx, pc.TenantID, msgID)
+			}
+		case "gate_create":
+			optionsJSON, _ := json.Marshal(options)
+			if err = tx.QueryRow(ctx, `
+				INSERT INTO agent_task_gates (tenant_id, task_id, conversation_id, question, options)
+				VALUES ($1, $2, $3, $4, $5::jsonb) RETURNING id`,
+				pc.TenantID, msgID, convID, question, string(optionsJSON)).Scan(&gateID); err == nil {
+				_, err = tx.Exec(ctx, `
+					UPDATE agent_room_messages
+					SET status='blocked', updated_at=NOW(),
+					    metadata=COALESCE(metadata,'{}'::jsonb) || jsonb_build_object('gate_id',$3::text)
+					WHERE tenant_id=$1 AND id=$2`, pc.TenantID, msgID, gateID.String())
+				extra["gate_id"] = gateID.String()
+				extra["question"] = question
+				extra["options"] = options
+			}
 		}
 		if err != nil {
 			return err
@@ -297,17 +515,29 @@ func (s *Server) handleConversationTask(ctx context.Context, pc *domain.Principa
 		}
 		eventKind = kind
 		result = map[string]any{"conversation_id": convID.String(), "room": room, "message_id": msgID.String(), "kind": kind, "action": action, "status": newStatus, "updated_at": eventAt}
+		for k, v := range extra {
+			result[k] = v
+		}
 		return nil
 	})
 	if err != nil {
 		return nil, err
 	}
-	if action != "list" {
+	if action != "list" && action != "reclaim" {
 		// Lifecycle webhook mirrors REST; SSE frames stay scoped to active human members.
-		s.broadcastConversationEvent(ctx, pc, convID, "conversation.task", map[string]any{
-			"conversation_id": convID.String(), "room": result["room"], "message_id": msgID.String(),
-			"kind": eventKind, "status": result["status"], "action": action, "at": eventAt,
-		})
+		payload := map[string]any{
+			"conversation_id": convID.String(), "room": result["room"], "action": action, "at": eventAt,
+		}
+		if action == "gate_resolve" {
+			payload["gate_id"] = result["gate_id"]
+			payload["task_id"] = result["task_id"]
+			payload["status"] = "resolved"
+		} else {
+			payload["message_id"] = msgID.String()
+			payload["kind"] = eventKind
+			payload["status"] = result["status"]
+		}
+		s.broadcastConversationEvent(ctx, pc, convID, "conversation.task", payload)
 	}
 	return result, nil
 }

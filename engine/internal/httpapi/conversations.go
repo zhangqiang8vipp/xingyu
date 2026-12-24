@@ -2920,8 +2920,8 @@ func (r *Router) listConversationTasks(w http.ResponseWriter, req *http.Request,
 	}
 	q := req.URL.Query()
 	status := strings.TrimSpace(q.Get("status"))
-	if status != "" && status != "open" && status != "claimed" && status != "done" {
-		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid status (open|claimed|done)", nil))
+	if status != "" && status != "open" && status != "blocked" && status != "claimed" && status != "done" && status != "failed" {
+		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid status (open|blocked|claimed|done|failed)", nil))
 		return
 	}
 	limit, limErr := parseConversationTaskLimit(q.Get("limit"))
@@ -3063,13 +3063,29 @@ func (r *Router) conversationTaskAction(w http.ResponseWriter, req *http.Request
 			if status == "done" {
 				return domain.NewError(http.StatusConflict, domain.ErrConflict, "task is already done", nil)
 			}
+			if status == "blocked" {
+				return domain.NewError(http.StatusConflict, domain.ErrConflict, "task is blocked on dependencies or gates", nil)
+			}
+			if status == "failed" {
+				return domain.NewError(http.StatusConflict, domain.ErrConflict, "task has failed; retry it before claiming", nil)
+			}
 		case "complete":
 			if status == "done" {
 				return domain.NewError(http.StatusConflict, domain.ErrConflict, "task is already done", nil)
 			}
+			if status == "blocked" {
+				return domain.NewError(http.StatusConflict, domain.ErrConflict, "task is blocked on dependencies or gates", nil)
+			}
+		case "fail":
+			if status != "claimed" && status != "failed" {
+				return domain.NewError(http.StatusConflict, domain.ErrConflict, "task is not claimed", nil)
+			}
 		case "retry":
 			if status == "open" {
 				return domain.NewError(http.StatusConflict, domain.ErrConflict, "task is already open", nil)
+			}
+			if status == "blocked" {
+				return domain.NewError(http.StatusConflict, domain.ErrConflict, "task is blocked on dependencies or gates", nil)
 			}
 		default:
 			return domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "unsupported task action", nil)
@@ -3081,14 +3097,39 @@ func (r *Router) conversationTaskAction(w http.ResponseWriter, req *http.Request
 		}
 		switch action {
 		case "claim":
+			if _, derr := tx.Exec(req.Context(), `
+				UPDATE agent_task_dispatches
+				SET status = 'released', outcome = 'superseded', finished_at = NOW()
+				WHERE tenant_id = $1 AND task_id = $2 AND status = 'active'
+			`, pc.TenantID, msgID); derr != nil {
+				return derr
+			}
+			var dispatchID uuid.UUID
+			if derr := tx.QueryRow(req.Context(), `
+				INSERT INTO agent_task_dispatches (tenant_id, task_id, conversation_id, attempt_no, mode, agent, node_id, lease_seconds, lease_expires_at)
+				SELECT $1, $2, $3,
+				       COALESCE((SELECT MAX(attempt_no) FROM agent_task_dispatches WHERE tenant_id = $1 AND task_id = $2), 0) + 1,
+				       'claim', $4, '', 900, NOW() + INTERVAL '900 seconds'
+				RETURNING id
+			`, pc.TenantID, msgID, c.ID, pc.EffectiveUserID().String()).Scan(&dispatchID); derr != nil {
+				return derr
+			}
 			_, err = tx.Exec(req.Context(), `
 				UPDATE agent_room_messages
 				SET status = 'claimed', updated_at = NOW(),
 				    metadata = COALESCE(metadata, '{}'::jsonb) || jsonb_build_object(
-				      'claimed_by_human', $2::text, 'claimed_by_name', $3::text, 'claimed_at', NOW()::text)
+				      'claimed_by_human', $2::text, 'claimed_by_name', $3::text, 'claimed_at', NOW()::text,
+				      'dispatch_id', $5::text, 'lease_seconds', 900, 'lease_expires_at', (NOW() + INTERVAL '900 seconds')::text)
 				WHERE tenant_id = $1 AND id = $4
-			`, pc.TenantID, pc.EffectiveUserID().String(), displayName, msgID)
+			`, pc.TenantID, pc.EffectiveUserID().String(), displayName, msgID, dispatchID.String())
 		case "complete":
+			if _, ferr := tx.Exec(req.Context(), `
+				UPDATE agent_task_dispatches
+				SET status = 'succeeded', outcome = 'succeeded', finished_at = NOW()
+				WHERE tenant_id = $1 AND task_id = $2 AND status = 'active'
+			`, pc.TenantID, msgID); ferr != nil {
+				return ferr
+			}
 			_, err = tx.Exec(req.Context(), `
 				UPDATE agent_room_messages
 				SET status = 'done', updated_at = NOW(),
@@ -3096,15 +3137,73 @@ func (r *Router) conversationTaskAction(w http.ResponseWriter, req *http.Request
 				      'completed_by_human', $2::text, 'completed_by_name', $3::text, 'completed_at', NOW()::text)
 				WHERE tenant_id = $1 AND id = $4
 			`, pc.TenantID, pc.EffectiveUserID().String(), displayName, msgID)
-		case "retry":
+			if err == nil {
+				var unlocked int
+				if err = tx.QueryRow(req.Context(), `
+					WITH unlocked AS (
+						UPDATE agent_room_messages d
+						SET status = 'open', updated_at = NOW()
+						WHERE d.tenant_id = $1 AND d.status = 'blocked'
+						  AND d.kind IN ('dispatch', 'handoff', 'question')
+						  AND d.depends_on @> ARRAY[$2]::uuid[]
+						  AND NOT EXISTS (
+						      SELECT 1 FROM unnest(d.depends_on) AS dep(id)
+						      LEFT JOIN agent_room_messages t ON t.id = dep.id AND t.tenant_id = $1
+						      WHERE t.id IS NULL OR t.status <> 'done'
+						  )
+						  AND NOT EXISTS (SELECT 1 FROM agent_task_gates g WHERE g.task_id = d.id AND g.status = 'open')
+						RETURNING d.id
+					)
+					SELECT COUNT(*) FROM unlocked
+				`, pc.TenantID, msgID).Scan(&unlocked); err != nil {
+					return err
+				}
+			}
+		case "fail":
+			if _, ferr := tx.Exec(req.Context(), `
+				UPDATE agent_task_dispatches
+				SET status = 'failed', outcome = 'failed', finished_at = NOW()
+				WHERE tenant_id = $1 AND task_id = $2 AND status = 'active'
+			`, pc.TenantID, msgID); ferr != nil {
+				return ferr
+			}
 			_, err = tx.Exec(req.Context(), `
 				UPDATE agent_room_messages
-				SET status = 'open', updated_at = NOW(), claimed_by_node = '',
+				SET status = 'failed', updated_at = NOW(),
+				    metadata = COALESCE(metadata, '{}'::jsonb) || jsonb_build_object(
+				      'failed_by_human', $2::text, 'failed_by_name', $3::text, 'failed_at', NOW()::text, 'last_error', 'failed')
+				WHERE tenant_id = $1 AND id = $4
+			`, pc.TenantID, pc.EffectiveUserID().String(), displayName, msgID)
+		case "retry":
+			if _, rerr := tx.Exec(req.Context(), `
+				UPDATE agent_task_dispatches
+				SET status = 'released', outcome = 'retried', finished_at = NOW()
+				WHERE tenant_id = $1 AND task_id = $2 AND status = 'active'
+			`, pc.TenantID, msgID); rerr != nil {
+				return rerr
+			}
+			_, err = tx.Exec(req.Context(), `
+				UPDATE agent_room_messages
+				SET status = 'open', updated_at = NOW(), claimed_by_node = '', claimed_at = NULL,
 				    metadata = ((COALESCE(metadata, '{}'::jsonb) - 'claimed_by_human' - 'claimed_by_name' - 'claimed_at'
-				      - 'completed_by_human' - 'completed_by_name' - 'completed_at')
+				      - 'completed_by_human' - 'completed_by_name' - 'completed_at' - 'dispatch_id' - 'lease_seconds' - 'lease_expires_at' - 'last_error')
 				      || jsonb_build_object('retry_count', COALESCE((metadata->>'retry_count')::int, 0) + 1, 'retried_at', NOW()::text))
 				WHERE tenant_id = $1 AND id = $2
 			`, pc.TenantID, msgID)
+			if err == nil {
+				_, err = tx.Exec(req.Context(), `
+					UPDATE agent_room_messages m
+					SET status = CASE WHEN
+					        EXISTS (
+					            SELECT 1 FROM unnest(m.depends_on) AS dep(id)
+					            LEFT JOIN agent_room_messages t ON t.id = dep.id AND t.tenant_id = $1
+					            WHERE t.id IS NULL OR t.status <> 'done'
+					        )
+					        OR EXISTS (SELECT 1 FROM agent_task_gates g WHERE g.task_id = m.id AND g.status = 'open')
+					    THEN 'blocked' ELSE 'open' END
+					WHERE m.tenant_id = $1 AND m.id = $2 AND m.status IN ('open', 'blocked')
+				`, pc.TenantID, msgID)
+			}
 		}
 		if err != nil {
 			return err
@@ -3141,6 +3240,10 @@ func (r *Router) claimConversationTask(w http.ResponseWriter, req *http.Request,
 
 func (r *Router) completeConversationTask(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
 	r.conversationTaskAction(w, req, pc, "complete")
+}
+
+func (r *Router) failConversationTask(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
+	r.conversationTaskAction(w, req, pc, "fail")
 }
 
 func (r *Router) retryConversationTask(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
