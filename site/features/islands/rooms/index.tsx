@@ -969,6 +969,11 @@ export default function Rooms(props: StudioProps) {
       setStage("decisions");
       return;
     }
+    if (q.room && q.room !== room) {
+      setRoom(q.room);
+      setSelectedSession("");
+      setStepCursor(-1);
+    }
     const ag = (q.from_agent || "").toLowerCase();
     setSelectedAgent(ag);
     setSelectedNode("");
@@ -1354,6 +1359,11 @@ export default function Rooms(props: StudioProps) {
                   type="button"
                   className="rm-jump-btn"
                   onClick={() => {
+                    if (otherPendingQuestion.room && otherPendingQuestion.room !== room) {
+                      setRoom(otherPendingQuestion.room);
+                      setSelectedSession("");
+                      setStepCursorState({ agent: "", value: -1 });
+                    }
                     setSelectedAgent(otherPendingQuestion.from_agent.toLowerCase());
                     setStage("desk");
                     setFreePromptOverride(false);

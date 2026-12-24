@@ -1380,6 +1380,18 @@ html[data-theme="dark"] .rm-single-screen .rm-dispatch-person { color: #081427; 
   text-overflow: ellipsis;
   max-width: 92px;
 }
+.rm-single-screen .rm-dispatch-offline {
+  margin-left: auto;
+  flex: none;
+  font-size: 10px;
+  line-height: 16px;
+  padding: 0 5px;
+  border-radius: 999px;
+  color: #b45309;
+  background: color-mix(in srgb, #f59e0b 14%, transparent);
+  white-space: nowrap;
+}
+.rm-single-screen .rm-dispatch-offline + .rm-dispatch-host { margin-left: 0; }
 .rm-single-screen .rm-dispatch-title {
   font-size: 12px;
   line-height: 1.5;
