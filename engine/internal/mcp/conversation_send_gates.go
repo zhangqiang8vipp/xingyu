@@ -159,3 +159,10 @@ func enforceConversationPostGatesTx(ctx context.Context, tx pgx.Tx, pc *domain.P
 	}
 	return evaluateConversationPostGate(g, time.Now())
 }
+
+// EnforceConversationPostGatesTx exposes the shared conversation post gates to HTTP adapters
+// (such as the A2A JSON-RPC endpoint) that write conversation-bound room messages outside the
+// mcp package while keeping one gate implementation for REST, MCP, ACP and workflow writes.
+func EnforceConversationPostGatesTx(ctx context.Context, tx pgx.Tx, pc *domain.PrincipalContext, convID uuid.UUID, fromAgent string) error {
+	return enforceConversationPostGatesTx(ctx, tx, pc, convID, fromAgent)
+}

@@ -14,7 +14,7 @@ func TestResolveConversationGateAuditsResolution(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read conversation_gates.go: %v", err)
 	}
-	src := string(raw)
+	src := strings.ReplaceAll(string(raw), "\r\n", "\n")
 	start := strings.Index(src, "func (r *Router) resolveConversationGate(")
 	if start < 0 {
 		t.Fatal("resolveConversationGate not found")
