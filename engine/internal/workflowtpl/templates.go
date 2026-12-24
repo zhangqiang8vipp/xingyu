@@ -292,6 +292,21 @@ func ScopeFilter(scope string) (string, bool) {
 	return "", false
 }
 
+// NormalizeCategoryFilter canonicalizes the optional category filter accepted by template
+// listings (REST GET /api/v1/workflow-templates and MCP template_list). Blank means no filter;
+// any non-blank value must match the same [a-z0-9][a-z0-9_-]{0,31} rule enforced on template
+// create/update, otherwise ValidationErr is returned before any DB access.
+func NormalizeCategoryFilter(category string) (string, error) {
+	c := strings.ToLower(strings.TrimSpace(category))
+	if c == "" {
+		return "", nil
+	}
+	if !categoryRe.MatchString(c) {
+		return "", ValidationErr("category must match [a-z0-9][a-z0-9_-]{0,31}")
+	}
+	return c, nil
+}
+
 func NormalizeMeta(name, description, category, icon string, tags []string) (string, string, string, string, []string, error) {
 	name = strings.TrimSpace(name)
 	if name == "" {

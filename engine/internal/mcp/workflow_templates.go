@@ -31,7 +31,7 @@ func workflowTemplateTools() []ToolDef {
 			Profile: "reader",
 			Toolset: "templates",
 			Description: "Use to browse workflow templates (official built-ins plus your tenant's shared/private templates) before applying one. " +
-				"Pass scope=all|official|org|mine, optional q/category, limit is 1..100 (default 50), offset is >= 0 (out-of-range limit or offset is rejected with 400); q is a free-text keyword filter of at most 200 characters (non-string or longer is rejected with 400). Returns id/kind/name/description/category/tags/variables/uses; call template_get for the full definition.",
+				"Pass scope=all|official|org|mine, optional q/category, limit is 1..100 (default 50), offset is >= 0 (out-of-range limit or offset is rejected with 400); q is a free-text keyword filter of at most 200 characters (non-string or longer is rejected with 400); category is an optional filter that is trimmed and lowercased, and a non-string value or anything not matching [a-z0-9][a-z0-9_-]{0,31} is rejected with 400. Returns id/kind/name/description/category/tags/variables/uses; call template_get for the full definition.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -162,11 +162,10 @@ func compactTemplateView(v workflowtpl.View) map[string]any {
 // handleTemplateList returns official built-ins plus tenant custom templates visible to the caller.
 func (s *Server) handleTemplateList(ctx context.Context, pc *domain.PrincipalContext, raw json.RawMessage) (any, error) {
 	var in struct {
-		Scope    string `json:"scope"`
-		Q        string `json:"q"`
-		Category string `json:"category"`
-		Limit    *int   `json:"limit"`
-		Offset   int    `json:"offset"`
+		Scope  string `json:"scope"`
+		Q      string `json:"q"`
+		Limit  *int   `json:"limit"`
+		Offset int    `json:"offset"`
 	}
 	_ = json.Unmarshal(raw, &in)
 	scope, ok := workflowtpl.ScopeFilter(in.Scope)
@@ -194,6 +193,19 @@ func (s *Server) handleTemplateList(ctx context.Context, pc *domain.PrincipalCon
 	query, qErr := parseMCPBoundedText("q", queryRaw, templateListQueryMaxRunes)
 	if qErr != nil {
 		return nil, qErr
+	}
+	// category is validated with the same rule as template create/update before any DB access.
+	var catArg struct {
+		Category json.RawMessage `json:"category"`
+	}
+	_ = json.Unmarshal(raw, &catArg)
+	categoryRaw, cRawErr := parseMCPStringArg("category", catArg.Category)
+	if cRawErr != nil {
+		return nil, cRawErr
+	}
+	category, cErr := workflowtpl.NormalizeCategoryFilter(categoryRaw)
+	if cErr != nil {
+		return nil, cErr
 	}
 	me := pc.EffectiveUserID()
 	isAdmin := workflowtpl.IsAdmin(pc)
@@ -265,7 +277,7 @@ func (s *Server) handleTemplateList(ctx context.Context, pc *domain.PrincipalCon
 		custom[i].Uses = uses[custom[i].ID]
 		items = append(items, custom[i])
 	}
-	filtered := workflowtpl.Filter(items, scope, query, in.Category)
+	filtered := workflowtpl.Filter(items, scope, query, category)
 	total := len(filtered)
 	if offset > total {
 		offset = total

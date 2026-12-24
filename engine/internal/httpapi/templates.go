@@ -141,6 +141,11 @@ func (r *Router) listTemplates(w http.ResponseWriter, req *http.Request, pc *dom
 		domain.WriteError(w, pc.RequestID, queryErr)
 		return
 	}
+	category, categoryErr := workflowtpl.NormalizeCategoryFilter(q.Get("category"))
+	if categoryErr != nil {
+		domain.WriteError(w, pc.RequestID, categoryErr)
+		return
+	}
 	me := pc.EffectiveUserID()
 	isAdmin := templateIsAdmin(pc)
 
@@ -214,7 +219,7 @@ func (r *Router) listTemplates(w http.ResponseWriter, req *http.Request, pc *dom
 		custom[i].Uses = uses[custom[i].ID]
 		items = append(items, custom[i])
 	}
-	filtered := filterTemplates(items, scope, query, q.Get("category"))
+	filtered := filterTemplates(items, scope, query, category)
 	total := len(filtered)
 	if offset > total {
 		offset = total
