@@ -417,6 +417,24 @@ func (r *Router) registerRoutes() {
 		}
 		domain.WriteJSON(w, http.StatusOK, res)
 	}))
+	r.mux.HandleFunc("POST /api/v1/rooms/relay_poll", r.withAuth(func(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
+		var in struct {
+			NodeID string   `json:"node_id"`
+			Rooms  []string `json:"rooms"`
+			Agents []string `json:"agents"`
+			Limit  *int     `json:"limit"`
+		}
+		if err := decodeRequiredJSONBody(req.Body, roomHeartbeatBodyMaxBytes, &in); err != nil {
+			domain.WriteError(w, pc.RequestID, err)
+			return
+		}
+		res, err := r.svc.MCP.RelayPoll(req.Context(), pc, in.NodeID, in.Rooms, in.Agents, in.Limit)
+		if err != nil {
+			domain.WriteError(w, pc.RequestID, err)
+			return
+		}
+		domain.WriteJSON(w, http.StatusOK, res)
+	}))
 	r.mux.HandleFunc("GET /api/v1/war-room/activity", r.withAuth(r.roomActivity))
 	r.mux.HandleFunc("GET /api/v1/war-room/rooms", r.withAuth(r.roomList))
 	r.mux.HandleFunc("POST /api/v1/war-room/read", r.withAuth(r.roomMarkRead))

@@ -544,7 +544,7 @@ func compactMutationRoute(method, rawPath string) bool {
 	case "features":
 		return len(segs) == 4 && (method == http.MethodPut || method == http.MethodDelete)
 	case "rooms":
-		return len(segs) == 4 && segs[3] == "heartbeat" && method == http.MethodPost
+		return len(segs) == 4 && (segs[3] == "heartbeat" || segs[3] == "relay_poll") && method == http.MethodPost
 	case "war-room":
 		if len(segs) == 4 && method == http.MethodPost {
 			switch segs[3] {

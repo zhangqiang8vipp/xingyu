@@ -22,7 +22,7 @@ func TestRemainingHandlersUseBoundedDecoders(t *testing.T) {
 		required  int
 		forbidden []string
 	}{
-		{"router.go", 13, []string{"json.NewDecoder(req.Body)", "json.NewDecoder("}},
+		{"router.go", 14, []string{"json.NewDecoder(req.Body)", "json.NewDecoder("}},
 		{"router_e2ee.go", 7, []string{"json.NewDecoder("}},
 		{"router_parity.go", 6, []string{"json.NewDecoder("}},
 		{"webhooks.go", 2, []string{"json.NewDecoder("}},
