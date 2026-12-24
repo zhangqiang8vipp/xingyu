@@ -3224,8 +3224,9 @@ func (r *Router) conversationMarkRead(w http.ResponseWriter, req *http.Request, 
 	var in struct {
 		MessageID string `json:"message_id"`
 	}
-	if req.Body != nil {
-		_ = json.NewDecoder(io.LimitReader(req.Body, 16*1024)).Decode(&in)
+	if err := decodeOptionalJSONBody(req.Body, optionalJSONBodyDefaultBytes, &in); err != nil {
+		domain.WriteError(w, pc.RequestID, err)
+		return
 	}
 	reader := roomUserReaderKey(pc)
 	var readAt time.Time

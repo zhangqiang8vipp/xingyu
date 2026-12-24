@@ -2,15 +2,19 @@ package httpapi
 
 import (
 	"context"
-	"encoding/json"
-	"io"
 	"net/http"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/xingyu/engine/internal/domain"
 	"github.com/xingyu/engine/internal/mcp"
+)
+
+const (
+	digestBodyMaxBytes  = 16 << 10
+	digestTitleMaxRunes = 200
 )
 
 // digestConversation turns a DM/group/room conversation into a traceable knowledge document.
@@ -26,7 +30,15 @@ func (r *Router) digestConversation(w http.ResponseWriter, req *http.Request, pc
 		SpaceID string `json:"space_id"`
 		Title   string `json:"title"`
 	}
-	_ = json.NewDecoder(io.LimitReader(req.Body, 16*1024)).Decode(&in)
+	if err := decodeOptionalJSONBody(req.Body, digestBodyMaxBytes, &in); err != nil {
+		domain.WriteError(w, pc.RequestID, err)
+		return
+	}
+	title := strings.TrimSpace(in.Title)
+	if utf8.RuneCountInString(title) > digestTitleMaxRunes {
+		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "title must be at most 200 characters", nil))
+		return
+	}
 
 	var spaceID uuid.UUID
 	if s := strings.TrimSpace(in.SpaceID); s != "" {
@@ -42,7 +54,7 @@ func (r *Router) digestConversation(w http.ResponseWriter, req *http.Request, pc
 		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid conversation id", nil))
 		return
 	}
-	res, err := r.createConversationDigest(req.Context(), pc, convID, spaceID, in.Title)
+	res, err := r.createConversationDigest(req.Context(), pc, convID, spaceID, title)
 	if err != nil {
 		domain.WriteError(w, pc.RequestID, err)
 		return

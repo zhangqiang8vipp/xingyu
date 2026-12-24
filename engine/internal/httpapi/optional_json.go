@@ -1,0 +1,42 @@
+package httpapi
+
+import (
+	"encoding/json"
+	"io"
+	"net/http"
+	"strings"
+
+	"github.com/xingyu/engine/internal/domain"
+)
+
+// optionalJSONBodyDefaultBytes is the default ceiling for small optional JSON
+// bodies such as mark-read ({message_id}) and conversation digest ({space_id,title}).
+const optionalJSONBodyDefaultBytes = 16 << 10
+
+// decodeOptionalJSONBody decodes a JSON body into dst when one is present.
+// An empty or whitespace-only body is a no-op (the endpoint keeps its
+// defaults), matching the historical behavior of endpoints whose JSON body is
+// optional. Unlike the old `_ = json.NewDecoder(...).Decode(&in)` calls, a
+// malformed or non-object body returns 400 `invalid JSON` and a body larger
+// than maxBytes returns 413 `request body too large`, rather than being
+// silently ignored (e.g. turning a broken mark-read request into "mark
+// everything read").
+func decodeOptionalJSONBody(r io.Reader, maxBytes int64, dst any) error {
+	if r == nil {
+		return nil
+	}
+	raw, err := io.ReadAll(io.LimitReader(r, maxBytes+1))
+	if err != nil {
+		return domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid JSON", nil)
+	}
+	if int64(len(raw)) > maxBytes {
+		return domain.NewError(http.StatusRequestEntityTooLarge, domain.ErrBadRequest, "request body too large", nil)
+	}
+	if strings.TrimSpace(string(raw)) == "" {
+		return nil
+	}
+	if err := json.Unmarshal(raw, dst); err != nil {
+		return domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid JSON", nil)
+	}
+	return nil
+}

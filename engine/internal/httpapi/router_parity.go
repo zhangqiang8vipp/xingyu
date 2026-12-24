@@ -203,11 +203,17 @@ func (r *Router) registerParityRoutes() {
 		req.Body = http.MaxBytesReader(w, req.Body, 64*1024)
 		ct := strings.ToLower(strings.TrimSpace(req.Header.Get("Content-Type")))
 		if strings.HasPrefix(ct, "application/x-www-form-urlencoded") {
-			_ = req.ParseForm()
+			if err := req.ParseForm(); err != nil {
+				writeOAuthError(w, &auth.OAuthError{Status: http.StatusBadRequest, Code: "invalid_request", Description: "malformed form body"})
+				return
+			}
 			in.ClientID = req.FormValue("client_id")
 			in.Token = req.FormValue("token")
 		} else {
-			_ = json.NewDecoder(http.MaxBytesReader(w, req.Body, 64*1024)).Decode(&in)
+			if err := decodeOptionalJSONBody(req.Body, 64<<10, &in); err != nil {
+				writeOAuthError(w, err)
+				return
+			}
 		}
 		if in.ClientID == "" {
 			if u, _, ok := req.BasicAuth(); ok && u != "" {
@@ -1074,8 +1080,10 @@ func (r *Router) registerParityRoutes() {
 		var in struct {
 			Email string `json:"email"`
 		}
-		req.Body = http.MaxBytesReader(w, req.Body, 64*1024)
-		_ = json.NewDecoder(req.Body).Decode(&in)
+		if err := decodeOptionalJSONBody(req.Body, 64<<10, &in); err != nil {
+			domain.WriteError(w, "", err)
+			return
+		}
 		email := strings.ToLower(strings.TrimSpace(in.Email))
 		// 未配置邮件投递时不向匿名调用方泄露重置凭证。
 		if email == "" {
