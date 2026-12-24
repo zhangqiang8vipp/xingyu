@@ -652,6 +652,36 @@ func normalizeMemberID(kind, id string) (string, bool) {
 	return id, true
 }
 
+// humanMemberQuerier is the subset of pgx.Tx used by requireActiveHumanMembers.
+type humanMemberQuerier interface {
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+}
+
+// requireActiveHumanMembers verifies that every human member refers to an active user
+// principal, mirroring MCP conversation_manage (create / add_members). REST create previously
+// wrote arbitrary human UUIDs into agent_conversation_members, so a group or DM could carry a
+// member that can never sign in or receive notifications. Agent handles need no lookup here.
+func requireActiveHumanMembers(ctx context.Context, q humanMemberQuerier, members []conversationMemberInput) error {
+	for _, m := range members {
+		if m.Type != "human" {
+			continue
+		}
+		humanID, err := uuid.Parse(m.ID)
+		if err != nil || humanID == uuid.Nil {
+			return domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid human member id", nil)
+		}
+		var exists int
+		err = q.QueryRow(ctx, `SELECT 1 FROM principals WHERE id = $1 AND principal_type = 'user' AND status = 'active'`, humanID).Scan(&exists)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return domain.NewError(http.StatusNotFound, domain.ErrNotFound, "human member not found: "+m.ID, nil)
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func dmKeyFor(a, b conversationMemberInput) string {
 	ka := a.Type + ":" + strings.ToLower(a.ID)
 	kb := b.Type + ":" + strings.ToLower(b.ID)
@@ -1000,6 +1030,9 @@ func (r *Router) createConversation(w http.ResponseWriter, req *http.Request, pc
 	var conversationID uuid.UUID
 	created := false
 	err := r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
+		if err := requireActiveHumanMembers(req.Context(), tx, members); err != nil {
+			return err
+		}
 		if dmKey != nil {
 			// The unique (tenant_id, dm_key) index covers soft-deleted rows too, so a DM that was
 			// deleted earlier is revived in place instead of returning an inaccessible 404 id.
@@ -3401,19 +3434,10 @@ func (r *Router) addConversationMembers(w http.ResponseWriter, req *http.Request
 			return domain.NewError(http.StatusForbidden, domain.ErrForbiddenACL, "only group owner or admin can add members", nil)
 		}
 		convID = c.ID
+		if err := requireActiveHumanMembers(req.Context(), tx, clean); err != nil {
+			return err
+		}
 		for _, m := range clean {
-			if m.Type == "human" {
-				humanID, perr := uuid.Parse(m.ID)
-				if perr != nil {
-					return domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid human member id", nil)
-				}
-				var exists int
-				if err := tx.QueryRow(req.Context(), `SELECT 1 FROM principals WHERE id = $1 AND principal_type = 'user' AND status = 'active'`, humanID).Scan(&exists); errors.Is(err, pgx.ErrNoRows) {
-					return domain.NewError(http.StatusNotFound, domain.ErrNotFound, "human member not found", nil)
-				} else if err != nil {
-					return err
-				}
-			}
 			if _, err := tx.Exec(req.Context(), `
 				INSERT INTO agent_conversation_members (tenant_id, conversation_id, member_type, member_id, role)
 				VALUES ($1, $2, $3, $4, 'member')
