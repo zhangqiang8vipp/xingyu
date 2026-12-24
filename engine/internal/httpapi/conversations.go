@@ -3413,11 +3413,12 @@ func (r *Router) addConversationMembers(w http.ResponseWriter, req *http.Request
 		domain.WriteError(w, pc.RequestID, err)
 		return
 	}
+	membersPayload := make([]map[string]any, 0, len(clean))
+	for _, m := range clean {
+		membersPayload = append(membersPayload, map[string]any{"member_type": m.Type, "member_id": m.ID, "role": "member"})
+	}
+	r.broadcastConversationEvent(req.Context(), pc.TenantID, convID, "conversation.member", conversationMemberPayload(convID, "added", membersPayload, pc.EffectiveUserID()))
 	if r.svc.SSE != nil {
-		membersPayload := make([]map[string]any, 0, len(clean))
-		for _, m := range clean {
-			membersPayload = append(membersPayload, map[string]any{"member_type": m.Type, "member_id": m.ID, "role": "member"})
-		}
 		r.broadcastConversationEvent(req.Context(), pc.TenantID, convID, "conversation.updated", map[string]any{
 			"conversation_id": convID.String(),
 			"added_members":   membersPayload,
@@ -3491,9 +3492,11 @@ func (r *Router) removeConversationMember(w http.ResponseWriter, req *http.Reque
 		domain.WriteError(w, pc.RequestID, err)
 		return
 	}
+	removedMember := map[string]any{"member_type": typ, "member_id": memberID}
+	r.broadcastConversationEventToRecipients(req.Context(), pc.TenantID, convID, "conversation.member", conversationMemberPayload(convID, "removed", []map[string]any{removedMember}, pc.EffectiveUserID()), recipients)
 	r.broadcastConversationEventToRecipients(req.Context(), pc.TenantID, convID, "conversation.updated", map[string]any{
 		"conversation_id": convID.String(),
-		"removed_member":  map[string]any{"member_type": typ, "member_id": memberID},
+		"removed_member":  removedMember,
 	}, recipients)
 	domain.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "removed": memberID})
 }
@@ -4172,6 +4175,7 @@ func (r *Router) leaveConversation(w http.ResponseWriter, req *http.Request, pc 
 		domain.WriteError(w, pc.RequestID, err)
 		return
 	}
+	r.broadcastConversationEventToRecipients(req.Context(), pc.TenantID, convID, "conversation.member", conversationMemberPayload(convID, "left", []map[string]any{{"member_type": "human", "member_id": actor}}, pc.EffectiveUserID()), recipients)
 	r.broadcastConversationEventToRecipients(req.Context(), pc.TenantID, convID, "conversation.updated", map[string]any{
 		"conversation_id": convID.String(),
 		"left":            true,
