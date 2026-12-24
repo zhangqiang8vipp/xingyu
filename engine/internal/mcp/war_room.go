@@ -160,7 +160,14 @@ func (s *Server) handleRoomPost(ctx context.Context, pc *domain.PrincipalContext
 		return nil, recipientsErr
 	}
 	toAgent, toAgents := resolveRoomRecipients(toAgentIn, toAgentsIn, in.Broadcast)
-	humanTarget := strings.TrimSpace(strings.TrimPrefix(in.ToHuman, "@"))
+	humanTarget, toHumanErr := parseMCPToHuman(in.ToHuman)
+	if toHumanErr != nil {
+		return nil, toHumanErr
+	}
+	targetNode, targetNodeErr := parseMCPTargetNode(in.TargetNode)
+	if targetNodeErr != nil {
+		return nil, targetNodeErr
+	}
 	kind := strings.ToLower(strings.TrimSpace(in.Kind))
 	if kind == "" {
 		if toAgent != "" || humanTarget != "" {
@@ -244,7 +251,6 @@ func (s *Server) handleRoomPost(ctx context.Context, pc *domain.PrincipalContext
 		DirtyFiles int            `json:"dirty_files,omitempty"`
 		RawMeta    map[string]any `json:"-"`
 	}
-	targetNode := strings.TrimSpace(in.TargetNode)
 	var msgID uuid.UUID
 	var convID uuid.UUID
 	var createdAt time.Time

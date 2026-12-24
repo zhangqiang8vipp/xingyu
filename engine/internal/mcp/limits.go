@@ -119,6 +119,54 @@ func parseMCPRecipientHandles(toAgent string, toAgents []string) (string, []stri
 	return one, list, nil
 }
 
+// mcpToHumanMaxBytes bounds room_post's optional to_human human assignee (email or handle).
+const mcpToHumanMaxBytes = 254
+
+// mcpTargetNodeMaxBytes bounds room_post's optional target_node relay node id.
+const mcpTargetNodeMaxBytes = 128
+
+// badBoundToken reports whether v exceeds maxBytes or contains whitespace or control characters.
+func badBoundToken(v string, maxBytes int) bool {
+	if len(v) == 0 || len(v) > maxBytes {
+		return true
+	}
+	return strings.IndexFunc(v, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) >= 0
+}
+
+// parseMCPToHuman normalizes room_post's optional to_human human assignee (email or handle):
+// trimmed, one leading '@' stripped. Blank means "no human assignee". A bare "@", anything
+// longer than 254 bytes, or a value containing whitespace or control characters is rejected
+// with 400 "to_human must be a human handle or email of at most 254 bytes without whitespace
+// or control characters" before any DB access (previously such values fell through to a 404
+// account lookup).
+func parseMCPToHuman(raw string) (string, error) {
+	v := strings.TrimSpace(raw)
+	if v == "" {
+		return "", nil
+	}
+	v = strings.TrimPrefix(v, "@")
+	if badBoundToken(v, mcpToHumanMaxBytes) {
+		return "", domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "to_human must be a human handle or email of at most 254 bytes without whitespace or control characters", nil)
+	}
+	return v, nil
+}
+
+// parseMCPTargetNode validates room_post's optional target_node relay node id: trimmed, blank
+// means "not provided". Anything longer than 128 bytes or containing whitespace or control
+// characters is rejected with 400 "target_node must be a node id of at most 128 bytes without
+// whitespace or control characters" before any DB access (previously an unknown or malformed
+// target_node silently failed to match any online relay and slipped past the stale-node guard).
+func parseMCPTargetNode(raw string) (string, error) {
+	v := strings.TrimSpace(raw)
+	if v == "" {
+		return "", nil
+	}
+	if badBoundToken(v, mcpTargetNodeMaxBytes) {
+		return "", domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "target_node must be a node id of at most 128 bytes without whitespace or control characters", nil)
+	}
+	return v, nil
+}
+
 // mcpReaderCursorMaxBytes bounds the resolved read-cursor key accepted by room_read's explicit
 // reader argument: "reader:"+name when unprefixed, otherwise the value verbatim (e.g.
 // "agent:claude", "user:<uuid>"). Longer values used to be silently byte-truncated.
