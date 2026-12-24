@@ -19,14 +19,19 @@ func TestNormalizeMemberID(t *testing.T) {
 		ok   bool
 	}{
 		{"agent handle", "agent:", "@agy-app", "agy-app", true},
-		{"human uuid", "human:", " 1234 ", "1234", true},
+		{"human uuid", "human:", " 11111111-1111-4111-8111-111111111111 ", "11111111-1111-4111-8111-111111111111", true},
+		{"human uuid uppercase canonicalized", "human:", "AAAAAAAA-BBBB-4CCC-8DDD-EEEEEEEEEEEE", "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee", true},
+		{"human uuid bare at", "human:", "@11111111-1111-4111-8111-111111111111", "11111111-1111-4111-8111-111111111111", true},
+		{"human not uuid", "human:", "1234", "", false},
+		{"human nil uuid", "human:", "00000000-0000-0000-0000-000000000000", "", false},
+		{"human empty", "human:", "  ", "", false},
 		{"empty", "agent:", " @ ", "", false},
 		{"agent handle uppercase", "agent:", "Claude", "claude", true},
 		{"agent prefixed", "agent:", "AGENT:@Claude", "claude", true},
 		{"agent handle overlong", "agent:", strings.Repeat("a", 65), "", false},
 		{"agent handle space", "agent:", "a b", "", false},
 		{"agent handle control", "agent:", "a\u0001b", "", false},
-		{"human prefixed", "human:", "HUMAN:ABC", "ABC", true},
+		{"human prefixed", "human:", "HUMAN:11111111-1111-4111-8111-111111111111", "11111111-1111-4111-8111-111111111111", true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

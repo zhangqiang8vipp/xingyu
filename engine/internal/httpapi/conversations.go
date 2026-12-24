@@ -642,7 +642,12 @@ func normalizeMemberID(kind, id string) (string, bool) {
 		if len(id) > len("human:") && strings.EqualFold(id[:len("human:")], "human:") {
 			id = strings.TrimSpace(id[len("human:"):])
 		}
-		return id, id != ""
+		id = strings.TrimPrefix(strings.TrimSpace(id), "@")
+		uid, err := uuid.Parse(id)
+		if err != nil || uid == uuid.Nil {
+			return "", false
+		}
+		return uid.String(), true
 	}
 	return id, true
 }
@@ -3443,14 +3448,14 @@ func (r *Router) removeConversationMember(w http.ResponseWriter, req *http.Reque
 	if !r.tenantReadOK(w, pc, "knowledge:read") {
 		return
 	}
-	memberID, ok := normalizeMemberID("agent:", req.PathValue("memberID"))
-	if !ok {
-		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid member id", nil))
-		return
-	}
 	typ := strings.ToLower(strings.TrimSpace(req.URL.Query().Get("type")))
 	if typ != "human" {
 		typ = "agent"
+	}
+	memberID, ok := normalizeMemberID(typ+":", req.PathValue("memberID"))
+	if !ok {
+		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid member id", nil))
+		return
 	}
 	if typ == "human" && strings.EqualFold(memberID, pc.EffectiveUserID().String()) {
 		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "cannot remove yourself", nil))
@@ -4028,9 +4033,13 @@ func (r *Router) transferConversationOwner(w http.ResponseWriter, req *http.Requ
 		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid JSON", nil))
 		return
 	}
+	if strings.TrimSpace(in.MemberID) == "" {
+		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "member_id is required", nil))
+		return
+	}
 	target, ok := normalizeMemberID("human:", in.MemberID)
 	if !ok {
-		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "member_id is required", nil))
+		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid member id", nil))
 		return
 	}
 	actor := pc.EffectiveUserID().String()
