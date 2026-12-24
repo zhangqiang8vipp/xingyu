@@ -60,3 +60,35 @@ func TestPublicationToolsRejectMalformedPayloadsBeforeDB(t *testing.T) {
 		}
 	}
 }
+
+// Slug conflicts surface as 409 CONFLICT from pub.Service.Publish; the tool description and the
+// product manual must tell agents so they can pick another slug instead of retrying blindly.
+func TestPublicationApplyDescriptionDocumentsSlugConflict(t *testing.T) {
+	srv := NewServer(nil, nil, nil, nil, nil, nil, nil, nil)
+	found := false
+	for _, td := range srv.tools {
+		if td.Name != "publication_apply" {
+			continue
+		}
+		found = true
+		for _, want := range []string{
+			"409 CONFLICT `slug already exists`",
+			"current (not withdrawn) publication on the same site",
+		} {
+			if !strings.Contains(td.Description, want) {
+				t.Errorf("publication_apply description missing %q", want)
+			}
+		}
+	}
+	if !found {
+		t.Fatal("publication_apply tool not found in registry")
+	}
+	for _, want := range []string{
+		"409 `slug already exists`",
+		"current (not withdrawn) publication on the same site",
+	} {
+		if !strings.Contains(productManualMarkdown, want) {
+			t.Errorf("product manual missing %q", want)
+		}
+	}
+}

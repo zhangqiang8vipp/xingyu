@@ -369,7 +369,9 @@ func (s *Service) Publish(ctx context.Context, pc *domain.PrincipalContext, in P
 			in.DocumentID, in.DocumentVersionID, canon, in.Visibility,
 			title, summary, md, snapHash,
 			authorsJSON, tags, pc.ActorID).Scan(&publishedAt); err != nil {
-			return err
+			// A slug already used by another current, non-withdrawn publication on the same site
+			// violates uq_pub_site_slug_current; surface it as 409 instead of a raw 500.
+			return MapSlugConflict(err, in.Slug)
 		}
 
 		// Index physically isolated public snapshot chunks (only for public visibility)
