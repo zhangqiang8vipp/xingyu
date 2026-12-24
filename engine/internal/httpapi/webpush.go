@@ -80,6 +80,8 @@ func (r *Router) upsertWebPushSubscription(w http.ResponseWriter, req *http.Requ
 			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, err.Error(), nil))
 		case errors.Is(err, events.ErrWebPushEndpointTaken):
 			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusConflict, domain.ErrConflict, "push endpoint is already registered to another user", nil))
+		case errors.Is(err, events.ErrWebPushSubscriptionLimit):
+			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusConflict, domain.ErrConflict, "too many push subscriptions for this user", nil))
 		default:
 			slog.Error("webpush subscription upsert failed", "request_id", pc.RequestID, "error", err)
 			domain.WriteError(w, pc.RequestID, err)

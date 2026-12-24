@@ -23,6 +23,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -35,6 +36,36 @@ var ErrWebPushInvalidInput = errors.New("invalid web push subscription")
 
 // ErrWebPushEndpointTaken is returned when another principal already owns the same push endpoint.
 var ErrWebPushEndpointTaken = errors.New("push endpoint is already registered to another user")
+
+// ErrWebPushSubscriptionLimit is returned when a principal already holds the maximum number of
+// push subscriptions and tries to register yet another endpoint.
+var ErrWebPushSubscriptionLimit = errors.New("too many push subscriptions for this user")
+
+const (
+	// maxPushSubscriptionsPerPrincipal bounds stored subscriptions (and therefore per-event fanout
+	// amplification) that a single principal can register.
+	maxPushSubscriptionsPerPrincipal = 20
+	// maxPushDeliveriesPerEvent bounds the total number of outbound POSTs triggered by one SSE event.
+	maxPushDeliveriesPerEvent = 200
+	// pushSendConcurrency bounds how many deliveries run in parallel for one event.
+	pushSendConcurrency = 4
+	// pushPerDeliveryTimeout bounds one endpoint POST so a hung push service cannot starve peers.
+	pushPerDeliveryTimeout = 5 * time.Second
+	// pushBookkeepingTimeout bounds post-send DB updates/deletes after the send budget is spent.
+	pushBookkeepingTimeout = 5 * time.Second
+)
+
+// checkPushSubscriptionQuota enforces the per-principal subscription cap. Re-subscribing or
+// updating an endpoint the principal already owns stays allowed.
+func checkPushSubscriptionQuota(existingOwn, sameEndpoint int) error {
+	if sameEndpoint > 0 {
+		return nil
+	}
+	if existingOwn >= maxPushSubscriptionsPerPrincipal {
+		return ErrWebPushSubscriptionLimit
+	}
+	return nil
+}
 
 // WebPushService implements standard Web Push (RFC 8291 aes128gcm + RFC 8292 VAPID ES256)
 // using Go's standard library only. Used to alert phones/desktops when an approval gate opens
@@ -316,6 +347,17 @@ func (s *WebPushService) UpsertSubscription(ctx context.Context, tenantID, princ
 	ua = truncatePushText(ua, 256)
 	var out WebPushSubscription
 	err := s.pool.WithTenantTx(ctx, tenantID, func(tx pgx.Tx) error {
+		var ownEndpoints, sameEndpoint int
+		if cerr := tx.QueryRow(ctx, `
+			SELECT count(*) FILTER (WHERE endpoint <> $3), count(*) FILTER (WHERE endpoint = $3)
+			FROM web_push_subscriptions
+			WHERE tenant_id = $1 AND principal_id = $2
+		`, tenantID, principalID, endpoint).Scan(&ownEndpoints, &sameEndpoint); cerr != nil {
+			return cerr
+		}
+		if qerr := checkPushSubscriptionQuota(ownEndpoints, sameEndpoint); qerr != nil {
+			return qerr
+		}
 		// An endpoint is a browser capability URL: never let another principal take over an
 		// existing row by re-subscribing the same endpoint. The WHERE guard makes the upsert a
 		// no-op (no RETURNING row) when the owner differs, which is surfaced as ErrWebPushEndpointTaken.
@@ -485,7 +527,9 @@ func (s *WebPushService) sendToTenant(ctx context.Context, tenantID uuid.UUID, p
 			SELECT id, principal_id, endpoint, p256dh, auth
 			FROM web_push_subscriptions
 			WHERE tenant_id = $1 AND principal_id = ANY($2)
-		`, tenantID, principalIDs)
+			ORDER BY created_at ASC, id ASC
+			LIMIT $3
+		`, tenantID, principalIDs, maxPushDeliveriesPerEvent)
 		if qerr != nil {
 			return qerr
 		}
@@ -502,27 +546,77 @@ func (s *WebPushService) sendToTenant(ctx context.Context, tenantID uuid.UUID, p
 	if err != nil {
 		return err
 	}
-	for _, sub := range subs {
-		status, sendErr := s.SendOne(ctx, sub, payload)
-		if sendErr != nil {
-			slog.Warn("webpush send failed", "sub_id", sub.ID, "status", status, "err", sendErr)
+	if len(subs) >= maxPushDeliveriesPerEvent {
+		slog.Warn("webpush fanout truncated", "tenant_id", tenantID, "limit", maxPushDeliveriesPerEvent)
+	}
+	if len(subs) == 0 {
+		return nil
+	}
+	results := s.deliverPushBatch(ctx, subs, payload)
+	// Bookkeeping must still run after the shared send budget is spent (so stale 404/410
+	// endpoints are removed), therefore it is detached from ctx cancellation with its own deadline.
+	bookCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), pushBookkeepingTimeout)
+	defer cancel()
+	for _, res := range results {
+		sub := res.sub
+		if res.err != nil {
+			slog.Warn("webpush send failed", "sub_id", sub.ID, "status", res.status, "err", res.err)
 			continue
 		}
-		if status == http.StatusNotFound || status == http.StatusGone {
-			_ = s.pool.WithTenantTx(ctx, tenantID, func(tx pgx.Tx) error {
-				_, derr := tx.Exec(ctx, `DELETE FROM web_push_subscriptions WHERE tenant_id = $1 AND id = $2`, tenantID, sub.ID)
+		if res.status == http.StatusNotFound || res.status == http.StatusGone {
+			_ = s.pool.WithTenantTx(bookCtx, tenantID, func(tx pgx.Tx) error {
+				_, derr := tx.Exec(bookCtx, `DELETE FROM web_push_subscriptions WHERE tenant_id = $1 AND id = $2`, tenantID, sub.ID)
 				return derr
 			})
 			continue
 		}
-		if status >= 200 && status < 300 {
-			_ = s.pool.WithTenantTx(ctx, tenantID, func(tx pgx.Tx) error {
-				_, uerr := tx.Exec(ctx, `UPDATE web_push_subscriptions SET last_used_at = NOW() WHERE tenant_id = $1 AND id = $2`, tenantID, sub.ID)
+		if res.status >= 200 && res.status < 300 {
+			_ = s.pool.WithTenantTx(bookCtx, tenantID, func(tx pgx.Tx) error {
+				_, uerr := tx.Exec(bookCtx, `UPDATE web_push_subscriptions SET last_used_at = NOW() WHERE tenant_id = $1 AND id = $2`, tenantID, sub.ID)
 				return uerr
 			})
 		}
 	}
 	return nil
+}
+
+// pushDeliveryResult carries the outcome of one push attempt so DB bookkeeping can run after
+// all concurrent sends have finished.
+type pushDeliveryResult struct {
+	sub    WebPushSubscription
+	status int
+	err    error
+}
+
+// deliverPushBatch sends payload to subs with bounded concurrency and a per-delivery timeout.
+// A single slow or hung push service must not starve the rest of the fanout within the shared
+// event budget.
+func (s *WebPushService) deliverPushBatch(ctx context.Context, subs []WebPushSubscription, payload []byte) []pushDeliveryResult {
+	results := make([]pushDeliveryResult, len(subs))
+	if len(subs) == 0 {
+		return results
+	}
+	sem := make(chan struct{}, pushSendConcurrency)
+	var wg sync.WaitGroup
+	for i := range subs {
+		wg.Add(1)
+		go func(idx int, sub WebPushSubscription) {
+			defer wg.Done()
+			select {
+			case sem <- struct{}{}:
+			case <-ctx.Done():
+				results[idx] = pushDeliveryResult{sub: sub, err: ctx.Err()}
+				return
+			}
+			defer func() { <-sem }()
+			sctx, cancel := context.WithTimeout(ctx, pushPerDeliveryTimeout)
+			defer cancel()
+			status, err := s.SendOne(sctx, sub, payload)
+			results[idx] = pushDeliveryResult{sub: sub, status: status, err: err}
+		}(i, subs[i])
+	}
+	wg.Wait()
+	return results
 }
 
 // SendOne encrypts and POSTs one RFC 8291/8292 Web Push message.
