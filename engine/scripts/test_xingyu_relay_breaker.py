@@ -103,6 +103,20 @@ class TestRelayCircuitBreaker(unittest.TestCase):
         self.assertNotIn("line1\nline2", cmd)
         self.assertIn("--output-format", cmd)
 
+    def test_probe_gemini_flags_deprecated_oauth(self):
+        import os as _os
+        with tempfile.TemporaryDirectory() as tmp:
+            gdir = Path(tmp) / ".gemini"
+            gdir.mkdir()
+            (gdir / "oauth_creds.json").write_text("{}", encoding="utf-8")
+            with mock.patch.dict(_os.environ, {}, clear=False):
+                _os.environ.pop("GEMINI_API_KEY", None)
+                with mock.patch.object(relay.Path, "home", return_value=Path(tmp)):
+                    with mock.patch.object(relay.Path, "exists", return_value=True):
+                        ok, msg = relay.probe_agent("gemini")
+            self.assertFalse(ok)
+            self.assertIn("client_eol", msg)
+
 
 if __name__ == "__main__":
     unittest.main()

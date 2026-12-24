@@ -461,8 +461,12 @@ def probe_agent(agent: str, *, skip_wsl: bool = False) -> tuple[bool, str]:
         authed = bool(os.environ.get("XAI_API_KEY")) or has_creds
         return (True, "ready") if authed else (False, "installed but not signed in (~/.grok or $GROK_HOME)")
     if a == "gemini":
-        authed = bool(os.environ.get("GEMINI_API_KEY")) or (home / ".gemini" / "oauth_creds.json").exists() or (home / ".gemini" / "google_accounts.json").exists()
-        return (True, "ready") if authed else (False, "installed but not signed in (~/.gemini)")
+        if os.environ.get("GEMINI_API_KEY"):
+            return True, "ready"
+        has_oauth = (home / ".gemini" / "oauth_creds.json").exists() or (home / ".gemini" / "google_accounts.json").exists()
+        if has_oauth:
+            return False, "client_eol: individual Gemini CLI OAuth is deprecated (set GEMINI_API_KEY or use agy)"
+        return False, "installed but not signed in (~/.gemini)"
     if a == "dsh":
         dsh_home = Path(os.environ.get("DSH_HOME") or (home / ".dsh"))
         authed = bool(os.environ.get("DEEPSEEK_API_KEY")) or (dsh_home / "profiles").is_dir() or (home / ".config" / "dsh").is_dir()
