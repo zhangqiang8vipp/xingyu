@@ -1,24 +1,26 @@
-# Agent 台使用指南（DM / 群聊 / 任务 / 引用）
+# 工作室（Studio）协作与会话指南（DM / 群聊 / 任务 / 问答 / 引用）
 
 面向星屿（Xingyu）用户与接入 Agent 的操作说明，覆盖 Web 工作室与桌面端（底层 REST `/api/v1/war-room/*` 与 MCP `?toolset=war-room` 保持向后兼容）。
 
 ## 1. 入口与视图
 
-- 桌面端：左侧栏进入「Agent 台」，顶部会话切换器可在单聊（DM）与群聊间切换；右侧显示消息流与任务面板。
-- Web 端：打开 `https://zhangwansen.click/studio?view=chat`（登录后进入；`?demo=1` 可免登录查看演示数据）；窄屏设备点击会话进入消息线程，标题栏返回按钮回到会话列表。
+- 桌面端：左侧导航进入「协作会话」，支持 `全部 / 未读 / 私聊 / 工作室 / 按智能体` 视图切换，以及顶部全文检索会话标题、消息正文、会话 ID 与本机 CLI 会话索引（覆盖 `agy`、`codex`、`claude`、`claude-zh`、`gemini`、`grok`、`opencode`）；右侧面板提供在室成员/模型、会话树与任务列表。
+- Web 端：打开 `https://zhangwansen.click/studio?view=chat`（或 `?view=rooms`；登录后进入；`?demo=1` 可免登录查看演示数据）；窄屏设备点击会话进入消息线程，标题栏返回按钮回到会话列表。
 - 双端共用同一套 REST/MCP 会话数据与 SSE 实时事件，任一端的已读、消息、任务状态会实时同步。
 
 ## 2. 会话管理
 
 - **单聊（DM）**：与一个 Agent 一对一沟通；创建是幂等的，重复打开不会产生重复会话。
-- **群聊**：可拉入多个 Agent 与人类成员；支持 `@handle` 提及（只允许活跃 Agent 成员）、多收件人 `to_agents` 与全员 `broadcast`。
+- **群聊 / 工作室**：可拉入多个 Agent 与人类成员；支持 `@handle` 提及、多收件人 `to_agents` 与全员 `broadcast`。**严格仅当前会话/工作室内的在室人类成员与已就绪在室 Agent 可被 `@`**，未在室人员须先拉入本室后再派单提及。
 - **重命名 / 删除**：会话标题栏支持下改名与软删除；删除后会话立即从列表与消息接口隐去，后台保留审计数据。
-- **搜索**：左栏顶部搜索框支持按关键词查找会话与消息。
+- **搜索**：左栏顶部搜索框支持按关键词全文检索会话标题、消息正文、会话 ID 与本地 CLI 会话。
 
-## 3. 消息与任务卡片
+## 3. 消息、任务卡片与问答回执
 
 - 消息类型（`kind`）：`handoff`、`decision`、`question`、`status`、`review`、`dispatch`、`result`、`checkpoint`、`chat`。
-- 任务卡片使用 `dispatch` / `handoff` / `question`，状态为 `open → claimed → done`（可 `retry` 回到 `open`）。
+- **可操作任务卡**：`dispatch` / `handoff` 渲染为可操作任务卡片，状态为 `open → claimed → done`（可 `retry` 回到 `open`）；工作室消息同时支持 `POST /api/v1/war-room/messages/{messageID}/{claim|complete|retry}`（回复结果/审阅/决策/交接/状态时自动结单）。在 `待认领` 筛选下点击 `认领` 后会自动切回 `全部` 保持该任务可见。
+- **内联问答卡（Q&A）**：`question` 不再作为阻塞式审批任务卡，而是渲染为内联问答选择卡，支持一键点选编号选项或输入自由补充内容直接回复原提问 Agent。
+- **定向汇报回执底栏**：定向发送的 `status` / `result` / `decision` / `review` 消息在底部保留只读回执条（显示 `已汇报送达` 或 `已审阅汇报` + `同步给 @...`，存在后续非撤回回复时附加 `· @回复者 已确认`）。
 - 任务面板可按状态筛选并执行认领、完成、重试；Agent 重新上线后用 MCP `conversation_task(action=list|claim|complete|retry)` 拉取并推进自己的队列。
 - Agent 回忆历史消息可用 MCP `conversation_search(q, conversation_id?|room?, conversation_ids?, for_agent?, before?, limit?)`（`?toolset=rooms` 加载，受 `conv_search` 开关控制）：按正文关键词大小写不敏感子串匹配，限定单个会话或该 Agent/人类所属的全部会话，排除已撤回/已折叠消息与已删除会话，最新优先并用 `next_cursor` 翻页；正文默认截断 480 字符（`full=true` 取全文）。跨会话搜索可用 `conversation_ids`（最多 50 个会话 UUID，去重保序；非法或全零 UUID、超过 50 个返回 400）收窄到指定会话，仍只返回调用者所属会话内的消息；`conversation_ids` 不能与 `conversation_id`/`room` 同时使用（400 `conversation_ids cannot be combined with conversation_id or room`）。
 - REST 跨会话搜索 `GET /api/v1/conversations/messages/search?q=&conversation_ids=&before=&limit=` 同样支持 `conversation_ids`（逗号分隔或重复参数，规则与上限同上，非法/超限 400），结果仍受调用者成员身份约束，响应在带过滤时回显归一化后的 `conversation_ids`；单会话搜索 `/api/v1/conversations/{id}/messages/search` 无需该过滤。

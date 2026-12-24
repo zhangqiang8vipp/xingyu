@@ -427,17 +427,14 @@ export default function AgentChat({ demo, locale }: StudioProps) {
   const [qaDrafts, setQaDrafts] = useState<Record<string, string>>({});
   const [modelDraft, setModelDraft] = useState("");
   const [modelBusy, setModelBusy] = useState(false);
-  const [profileOpen, setProfileOpen] = useState(false);
   const [profileTitle, setProfileTitle] = useState("");
   const [profileDesc, setProfileDesc] = useState("");
-  const [profileAvatar, setProfileAvatar] = useState("");
   const [profileBusy, setProfileBusy] = useState(false);
   const [profileErr, setProfileErr] = useState("");
   const [digestNote, setDigestNote] = useState("");
   const [error, setError] = useState("");
   const [mentionOpen, setMentionOpen] = useState(false);
   const [mentionQuery, setMentionQuery] = useState("");
-  const [memberPick, setMemberPick] = useState("");
   const [humanQuery, setHumanQuery] = useState("");
   const [humanResults, setHumanResults] = useState<DirectoryHuman[]>([]);
   const [humanBusy, setHumanBusy] = useState(false);
@@ -471,8 +468,6 @@ export default function AgentChat({ demo, locale }: StudioProps) {
   const [tasksLoading, setTasksLoading] = useState(false);
   const [tasksErr, setTasksErr] = useState("");
   const [features, setFeatures] = useState<FeatureFlags>(DEFAULT_FEATURES);
-  const [invitesOpen, setInvitesOpen] = useState(false);
-  const [membersOpen, setMembersOpen] = useState(false);
   const [qrInviteId, setQrInviteId] = useState("");
   const [invites, setInvites] = useState<GroupInvite[]>([]);
   const [joinRequests, setJoinRequests] = useState<JoinRequest[]>([]);
@@ -484,7 +479,6 @@ export default function AgentChat({ demo, locale }: StudioProps) {
   const [invitePreview, setInvitePreview] = useState<InvitePreview | null>(null);
   const [inviteToken, setInviteToken] = useState("");
   const [inviteJoinBusy, setInviteJoinBusy] = useState(false);
-  const [auditOpen, setAuditOpen] = useState(false);
   const [auditEvents, setAuditEvents] = useState<AuditEvent[]>([]);
   const [auditHasMore, setAuditHasMore] = useState(false);
   const [auditBusy, setAuditBusy] = useState(false);
@@ -544,7 +538,7 @@ export default function AgentChat({ demo, locale }: StudioProps) {
   }, [activeId, mentionOnly, messages, msgCursor, msgHasMore, putMsgCache]);
 
   const active = useMemo(() => conversations.find(c => c.id === activeId), [conversations, activeId]);
-  useEffect(() => { setAnnounceOpen(false); setAnnounceDraft(""); setProfileOpen(false); setProfileErr(""); setInvitesOpen(false); setInviteNote(""); setInviteErr(""); setHumanQuery(""); setHumanResults([]); setHumanErr(""); setMembersOpen(false); setQrInviteId(""); setReplyTarget(null); }, [activeId]);
+  useEffect(() => { setAnnounceOpen(false); setAnnounceDraft(""); setProfileErr(""); setInviteNote(""); setInviteErr(""); setHumanQuery(""); setHumanResults([]); setHumanErr(""); setQrInviteId(""); setReplyTarget(null); }, [activeId]);
   useEffect(() => {
     if (demo || typeof window === "undefined") return;
     const tok = new URLSearchParams(window.location.search).get("invite") || "";
@@ -866,7 +860,7 @@ export default function AgentChat({ demo, locale }: StudioProps) {
       })();
     }, 260);
     return () => { alive = false; clearTimeout(timer); };
-  }, [searchOpen, searchQuery, searchScope, activeId, demo, features.conv_search]);
+  }, [searchOpen, searchQuery, searchScope, activeId, demo, features.conv_search, conversations, messages, t]);
 
   useEffect(() => {
     if (!tasksOpen || !features.conv_tasks || !activeId) {
@@ -876,7 +870,7 @@ export default function AgentChat({ demo, locale }: StudioProps) {
       return;
     }
     if (demo) {
-      const list = messages.filter(m => !m.retracted && (m.kind === "dispatch" || m.kind === "handoff" || m.kind === "question"));
+      const list = messages.filter(m => !m.retracted && (m.kind === "dispatch" || m.kind === "handoff"));
       setTasks(taskFilter ? list.filter(m => String(m.status || "open").toLowerCase() === taskFilter) : list);
       setTasksLoading(false);
       setTasksErr("");
@@ -896,7 +890,7 @@ export default function AgentChat({ demo, locale }: StudioProps) {
       }
     })();
     return () => { alive = false; };
-  }, [tasksOpen, activeId, taskFilter, demo, features.conv_tasks]);
+  }, [tasksOpen, activeId, taskFilter, demo, features.conv_tasks, messages]);
 
   const loadOlderConversations = useCallback(async () => {
     if (!convHasMore || convMoreLoading || !convCursor) return;
@@ -1311,7 +1305,7 @@ export default function AgentChat({ demo, locale }: StudioProps) {
     } finally {
       setSending(false);
     }
-  }, [active, activeId, demo, dispatchModel, input, mentionOnly, refreshConversations, replyTarget, scrollToBottom, sending, syncLatest]);
+  }, [active, activeId, demo, dispatchModel, input, mentionOnly, refreshConversations, replyTarget, scrollToBottom, sending, syncLatest, t]);
 
   const runTask = useCallback(async (messageId: string, action: TaskAction) => {
     if (!activeId || taskBusy) return;
@@ -1510,25 +1504,6 @@ export default function AgentChat({ demo, locale }: StudioProps) {
     try {
       const fresh = await getConversation(id);
       setConversations(prev => prev.map(c => (c.id === id ? { ...fresh, unread: c.unread } : c)));
-    } catch (e) {
-      setError(errText(e));
-    }
-  }
-
-  async function onAddMember() {
-    if (!activeId || !memberPick) return;
-    if (demo) {
-      setConversations(prev => prev.map(c => c.id === activeId
-        ? { ...c, members: [...c.members, { member_type: "agent", member_id: memberPick, role: "member" }] }
-        : c));
-      pushDemoAudit(activeId, "member.added", "@" + memberPick);
-      setMemberPick("");
-      return;
-    }
-    try {
-      await addMember(activeId, "agent", memberPick);
-      setMemberPick("");
-      await reloadActiveConversation(activeId);
     } catch (e) {
       setError(errText(e));
     }
@@ -1911,16 +1886,15 @@ export default function AgentChat({ demo, locale }: StudioProps) {
     if (!active || profileBusy) return;
     const title = profileTitle.trim();
     const description = profileDesc.trim();
-    const avatar = profileAvatar.trim();
+    const avatar = String(active.avatar_url || "").trim();
     if (!title) { setProfileErr(t("工作室名称不能为空。", "Studio name is required.")); return; }
     if (avatar && !/^https?:\/\/\S+$/i.test(avatar)) { setProfileErr(t("头像需为 http(s) 链接。", "Avatar URL must start with http(s)://")); return; }
-    if (title === String(active.title || "").trim() && description === String(active.description || "").trim() && avatar === String(active.avatar_url || "").trim()) { setProfileOpen(false); return; }
+    if (title === String(active.title || "").trim() && description === String(active.description || "").trim() && avatar === String(active.avatar_url || "").trim()) return;
     setProfileBusy(true);
     setProfileErr("");
     if (demo) {
       setConversations(prev => prev.map(c => (c.id === active.id ? { ...c, title, description, avatar_url: avatar } : c)));
       pushDemoAudit(active.id, "conversation.updated", title);
-      setProfileOpen(false);
       setDigestNote(t("工作室资料已更新。", "Studio profile updated."));
       setProfileBusy(false);
       return;
@@ -1931,7 +1905,6 @@ export default function AgentChat({ demo, locale }: StudioProps) {
       const valDesc = typeof res.description === "string" ? res.description : description;
       const valAvatar = typeof res.avatar_url === "string" ? res.avatar_url : avatar;
       setConversations(prev => prev.map(c => (c.id === active.id ? { ...c, title: valTitle, description: valDesc, avatar_url: valAvatar } : c)));
-      setProfileOpen(false);
       setDigestNote(t("工作室资料已更新。", "Studio profile updated."));
     } catch (e) {
       setProfileErr(errText(e));
@@ -2077,17 +2050,7 @@ export default function AgentChat({ demo, locale }: StudioProps) {
     }
   }
 
-  async function toggleInvites() {
-    if (!active || demo) return;
-    const next = !invitesOpen;
-    setInvitesOpen(next);
-    setInviteErr("");
-    setInviteNote("");
-    if (next) await loadInvites(active.id);
-  }
-
   useEffect(() => {
-    setAuditOpen(false);
     setAuditEvents([]);
     setAuditHasMore(false);
     setAuditErr("");
@@ -2105,18 +2068,6 @@ export default function AgentChat({ demo, locale }: StudioProps) {
       setAuditErr(errText(e));
     } finally {
       setAuditBusy(false);
-    }
-  }
-
-  async function toggleAudit() {
-    if (!active || demo) return;
-    const next = !auditOpen;
-    setAuditOpen(next);
-    setAuditErr("");
-    if (next) {
-      setAuditEvents([]);
-      setAuditHasMore(false);
-      await loadAudit(active.id);
     }
   }
 
@@ -2940,7 +2891,7 @@ export default function AgentChat({ demo, locale }: StudioProps) {
                   <div className="xm-dr-label"><span>{t("添加成员与智能体入室", "Add to studio")}</span></div>
                   {addableAgents.length > 0 && <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
                     {addableAgents.map(a => (
-                      <button key={a.handle} type="button" className="xm-dr-gov-btn" onClick={() => { setMemberPick(a.handle); if (demo) { setConversations(prev => prev.map(c => c.id === active.id ? { ...c, members: [...c.members, { member_type: "agent", member_id: a.handle, role: "member" }] } : c)); pushDemoAudit(active.id, "member.added", "@" + a.handle); setMemberPick(""); } else void addMember(active.id, "agent", a.handle).then(() => reloadActiveConversation(active.id)).catch(e => setError(errText(e))); }}>
+                      <button key={a.handle} type="button" className="xm-dr-gov-btn" onClick={() => { if (demo) { setConversations(prev => prev.map(c => c.id === active.id ? { ...c, members: [...c.members, { member_type: "agent", member_id: a.handle, role: "member" }] } : c)); pushDemoAudit(active.id, "member.added", "@" + a.handle); } else void addMember(active.id, "agent", a.handle).then(() => reloadActiveConversation(active.id)).catch(e => setError(errText(e))); }}>
                         + @{a.handle}
                       </button>
                     ))}
@@ -3078,6 +3029,7 @@ export default function AgentChat({ demo, locale }: StudioProps) {
 
               {active.kind === "group" && canManageGroup && <div className="xm-dr-sec">
                 <div className="xm-dr-label"><span>{t("操作审计日志", "Audit log")}</span><span>{auditEvents.length}</span></div>
+                {auditErr && <div className="xm-invite-err">{auditErr}</div>}
                 {auditEvents.map(ev => (
                   <div key={ev.id} className="xm-dr-sub" style={{ whiteSpace: "normal", lineHeight: 1.45 }}>
                     {clock(ev.created_at)} · {(ev.actor_name || ev.actor_id)} · {auditLabel(ev.action, t)}{ev.target_id ? " · " + ev.target_id : ""}

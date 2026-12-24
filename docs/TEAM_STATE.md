@@ -1,12 +1,12 @@
 # XINGYU AI 团队协作与交接记录（TEAM_STATE）
 
-> 状态：已完成初始化交接，全员就绪迎接项目整体改革方案（2026-11-18）
+> 状态：现行基线已更新至 2026-12-24（第 1–6 节保留 2026-11-18 历史初始化快照，现行三端架构与工作室基线以第 7 节为准）
 > 日常协调与架构负责人：`lead`（**项目所有者已正式确认，2026-11-18**）
 > 临时初始化协调员：`coordinator`（已完成初始化使命并正式移交，2026-11-18）
 
 ---
 
-## 1. 项目认知基线（严格区分验证等级）
+## 1. 项目认知基线（历史初始化快照，2026-11-18）
 
 ### 1.1 已实际验证（本机命令 / 工具 / 源码逐行实测）
 - **本机与工作区**：Windows 11 + PowerShell `7.6.3`（遵从全局规则 `D:\dev\AGENTS.md`）；主工作区 `d:\ai\xingyu` 是指向 `D:\ai\xingyu-blog` 的目录联接（Junction）。运行时版本：`node v24.18.0`、`mise 2026.7.7`、`uv 0.11.26`、`pnpm 12.6.0`、`gh` 已登录 `zhangqiang8vipp`。
@@ -115,6 +115,13 @@ npm --prefix d:\ai\xingyu\site run dev
 
 ## 7. 双端「工作室」开发上下文基线（2026-12-24 同步）
 
+- **主开发工作区与三端协同架构**：`E:\ProjectMyNew\xingyu`，由三端组成：
+  - `engine/`：Go v2 引擎 + PostgreSQL 18 ParadeDB（BM25 + `pgvector` HNSW 混合检索）+ RLS 多租户隔离与 MCP 服务；
+  - `site/`：Cloudflare Workers + Vinext Web 工作室与阅读站，边缘 Streamable HTTP `/mcp` `v2.1.0`（OAuth 2.1 / PKCE / PAT）；
+  - `desktop/`：Tauri v2 单进程原生宿主 `xingyu-node.exe`（内置单托盘守护、`Local\XingyuNode.Quit.v1` 命名事件与 `--quit` 优雅退出、本地 CLI 真实探活与 `/__mcp` JSON-RPC 降级转发）。
+- **本地真实会话与渲染能力**：
+  - Python 会话发现与 SQLite FTS5 全文索引覆盖 `agy`、`claude`、`claude-zh`、`codex`、`gemini`、`grok`、`opencode`（单页上限扩容至 500，支持全项目 `*` 扫描与跨项目详情回退）；
+  - 桌面端内置离线 `marked v16.4.2` + `DOMPurify 3.4.15` 安全 GFM Markdown 渲染（代码复制、表格横向滚动、diff/命令折叠卡片与中文标点后 `@mention` 高亮）。
 - **唯一视觉基准**：[docs/design/XINGYU-STUDIO-DESIGN-SYSTEM.md](file:///e:/ProjectMyNew/xingyu/docs/design/XINGYU-STUDIO-DESIGN-SYSTEM.md) 与 [docs/design/2026-12-23-desktop-warroom-people-v15.html](file:///e:/ProjectMyNew/xingyu/docs/design/2026-12-23-desktop-warroom-people-v15.html)（源排版 [xingyu-people.html](file:///e:/ProjectMyNew/xingyu/docs/design/xingyu-people.html)）。旧版 `v4–v14` 等视觉探索稿已淘汰归零。
 - **纳入规范**：Web Awesome（`https://webawesome.com/docs/ai/llms`）语义 Token/无障碍组件交互规范 + Diff2Html（`https://diff2html.xyz/demo`）文件摘要/逐行并排/词级差异高亮代码审阅体验（零新增依赖/CDN）。
-- **核心业务红线**：「作战室」统一更名为「工作室」（保留 `/api/v1/war-room/*` 与历史空间兼容）；**没在室的成员/Agent 严禁出现在 `@` 列表中**；以「内联问答卡（Q&A）+ 事后 Diff2Html 审阅」替代阻塞式审批门禁；双端禁止用模拟数据替代真实业务接口。
+- **核心业务红线**：「作战室」统一更名为「工作室」（保留 `/api/v1/war-room/*` 与历史空间兼容）；**没在室的成员/Agent 严禁出现在 `@` 列表中**；`dispatch/handoff` 走任务生命周期闭环（`claim/complete/retry` 与回复自动结单），`question` 走内联问答卡（Q&A），定向 `status/result/decision/review` 保留只读回执底栏；按真实在室参与者与本地已就绪 CLI 过滤 `按智能体` 与 `@` 列表；双端禁止用模拟数据替代真实业务接口。

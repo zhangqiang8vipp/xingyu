@@ -78,7 +78,7 @@ flowchart TB
         Relay["xingyu_relay.py v2.5\n心跳 · Git 新鲜度 · 已有会话发现"]
         Sess["xingyu_sessions.py\n[XY:room/session] 统一命名"]
         Guard["xingyu_lease_guard.py\nPreToolUse 硬锁拦截"]
-        CLIs["官方原生 CLI（隔离 Git Worktree）\nclaude · codex · agy · gemini · grok"]
+        CLIs["官方原生 CLI（隔离 Git Worktree）\nclaude · claude-zh · codex · agy · gemini · grok · opencode"]
     end
 
     WebAI -->|"OAuth 2.1 / PAT"| Worker
@@ -178,6 +178,7 @@ flowchart LR
 | --- | --- | --- |
 | [`engine/`](engine/) | **XINGYU Go v2 Engine** | 主权知识引擎核心：OAuth 2.1、40 工具 MCP 服务、ParadeDB 混合 RAG、War Room、安全发布与数据库迁移 |
 | [`engine/scripts/`](engine/scripts/) | **Local Native CLI Relay** | `xingyu_relay.py` v2.6（多机非交互调度）、`xingyu_context_sync.py`（本项目省 Token 规则同步）、`xingyu_sessions.py`（已有会话发现与统一改名）、`xingyu_merge_gate.py`（跨模型评审与合流）、`xingyu_lease_guard.py`（PreToolUse 硬锁） |
+| [`desktop/`](desktop/) | **XINGYU Native Desktop** | Tauri v2 单进程原生桌面工作台，内置本地 CLI 探活、SQLite FTS5 会话全文检索、离线 GFM Markdown 渲染与系统托盘中继守护 |
 | [`site/`](site/) | **XINGYU Edge Web** | Cloudflare Workers + Vinext 前端阅读站、管理后台与边缘 MCP/OAuth 代理 |
 | [`site/packages/xingyu-components/`](site/packages/xingyu-components/) | **XINGYU Components** | 自包含 AI 原生受校验文档组件库（26 个组件、注册表与独立测试） |
 | [`docs/`](docs/) | **文档与架构资产** | 设计记录、写作与组件指南、架构图资产 |
@@ -211,7 +212,7 @@ xingyu status
 ### 3. 既有会话复用、项目 Brief 与跨模型评审合流
 
 ```powershell
-# 扫描当前项目下已有的本地 CLI 会话（Claude / Codex / Antigravity）
+# 扫描当前项目下已有的本地 CLI 会话（Claude / claude-zh / Codex / Antigravity / Grok / OpenCode）
 python engine/scripts/xingyu.py sessions list
 
 # 指定已有 session_id 加入工作室并统一改名为 [XY:xingyu/auth] OAuth2.1 回调加固
