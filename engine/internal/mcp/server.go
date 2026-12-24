@@ -269,7 +269,7 @@ func registerCoreTools() []ToolDef {
 		{Name: "conversation_task", Profile: "writer", Toolset: "rooms", Description: "Use to list or advance Agent Desk task cards (dispatch/handoff/question). action=list returns open/claimed/done tasks (filter status and for_agent; `for_agent` must be an agent handle: optional leading @, <=64 bytes, no whitespace, anything else is rejected with 400 `for_agent must be an agent handle`), newest first with keyset paging: limit (1..200, default 50) plus before=<message_id from this conversation> for older pages, returning has_more and next_cursor; claim, complete, retry transition one message_id with conflict checks, so an agent back online can drain its queue. Pass conversation_id or room for a conversation where the caller (for_agent when set, otherwise the calling human) is an active member; non-members get conversation not found, matching REST /api/v1/conversations/{id}/tasks.", InputSchema: obj(map[string]any{"conversation_id": str, "room": str, "action": enum("list", "claim", "complete", "retry"), "message_id": str, "status": enum("open", "claimed", "done"), "for_agent": str, "before": str, "limit": num}, "conversation_id")},
 
 		// Knowledge (4): opt in with ?toolset=knowledge (or profile=core,knowledge).
-		{Name: "document_list", Title: "文档目录（检索未命中时兜底）", Profile: "reader", Toolset: "knowledge", Description: "Fallback directory browsing. Use only when knowledge_search misses or the query is too broad; do not start here for a specific section question. Returns compact title/summary/slug; then use document_get(mode='hit'|'section') only for chosen docs. limit is 1..50 (default 20).", InputSchema: obj(map[string]any{"space_id": str, "limit": num})},
+		{Name: "document_list", Title: "文档目录（检索未命中时兜底）", Profile: "reader", Toolset: "knowledge", Description: "Fallback directory browsing. Use only when knowledge_search misses or the query is too broad; do not start here for a specific section question. Returns compact title/summary/slug; then use document_get(mode='hit'|'section') only for chosen docs. limit is 1..50 (default 20). Documents are newest first by updated_at and page with a keyset cursor: pass next_cursor back as cursor for the next older page (response returns limit/has_more/next_cursor; malformed cursor is rejected with 400; cursors interoperate with REST GET /api/v1/spaces/{id}/documents).", InputSchema: obj(map[string]any{"space_id": str, "limit": num, "cursor": str})},
 		{Name: "context_pack", Profile: "reader", Toolset: "knowledge", Description: "One-call budgeted context bundle: search hits + memories + relations + ADR decisions. Use for broad onboarding/research instead of many searches; format='markdown' saves ~35% tokens. Returns a pack within token_budget (token_budget is 400..8000, default 1200). format is json or markdown (anything else is rejected with 400).", InputSchema: obj(map[string]any{"query": str, "space_id": str, "tier": str, "token_budget": num, "format": enum("json", "markdown"), "include_memories": boolT, "include_relations": boolT, "private_key": str}, "query")},
 		{Name: "knowledge_health", Profile: "reader", Toolset: "knowledge", Description: "Workspace health audit or drill-down. Use for audit/review: view=all (default), summary, proposals, conflicts, stale, drifted, or misses; optional document_id filters proposals/conflicts; limit caps items (1..30, default 10). Returns issue lists with ids for follow-up.", InputSchema: obj(map[string]any{"view": enum("all", "summary", "proposals", "conflicts", "stale", "drifted", "misses"), "document_id": str, "limit": num})},
 		{Name: "knowledge_check_contradictions", Profile: "reader", Toolset: "knowledge", Description: "Check whether a statement or decision contradicts existing documents or memories. Use before recording a decision. Returns possible conflicts with evidence. top_k is 1..8 (default 5).", InputSchema: obj(map[string]any{"statement": str, "space_id": str, "top_k": num}, "statement")},
@@ -1719,41 +1719,61 @@ func (s *Server) callTool(ctx context.Context, pc *domain.PrincipalContext, name
 		var in struct {
 			SpaceID string `json:"space_id"`
 			Limit   *int   `json:"limit"`
+			Cursor  string `json:"cursor"`
 		}
 		_ = json.Unmarshal(raw, &in)
 		limit, limitErr := parseMCPLimit(in.Limit, 20, 50)
 		if limitErr != nil {
 			return nil, limitErr
 		}
+		var listCursor *doc.DocumentListCursor
+		if rawCursor := strings.TrimSpace(in.Cursor); rawCursor != "" {
+			c, ok := doc.DecodeDocumentListCursor(rawCursor)
+			if !ok {
+				return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid cursor", nil)
+			}
+			listCursor = &c
+		}
 		if s.docSvc == nil || s.spaceSvc == nil {
 			return nil, domain.NewError(http.StatusServiceUnavailable, domain.ErrInternal, "document service unavailable", nil)
 		}
+		var spaceIDs []uuid.UUID
+		spaceID, spaceName := "", ""
 		if strings.TrimSpace(in.SpaceID) != "" {
 			sp, err := s.resolveSpaceByAnyID(ctx, pc, in.SpaceID)
 			if err != nil {
 				return nil, err
 			}
-			docs, err := s.docSvc.ListBySpace(ctx, pc, sp.ID, limit)
+			spaceID, spaceName = sp.ID.String(), sp.Name
+			spaceIDs = []uuid.UUID{sp.ID}
+		} else {
+			spaces, err := s.spaceSvc.ListReadableSpaces(ctx, pc, nil, 50)
 			if err != nil {
 				return nil, err
 			}
-			return map[string]any{"space_id": sp.ID, "space_name": sp.Name, "total": len(docs), "documents": compactDocs(docs), "hint": "Fallback directory: use knowledge_search first for specific questions. If browsing, pick candidate docs by title/summary, then document_get(mode='hit'|'section') only for the chosen doc; avoid pulling outlines of many large docs."}, nil
+			for _, sp := range spaces {
+				spaceIDs = append(spaceIDs, sp.ID)
+			}
 		}
-		spaces, err := s.spaceSvc.ListReadableSpaces(ctx, pc, nil, 50)
+		docs, hasMore, err := s.docSvc.ListPage(ctx, pc, spaceIDs, limit, listCursor)
 		if err != nil {
 			return nil, err
 		}
-		var all []doc.DocumentSummary
-		for _, sp := range spaces {
-			docs, _ := s.docSvc.ListBySpace(ctx, pc, sp.ID, limit)
-			for _, d := range docs {
-				all = append(all, d)
-				if len(all) >= limit {
-					return map[string]any{"total": len(all), "documents": compactDocs(all), "hint": "Fallback directory: use knowledge_search first for specific questions. If browsing, pick candidate docs by title/summary, then document_get(mode='hit'|'section') only for the chosen doc; avoid pulling outlines of many large docs."}, nil
-				}
-			}
+		nextCursor := ""
+		if hasMore && len(docs) > 0 {
+			last := docs[len(docs)-1]
+			nextCursor = doc.EncodeDocumentListCursor(last.UpdatedAt, last.ID)
 		}
-		return map[string]any{"total": len(all), "documents": compactDocs(all), "hint": "Fallback directory: use knowledge_search first for specific questions. If browsing, pick candidate docs by title/summary, then document_get(mode='hit'|'section') only for the chosen doc; avoid pulling outlines of many large docs."}, nil
+		resp := map[string]any{
+			"total": len(docs), "documents": compactDocs(docs),
+			"limit": limit, "has_more": hasMore, "next_cursor": nextCursor,
+			"hint": "Fallback directory: use knowledge_search first for specific questions. Documents are newest first by updated_at; when has_more is true pass next_cursor back as cursor for the next older page. If browsing, pick candidate docs by title/summary, then document_get(mode='hit'|'section') only for the chosen doc; avoid pulling outlines of many large docs.",
+		}
+		if spaceID != "" {
+			resp["space_id"] = spaceID
+			resp["space_name"] = spaceName
+		}
+		return resp, nil
 
 	case "space_create":
 		if !pc.HasProfile("writer") {

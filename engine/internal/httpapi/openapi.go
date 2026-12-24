@@ -45,7 +45,7 @@ func OpenAPISpec(baseURL string) map[string]any {
 			"/api/v1/pats/{id}":             p("delete", "Revoke PAT", "auth", true),
 			"/api/v1/events/stream":         p("get", "Authenticated SSE live event stream", "realtime", true),
 			"/api/v1/spaces":                map[string]any{"get": p("get", "List readable spaces", "spaces", true)["get"], "post": p("post", "Create space", "spaces", true)["post"]},
-			"/api/v1/spaces/{id}/documents": p("get", "List documents in space (limit 1..100, default 50)", "documents", true),
+			"/api/v1/spaces/{id}/documents": p("get", "List documents in space (limit 1..100, default 50; newest first by updated_at, optional cursor = previous next_cursor, returns documents/limit/has_more/next_cursor)", "documents", true),
 			"/api/v1/spaces/{id}/acl":       map[string]any{"get": p("get", "List space ACL grants", "spaces", true)["get"], "post": p("post", "Grant space ACL", "spaces", true)["post"]},
 			"/api/v1/documents":             p("post", "Create document", "documents", true),
 			"/api/v1/directory/humans":      p("get", "Search human accounts in the caller's tenant (q, limit 1..50 default 20)", "agents", true),
