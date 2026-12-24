@@ -187,6 +187,8 @@ const (
 	contactAliasMaxRunes       = 64
 	contactNoteMaxRunes        = 240
 	contactPeerAddressMaxRunes = 120
+	contactTagMaxRunes         = 24
+	contactTagMaxCount         = 12
 )
 
 // trimmedPtr trims an optional JSON string field; nil stays nil so COALESCE
@@ -214,25 +216,35 @@ func validateContactLabels(alias, note, peerAddress *string) error {
 	return nil
 }
 
-func sanitizeContactTags(tags []string) []string {
+// validateContactTags normalizes contact tags (trim, preserve first spelling)
+// and rejects empty, overlong, duplicate, or excessive entries instead of
+// silently dropping them. A nil input stays nil so PATCH can distinguish
+// "leave tags untouched" from an explicit empty list.
+func validateContactTags(tags []string) ([]string, error) {
+	if tags == nil {
+		return nil, nil
+	}
+	if len(tags) > contactTagMaxCount {
+		return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "at most 12 tags", nil)
+	}
 	out := make([]string, 0, len(tags))
-	seen := map[string]bool{}
+	seen := make(map[string]bool, len(tags))
 	for _, raw := range tags {
 		t := strings.TrimSpace(raw)
-		if t == "" || utf8.RuneCountInString(t) > 24 {
-			continue
+		if t == "" {
+			return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "tag must not be empty", nil)
+		}
+		if utf8.RuneCountInString(t) > contactTagMaxRunes {
+			return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "tag must be at most 24 characters", nil)
 		}
 		k := strings.ToLower(t)
 		if seen[k] {
-			continue
+			return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "duplicate tag: "+t, nil)
 		}
 		seen[k] = true
 		out = append(out, t)
-		if len(out) >= 12 {
-			break
-		}
 	}
-	return out
+	return out, nil
 }
 
 func (r *Router) loadMergedAgentsAndRelays(ctx context.Context, tx pgx.Tx, pc *domain.PrincipalContext) ([]*agentProfileRow, []directoryRelayOverview, error) {
@@ -567,7 +579,11 @@ func (r *Router) createContactRequest(w http.ResponseWriter, req *http.Request, 
 		domain.WriteError(w, pc.RequestID, err)
 		return
 	}
-	tags := sanitizeContactTags(in.Tags)
+	tags, err := validateContactTags(in.Tags)
+	if err != nil {
+		domain.WriteError(w, pc.RequestID, err)
+		return
+	}
 	me := pc.EffectiveUserID()
 	peerNode := strings.TrimSpace(in.PeerNodeID)
 	peerAddr := strings.TrimSpace(in.PeerAddress)
@@ -634,11 +650,11 @@ func (r *Router) createContactRequest(w http.ResponseWriter, req *http.Request, 
 		`, pc.TenantID, me, target.ID).Scan(&myID, &existingStatus)
 		if qerr == nil && existingStatus == "accepted" {
 			finalStatus = "accepted"
-			if alias != "" || note != "" || in.Starred || len(tags) > 0 {
+			if alias != "" || note != "" || in.Starred || in.Tags != nil {
 				_, _ = tx.Exec(req.Context(), `
-					UPDATE user_contacts SET alias = COALESCE(NULLIF($2, ''), alias), note = COALESCE(NULLIF($3, ''), note), starred = $4, updated_at = NOW()
+					UPDATE user_contacts SET alias = COALESCE(NULLIF($2, ''), alias), note = COALESCE(NULLIF($3, ''), note), starred = $4, tags = COALESCE($5, tags), updated_at = NOW()
 					WHERE id = $1
-				`, myID, alias, note, in.Starred)
+				`, myID, alias, note, in.Starred, tags)
 			}
 			return nil
 		}
@@ -792,6 +808,11 @@ func (r *Router) updateContact(w http.ResponseWriter, req *http.Request, pc *dom
 		domain.WriteError(w, pc.RequestID, err)
 		return
 	}
+	tags, err := validateContactTags(in.Tags)
+	if err != nil {
+		domain.WriteError(w, pc.RequestID, err)
+		return
+	}
 	err = r.svc.AppPool.WithTenantTx(req.Context(), pc.TenantID, func(tx pgx.Tx) error {
 		tag, qerr := tx.Exec(req.Context(), `
 			UPDATE user_contacts
@@ -802,12 +823,7 @@ func (r *Router) updateContact(w http.ResponseWriter, req *http.Request, pc *dom
 			    tags         = COALESCE($8, tags),
 			    updated_at   = NOW()
 			WHERE tenant_id = $1 AND id = $2 AND owner_principal_id = $3
-		`, pc.TenantID, cid, me, alias, note, in.Starred, peerAddr, func() []string {
-			if in.Tags == nil {
-				return nil
-			}
-			return sanitizeContactTags(in.Tags)
-		}())
+		`, pc.TenantID, cid, me, alias, note, in.Starred, peerAddr, tags)
 		if qerr != nil {
 			return qerr
 		}

@@ -58,11 +58,40 @@ func TestNormalizeOrgIDTag(t *testing.T) {
 	}
 }
 
-func TestSanitizeContactTags(t *testing.T) {
-	got := sanitizeContactTags([]string{" 核心 ", "core", "核心", "", "卫健委"})
-	want := []string{"核心", "core", "卫健委"}
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("sanitizeContactTags = %v, want %v", got, want)
+func TestValidateContactTags(t *testing.T) {
+	if got, err := validateContactTags(nil); err != nil || got != nil {
+		t.Fatalf("nil tags = (%v, %v), want (nil, nil)", got, err)
+	}
+	if got, err := validateContactTags([]string{}); err != nil || got == nil || len(got) != 0 {
+		t.Fatalf("empty tags = (%#v, %v), want non-nil empty slice", got, err)
+	}
+	got, err := validateContactTags([]string{" 核心 ", "core", "卫健委"})
+	if err != nil || !reflect.DeepEqual(got, []string{"核心", "core", "卫健委"}) {
+		t.Fatalf("validateContactTags = (%v, %v)", got, err)
+	}
+	if got, err := validateContactTags([]string{strings.Repeat("签", contactTagMaxRunes)}); err != nil || len(got) != 1 {
+		t.Fatalf("24-rune tag should pass, got (%v, %v)", got, err)
+	}
+	tooMany := make([]string, contactTagMaxCount+1)
+	for i := range tooMany {
+		tooMany[i] = strings.Repeat("t", i+1)
+	}
+	cases := []struct {
+		name string
+		in   []string
+		want string
+	}{
+		{"empty", []string{"  "}, "tag must not be empty"},
+		{"too long", []string{strings.Repeat("签", contactTagMaxRunes+1)}, "tag must be at most 24 characters"},
+		{"duplicate", []string{"Core", " core "}, "duplicate tag: core"},
+		{"too many", tooMany, "at most 12 tags"},
+	}
+	for _, tc := range cases {
+		_, err := validateContactTags(tc.in)
+		appErr, ok := err.(*domain.AppError)
+		if !ok || appErr.HTTPStatus != http.StatusBadRequest || appErr.Message != tc.want {
+			t.Errorf("%s: err = %#v, want 400 %q", tc.name, err, tc.want)
+		}
 	}
 }
 
@@ -165,6 +194,10 @@ func TestUpdateContactRejectsOversizedLabelsBeforeDB(t *testing.T) {
 		{"alias", `{"alias":"` + strings.Repeat("a", contactAliasMaxRunes+1) + `"}`, "alias or note too long"},
 		{"note", `{"note":"` + strings.Repeat("n", contactNoteMaxRunes+1) + `"}`, "alias or note too long"},
 		{"peer_address", `{"peer_address":"` + strings.Repeat("p", contactPeerAddressMaxRunes+1) + `"}`, "peer_address too long"},
+		{"tags too many", `{"tags":["1","2","3","4","5","6","7","8","9","10","11","12","13"]}`, "at most 12 tags"},
+		{"tag empty", `{"tags":[" "] }`, "tag must not be empty"},
+		{"tag too long", `{"tags":["` + strings.Repeat("签", contactTagMaxRunes+1) + `"]}`, "tag must be at most 24 characters"},
+		{"tag duplicate", `{"tags":["Core","core"]}`, "duplicate tag: core"},
 	}
 	for _, tc := range cases {
 		r := &Router{}
