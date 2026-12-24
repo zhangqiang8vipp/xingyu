@@ -188,19 +188,8 @@ func (r *Router) registerExtendedRoutes() {
 	// Full Space, ACL, Document Versions, Proposals, Conflicts & Relations REST
 	// ============================================================
 	r.mux.HandleFunc("GET /api/v1/spaces/{id}/documents", r.withAuth(r.listSpaceDocuments))
-	r.mux.HandleFunc("GET /api/v1/spaces/{id}/acl", r.withAuth(func(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
-		id, err := uuid.Parse(req.PathValue("id"))
-		if err != nil {
-			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid space id", nil))
-			return
-		}
-		grants, err := r.svc.Auth.ListResourceACL(req.Context(), pc, "space", id)
-		if err != nil {
-			domain.WriteError(w, pc.RequestID, err)
-			return
-		}
-		domain.WriteJSON(w, http.StatusOK, map[string]any{"grants": grants})
-	}))
+	r.mux.HandleFunc("GET /api/v1/spaces/{id}/acl", r.withAuth(r.listSpaceACL))
+
 	r.mux.HandleFunc("POST /api/v1/spaces/{id}/acl", r.withAuth(func(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
 		id, err := uuid.Parse(req.PathValue("id"))
 		if err != nil {

@@ -342,31 +342,81 @@ type ACLGrantSummary struct {
 	CreatedAt    time.Time  `json:"created_at"`
 }
 
-func (s *Service) ListResourceACL(ctx context.Context, pc *domain.PrincipalContext, resourceType string, resourceID uuid.UUID) ([]ACLGrantSummary, error) {
+const (
+	// ACLGrantListDefaultLimit and ACLGrantListMaxLimit bound the keyset-paginated
+	// ACL grant list (GET /api/v1/spaces/{id}/acl).
+	ACLGrantListDefaultLimit = 50
+	ACLGrantListMaxLimit     = 200
+)
+
+// ACLGrantListOptions selects one keyset page of active ACL grants ordered by
+// (created_at DESC, id DESC). Limit must be within [1, ACLGrantListMaxLimit].
+type ACLGrantListOptions struct {
+	Limit    int
+	BeforeAt time.Time
+	BeforeID uuid.UUID
+}
+
+// ACLGrantPage is one keyset page of ACL grants plus the total count for the resource.
+type ACLGrantPage struct {
+	Grants  []ACLGrantSummary
+	HasMore bool
+	Total   int64
+}
+
+// ListResourceACLPage returns one keyset page of active ACL grants on a
+// resource ordered by (created_at DESC, id DESC). Space ACLs still require
+// admin authorization before any query runs. ListResourceACL used to return
+// every grant at once; it is now keyset paginated.
+func (s *Service) ListResourceACLPage(ctx context.Context, pc *domain.PrincipalContext, resourceType string, resourceID uuid.UUID, opts ACLGrantListOptions) (*ACLGrantPage, error) {
 	if resourceType == "space" {
 		if _, err := s.AuthorizeSpace(ctx, pc, resourceID, "admin"); err != nil {
 			return nil, err
 		}
 	}
-	var out []ACLGrantSummary
+	limit := opts.Limit
+	if limit <= 0 || limit > ACLGrantListMaxLimit {
+		limit = ACLGrantListDefaultLimit
+	}
+	hasBefore := opts.BeforeID != uuid.Nil
+	page := &ACLGrantPage{Grants: []ACLGrantSummary{}}
+	const resourceFilter = `resource_type = $1 AND resource_id = $2 AND grant_status = 'active' AND revoked_at IS NULL`
 	err := s.appPool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `
 			SELECT id, subject_type, subject_id, resource_type, resource_id, role, effect, grant_source, created_at
 			FROM acl_grants
-			WHERE resource_type = $1 AND resource_id = $2 AND grant_status = 'active' AND revoked_at IS NULL
-			ORDER BY created_at DESC
-		`, resourceType, resourceID)
+			WHERE `+resourceFilter+`
+			  AND (NOT $3::boolean
+			       OR created_at < $4
+			       OR (created_at = $4 AND id < $5))
+			ORDER BY created_at DESC, id DESC
+			LIMIT $6
+		`, resourceType, resourceID, hasBefore, opts.BeforeAt, opts.BeforeID, limit+1)
 		if err != nil {
 			return err
 		}
 		defer rows.Close()
 		for rows.Next() {
 			var g ACLGrantSummary
-			if rows.Scan(&g.ID, &g.SubjectType, &g.SubjectID, &g.ResourceType, &g.ResourceID, &g.Role, &g.Effect, &g.GrantSource, &g.CreatedAt) == nil {
-				out = append(out, g)
+			if err := rows.Scan(&g.ID, &g.SubjectType, &g.SubjectID, &g.ResourceType, &g.ResourceID, &g.Role, &g.Effect, &g.GrantSource, &g.CreatedAt); err != nil {
+				return err
 			}
+			if len(page.Grants) == limit {
+				page.HasMore = true
+				break
+			}
+			page.Grants = append(page.Grants, g)
 		}
-		return rows.Err()
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		rows.Close()
+		return tx.QueryRow(ctx, `
+			SELECT COUNT(*) FROM acl_grants
+			WHERE `+resourceFilter, resourceType, resourceID).Scan(&page.Total)
 	})
-	return out, err
+	if err != nil {
+		return nil, err
+	}
+	return page, nil
 }
