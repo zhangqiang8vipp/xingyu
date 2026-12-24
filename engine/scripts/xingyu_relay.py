@@ -820,6 +820,8 @@ def build_official_cli_cmd(
             cli_path=base[-1],
             bg=False,
             model=m,
+            effort=eff,
+            context_window=os.environ.get("CODEBUDDY_CONTEXT_WINDOW", "").strip(),
             channels=["server:xingyu"] if os.environ.get("CODEBUDDY_ENABLE_CHANNELS") == "1" else None,
             print_mode=True,
             safe=safe,
@@ -1075,8 +1077,12 @@ def collect_agent_states(
         if not a:
             continue
         ok, raw_reason = probe_cache.get(a, (True, "ready"))
+        breaker_open, breaker_reason = is_agent_circuit_open(a)
         active_list = active_by_agent.get(a, [])
         busy = len(active_list) > 0
+        if breaker_open and not busy:
+            ok = False
+            raw_reason = f"circuit_open:{breaker_reason}"
         health = "ready" if (ok or busy) else "degraded"
         mode = "qa_only" if a in qa_only_set else "full"
         reason = str(raw_reason or ("ready" if ok else "probe failed")).strip() or ("ready" if ok else "probe failed")
@@ -1884,6 +1890,89 @@ def _auto_record_dispatch(
         print(f"[xingyu-relay] JOURNAL/CURATOR WARN room={room} @{agent}: {exc}", flush=True)
 
 
+CIRCUIT_BREAKER_FILE = Path.home() / ".xingyu" / "relay-circuit-breaker.json"
+CIRCUIT_DEFAULT_COOLDOWN_SEC = 1800
+_circuit_lock = threading.Lock()
+
+
+def classify_fatal_agent_error(text: str) -> str | None:
+    """Classify non-retryable quota/auth/EOL CLI errors so Relay avoids dispatch storms."""
+    low = (text or "").lower()
+    if not low:
+        return None
+    if any(k in low for k in ("out of credits", "add credits", "insufficient_quota", "credit balance", "quota exceeded")):
+        return "out_of_credits"
+    if any(k in low for k in ("no longer supported", "deprecated client", "please migrate to the antigravity")):
+        return "client_eol"
+    if any(k in low for k in ("not logged in", "please run /login", "authentication required")):
+        return "auth_required"
+    return None
+
+
+def _load_circuit_state() -> dict[str, dict[str, Any]]:
+    try:
+        if CIRCUIT_BREAKER_FILE.is_file():
+            raw = json.loads(CIRCUIT_BREAKER_FILE.read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                return raw
+    except Exception:
+        pass
+    return {}
+
+
+def _save_circuit_state(state: dict[str, dict[str, Any]]) -> None:
+    try:
+        CIRCUIT_BREAKER_FILE.parent.mkdir(parents=True, exist_ok=True)
+        CIRCUIT_BREAKER_FILE.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
+    except Exception:
+        pass
+
+
+def is_agent_circuit_open(agent: str, *, now: float | None = None) -> tuple[bool, str]:
+    a = (agent or "").strip().lower()
+    if not a:
+        return False, ""
+    ts = time.time() if now is None else now
+    with _circuit_lock:
+        state = _load_circuit_state()
+        entry = state.get(a)
+        if not isinstance(entry, dict):
+            return False, ""
+        until = float(entry.get("until") or 0)
+        if ts < until:
+            remain = max(1, int(until - ts))
+            return True, f"{entry.get('reason') or 'fatal_error'} (cooldown {remain}s)"
+        state.pop(a, None)
+        _save_circuit_state(state)
+    return False, ""
+
+
+def trip_agent_circuit(agent: str, reason: str, *, cooldown_sec: int = CIRCUIT_DEFAULT_COOLDOWN_SEC, now: float | None = None) -> None:
+    a = (agent or "").strip().lower()
+    if not a:
+        return
+    ts = time.time() if now is None else now
+    with _circuit_lock:
+        state = _load_circuit_state()
+        state[a] = {
+            "reason": str(reason or "fatal_error"),
+            "tripped_at": ts,
+            "until": ts + max(60, int(cooldown_sec)),
+        }
+        _save_circuit_state(state)
+
+
+def clear_agent_circuit(agent: str) -> None:
+    a = (agent or "").strip().lower()
+    if not a:
+        return
+    with _circuit_lock:
+        state = _load_circuit_state()
+        if a in state:
+            state.pop(a, None)
+            _save_circuit_state(state)
+
+
 def execute_dispatch(
     url: str,
     pat: str,
@@ -1900,6 +1989,10 @@ def execute_dispatch(
 ) -> None:
     mid = msg["id"]
     if xy_rewind.is_task_aborted(mid):
+        return
+    breaker_open, breaker_reason = is_agent_circuit_open(agent)
+    if breaker_open:
+        print(f"[xingyu-relay] SKIP  room={room} @{agent} id={mid} reason=circuit_open:{breaker_reason}", flush=True)
         return
     sender = msg.get("from_agent", "unknown")
     session_name = (msg.get("session") or "default").strip() or "default"
@@ -1983,6 +2076,13 @@ def execute_dispatch(
             post_task_summary = f"\n[post_task warn] {exc}"
 
     text = (result.get("text") or result.get("error") or "(empty)").strip()
+    if result.get("ok"):
+        clear_agent_circuit(agent)
+    else:
+        fatal_reason = classify_fatal_agent_error(text)
+        if fatal_reason:
+            trip_agent_circuit(agent, fatal_reason)
+            print(f"[xingyu-relay] BREAKER TRIPPED @{agent} reason={fatal_reason} cooldown={CIRCUIT_DEFAULT_COOLDOWN_SEC}s", flush=True)
     if len(text) > 1300:
         text = text[:1260] + f"\n...[truncated; full log: {log_file.name}]"
 

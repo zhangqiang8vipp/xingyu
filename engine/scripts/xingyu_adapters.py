@@ -116,6 +116,8 @@ def build_codebuddy_dispatch_cmd(
     bg: bool = True,
     mcp_config: str | Path | None = None,
     model: str = "",
+    effort: str = "",
+    context_window: str = "",
     channels: list[str] | None = None,
     print_mode: bool = False,
     safe: bool = False,
@@ -142,6 +144,10 @@ def build_codebuddy_dispatch_cmd(
         cmd += ["--mcp-config", str(cfg_path)]
     if model.strip():
         cmd += ["--model", model.strip()]
+    if effort.strip():
+        cmd += ["--effort", effort.strip()]
+    if context_window.strip():
+        cmd += ["--context-window", context_window.strip()]
     if safe:
         cmd += ["--permission-mode", "plan"]
     elif auto_approve:

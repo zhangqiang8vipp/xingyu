@@ -1527,6 +1527,29 @@ func (s *Server) handleRoomRead(ctx context.Context, pc *domain.PrincipalContext
 	if in.IncludeRelays {
 		out["online_relays"] = onlineRelays
 	}
+	if strings.TrimSpace(in.Room) == "" && len(messages) == 0 {
+		out["hint"] = "room was omitted (defaulted to \"default\") and returned 0 messages; pass an explicit room name or list active rooms via GET /api/v1/war-room/rooms"
+	} else if forAgent != "" && len(messages) == 0 {
+		out["hint"] = "0 messages matched for_agent=\"" + forAgent + "\"; omit for_agent to inspect peer-to-peer messages addressed to other agents in this room"
+	}
+	truncIDs := make([]string, 0, 4)
+	for _, m := range messages {
+		if b, _ := m["body"].(string); strings.Contains(b, "...[truncated") {
+			if idVal, ok := m["id"].(uuid.UUID); ok {
+				truncIDs = append(truncIDs, idVal.String())
+			} else if idStr, ok := m["id"].(string); ok && idStr != "" {
+				truncIDs = append(truncIDs, idStr)
+			}
+		}
+	}
+	if len(truncIDs) > 0 {
+		out["truncated_hint"] = map[string]any{
+			"room":        room,
+			"message_ids": truncIDs,
+			"full":        true,
+			"tip":         "call room_read with message_ids and full=true to read untruncated bodies",
+		}
+	}
 	return out, nil
 }
 
