@@ -31,6 +31,11 @@ func TestConversationManageCreatePreDBValidation(t *testing.T) {
 		{`{"action":"create","kind":"room"}`, "room is required for kind=room"},
 		{`{"action":"create","kind":"room","room":"   "}`, "room is required for kind=room"},
 		{`{"action":"create","kind":"room","room":"x","members":"not-array"}`, "invalid arguments"}, // wrong type fails unmarshal at handler boundary
+		{`{"action":"create","kind":"group","project_id":"not-a-uuid"}`, "project_id must be a uuid"},
+		{`{"action":"create","kind":"group","project_id":"00000000-0000-0000-0000-000000000000"}`, "project_id must be a uuid"},
+		{`{"action":"create","kind":"dm"}`, "dm requires exactly one other member in members[]"},
+		{`{"action":"create","kind":"dm","members":["agent:claude","agent:codex"]}`, "dm requires exactly one other member in members[]"},
+		{`{"action":"create","kind":"group","title":"` + strings.Repeat("长", 81) + `"}`, "title too long (max 80 characters)"},
 	}
 	for _, tc := range bad {
 		r := createCall(t, srv, pc, tc.args)
@@ -51,7 +56,8 @@ func TestConversationManageCreatePreDBValidation(t *testing.T) {
 		`{"action":"create","kind":"dm","members":["agent:claude"]}`,
 		`{"action":"create","kind":"room","room":"proj-alpha"}`,
 		`{"action":"create","kind":"room","room":"proj-alpha","project_id":"` + uuid.NewString() + `"}`,
-		`{"action":"create","kind":"group","project_id":"not-a-uuid"}`,
+		`{"action":"create","kind":"group","project_id":"` + uuid.NewString() + `"}`,
+		`{"action":"create","kind":"dm","members":["human:` + uuid.NewString() + `"]}`,
 	}
 	for _, args := range ok {
 		r := createCall(t, srv, pc, args)

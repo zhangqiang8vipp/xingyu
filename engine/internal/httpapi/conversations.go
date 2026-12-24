@@ -916,6 +916,19 @@ func (r *Router) createConversation(w http.ResponseWriter, req *http.Request, pc
 		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "kind must be dm, group, or room", nil))
 		return
 	}
+	var projectPtr *uuid.UUID
+	if p := strings.TrimSpace(in.ProjectID); p != "" {
+		parsed, perr := uuid.Parse(p)
+		if perr != nil || parsed == uuid.Nil {
+			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "project_id must be a uuid", nil))
+			return
+		}
+		projectPtr = &parsed
+	}
+	if utf8.RuneCountInString(strings.TrimSpace(in.Title)) > 80 {
+		domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "title too long", nil))
+		return
+	}
 	self := conversationMemberInput{ID: pc.EffectiveUserID().String(), Type: "human"}
 	members := []conversationMemberInput{self}
 	seen := map[string]bool{self.Type + ":" + strings.ToLower(self.ID): true}
@@ -1026,12 +1039,6 @@ func (r *Router) createConversation(w http.ResponseWriter, req *http.Request, pc
 			`, pc.TenantID, room).Scan(&conversationID)
 			if err == nil {
 				return nil
-			}
-		}
-		var projectPtr *uuid.UUID
-		if p := strings.TrimSpace(in.ProjectID); p != "" {
-			if parsed, perr := uuid.Parse(p); perr == nil {
-				projectPtr = &parsed
 			}
 		}
 		title := strings.TrimSpace(in.Title)

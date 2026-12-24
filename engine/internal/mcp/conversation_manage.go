@@ -42,7 +42,7 @@ func conversationManageTool() ToolDef {
 		Profile: "writer",
 		Toolset: "rooms",
 		Description: "Use to create an Agent Desk group or DM and manage its members without the Web UI. " +
-			"action=create makes a group (kind=group, default), a dm (kind=dm, exactly one other member in members[]) or a room-bound conversation (kind=room, requires room as the room key and reuses an existing conversation bound to that room); owned by the calling user and adds members[] (\"agent:<handle>\" or \"human:<uuid>\"; bare values are agent handles; agent handles follow the agent handle rule: optional leading @, lowercased, at most 64 bytes, no whitespace or control characters); an optional project_id (uuid) files the new conversation under that project just like REST POST /api/v1/conversations; an existing DM pair is reused instead of duplicated. " +
+			"action=create makes a group (kind=group, default), a dm (kind=dm, exactly one other member in members[]) or a room-bound conversation (kind=room, requires room as the room key and reuses an existing conversation bound to that room); owned by the calling user and adds members[] (\"agent:<handle>\" or \"human:<uuid>\"; bare values are agent handles; agent handles follow the agent handle rule: optional leading @, lowercased, at most 64 bytes, no whitespace or control characters); an optional project_id (uuid) files the new conversation under that project just like REST POST /api/v1/conversations (a malformed project_id, a title longer than 80 characters or a dm without exactly one other member is rejected with 400 before any DB access); an existing DM pair is reused instead of duplicated. " +
 			"action=add_members adds members[] to conversation_id (or room); action=remove_member removes member (\"agent:<handle>\" or \"human:<uuid>\"); any invalid member entry (unknown type, empty id, malformed agent handle, non-uuid human) is rejected with 400 invalid member before any DB access; action=rename sets title (<=80 chars, gated by conv_rename). " +
 			"action=update_member changes a human member's role (role: admin, member or readonly; ownership moves via transfer_owner only) and/or mute state (muted=true|false, or muted_until RFC3339 in the future which implies muted=true) on member (\"human:<uuid>\"; group only; owner/admin required; the owner cannot be changed, admins cannot manage other admins or grant admin, and you cannot change your own role or mute yourself). " +
 			"action=leave makes the calling user leave a group (the group owner must transfer ownership first); action=transfer_owner hands the group to another human member (member=\"human:<uuid>\", owner only; the previous owner becomes admin); action=dissolve soft-deletes a group for everyone (owner only, gated by conv_delete; memberships close and invites are revoked). " +
@@ -412,6 +412,14 @@ func (s *Server) handleConversationManage(ctx context.Context, pc *domain.Princi
 		if createKind == "room" && strings.TrimSpace(in.Room) == "" {
 			return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "room is required for kind=room", nil)
 		}
+		if p := strings.TrimSpace(in.ProjectID); p != "" {
+			if parsed, perr := uuid.Parse(p); perr != nil || parsed == uuid.Nil {
+				return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "project_id must be a uuid", nil)
+			}
+		}
+		if utf8.RuneCountInString(strings.TrimSpace(in.Title)) > conversationManageTitleMaxRunes {
+			return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "title too long (max 80 characters)", nil)
+		}
 	}
 	var inviteID, requestID uuid.UUID
 	var joinRequestStatus string
@@ -517,6 +525,9 @@ func (s *Server) handleConversationManage(ctx context.Context, pc *domain.Princi
 		}
 		if action == "add_members" && len(specs) == 0 {
 			return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "members[] is required", nil)
+		}
+		if action == "create" && createKind == "dm" && len(specs) != 1 {
+			return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "dm requires exactly one other member in members[]", nil)
 		}
 	}
 	if action == "remove_member" {
@@ -1125,9 +1136,11 @@ func (s *Server) conversationManageCreate(ctx context.Context, pc *domain.Princi
 	}
 	var projectPtr *uuid.UUID
 	if p := strings.TrimSpace(rawProjectID); p != "" {
-		if parsed, perr := uuid.Parse(p); perr == nil && parsed != uuid.Nil {
-			projectPtr = &parsed
+		parsed, perr := uuid.Parse(p)
+		if perr != nil || parsed == uuid.Nil {
+			return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "project_id must be a uuid", nil)
 		}
+		projectPtr = &parsed
 	}
 	resProject := ""
 	if projectPtr != nil {
