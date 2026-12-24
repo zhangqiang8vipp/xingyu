@@ -8,11 +8,18 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/xingyu/engine/internal/auth"
 	"github.com/xingyu/engine/internal/domain"
 )
 
 func orgTreeTestPC() *domain.PrincipalContext {
-	return &domain.PrincipalContext{RequestID: "req-org-test", TenantID: uuid.New(), ActorID: uuid.New()}
+	return &domain.PrincipalContext{
+		RequestID:  "req-org-test",
+		TenantID:   uuid.New(),
+		ActorID:    uuid.New(),
+		TenantRole: auth.TenantRoleOwner,
+		Scopes:     map[string]bool{auth.ScopeAdminManage: true},
+	}
 }
 
 func orgTreeReq(method, path, body string, pathValues map[string]string) *http.Request {
