@@ -1,8 +1,23 @@
-# 星屿博客
+# 星屿 Edge Web（阅读站 & 工作室）
 
-星屿是一个运行在 Vinext 与 Cloudflare Workers 上的个人博客。前台包含首页、文章归档、文章阅读和关于页；后台负责站点设置、文章、分类、Markdown 实时写作与真实前台预览。
+基于 Vinext 与 Cloudflare Workers 的边缘 Web 层，现行承载三项核心职责：
+- **公开阅读站**：首页、文章归档、文章阅读、关于页与文档组件渲染；
+- **Web 工作室（`/studio`）**：单聊 / 群聊 / 工作室协作、任务流转与内联问答、实时 SSE、多组织成员治理与知识库；
+- **边缘代理**：`/mcp`、`/mcp/public` 与 `/.well-known/*` OAuth 元数据代理。
 
-## 本地开发
+### 对接 Go v2 引擎本地开发
+
+```powershell
+$env:GO_ENGINE_URL = "http://<engine-host>"
+$env:XINGYU_BACKEND = "go"
+npm run dev   # http://127.0.0.1:3000（开发态回环访问 /studio 可读取 ~/.xingyu/config.json 自动挂载本机会话）
+```
+
+---
+
+## 传统 D1/R2 本地环境与迁移约束
+
+> 以下为早期个人博客 D1/R2 形态的本地环境与迁移安全说明，保留供兼容性维护参考。
 
 需要 Node.js 22.18～22.x，或 24.11 及更高版本（与 `package.json` 的 `engines.node` 一致）。
 
