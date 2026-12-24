@@ -75,6 +75,29 @@ func jsonBodyTooLarge(err error) bool {
 	return errors.As(err, &ae) && ae.HTTPStatus == http.StatusRequestEntityTooLarge
 }
 
+// readBoundedRawBody reads a non-JSON request body (ZIP archive, ActivityPub
+// activity) up to maxBytes. Bodies larger than maxBytes return 413
+// `request body too large` instead of being silently truncated by
+// io.LimitReader as the previous io.ReadAll calls did, and read errors surface
+// as 400 `invalid request body` (or 413 when the router-level MaxBytesReader
+// tripped first).
+func readBoundedRawBody(r io.Reader, maxBytes int64) ([]byte, error) {
+	if r == nil {
+		return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid request body", nil)
+	}
+	raw, err := io.ReadAll(io.LimitReader(r, maxBytes+1))
+	if err != nil {
+		if jsonBodyTooLarge(jsonBodyReadError(err)) {
+			return nil, jsonBodyReadError(err)
+		}
+		return nil, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid request body", nil)
+	}
+	if int64(len(raw)) > maxBytes {
+		return nil, domain.NewError(http.StatusRequestEntityTooLarge, domain.ErrBadRequest, "request body too large", nil)
+	}
+	return raw, nil
+}
+
 // decodeRequiredJSONBody decodes a mandatory JSON body. It differs from
 // decodeOptionalJSONBody only in that an empty or whitespace-only body is
 // rejected with 400 `invalid JSON`, matching handlers that historically fed

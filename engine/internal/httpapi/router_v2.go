@@ -3,7 +3,6 @@ package httpapi
 import (
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"strings"
 	"time"
@@ -122,8 +121,8 @@ func (r *Router) registerExtendedRoutes() {
 			Profiles []string `json:"tool_profiles"`
 			TTLDays  int      `json:"ttl_days"`
 		}
-		if err := json.NewDecoder(req.Body).Decode(&in); err != nil {
-			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid JSON", nil))
+		if err := decodeRequiredJSONBody(req.Body, patCreateBodyMaxBytes, &in); err != nil {
+			domain.WriteError(w, pc.RequestID, err)
 			return
 		}
 		id, plain, err := r.svc.Auth.CreatePAT(req.Context(), pc, in.Label, in.Scopes, in.Profiles, nil, in.TTLDays)
@@ -221,8 +220,8 @@ func (r *Router) registerExtendedRoutes() {
 			Role        string     `json:"role"`
 			Effect      string     `json:"effect"`
 		}
-		if err := json.NewDecoder(req.Body).Decode(&in); err != nil {
-			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid JSON", nil))
+		if err := decodeRequiredJSONBody(req.Body, spaceACLGrantBodyMaxBytes, &in); err != nil {
+			domain.WriteError(w, pc.RequestID, err)
 			return
 		}
 		if in.Effect == "" {
@@ -280,8 +279,8 @@ func (r *Router) registerExtendedRoutes() {
 			ContentMarkdown string `json:"content_markdown"`
 			Rationale       string `json:"rationale"`
 		}
-		if err := json.NewDecoder(req.Body).Decode(&in); err != nil {
-			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid JSON", nil))
+		if err := decodeRequiredJSONBody(req.Body, documentProposalBodyMaxBytes, &in); err != nil {
+			domain.WriteError(w, pc.RequestID, err)
 			return
 		}
 		pid, warnings, err := r.svc.Doc.CreateProposal(req.Context(), pc, id, in.BaseVersion, in.ProposedTitle, in.ContentMarkdown, in.Rationale)
@@ -301,8 +300,8 @@ func (r *Router) registerExtendedRoutes() {
 		var in struct {
 			ContentMarkdown string `json:"content_markdown"`
 		}
-		if err := json.NewDecoder(req.Body).Decode(&in); err != nil {
-			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid JSON", nil))
+		if err := decodeRequiredJSONBody(req.Body, conflictResolveBodyMaxBytes, &in); err != nil {
+			domain.WriteError(w, pc.RequestID, err)
 			return
 		}
 		res, err := r.svc.Doc.ResolveConflict(req.Context(), pc, id, in.ContentMarkdown)
@@ -332,8 +331,8 @@ func (r *Router) registerExtendedRoutes() {
 			return
 		}
 		var in doc.CreateRelationInput
-		if err := json.NewDecoder(req.Body).Decode(&in); err != nil {
-			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid JSON", nil))
+		if err := decodeRequiredJSONBody(req.Body, documentRelationBodyMaxBytes, &in); err != nil {
+			domain.WriteError(w, pc.RequestID, err)
 			return
 		}
 		in.SourceDocumentID = id
@@ -354,8 +353,8 @@ func (r *Router) registerExtendedRoutes() {
 	r.mux.HandleFunc("GET /api/v1/memories", r.withAuth(r.listMemories))
 	r.mux.HandleFunc("POST /api/v1/memories", r.withAuth(func(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
 		var in memory.RememberInput
-		if err := json.NewDecoder(req.Body).Decode(&in); err != nil {
-			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid JSON", nil))
+		if err := decodeRequiredJSONBody(req.Body, memoryRememberBodyMaxBytes, &in); err != nil {
+			domain.WriteError(w, pc.RequestID, err)
 			return
 		}
 		res, err := r.svc.Memory.Remember(req.Context(), pc, in)
@@ -419,8 +418,8 @@ func (r *Router) registerExtendedRoutes() {
 			GuestName string `json:"guest_name"`
 			BodyText  string `json:"body_text"`
 		}
-		if err := json.NewDecoder(req.Body).Decode(&in); err != nil {
-			domain.WriteError(w, "", domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid JSON", nil))
+		if err := decodeRequiredJSONBody(req.Body, publicCommentBodyMaxBytes, &in); err != nil {
+			domain.WriteError(w, "", err)
 			return
 		}
 		c, err := r.svc.Pub.SubmitComment(req.Context(), r.svc.AdminPool, site.ID, site.TenantID, post.LogicalPublicationID, in.GuestName, in.BodyText)
@@ -439,8 +438,8 @@ func (r *Router) registerExtendedRoutes() {
 		var in struct {
 			Decision string `json:"decision"`
 		}
-		if err := json.NewDecoder(req.Body).Decode(&in); err != nil {
-			domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid JSON", nil))
+		if err := decodeRequiredJSONBody(req.Body, commentModerateBodyMaxBytes, &in); err != nil {
+			domain.WriteError(w, pc.RequestID, err)
 			return
 		}
 		if err := r.svc.Pub.ModerateComment(req.Context(), pc, id, in.Decision); err != nil {
@@ -456,8 +455,8 @@ func (r *Router) registerExtendedRoutes() {
 	if r.svc.Collab != nil {
 		r.mux.HandleFunc("POST /api/v1/annotations", r.withAuth(func(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
 			var in collab.Annotation
-			if err := json.NewDecoder(req.Body).Decode(&in); err != nil {
-				domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid JSON", nil))
+			if err := decodeRequiredJSONBody(req.Body, annotationCreateBodyMaxBytes, &in); err != nil {
+				domain.WriteError(w, pc.RequestID, err)
 				return
 			}
 			ann, err := r.svc.Collab.AddAnnotation(req.Context(), pc, in)
@@ -486,8 +485,8 @@ func (r *Router) registerExtendedRoutes() {
 				IntervalDays int       `json:"interval_days"`
 				Notes        string    `json:"notes"`
 			}
-			if err := json.NewDecoder(req.Body).Decode(&in); err != nil {
-				domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid JSON", nil))
+			if err := decodeRequiredJSONBody(req.Body, verificationCreateBodyMaxBytes, &in); err != nil {
+				domain.WriteError(w, pc.RequestID, err)
 				return
 			}
 			rec, err := r.svc.Collab.VerifyDocument(req.Context(), pc, in.DocumentID, in.IntervalDays, in.Notes)
@@ -513,8 +512,8 @@ func (r *Router) registerExtendedRoutes() {
 				MaxUses      int       `json:"max_uses"`
 				TTLHours     int       `json:"ttl_hours"`
 			}
-			if err := json.NewDecoder(req.Body).Decode(&in); err != nil {
-				domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid JSON", nil))
+			if err := decodeRequiredJSONBody(req.Body, invitationCreateBodyMaxBytes, &in); err != nil {
+				domain.WriteError(w, pc.RequestID, err)
 				return
 			}
 			id, token, err := r.svc.Collab.CreateInvitation(req.Context(), pc, in.ResourceType, in.ResourceID, in.Role, in.MaxUses, in.TTLHours)
@@ -528,8 +527,8 @@ func (r *Router) registerExtendedRoutes() {
 			var in struct {
 				Token string `json:"token"`
 			}
-			if err := json.NewDecoder(req.Body).Decode(&in); err != nil {
-				domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid JSON", nil))
+			if err := decodeRequiredJSONBody(req.Body, invitationAcceptBodyMaxBytes, &in); err != nil {
+				domain.WriteError(w, pc.RequestID, err)
 				return
 			}
 			resID, err := r.svc.Collab.AcceptInvitation(req.Context(), pc.EffectiveUserID(), in.Token)
@@ -543,8 +542,8 @@ func (r *Router) registerExtendedRoutes() {
 			var in struct {
 				DocumentID uuid.UUID `json:"document_id"`
 			}
-			if err := json.NewDecoder(req.Body).Decode(&in); err != nil {
-				domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid JSON", nil))
+			if err := decodeRequiredJSONBody(req.Body, realtimeSessionBodyMaxBytes, &in); err != nil {
+				domain.WriteError(w, pc.RequestID, err)
 				return
 			}
 			sess, err := r.svc.Collab.StartRealtimeSession(req.Context(), pc, in.DocumentID)
@@ -574,8 +573,8 @@ func (r *Router) registerExtendedRoutes() {
 			var in struct {
 				ContentMarkdown string `json:"content_markdown"`
 			}
-			if err := json.NewDecoder(req.Body).Decode(&in); err != nil {
-				domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid JSON", nil))
+			if err := decodeRequiredJSONBody(req.Body, realtimeFlushBodyMaxBytes, &in); err != nil {
+				domain.WriteError(w, pc.RequestID, err)
 				return
 			}
 			res, err := r.svc.Collab.FlushRealtimeSession(req.Context(), pc, id, in.ContentMarkdown)
@@ -620,8 +619,8 @@ func (r *Router) registerExtendedRoutes() {
 				SpaceID uuid.UUID `json:"space_id"`
 				URL     string    `json:"url"`
 			}
-			if err := json.NewDecoder(req.Body).Decode(&in); err != nil {
-				domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid JSON", nil))
+			if err := decodeRequiredJSONBody(req.Body, ingestURLBodyMaxBytes, &in); err != nil {
+				domain.WriteError(w, pc.RequestID, err)
 				return
 			}
 			job, created, err := r.svc.Ingest.IngestURL(req.Context(), pc, in.SpaceID, in.URL)
@@ -637,7 +636,7 @@ func (r *Router) registerExtendedRoutes() {
 				domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "space_id query param required", nil))
 				return
 			}
-			data, err := io.ReadAll(io.LimitReader(req.Body, 50*1024*1024))
+			data, err := readBoundedRawBody(req.Body, obsidianIngestMaxBytes)
 			if err != nil {
 				domain.WriteError(w, pc.RequestID, err)
 				return
@@ -654,8 +653,8 @@ func (r *Router) registerExtendedRoutes() {
 	if r.svc.Artifacts != nil {
 		r.mux.HandleFunc("POST /api/v1/artifacts", r.withAuth(func(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
 			var in artifacts.RegisterVersionInput
-			if err := json.NewDecoder(req.Body).Decode(&in); err != nil {
-				domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid JSON", nil))
+			if err := decodeRequiredJSONBody(req.Body, artifactRegisterBodyMaxBytes, &in); err != nil {
+				domain.WriteError(w, pc.RequestID, err)
 				return
 			}
 			res, err := r.svc.Artifacts.RegisterVersion(req.Context(), pc, in)
@@ -682,8 +681,8 @@ func (r *Router) registerExtendedRoutes() {
 				ScopeID   *uuid.UUID `json:"scope_id"`
 				Title     string     `json:"title"`
 			}
-			if err := json.NewDecoder(req.Body).Decode(&in); err != nil {
-				domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid JSON", nil))
+			if err := decodeRequiredJSONBody(req.Body, chatSessionCreateBodyMaxBytes, &in); err != nil {
+				domain.WriteError(w, pc.RequestID, err)
 				return
 			}
 			sess, err := r.svc.Chat.CreateSession(req.Context(), pc, in.ScopeMode, in.ScopeID, in.Title)
@@ -862,8 +861,8 @@ func (r *Router) registerExtendedRoutes() {
 		}))
 		r.mux.HandleFunc("POST /api/v1/registry/components", r.withAuth(func(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
 			var in registry.PublishComponentInput
-			if err := json.NewDecoder(req.Body).Decode(&in); err != nil {
-				domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid JSON", nil))
+			if err := decodeRequiredJSONBody(req.Body, registryComponentBodyMaxBytes, &in); err != nil {
+				domain.WriteError(w, pc.RequestID, err)
 				return
 			}
 			pkg, err := r.svc.Registry.PublishComponent(req.Context(), pc, in)
@@ -891,8 +890,8 @@ func (r *Router) registerExtendedRoutes() {
 				ContentMarkdown string     `json:"content_markdown"`
 				Variables       []string   `json:"variables"`
 			}
-			if err := json.NewDecoder(req.Body).Decode(&in); err != nil {
-				domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid JSON", nil))
+			if err := decodeRequiredJSONBody(req.Body, templateCreateBodyMaxBytes, &in); err != nil {
+				domain.WriteError(w, pc.RequestID, err)
 				return
 			}
 			tpl, err := r.svc.Registry.CreateTemplate(req.Context(), pc, in.ScopeType, in.ScopeID, in.Slug, in.Title, in.Description, in.ContentMarkdown, in.Variables)
@@ -914,8 +913,8 @@ func (r *Router) registerExtendedRoutes() {
 				Slug    string            `json:"slug"`
 				Values  map[string]string `json:"values"`
 			}
-			if err := json.NewDecoder(req.Body).Decode(&in); err != nil {
-				domain.WriteError(w, pc.RequestID, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "invalid JSON", nil))
+			if err := decodeRequiredJSONBody(req.Body, templateInstantiateBodyMaxBytes, &in); err != nil {
+				domain.WriteError(w, pc.RequestID, err)
 				return
 			}
 			d, err := r.svc.Registry.InstantiateTemplate(req.Context(), pc, tplID, in.SpaceID, in.Title, in.Slug, in.Values)
@@ -1124,7 +1123,7 @@ func (r *Router) registerExtendedRoutes() {
 			domain.WriteJSON(w, http.StatusOK, box)
 		})
 		r.mux.HandleFunc("POST /ap/actors/{handle}/inbox", func(w http.ResponseWriter, req *http.Request) {
-			body, err := io.ReadAll(io.LimitReader(req.Body, 256*1024))
+			body, err := readBoundedRawBody(req.Body, activityPubInboxMaxBytes)
 			if err != nil {
 				domain.WriteError(w, "", err)
 				return
