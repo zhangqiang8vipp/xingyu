@@ -1,0 +1,23 @@
+{
+  "name": "星屿 XINGYU Studio",
+  "short_name": "XINGYU",
+  "description": "多租户 AI 作战室、审批卡与个人知识空间",
+  "start_url": "/studio",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#111318",
+  "theme_color": "#2563eb",
+  "icons": [
+    {
+      "src": "/xingyu-mcp-icon-64.png",
+      "sizes": "64x64",
+      "type": "image/png"
+    },
+    {
+      "src": "/xingyu-axis.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

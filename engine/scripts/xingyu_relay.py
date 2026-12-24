@@ -1950,6 +1950,26 @@ def execute_dispatch(
     except Exception:
         snapshot_sha = ""
 
+    post_task_summary = ""
+    if result.get("ok") and use_worktree and not is_external_x99 and branch and not branch.startswith("("):
+        try:
+            import xingyu_worktree as xy_wt
+            full_cfg = xy_wt.load_xingyu_full_config(repo_dir)
+            pt_cfg = full_cfg.get("post_task") or {}
+            if any(pt_cfg.get(k) for k in ("auto_push", "auto_pr", "wait_ci", "auto_cleanup")):
+                pt_res = xy_wt.run_post_task_hooks(
+                    repo_dir,
+                    work_dir,
+                    branch=branch,
+                    title=f"feat({room}): {session_name} by @{agent}",
+                    cfg=full_cfg,
+                )
+                step_tags = [f"{s.get('step')}:{'ok' if s.get('ok') else 'fail'}" for s in (pt_res.get("steps") or [])]
+                pr_part = f" pr={pt_res.get('pr_url')}" if pt_res.get("pr_url") else ""
+                post_task_summary = f"\n[post_task ok={pt_res.get('ok')}{pr_part}] {' '.join(step_tags)}"
+        except Exception as exc:
+            post_task_summary = f"\n[post_task warn] {exc}"
+
     text = (result.get("text") or result.get("error") or "(empty)").strip()
     if len(text) > 1300:
         text = text[:1260] + f"\n...[truncated; full log: {log_file.name}]"
@@ -1959,7 +1979,7 @@ def execute_dispatch(
     card = (
         f"[ok={result.get('ok')} | agent={agent} | model={result.get('model')} | session={session_name} | "
         f"title={result.get('unified_title') or '-'} | mode={result.get('session_resolution') or '-'} | "
-        f"branch={branch} | sid={result.get('session_id') or '-'} | {result.get('elapsed_s', '?')}s]\n{text}{diff_summary}"
+        f"branch={branch} | sid={result.get('session_id') or '-'} | {result.get('elapsed_s', '?')}s]\n{text}{diff_summary}{post_task_summary}"
     )
     post_payload: dict[str, object] = {
         "room": room,

@@ -168,6 +168,8 @@ class TestXingyuWorktree(unittest.TestCase):
             self.assertTrue(r1["ok"] and r1["written"])
             env_text = (wt1 / ".env.local").read_text(encoding="utf-8")
             self.assertIn(f"XINGYU_WORKTREE_SLOT={s1}", env_text)
+            self.assertIn(f"XINGYU_DB_SCHEMA=wt_wt_alpha_s{s1}", env_text)
+            self.assertIn(f"XINGYU_COMPOSE_PROJECT=repo-s{s1}", env_text)
             self.assertIn(f"APP_PORT={3000 + s1}", env_text)
             self.assertIn(f"API_PORT={8080 + s1}", env_text)
             self.assertIn(f"APP_URL=http://127.0.0.1:{3000 + s1}", env_text)
