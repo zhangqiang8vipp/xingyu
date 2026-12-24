@@ -21,10 +21,10 @@ const (
 )
 
 // listSpaceDocuments implements GET /api/v1/spaces/{id}/documents. limit is validated strictly
-// (1..100, default 50) before the service is touched; the handler used to pass a fixed 50 and
-// doc.Service.ListBySpace silently rewrote out-of-range values. Documents are returned newest
-// first (updated_at DESC, id DESC) with a keyset cursor: pass the previous next_cursor back
-// as cursor for the next older page; malformed cursors are rejected with 400 before the DB.
+// (1..100, default 50) before the service is touched, and doc.Service.ListPage enforces the
+// same bound. Documents are returned newest first (updated_at DESC, id DESC) with a keyset
+// cursor: pass the previous next_cursor back as cursor for the next older page; malformed
+// cursors are rejected with 400 before the DB.
 func (r *Router) listSpaceDocuments(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
 	id, err := uuid.Parse(req.PathValue("id"))
 	if err != nil {
@@ -61,8 +61,8 @@ func (r *Router) listSpaceDocuments(w http.ResponseWriter, req *http.Request, pc
 }
 
 // listDocumentProposals implements GET /api/v1/documents/{id}/proposals. limit is validated
-// strictly (1..50, default 50, matching doc.Service.ListProposals' upper bound and MCP
-// proposal_list) instead of the query being hard-coded to 50.
+// strictly (1..50, default 50, matching doc.Service.ListProposals' bound and MCP proposal_list)
+// instead of the query being hard-coded to 50.
 func (r *Router) listDocumentProposals(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
 	id, err := uuid.Parse(req.PathValue("id"))
 	if err != nil {
@@ -83,8 +83,7 @@ func (r *Router) listDocumentProposals(w http.ResponseWriter, req *http.Request,
 }
 
 // listDocumentConflicts implements GET /api/v1/documents/{id}/conflicts. limit is validated
-// strictly (1..50, default 50, matching doc.Service.ListConflicts' upper bound and MCP
-// conflict_list).
+// strictly (1..50, default 50, matching doc.Service.ListConflicts' bound and MCP conflict_list).
 func (r *Router) listDocumentConflicts(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {
 	id, err := uuid.Parse(req.PathValue("id"))
 	if err != nil {

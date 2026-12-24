@@ -25,36 +25,6 @@ type DocumentSummary struct {
 	UpdatedAt       time.Time `json:"updated_at"`
 }
 
-func (s *Service) ListBySpace(ctx context.Context, pc *domain.PrincipalContext, spaceID uuid.UUID, limit int) ([]DocumentSummary, error) {
-	if _, err := s.authSvc.AuthorizeSpace(ctx, pc, spaceID, "viewer"); err != nil {
-		return nil, err
-	}
-	if limit <= 0 || limit > 100 {
-		limit = 50
-	}
-	var out []DocumentSummary
-	err := s.pool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
-		rows, err := tx.Query(ctx, `
-			SELECT id, space_id, slug, title, summary, head_version, e2ee_enabled, e2ee_kid, lifecycle_status, updated_at
-			FROM documents
-			WHERE space_id = $1 AND deleted_at IS NULL
-			ORDER BY updated_at DESC LIMIT $2
-		`, spaceID, limit)
-		if err != nil {
-			return err
-		}
-		defer rows.Close()
-		for rows.Next() {
-			var d DocumentSummary
-			if rows.Scan(&d.ID, &d.SpaceID, &d.Slug, &d.Title, &d.Summary, &d.HeadVersion, &d.E2EEEnabled, &d.E2EEKID, &d.LifecycleStatus, &d.UpdatedAt) == nil {
-				out = append(out, d)
-			}
-		}
-		return rows.Err()
-	})
-	return out, err
-}
-
 // RollbackVersion reconstructs targetVersion and commits it as a new forward head_version (never destroys history).
 func (s *Service) RollbackVersion(ctx context.Context, pc *domain.PrincipalContext, docID uuid.UUID, targetVersion int) (*UpdateResult, error) {
 	cur, err := s.Get(ctx, pc, docID)
@@ -83,21 +53,23 @@ type ProposalSummary struct {
 	CreatedAt     time.Time `json:"created_at"`
 }
 
-// docListLimit normalizes a per-document list limit; 1..50 is honored as given and anything
-// outside falls back to the legacy 50 as a last-resort guard (REST and MCP validate strictly
-// before calling).
-func docListLimit(limit int) int {
-	if limit <= 0 || limit > 50 {
-		return 50
+// validateListLimit enforces the 1..50 contract shared by the proposal and conflict listings.
+// REST handlers and MCP tools already validate strictly before calling; the service rejects
+// out-of-range values with 400 instead of silently rewriting them to a fallback.
+func validateListLimit(limit int) error {
+	if limit < 1 || limit > 50 {
+		return domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "limit must be between 1 and 50", nil)
 	}
-	return limit
+	return nil
 }
 
 func (s *Service) ListProposals(ctx context.Context, pc *domain.PrincipalContext, docID uuid.UUID, limit int) ([]ProposalSummary, error) {
+	if err := validateListLimit(limit); err != nil {
+		return nil, err
+	}
 	if _, err := s.Get(ctx, pc, docID); err != nil {
 		return nil, err
 	}
-	limit = docListLimit(limit)
 	var out []ProposalSummary
 	err := s.pool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `
@@ -121,8 +93,8 @@ func (s *Service) ListProposals(ctx context.Context, pc *domain.PrincipalContext
 
 // ListOpenProposals lists open proposals across the tenant (filtered to spaces readable by pc).
 func (s *Service) ListOpenProposals(ctx context.Context, pc *domain.PrincipalContext, limit int) ([]ProposalSummary, error) {
-	if limit <= 0 || limit > 50 {
-		limit = 20
+	if err := validateListLimit(limit); err != nil {
+		return nil, err
 	}
 	out := make([]ProposalSummary, 0)
 	err := s.pool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
@@ -217,10 +189,12 @@ type ConflictSummary struct {
 }
 
 func (s *Service) ListConflicts(ctx context.Context, pc *domain.PrincipalContext, docID uuid.UUID, limit int) ([]ConflictSummary, error) {
+	if err := validateListLimit(limit); err != nil {
+		return nil, err
+	}
 	if _, err := s.Get(ctx, pc, docID); err != nil {
 		return nil, err
 	}
-	limit = docListLimit(limit)
 	var out []ConflictSummary
 	err := s.pool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `
@@ -244,8 +218,8 @@ func (s *Service) ListConflicts(ctx context.Context, pc *domain.PrincipalContext
 
 // ListOpenConflicts lists open 3-way merge conflict tickets across the tenant.
 func (s *Service) ListOpenConflicts(ctx context.Context, pc *domain.PrincipalContext, limit int) ([]ConflictSummary, error) {
-	if limit <= 0 || limit > 50 {
-		limit = 20
+	if err := validateListLimit(limit); err != nil {
+		return nil, err
 	}
 	out := make([]ConflictSummary, 0)
 	err := s.pool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {

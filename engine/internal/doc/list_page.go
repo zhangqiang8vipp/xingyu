@@ -3,6 +3,7 @@ package doc
 import (
 	"context"
 	"encoding/base64"
+	"net/http"
 	"strings"
 	"time"
 
@@ -59,11 +60,11 @@ func DecodeDocumentListCursor(raw string) (DocumentListCursor, bool) {
 // documents remain. Every space id is authorized for viewer access first.
 func (s *Service) ListPage(ctx context.Context, pc *domain.PrincipalContext, spaceIDs []uuid.UUID, limit int, cursor *DocumentListCursor) ([]DocumentSummary, bool, error) {
 	out := make([]DocumentSummary, 0)
+	if limit < 1 || limit > 100 {
+		return nil, false, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "limit must be between 1 and 100", nil)
+	}
 	if len(spaceIDs) == 0 {
 		return out, false, nil
-	}
-	if limit <= 0 || limit > 100 {
-		limit = 50
 	}
 	for _, sid := range spaceIDs {
 		if _, err := s.authSvc.AuthorizeSpace(ctx, pc, sid, "viewer"); err != nil {
