@@ -211,27 +211,28 @@ func (s *Service) CreateOrgGroup(ctx context.Context, pc *domain.PrincipalContex
 }
 
 // CreateInvitation generates a time-limited, usage-limited, revocable invite link token.
+// Arguments are validated before any database access and only administrators of the target
+// resource may create invitations, within their own role ceiling (§148).
 func (s *Service) CreateInvitation(ctx context.Context, pc *domain.PrincipalContext, resourceType string, resourceID uuid.UUID, role string, maxUses, ttlHours int) (uuid.UUID, string, error) {
-	if resourceType == "space" {
-		if _, err := s.authSvc.AuthorizeSpace(ctx, pc, resourceID, "admin"); err != nil {
-			return uuid.Nil, "", err
-		}
+	in, err := normalizeInvitationInput(pc, resourceType, resourceID, role, maxUses, ttlHours)
+	if err != nil {
+		return uuid.Nil, "", err
 	}
-	if maxUses <= 0 {
-		maxUses = 1
+	if s == nil || s.appPool == nil {
+		return uuid.Nil, "", domain.NewError(http.StatusServiceUnavailable, domain.ErrInternal, "db unavailable", nil)
 	}
-	if ttlHours <= 0 {
-		ttlHours = 72
+	if err := s.authorizeInvitation(ctx, pc, in); err != nil {
+		return uuid.Nil, "", err
 	}
 	id := domain.NewID()
 	plain := "xy_inv_" + domain.RandomHex(20)
 	hash := security.SHA256Hex(plain)
-	exp := time.Now().UTC().Add(time.Duration(ttlHours) * time.Hour)
-	err := s.appPool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
+	exp := time.Now().UTC().Add(time.Duration(in.ttlHours) * time.Hour)
+	err = s.appPool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
 		_, err := tx.Exec(ctx, `
 			INSERT INTO workspace_invitations (id, tenant_id, resource_type, resource_id, role, token_hash, max_uses, created_by, expires_at)
 			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-		`, id, pc.TenantID, resourceType, resourceID, role, hash, maxUses, pc.EffectiveUserID(), exp)
+		`, id, pc.TenantID, in.resourceType, in.resourceID, in.role, hash, in.maxUses, pc.EffectiveUserID(), exp)
 		return err
 	})
 	return id, plain, err
@@ -239,6 +240,12 @@ func (s *Service) CreateInvitation(ctx context.Context, pc *domain.PrincipalCont
 
 // AcceptInvitation atomically redeems an invite token and grants ACL to the joining user.
 func (s *Service) AcceptInvitation(ctx context.Context, joiningPrincipalID uuid.UUID, rawToken string) (uuid.UUID, error) {
+	if len(rawToken) > invitationTokenMaxBytes {
+		return uuid.Nil, invitationBadRequest("token must be at most 4096 bytes")
+	}
+	if s == nil || s.adminPool == nil {
+		return uuid.Nil, domain.NewError(http.StatusServiceUnavailable, domain.ErrInternal, "db unavailable", nil)
+	}
 	hash := security.SHA256Hex(rawToken)
 	var invID, tenantID, resID uuid.UUID
 	var resType, role string
@@ -283,6 +290,16 @@ func (s *Service) AcceptInvitation(ctx context.Context, joiningPrincipalID uuid.
 	}
 	if err != nil {
 		return uuid.Nil, err
+	}
+	// Redeeming an invitation changes the resource ACL: bump its authorization_epoch so cached
+	// authorization decisions are invalidated (mirrors InviteRoomMember, §148).
+	if resType != "org_group" {
+		switch resType {
+		case "space":
+			_, _ = tx.Exec(ctx, `UPDATE spaces SET authorization_epoch = authorization_epoch + 1, updated_at = NOW() WHERE id = $1`, resID)
+		case "workspace":
+			_, _ = tx.Exec(ctx, `UPDATE workspaces SET authorization_epoch = authorization_epoch + 1, updated_at = NOW() WHERE id = $1`, resID)
+		}
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return uuid.Nil, err

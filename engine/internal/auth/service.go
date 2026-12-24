@@ -633,22 +633,32 @@ func (s *Service) ReadableSpaceIDs(ctx context.Context, pc *domain.PrincipalCont
 }
 
 // GrantACL creates an allow/deny grant and increments the target resource's authorization_epoch.
+// Every argument is validated before any database access and the caller must administer the
+// target resource (space admin, workspace owner/admin, or tenant owner/admin for other resource
+// types); a caller can never grant a role ranked above their own effective role (§148).
 func (s *Service) GrantACL(ctx context.Context, pc *domain.PrincipalContext, subjectType string, subjectID *uuid.UUID, resourceType string, resourceID uuid.UUID, role, effect string) (uuid.UUID, int64, error) {
-	if effect == "" {
-		effect = "allow"
+	in, err := normalizeACLGrantInput(pc, subjectType, subjectID, resourceType, resourceID, role, effect)
+	if err != nil {
+		return uuid.Nil, 0, err
+	}
+	if s == nil || s.appPool == nil {
+		return uuid.Nil, 0, domain.NewError(http.StatusServiceUnavailable, domain.ErrInternal, "db unavailable", nil)
+	}
+	if err := s.authorizeACLGrant(ctx, pc, in); err != nil {
+		return uuid.Nil, 0, err
 	}
 	grantID := domain.NewID()
 	var newEpoch int64
-	err := s.appPool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
+	err = s.appPool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
 		_, err := tx.Exec(ctx, `
 			INSERT INTO acl_grants (id, tenant_id, subject_type, subject_id, resource_type, resource_id, role, effect, grant_source, grant_status, granted_by)
 			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'direct', 'active', $9)
-		`, grantID, pc.TenantID, subjectType, subjectID, resourceType, resourceID, role, effect, pc.EffectiveUserID())
+		`, grantID, pc.TenantID, in.subjectType, in.subjectID, in.resourceType, in.resourceID, in.role, in.effect, pc.EffectiveUserID())
 		if err != nil {
 			return err
 		}
-		newEpoch = s.bumpResourceEpochTx(ctx, tx, resourceType, resourceID)
-		return s.WriteAuditTx(ctx, tx, pc, "access.grant", resourceType, &resourceID, "allow", "", map[string]any{"grant_id": grantID, "role": role, "effect": effect})
+		newEpoch = s.bumpResourceEpochTx(ctx, tx, in.resourceType, in.resourceID)
+		return s.WriteAuditTx(ctx, tx, pc, "access.grant", in.resourceType, &in.resourceID, in.effect, "", map[string]any{"grant_id": grantID, "role": in.role, "effect": in.effect})
 	})
 	return grantID, newEpoch, err
 }
