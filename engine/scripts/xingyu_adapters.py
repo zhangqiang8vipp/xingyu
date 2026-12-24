@@ -34,32 +34,70 @@ def workbuddy_mcp_config_path() -> Path:
     return Path.home() / ".workbuddy-ai" / "mcp.json"
 
 
+def _version_sort_key(path: Path) -> tuple[int, ...]:
+    """Extract numeric version segments from a path (e.g. versions/5.12.5/...) for latest-first sorting."""
+    nums: list[int] = []
+    for part in path.parts:
+        if all(c.isdigit() or c == "." for c in part) and any(c.isdigit() for c in part):
+            nums.extend(int(x) for x in part.split(".") if x.isdigit())
+    return tuple(nums)
+
+
 def find_codebuddy_cli() -> str | None:
-    """Locate WorkBuddy's embedded `codebuddy` binary or a standalone PATH install."""
+    """Locate WorkBuddy's embedded `codebuddy` binary/script or a standalone PATH install."""
     explicit = os.environ.get("WORKBUDDY_CODEBUDDY_CLI", "").strip()
     if explicit and Path(os.path.expanduser(explicit)).exists():
         return str(Path(os.path.expanduser(explicit)))
     on_path = shutil.which("codebuddy")
     if on_path:
         return on_path
-    candidates: list[Path] = []
+    roots: list[Path] = []
     local_app = os.environ.get("LOCALAPPDATA", "").strip()
     if local_app:
-        prog_dir = Path(local_app) / "Programs"
-        if prog_dir.is_dir():
-            for root in sorted(prog_dir.glob("WorkBuddy*")):
-                for rel in (
-                    "resources/app.asar.unpacked/cli/bin/codebuddy.exe",
-                    "resources/app.asar.unpacked/cli/bin/codebuddy",
-                    "resources/app.asar.unpacked/cli/bin/codebuddy.cmd",
-                ):
-                    p = root / rel
-                    if p.is_file():
-                        candidates.append(p)
+        roots.append(Path(local_app) / "Programs")
+    for fixed in (Path(r"D:\Programs"), Path(r"C:\Programs"), Path(r"C:\Program Files"), Path(r"D:\Program Files")):
+        if fixed.is_dir():
+            roots.append(fixed)
+    candidates: list[Path] = []
+    rel_paths = (
+        "resources/app.asar.unpacked/cli/bin/codebuddy.exe",
+        "resources/app.asar.unpacked/cli/bin/codebuddy.cmd",
+        "resources/app.asar.unpacked/cli/bin/codebuddy",
+    )
+    for prog_dir in roots:
+        if not prog_dir.is_dir():
+            continue
+        for wb_root in sorted(prog_dir.glob("WorkBuddy*")):
+            for rel in rel_paths:
+                p = wb_root / rel
+                if p.is_file():
+                    candidates.append(p)
+            versions_dir = wb_root / "versions"
+            if versions_dir.is_dir():
+                for ver in sorted(versions_dir.iterdir(), key=_version_sort_key, reverse=True):
+                    if not ver.is_dir():
+                        continue
+                    for rel in rel_paths:
+                        p = ver / rel
+                        if p.is_file():
+                            candidates.append(p)
     for mac_root in (Path("/Applications/WorkBuddy.app/Contents/Resources/app.asar.unpacked/cli/bin/codebuddy"),):
         if mac_root.is_file():
             candidates.append(mac_root)
     return str(candidates[0]) if candidates else None
+
+
+def codebuddy_argv0(cli_path: str) -> list[str]:
+    """Return executable argv0; wraps extensionless Node shebang scripts with `node` on Windows."""
+    p = Path(cli_path)
+    if os.name == "nt" and p.suffix.lower() not in (".exe", ".cmd", ".bat"):
+        try:
+            first_line = p.read_text(encoding="utf-8", errors="ignore").splitlines()[0]
+        except Exception:
+            first_line = ""
+        if "node" in first_line.lower():
+            return [shutil.which("node") or "node", str(p)]
+    return [str(p)]
 
 
 def build_codebuddy_dispatch_cmd(
@@ -79,7 +117,7 @@ def build_codebuddy_dispatch_cmd(
     because standalone `codebuddy` defaults to `~/.codebuddy` and does not share Desktop MCP config.
     """
     exe = cli_path or find_codebuddy_cli() or "codebuddy"
-    cmd = [exe]
+    cmd = list(codebuddy_argv0(exe))
     cfg_path: Path | None = None
     if mcp_config is not None:
         p = Path(os.path.expanduser(str(mcp_config)))

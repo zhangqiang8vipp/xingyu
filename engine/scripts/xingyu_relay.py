@@ -139,10 +139,10 @@ def resolve_node_exe() -> str:
 
 
 def resolve_agent_argv0(agent: str) -> list[str]:
-    if a == "codebuddy":
+    if agent == "codebuddy":
         cb_bin = xy_adapters.find_codebuddy_cli()
         if cb_bin:
-            return [cb_bin]
+            return xy_adapters.codebuddy_argv0(cb_bin)
     argv = list(OFFICIAL_AGENTS.get(agent, [agent]))
     if agent == "claude-us" and len(argv) >= 2:
         override = os.environ.get("CLAUDE_US_CLI", "").strip()

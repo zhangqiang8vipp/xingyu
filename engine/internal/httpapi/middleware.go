@@ -431,7 +431,7 @@ func (r *Router) applyCORS(w http.ResponseWriter, req *http.Request) bool {
 		w.Header().Set("Vary", "Origin")
 		w.Header().Set("Access-Control-Allow-Credentials", "true")
 		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
-		w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Request-ID, Mcp-Method, MCP-Protocol-Version, Idempotency-Key")
+		w.Header().Set("Access-Control-Allow-Headers", "Accept, Authorization, Cache-Control, Content-Type, X-Request-ID, Mcp-Method, MCP-Protocol-Version, Idempotency-Key")
 		w.Header().Set("Access-Control-Expose-Headers", "X-Request-ID, Retry-After, MCP-Protocol-Version")
 		w.Header().Set("Access-Control-Max-Age", "600")
 	}
