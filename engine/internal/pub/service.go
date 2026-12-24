@@ -7,10 +7,12 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"regexp"
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/google/uuid"
@@ -177,13 +179,84 @@ func NormalizeVisibility(v string) (string, error) {
 	}
 }
 
+var publishSlugRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$`)
+
+const (
+	publishCanonicalURLMaxBytes = 2048
+	publishAuthorsMax           = 20
+)
+
+// NormalizePublishInput validates and normalizes the publish payload shared by REST
+// POST /api/v1/publications/publish and MCP publication_preview/publication_apply. All checks run
+// before any DB access: visibility is normalized to the DB-accepted set, slug (when given) must be
+// URL-safe, canonical_url (when given) must be an absolute http(s) URL, and authors are bounded
+// with a valid role and display_name.
+func NormalizePublishInput(in PublishInput) (PublishInput, error) {
+	vis, err := NormalizeVisibility(in.Visibility)
+	if err != nil {
+		return in, err
+	}
+	in.Visibility = vis
+	slug := strings.TrimSpace(in.Slug)
+	if slug != "" && !publishSlugRe.MatchString(slug) {
+		return in, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "slug must be 1-80 characters of letters, digits, '.', '_' or '-' and start with a letter or digit", nil)
+	}
+	in.Slug = slug
+	canon := strings.TrimSpace(in.CanonicalURL)
+	if canon != "" {
+		bad := len(canon) > publishCanonicalURLMaxBytes || strings.IndexFunc(canon, func(r rune) bool {
+			return unicode.IsSpace(r) || unicode.IsControl(r)
+		}) >= 0
+		if !bad {
+			u, perr := url.Parse(canon)
+			bad = perr != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https")
+		}
+		if bad {
+			return in, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, "canonical_url must be an absolute http(s) URL (max 2048 characters)", nil)
+		}
+	}
+	in.CanonicalURL = canon
+	if len(in.Authors) > publishAuthorsMax {
+		return in, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, fmt.Sprintf("too many authors (max %d)", publishAuthorsMax), nil)
+	}
+	if len(in.Authors) > 0 {
+		authors := make([]AuthorCredit, len(in.Authors))
+		copy(authors, in.Authors)
+		for i := range authors {
+			a := &authors[i]
+			a.DisplayName = strings.TrimSpace(a.DisplayName)
+			if a.DisplayName == "" {
+				return in, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, fmt.Sprintf("authors[%d].display_name is required", i), nil)
+			}
+			if utf8.RuneCountInString(a.DisplayName) > 200 {
+				return in, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, fmt.Sprintf("authors[%d].display_name too long (max 200 characters)", i), nil)
+			}
+			role := strings.ToLower(strings.TrimSpace(a.Role))
+			if role == "" {
+				role = "author"
+			}
+			switch role {
+			case "author", "co_author", "editor", "ai_assisted":
+			default:
+				return in, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, fmt.Sprintf("authors[%d].role must be one of author, co_author, editor, ai_assisted", i), nil)
+			}
+			a.Role = role
+			a.ContributionNote = strings.TrimSpace(a.ContributionNote)
+			if utf8.RuneCountInString(a.ContributionNote) > 500 {
+				return in, domain.NewError(http.StatusBadRequest, domain.ErrBadRequest, fmt.Sprintf("authors[%d].contribution_note too long (max 500 characters)", i), nil)
+			}
+		}
+		in.Authors = authors
+	}
+	return in, nil
+}
+
 // Preview performs a read-only dry-run of publishing a specific immutable document version.
 func (s *Service) Preview(ctx context.Context, pc *domain.PrincipalContext, in PublishInput) (*PreviewResult, error) {
-	vis, err := NormalizeVisibility(in.Visibility)
+	in, err := NormalizePublishInput(in)
 	if err != nil {
 		return nil, err
 	}
-	in.Visibility = vis
 	var spaceID uuid.UUID
 	var title, md, siteHandle string
 	err = s.appPool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
@@ -211,7 +284,7 @@ func (s *Service) Preview(ctx context.Context, pc *domain.PrincipalContext, in P
 	return &PreviewResult{
 		PreviewHash:       security.SHA256Hex(md),
 		SnapshotTitle:     title,
-		Visibility:        vis,
+		Visibility:        in.Visibility,
 		TargetURL:         fmt.Sprintf("%s/public/v1/sites/%s/posts/%s", s.publicBase, siteHandle, slug),
 		ComponentWarnings: warnings,
 		RequiresApproval:  pc.RequireApproval != nil && pc.RequireApproval["publication.publish"],
@@ -220,11 +293,10 @@ func (s *Service) Preview(ctx context.Context, pc *domain.PrincipalContext, in P
 
 // Publish freezes an explicit immutable document_version into a Publication Snapshot and indexes public chunks.
 func (s *Service) Publish(ctx context.Context, pc *domain.PrincipalContext, in PublishInput) (*Publication, error) {
-	vis, err := NormalizeVisibility(in.Visibility)
+	in, err := NormalizePublishInput(in)
 	if err != nil {
 		return nil, err
 	}
-	in.Visibility = vis
 	var spaceID, workspaceID uuid.UUID
 	var title, summary, md string
 	var tags []string
