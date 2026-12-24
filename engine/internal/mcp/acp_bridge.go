@@ -281,6 +281,13 @@ func (s *Server) acpSessionPrompt(ctx context.Context, pc *domain.PrincipalConte
 			return rerr
 		}
 		room = roomKey
+		// ACP prompts materialize task cards in the conversation, so they must honor the same
+		// post gates as REST conversation sends and room_post: archived groups, readonly members,
+		// muted members and admin muted-all. Without this, a readonly or muted member could keep
+		// injecting dispatch tasks through POST /api/v1/acp after losing send permission.
+		if gerr := enforceConversationPostGatesTx(ctx, tx, pc, resolved, "acp"); gerr != nil {
+			return gerr
+		}
 		meta := map[string]any{
 			"acp":            true,
 			"acp_session_id": sid,
@@ -311,6 +318,7 @@ func (s *Server) acpSessionPrompt(ctx context.Context, pc *domain.PrincipalConte
 		"conversation_id": cid.String(), "room": room, "message_id": msgID.String(),
 		"kind": "dispatch", "status": "open", "action": "acp_prompt", "at": time.Now().UTC().Format(time.RFC3339),
 	})
+	s.notifyRoomWaiters(room)
 	return map[string]any{
 		"stopReason": "end_turn",
 		"_meta": map[string]any{
@@ -331,11 +339,15 @@ func (s *Server) acpSessionCancel(ctx context.Context, pc *domain.PrincipalConte
 		return 0, &rpcFault{code: acpJSONRPCParams, message: "sessionId must be a conversation uuid"}
 	}
 	var canceled int
+	var resolvedConv uuid.UUID
+	var cancelRoom string
 	err = s.appPool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
-		resolved, _, rerr := resolveWorkflowRunConversationTx(ctx, tx, pc, sid, "")
+		resolved, roomKey, rerr := resolveWorkflowRunConversationTx(ctx, tx, pc, sid, "")
 		if rerr != nil {
 			return rerr
 		}
+		resolvedConv = resolved
+		cancelRoom = roomKey
 		qerr := tx.QueryRow(ctx, `
 			WITH targets AS (
 				SELECT id FROM agent_room_messages
@@ -375,6 +387,18 @@ func (s *Server) acpSessionCancel(ctx context.Context, pc *domain.PrincipalConte
 	})
 	if err != nil {
 		return 0, &rpcFault{code: acpJSONRPCInternal, message: acpDomainErrorText(err)}
+	}
+	if canceled > 0 {
+		// Canceling releases leases and resolves open gates; notify conversation members (and
+		// webhook outbox) so approval cards/task timelines refresh instead of staying stale.
+		s.broadcastConversationEvent(ctx, pc, resolvedConv, "conversation.task", map[string]any{
+			"conversation_id": resolvedConv.String(),
+			"room":            cancelRoom,
+			"action":          "acp_cancel",
+			"status":          "failed",
+			"canceled":        canceled,
+			"at":              time.Now().UTC().Format(time.RFC3339),
+		})
 	}
 	return canceled, nil
 }
