@@ -536,8 +536,13 @@ func (r *Router) registerRoutes() {
 			domain.WriteError(w, pc.RequestID, roomErr)
 			return
 		}
+		live, err := r.svc.MCP.VisibleWarRoomStreams(req.Context(), pc, room)
+		if err != nil {
+			domain.WriteError(w, pc.RequestID, err)
+			return
+		}
 		domain.WriteJSON(w, http.StatusOK, map[string]any{
-			"live_streams": r.svc.MCP.ActiveWarRoomStreams(pc, room),
+			"live_streams": live,
 		})
 	}))
 	r.mux.HandleFunc("POST /api/v1/war-room/stream", r.withAuth(func(w http.ResponseWriter, req *http.Request, pc *domain.PrincipalContext) {

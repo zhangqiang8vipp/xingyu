@@ -2007,6 +2007,16 @@ func (s *Server) WarRoomOverview(ctx context.Context, pc *domain.PrincipalContex
 		onlineHumans = humans
 	}
 	health, _ := s.buildKnowledgeHealth(ctx, pc, 10)
+	liveStreams := s.ActiveWarRoomStreams(pc, roomFilter)
+	if len(boundRooms) > 0 {
+		visibleStreams := liveStreams[:0]
+		for _, st := range liveStreams {
+			if canSee(st.Room) {
+				visibleStreams = append(visibleStreams, st)
+			}
+		}
+		liveStreams = visibleStreams
+	}
 	return map[string]any{
 		"room_filter":       roomFilter,
 		"room_projects":     roomProjects,
@@ -2017,6 +2027,6 @@ func (s *Server) WarRoomOverview(ctx context.Context, pc *domain.PrincipalContex
 		"active_leases":     activeLeases,
 		"recent_decisions":  recentDecisions,
 		"knowledge_health":  health,
-		"live_streams":      s.ActiveWarRoomStreams(pc, roomFilter),
+		"live_streams":      liveStreams,
 	}, nil
 }
