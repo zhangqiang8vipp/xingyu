@@ -329,7 +329,7 @@ func createDispatchAttemptTx(ctx context.Context, tx pgx.Tx, tenantID, taskID uu
 		INSERT INTO agent_task_dispatches (tenant_id, task_id, conversation_id, attempt_no, mode, agent, node_id, lease_seconds, lease_expires_at)
 		SELECT $1, $2, $3,
 		       COALESCE((SELECT MAX(attempt_no) FROM agent_task_dispatches WHERE tenant_id = $1 AND task_id = $2), 0) + 1,
-		       $4, $5, $6, $7, NOW() + make_interval(secs => $7)
+		       $4, $5, $6, $7, NOW() + make_interval(secs => $7::int)
 		RETURNING id, attempt_no, lease_expires_at`,
 		tenantID, taskID, convID, mode, agent, nodeID, leaseSec).Scan(&id, &attempt, &expires)
 	if err != nil {
@@ -468,6 +468,7 @@ func ClaimNextOpenTasksTx(ctx context.Context, tx pgx.Tx, tenantID, convID uuid.
 			SELECT id FROM agent_room_messages
 			WHERE tenant_id = $1 AND conversation_id = $2
 			  AND kind IN ('dispatch', 'handoff', 'question')
+			  AND status = 'open'
 			  AND COALESCE((metadata->>'retracted')::boolean, FALSE) = FALSE
 			  AND id = ANY($3::uuid[])
 			ORDER BY created_at ASC, id ASC
