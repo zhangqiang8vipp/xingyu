@@ -261,6 +261,14 @@ func StartWorkflowRun(ctx context.Context, pool *db.Pool, pc *domain.PrincipalCo
 			}
 		}
 
+		// Bound the expanded template before any card, gate or run row is written: a
+		// caller-supplied variable can repeat a 4000-rune placeholder many times inside
+		// one step, so the authored text caps are re-checked on the rendered output.
+		rendered, rerr := renderWorkflowRunSteps(stepsDef, vars)
+		if rerr != nil {
+			return rerr
+		}
+
 		varsJSON, err := json.Marshal(vars)
 		if err != nil {
 			return err
@@ -305,12 +313,10 @@ func StartWorkflowRun(ctx context.Context, pool *db.Pool, pc *domain.PrincipalCo
 		createdIDs := make([]uuid.UUID, len(stepsDef))
 		stepsOut := make([]map[string]any, 0, len(stepsDef))
 		for i, step := range stepsDef {
-			title := strings.TrimSpace(workflowtpl.RenderText(step.Title, vars))
-			if title == "" {
-				title = fmt.Sprintf("步骤 %d", i+1)
-			}
-			prompt := strings.TrimSpace(workflowtpl.RenderText(step.Prompt, vars))
-			agentRaw := strings.TrimSpace(workflowtpl.RenderText(step.Agent, vars))
+			rs := rendered[i]
+			title := rs.Title
+			prompt := rs.Prompt
+			agentRaw := rs.AgentRaw
 
 			toAgent := ""
 			toAgents := []string{}
@@ -346,18 +352,13 @@ func StartWorkflowRun(ctx context.Context, pool *db.Pool, pc *domain.PrincipalCo
 			if len(depIDs) > 0 {
 				initialStatus = "blocked"
 			}
-			gateQuestion := strings.TrimSpace(workflowtpl.RenderText(step.GateQuestion, vars))
+			gateQuestion := rs.GateQuestion
 			gateID := uuid.Nil
-			gateOpts := make([]string, 0, len(step.GateOptions))
+			gateOpts := make([]string, 0, len(rs.GateOptions))
 			if gateQuestion != "" {
 				initialStatus = "blocked"
 				gateID = uuid.New()
-				for _, rawOpt := range step.GateOptions {
-					opt := strings.TrimSpace(workflowtpl.RenderText(rawOpt, vars))
-					if opt != "" {
-						gateOpts = append(gateOpts, opt)
-					}
-				}
+				gateOpts = append(gateOpts, rs.GateOptions...)
 			}
 
 			meta := map[string]any{
