@@ -57,6 +57,7 @@ type Services struct {
 	SSE                *events.SSEHub
 	WSHub              *collab.WSHub
 	Webhooks           *events.WebhookService
+	WebPush            *events.WebPushService
 	Collab             *collab.Service
 	Ingest             *ingest.Service
 	Artifacts          *artifacts.Service
@@ -498,8 +499,12 @@ func (r *Router) registerRoutes() {
 	r.mux.HandleFunc("POST /api/v1/conversations/{id}/tasks/claim", r.withAuth(r.batchClaimConversationTasks))
 	r.mux.HandleFunc("GET /api/v1/conversations/{id}/tasks/stats", r.withAuth(r.conversationTaskStats))
 	r.mux.HandleFunc("GET /api/v1/conversations/{id}/tasks/{messageID}/dispatches", r.withAuth(r.conversationTaskDispatches))
-r.mux.HandleFunc("GET /api/v1/conversations/{id}/gates", r.withAuth(r.listConversationGates))
+	r.mux.HandleFunc("GET /api/v1/conversations/{id}/gates", r.withAuth(r.listConversationGates))
 	r.mux.HandleFunc("POST /api/v1/conversations/{id}/gates/{gateID}/resolve", r.withAuth(r.resolveConversationGate))
+	r.mux.HandleFunc("GET /api/v1/webpush/public-key", r.withAuth(r.webPushPublicKey))
+	r.mux.HandleFunc("GET /api/v1/webpush/subscriptions", r.withAuth(r.listWebPushSubscriptions))
+	r.mux.HandleFunc("POST /api/v1/webpush/subscriptions", r.withAuth(r.upsertWebPushSubscription))
+	r.mux.HandleFunc("DELETE /api/v1/webpush/subscriptions", r.withAuth(r.deleteWebPushSubscription))
 	r.mux.HandleFunc("POST /api/v1/acp", r.withAuth(r.handleACP))
 	r.mux.HandleFunc("POST /api/v1/conversations/{id}/read", r.withAuth(r.conversationMarkRead))
 	r.mux.HandleFunc("DELETE /api/v1/conversations/{id}/read", r.withAuth(r.conversationMarkUnread))

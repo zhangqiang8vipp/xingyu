@@ -252,6 +252,9 @@ class ACPClient:
     def session_new(self, cwd: str, mcp_servers: list[dict[str, Any]] | None = None) -> dict[str, Any]:
         return self.request("session/new", {"cwd": cwd, "mcpServers": mcp_servers or []})
 
+    def session_load(self, session_id: str, cwd: str, mcp_servers: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+        return self.request("session/load", {"sessionId": session_id, "cwd": cwd, "mcpServers": mcp_servers or []})
+
     def session_prompt(self, session_id: str, prompt_text: str) -> dict[str, Any]:
         self.updates = []
         result = self.request(
@@ -262,6 +265,36 @@ class ACPClient:
 
     def session_cancel(self, session_id: str) -> None:
         self.notify("session/cancel", {"sessionId": session_id})
+
+
+def extract_acp_text(updates: list[dict[str, Any]], result: dict[str, Any] | None = None) -> str:
+    """Extract concatenated assistant text from ACP session/update notifications or final result."""
+    chunks: list[str] = []
+    for item in updates or []:
+        if not isinstance(item, dict):
+            continue
+        upd = item.get("update") if isinstance(item.get("update"), dict) else item
+        kind = str(upd.get("sessionUpdate") or upd.get("type") or "")
+        if kind and kind not in ("agent_message_chunk", "agent_message", "message"):
+            continue
+        content = upd.get("content")
+        if isinstance(content, dict) and content.get("type") in (None, "text") and isinstance(content.get("text"), str):
+            chunks.append(content["text"])
+        elif isinstance(content, list):
+            for blk in content:
+                if isinstance(blk, dict) and blk.get("type") in (None, "text") and isinstance(blk.get("text"), str):
+                    chunks.append(blk["text"])
+        elif isinstance(upd.get("text"), str):
+            chunks.append(upd["text"])
+    text = "".join(chunks).strip()
+    if text:
+        return text
+    if isinstance(result, dict):
+        for k in ("text", "response", "result", "message"):
+            v = result.get(k)
+            if isinstance(v, str) and v.strip():
+                return v.strip()
+    return ""
 
 
 def main(argv: list[str] | None = None) -> int:

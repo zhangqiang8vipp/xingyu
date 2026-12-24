@@ -278,6 +278,9 @@ type sseHistoryEntry struct {
 	msg        []byte
 }
 
+// BroadcastHook is invoked asynchronously-safe outside the SSE hub mutex on every BroadcastScoped call.
+type BroadcastHook func(tenantID uuid.UUID, eventType string, payload any, recipients map[uuid.UUID]struct{})
+
 // SSEHub fans out lightweight real-time notifications and presence updates per tenant.
 type SSEHub struct {
 	mu       sync.RWMutex
@@ -285,6 +288,17 @@ type SSEHub struct {
 	presence map[uuid.UUID]map[uuid.UUID]PresenceEntry // doc_id -> principal_id -> entry
 	seq      map[uuid.UUID]uint64
 	history  map[uuid.UUID][]sseHistoryEntry
+	hook     BroadcastHook
+}
+
+// SetBroadcastHook registers an optional side-effect hook (e.g. Web Push on approval gates).
+func (h *SSEHub) SetBroadcastHook(fn BroadcastHook) {
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	h.hook = fn
+	h.mu.Unlock()
 }
 
 func NewSSEHub() *SSEHub {
@@ -367,7 +381,11 @@ func (h *SSEHub) BroadcastScoped(tenantID uuid.UUID, eventType string, payload a
 		default:
 		}
 	}
+	hook := h.hook
 	h.mu.Unlock()
+	if hook != nil {
+		hook(tenantID, eventType, payload, recCopy)
+	}
 }
 
 // ReplayScoped returns buffered events strictly newer than afterID visible to principalID.

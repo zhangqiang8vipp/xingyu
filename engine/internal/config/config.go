@@ -37,6 +37,11 @@ type Config struct {
 
 	DoclingURL string
 
+	// Standard Web Push (RFC 8291 / RFC 8292 VAPID) for approval card notifications.
+	WebPushVAPIDPublicKey  string
+	WebPushVAPIDPrivateKey string
+	WebPushVAPIDSubject    string
+
 	// FeatureFlags lists enabled feature flags (XINGYU_FEATURES, CSV).
 	// Defaults to all conversation workbench features; set "none" to disable all.
 	FeatureFlags []string
@@ -86,6 +91,10 @@ func Load() Config {
 		LLMModel:   os.Getenv("LLM_MODEL"),
 
 		DoclingURL: strings.TrimRight(os.Getenv("DOCLING_URL"), "/"),
+
+		WebPushVAPIDPublicKey:  strings.TrimSpace(os.Getenv("WEB_PUSH_VAPID_PUBLIC_KEY")),
+		WebPushVAPIDPrivateKey: strings.TrimSpace(os.Getenv("WEB_PUSH_VAPID_PRIVATE_KEY")),
+		WebPushVAPIDSubject:    envOr("WEB_PUSH_VAPID_SUBJECT", "mailto:ops@zhangwansen.click"),
 
 		FeatureFlags: splitCSV(envOr("XINGYU_FEATURES", "conv_tasks,conv_search,conv_sse,conv_rename,conv_delete,conv_mention_guard")),
 

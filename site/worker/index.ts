@@ -50,6 +50,13 @@ function isMcpPath(pathname: string): boolean {
   return pathname === "/mcp" || pathname === "/mcp/" || pathname === "/mcp/public" || pathname === "/mcp/public/";
 }
 
+function isA2APath(pathname: string): boolean {
+  return pathname === "/a2a"
+    || pathname === "/a2a/"
+    || pathname === "/.well-known/agent-card.json"
+    || pathname === "/.well-known/agent.json";
+}
+
 function isGoEngineBackend(env: Env): boolean {
   return ((env as unknown as { XINGYU_BACKEND?: string }).XINGYU_BACKEND || "").toLowerCase() === "go";
 }
@@ -373,7 +380,7 @@ async function handleWorkerFetch(request: Request, env: Env, ctx: ExecutionConte
       }
       const target = `${origin}${url.pathname}${url.search}`;
       const fwdHeaders = new Headers();
-      for (const h of ["authorization", "content-type", "accept", "accept-encoding", "mcp-session-id", "mcp-protocol-version", "mcp-method", "cookie", "origin", "access-control-request-method", "access-control-request-headers"]) {
+      for (const h of ["authorization", "content-type", "accept", "accept-encoding", "mcp-session-id", "mcp-protocol-version", "mcp-method", "last-event-id", "traceparent", "cookie", "origin", "access-control-request-method", "access-control-request-headers"]) {
         const val = request.headers.get(h);
         if (val) fwdHeaders.set(h, val);
       }
@@ -397,6 +404,41 @@ async function handleWorkerFetch(request: Request, env: Env, ctx: ExecutionConte
       } catch {
         return Response.json(
           { error: "mcp_upstream_unreachable" },
+          { status: 502, headers: { "Cache-Control": "no-store" } },
+        );
+      }
+    }
+
+    if (isA2APath(url.pathname)) {
+      const origin = goEngineOrigin(env);
+      if (!origin) {
+        return Response.json({ error: "engine_unconfigured" }, { status: 503, headers: { "Cache-Control": "no-store" } });
+      }
+      const target = `${origin}${url.pathname}${url.search}`;
+      const fwdHeaders = new Headers();
+      for (const h of ["authorization", "content-type", "accept", "accept-encoding", "traceparent", "origin", "access-control-request-method", "access-control-request-headers"]) {
+        const val = request.headers.get(h);
+        if (val) fwdHeaders.set(h, val);
+      }
+      const method = request.method.toUpperCase();
+      const hasBody = method !== "GET" && method !== "HEAD";
+      try {
+        const upstream = await fetch(target, {
+          method,
+          headers: fwdHeaders,
+          body: hasBody ? request.body : undefined,
+          signal: AbortSignal.timeout(20_000),
+        });
+        const outHeaders = new Headers(upstream.headers);
+        outHeaders.set("Cache-Control", url.pathname.startsWith("/.well-known/") ? "public, max-age=300" : "no-store");
+        return new Response(upstream.body, {
+          status: upstream.status,
+          statusText: upstream.statusText,
+          headers: outHeaders,
+        });
+      } catch {
+        return Response.json(
+          { error: "a2a_upstream_unreachable" },
           { status: 502, headers: { "Cache-Control": "no-store" } },
         );
       }

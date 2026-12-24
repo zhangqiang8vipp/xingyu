@@ -11,16 +11,29 @@ XINGYU worktree helpers (xingyu_worktree.py):
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
+import socket
 import subprocess
 import sys
-from typing import Any
+from typing import Any, Callable
 
 
 SUPPORTED_LIST_KEYS = ("shared_dirs", "shared_files", "copy_files")
+_ENV_KEY_RE = re.compile(r"^[A-Z_][A-Z0-9_]*$")
+DEFAULT_POST_TASK = {
+    "auto_push": False,
+    "auto_pr": False,
+    "wait_ci": False,
+    "auto_cleanup": False,
+    "base_branch": "main",
+    "pr_draft": False,
+    "ci_timeout_sec": 600,
+}
 
 
 def _strip_yaml_quotes(val: str) -> str:
@@ -93,6 +106,69 @@ def parse_xingyu_json(text: str) -> dict[str, list[str]]:
     return cfg
 
 
+def _parse_ports_map(raw: Any) -> dict[str, int]:
+    out: dict[str, int] = {}
+    if not isinstance(raw, dict):
+        return out
+    for k, v in raw.items():
+        key = str(k or "").strip().upper()
+        if not _ENV_KEY_RE.match(key):
+            continue
+        if isinstance(v, bool):
+            continue
+        try:
+            port = int(v)
+        except (TypeError, ValueError):
+            continue
+        if 1 <= port <= 64000:
+            out[key] = port
+    return out
+
+
+def _parse_env_template(raw: Any) -> dict[str, str]:
+    out: dict[str, str] = {}
+    if not isinstance(raw, dict):
+        return out
+    for k, v in raw.items():
+        key = str(k or "").strip().upper()
+        if not _ENV_KEY_RE.match(key):
+            continue
+        if isinstance(v, (str, int, float, bool)):
+            out[key] = str(v)
+    return out
+
+
+def _parse_post_task(raw: Any) -> dict[str, Any]:
+    out = dict(DEFAULT_POST_TASK)
+    if not isinstance(raw, dict):
+        return out
+    for bkey in ("auto_push", "auto_pr", "wait_ci", "auto_cleanup", "pr_draft"):
+        if isinstance(raw.get(bkey), bool):
+            out[bkey] = raw[bkey]
+    base_br = str(raw.get("base_branch") or "").strip()
+    if base_br and re.match(r"^[A-Za-z0-9._/\-]+$", base_br) and ".." not in base_br:
+        out["base_branch"] = base_br
+    if isinstance(raw.get("ci_timeout_sec"), (int, float)) and not isinstance(raw.get("ci_timeout_sec"), bool):
+        out["ci_timeout_sec"] = max(30, min(3600, int(raw["ci_timeout_sec"])))
+    return out
+
+
+def parse_xingyu_json_full(text: str) -> dict[str, Any]:
+    """Parse full xingyu.json including shared paths, port/env isolation, and post_task hooks."""
+    lists = parse_xingyu_json(text)
+    raw = json.loads(text or "{}")
+    if not isinstance(raw, dict):
+        raw = {}
+    env_file = _validate_rel_path(str(raw.get("env_file") or ".env.local")) or ".env.local"
+    return {
+        **lists,
+        "env_file": env_file,
+        "ports": _parse_ports_map(raw.get("ports")),
+        "env_template": _parse_env_template(raw.get("env_template")),
+        "post_task": _parse_post_task(raw.get("post_task")),
+    }
+
+
 def load_xingyu_config(repo_dir: Path) -> dict[str, list[str]]:
     json_path = repo_dir / "xingyu.json"
     if json_path.is_file():
@@ -101,6 +177,194 @@ def load_xingyu_config(repo_dir: Path) -> dict[str, list[str]]:
     if yaml_path.is_file():
         return parse_xingyu_yaml(yaml_path.read_text(encoding="utf-8"))
     return {k: [] for k in SUPPORTED_LIST_KEYS}
+
+
+def load_xingyu_full_config(repo_dir: Path) -> dict[str, Any]:
+    json_path = repo_dir / "xingyu.json"
+    if json_path.is_file():
+        return parse_xingyu_json_full(json_path.read_text(encoding="utf-8"))
+    yaml_path = repo_dir / "xingyu.yaml"
+    base = parse_xingyu_yaml(yaml_path.read_text(encoding="utf-8")) if yaml_path.is_file() else {k: [] for k in SUPPORTED_LIST_KEYS}
+    return {
+        **base,
+        "env_file": ".env.local",
+        "ports": {},
+        "env_template": {},
+        "post_task": dict(DEFAULT_POST_TASK),
+    }
+
+
+def _port_is_free(port: int) -> bool:
+    if not (1 <= port <= 65535):
+        return False
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        sock.bind(("127.0.0.1", port))
+        return True
+    except OSError:
+        return False
+    finally:
+        sock.close()
+
+
+def allocate_port_slot(
+    wt_dir: Path,
+    ports: dict[str, int],
+    *,
+    max_slots: int = 99,
+    port_free_fn: Callable[[int], bool] | None = None,
+) -> int:
+    """Deterministically allocate a per-worktree port offset slot (1..max_slots), probing free ports."""
+    slots = max(1, int(max_slots))
+    digest = hashlib.sha256(str(wt_dir.resolve()).lower().encode("utf-8")).hexdigest()
+    start = (int(digest[:8], 16) % slots) + 1
+    if not ports:
+        return start
+    checker = port_free_fn or _port_is_free
+    for offset in range(slots):
+        slot = ((start - 1 + offset) % slots) + 1
+        if all((base + slot) <= 65535 and checker(base + slot) for base in ports.values()):
+            return slot
+    return start
+
+
+def setup_worktree_env(
+    repo_dir: Path,
+    wt_dir: Path,
+    cfg: dict[str, Any] | None = None,
+    *,
+    branch: str = "",
+    force: bool = False,
+    port_free_fn: Callable[[int], bool] | None = None,
+) -> dict[str, Any]:
+    """Generate isolated per-worktree env file with deterministic port offsets and template expansion."""
+    data = cfg if cfg is not None else load_xingyu_full_config(repo_dir)
+    ports: dict[str, int] = data.get("ports") or {}
+    env_tpl: dict[str, str] = data.get("env_template") or {}
+    env_rel = _validate_rel_path(str(data.get("env_file") or ".env.local")) or ".env.local"
+    if not ports and not env_tpl:
+        return {"ok": True, "written": False, "env_file": env_rel, "reason": "no_env_config"}
+
+    dst = _resolve_within(wt_dir, env_rel)
+    if dst is None:
+        return {"ok": False, "written": False, "env_file": env_rel, "reason": "invalid_env_path"}
+    if dst.is_file() and not force:
+        existing = dst.read_text(encoding="utf-8", errors="replace")
+        if "XINGYU_WORKTREE_SLOT=" in existing:
+            return {"ok": True, "written": False, "env_file": env_rel, "reason": "already_exists"}
+
+    slot = allocate_port_slot(wt_dir, ports, port_free_fn=port_free_fn)
+    allocated = {k: base + slot for k, base in ports.items()}
+    ctx_vars: dict[str, Any] = {
+        "slot": slot,
+        "worktree_name": wt_dir.name,
+        "branch": branch or wt_dir.name,
+        "repo_name": repo_dir.name,
+        **allocated,
+    }
+    lines = [
+        "# Generated by xingyu_worktree.py (isolated runtime stack)",
+        f"XINGYU_WORKTREE_SLOT={slot}",
+        f"XINGYU_WORKTREE_NAME={wt_dir.name}",
+    ]
+    if branch:
+        lines.append(f"XINGYU_WORKTREE_BRANCH={branch}")
+    for key in sorted(allocated):
+        lines.append(f"{key}={allocated[key]}")
+    for key in sorted(env_tpl):
+        raw_val = env_tpl[key]
+        try:
+            rendered = raw_val.format(**ctx_vars)
+        except Exception:
+            rendered = raw_val
+        lines.append(f"{key}={rendered}")
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    dst.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return {"ok": True, "written": True, "env_file": env_rel, "slot": slot, "ports": allocated}
+
+
+def _default_run(cmd: list[str], cwd: Path, timeout: int) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(cmd, cwd=str(cwd), capture_output=True, text=True, timeout=timeout)
+
+
+def run_post_task_hooks(
+    repo_dir: Path,
+    wt_dir: Path,
+    *,
+    branch: str = "",
+    title: str = "",
+    body: str = "",
+    cfg: dict[str, Any] | None = None,
+    dry_run: bool = False,
+    run_fn: Callable[..., subprocess.CompletedProcess[str]] | None = None,
+) -> dict[str, Any]:
+    """Run configured post_task lifecycle hooks: push -> PR -> wait CI -> safe cleanup."""
+    data = cfg if cfg is not None else load_xingyu_full_config(repo_dir)
+    pt = _parse_post_task(data.get("post_task"))
+    runner = run_fn or _default_run
+    steps: list[dict[str, Any]] = []
+    wt_resolved = wt_dir.resolve()
+    repo_resolved = repo_dir.resolve()
+
+    if not branch:
+        br = runner(["git", "rev-parse", "--abbrev-ref", "HEAD"], wt_resolved, 15)
+        if br.returncode == 0:
+            name = (br.stdout or "").strip()
+            if name and name != "HEAD":
+                branch = name
+    if not branch:
+        return {"ok": False, "reason": "branch_required", "steps": steps}
+
+    def exec_step(name: str, cmd: list[str], cwd: Path, timeout: int = 120) -> subprocess.CompletedProcess[str] | None:
+        if dry_run:
+            steps.append({"step": name, "cmd": cmd, "dry_run": True, "ok": True})
+            return None
+        res = runner(cmd, cwd, timeout)
+        steps.append({
+            "step": name,
+            "cmd": cmd,
+            "ok": res.returncode == 0,
+            "code": res.returncode,
+            "stdout": (res.stdout or "").strip()[-800:],
+            "stderr": (res.stderr or "").strip()[-800:],
+        })
+        return res
+
+    if pt["auto_push"]:
+        r_push = exec_step("push", ["git", "push", "-u", "origin", branch], wt_resolved, 120)
+        if r_push is not None and r_push.returncode != 0:
+            return {"ok": False, "reason": "push_failed", "branch": branch, "steps": steps}
+
+    pr_url = ""
+    if pt["auto_pr"]:
+        pr_title = title.strip() or f"chore: {branch}"
+        pr_body = body.strip() or f"Automated PR created by XINGYU post-task hook for branch `{branch}`."
+        pr_cmd = ["gh", "pr", "create", "--base", pt["base_branch"], "--head", branch, "--title", pr_title, "--body", pr_body]
+        if pt["pr_draft"]:
+            pr_cmd.append("--draft")
+        r_pr = exec_step("pr_create", pr_cmd, wt_resolved, 60)
+        if r_pr is not None:
+            if r_pr.returncode == 0:
+                pr_url = (r_pr.stdout or "").strip()
+            elif "already exists" not in (r_pr.stderr or "").lower():
+                return {"ok": False, "reason": "pr_failed", "branch": branch, "steps": steps}
+
+    if pt["wait_ci"]:
+        r_ci = exec_step("wait_ci", ["gh", "pr", "checks", branch, "--watch", "--interval", "10"], wt_resolved, pt["ci_timeout_sec"])
+        if r_ci is not None and r_ci.returncode != 0:
+            return {"ok": False, "reason": "ci_failed", "branch": branch, "pr_url": pr_url, "steps": steps}
+
+    cleanup_res: dict[str, Any] | None = None
+    if pt["auto_cleanup"]:
+        if dry_run:
+            steps.append({"step": "cleanup", "dry_run": True, "ok": True, "branch": branch})
+        else:
+            cleanup_res = cleanup_worktree(repo_resolved, wt_resolved, branch=branch, force=False)
+            steps.append({"step": "cleanup", "ok": bool(cleanup_res.get("ok")), "detail": cleanup_res})
+            if not cleanup_res.get("ok"):
+                return {"ok": False, "reason": "cleanup_failed", "branch": branch, "pr_url": pr_url, "steps": steps}
+
+    return {"ok": True, "branch": branch, "pr_url": pr_url, "steps": steps}
 
 
 def _resolve_within(root: Path, rel: str) -> Path | None:
@@ -307,9 +571,23 @@ def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description="XINGYU worktree sharing & safe cleanup helper")
     sub = p.add_subparsers(dest="cmd", required=True)
 
-    p_link = sub.add_parser("link", help="Link shared_dirs/shared_files/copy_files from xingyu.yaml into a worktree")
+    p_link = sub.add_parser("link", help="Link shared_dirs/shared_files/copy_files from xingyu.json/xingyu.yaml into a worktree")
     p_link.add_argument("repo_dir", type=Path)
     p_link.add_argument("wt_dir", type=Path)
+
+    p_env = sub.add_parser("env", help="Generate isolated per-worktree env file with deterministic ports")
+    p_env.add_argument("repo_dir", type=Path)
+    p_env.add_argument("wt_dir", type=Path)
+    p_env.add_argument("--branch", default="")
+    p_env.add_argument("--force", action="store_true")
+
+    p_finish = sub.add_parser("finish", help="Run configured post_task hooks (push / PR / CI / cleanup)")
+    p_finish.add_argument("repo_dir", type=Path)
+    p_finish.add_argument("wt_dir", type=Path)
+    p_finish.add_argument("--branch", default="")
+    p_finish.add_argument("--title", default="")
+    p_finish.add_argument("--body", default="")
+    p_finish.add_argument("--dry-run", action="store_true")
 
     p_clean = sub.add_parser("cleanup", help="Safely remove a finished worktree and its branch")
     p_clean.add_argument("repo_dir", type=Path)
@@ -322,6 +600,16 @@ def main(argv: list[str] | None = None) -> int:
         res = link_shared_paths(args.repo_dir, args.wt_dir)
         print(json.dumps(res, ensure_ascii=False, indent=2))
         return 0
+    if args.cmd == "env":
+        res = setup_worktree_env(args.repo_dir, args.wt_dir, branch=args.branch, force=args.force)
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+        return 0 if res.get("ok") else 1
+    if args.cmd == "finish":
+        res = run_post_task_hooks(
+            args.repo_dir, args.wt_dir, branch=args.branch, title=args.title, body=args.body, dry_run=args.dry_run
+        )
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+        return 0 if res.get("ok") else 1
     if args.cmd == "cleanup":
         res = cleanup_worktree(args.repo_dir, args.wt_dir, branch=args.branch, force=args.force)
         print(json.dumps(res, ensure_ascii=False, indent=2))

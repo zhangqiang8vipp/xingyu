@@ -355,6 +355,15 @@ def _probe_claude(config_dir: Path) -> tuple[bool, str]:
     return finish(False, "installed but not signed in (~/.claude)")
 
 
+def is_acp_agent(agent: str) -> bool:
+    """Return True when a custom agent in ~/.xingyu/agents.json uses the standard ACP stdio protocol."""
+    spec = load_custom_agents().get((agent or "").strip().lower())
+    if not isinstance(spec, dict):
+        return False
+    proto = str(spec.get("protocol") or spec.get("transport") or "").strip().lower()
+    return proto == "acp"
+
+
 def probe_agent(agent: str) -> tuple[bool, str]:
     """Dynamically check whether a native or custom pluggable CLI is actually installed and ready."""
     a = agent.strip().lower()
@@ -367,6 +376,8 @@ def probe_agent(agent: str) -> tuple[bool, str]:
         req_env = spec.get("probe_env") or []
         if req_env and not any(os.environ.get(k) or (spec.get("env") or {}).get(k) for k in req_env):
             return False, f"custom CLI missing env ({', '.join(req_env)})"
+        if is_acp_agent(a):
+            return True, "ready (acp adapter)"
         return True, "ready (custom adapter)"
 
     if a not in OFFICIAL_AGENTS:
@@ -1233,6 +1244,7 @@ def ensure_worktree(repo_dir: Path, room: str, session_name: str, agent: str) ->
     try:
         import xingyu_worktree as xy_wt
         xy_wt.link_shared_paths(repo_dir, wt_dir)
+        xy_wt.setup_worktree_env(repo_dir, wt_dir, branch=branch)
     except Exception:
         pass
     return wt_dir, branch
@@ -1268,6 +1280,154 @@ def ensure_claude_lease_hook(work_dir: Path) -> None:
         cfg_path.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
+def invoke_acp_agent(
+    *,
+    url: str,
+    pat: str,
+    agent: str,
+    custom_spec: dict[str, Any],
+    room: str,
+    session_name: str,
+    display_model: str,
+    clean_model: str,
+    clean_effort: str,
+    prompt: str,
+    cwd: Path,
+    repo_root: Path,
+    prev_sid: str | None,
+    unified_title: str,
+    session_resolution: str,
+    task_id: str,
+    conversation_id: str = "",
+    timeout_sec: int = 300,
+    approval_fn: Any = None,
+) -> dict[str, Any]:
+    """Drive any ACP-compatible stdio agent via xingyu_acp.ACPClient and bridge permission gates."""
+    import xingyu_acp as xy_acp
+
+    tpl_vars = {
+        "prompt": prompt,
+        "model": clean_model,
+        "effort": clean_effort,
+        "session_id": prev_sid or "",
+        "title": unified_title,
+        "cwd": str(cwd),
+    }
+    cmd = [str(tok).format(**tpl_vars) for tok in (custom_spec.get("cmd") or [])]
+    if clean_model and custom_spec.get("model_args"):
+        cmd += [str(tok).format(**tpl_vars) for tok in custom_spec["model_args"]]
+    if not cmd:
+        return {
+            "ok": False,
+            "agent": agent,
+            "model": display_model,
+            "effort": clean_effort,
+            "session": session_name,
+            "session_id": prev_sid,
+            "unified_title": unified_title,
+            "session_resolution": session_resolution,
+            "error": f"ACP agent {agent!r} has empty cmd in agents.json",
+            "elapsed_s": 0.0,
+        }
+
+    env = os.environ.copy()
+    env.pop("SSLKEYLOGFILE", None)
+    if isinstance(custom_spec.get("env"), dict):
+        for ek, ev in custom_spec["env"].items():
+            env[str(ek)] = str(ev)
+    env["NO_COLOR"] = "1"
+    env["PYTHONIOENCODING"] = "utf-8"
+    env["XINGYU_MCP_URL"] = url
+    env["XINGYU_PAT"] = pat
+    env["XINGYU_ROOM"] = room
+    env["XINGYU_AGENT"] = agent
+    env["XINGYU_REPO_ROOT"] = str(repo_root)
+
+    approval_cfg = None
+    if url and pat and conversation_id and task_id:
+        approval_cfg = xy_acp.ApprovalGateConfig(
+            mcp_url=url,
+            pat=pat,
+            conversation_id=conversation_id,
+            task_id=task_id,
+            timeout_sec=max(30, int(timeout_sec or 300)),
+        )
+
+    started = time.time()
+    try:
+        with xy_acp.ACPClient(cmd, cwd=str(cwd), env=env, approval_cfg=approval_cfg, approval_fn=approval_fn) as client:
+            if client._proc is not None and task_id:
+                xy_rewind.register_active_proc(task_id, room=room, session=session_name, agent=agent, proc=client._proc)
+            init_res = client.initialize()
+            caps = init_res.get("agentCapabilities") if isinstance(init_res.get("agentCapabilities"), dict) else {}
+            final_sid = prev_sid or ""
+            if final_sid and caps.get("loadSession"):
+                try:
+                    client.session_load(final_sid, str(cwd))
+                except Exception:
+                    sess_res = client.session_new(str(cwd))
+                    final_sid = str(sess_res.get("sessionId") or "")
+            else:
+                sess_res = client.session_new(str(cwd))
+                final_sid = str(sess_res.get("sessionId") or prev_sid or "")
+
+            prompt_out = client.session_prompt(final_sid, prompt)
+            updates = prompt_out.get("updates") or []
+            result_obj = prompt_out.get("result") if isinstance(prompt_out.get("result"), dict) else {}
+            text = xy_acp.extract_acp_text(updates, result_obj)
+            stop_reason = str(result_obj.get("stopReason") or "").strip()
+            ok = bool(text) and stop_reason != "cancelled"
+            if final_sid:
+                xy_sess.save_session_entry(
+                    f"{room}:{session_name}:{agent}",
+                    final_sid,
+                    room=room,
+                    session_name=session_name,
+                    agent=agent,
+                    unified_title=unified_title,
+                    cwd=str(cwd),
+                )
+            res_dict: dict[str, Any] = {
+                "ok": ok,
+                "protocol": "acp",
+                "agent": agent,
+                "model": display_model,
+                "effort": clean_effort,
+                "session": session_name,
+                "session_id": final_sid or None,
+                "unified_title": unified_title,
+                "session_resolution": session_resolution,
+                "exit_code": 0 if ok else 1,
+                "stop_reason": stop_reason,
+                "text": text,
+                "stderr_tail": "",
+                "elapsed_s": round(time.time() - started, 1),
+            }
+            if not ok and not text:
+                res_dict["error"] = f"ACP agent returned empty output (stopReason={stop_reason or 'unknown'})"
+            return res_dict
+    except Exception as exc:
+        return {
+            "ok": False,
+            "protocol": "acp",
+            "agent": agent,
+            "model": display_model,
+            "effort": clean_effort,
+            "session": session_name,
+            "session_id": prev_sid,
+            "unified_title": unified_title,
+            "session_resolution": session_resolution,
+            "exit_code": 1,
+            "text": "",
+            "error": f"ACP error: {exc}",
+            "stderr_tail": "",
+            "elapsed_s": round(time.time() - started, 1),
+        }
+    finally:
+        if task_id:
+            xy_rewind.unregister_active_proc(task_id)
+
+
 def invoke_native_agent(
     url: str,
     pat: str,
@@ -1290,6 +1450,7 @@ def invoke_native_agent(
     stream_target_id: str = "",
     display_sender: str = "",
     node_id: str = "",
+    conversation_id: str = "",
 ) -> dict:
     clean_model, clean_effort = parse_model_and_effort(model, effort)
     display_model = format_model_with_effort(clean_model, clean_effort)
@@ -1392,6 +1553,32 @@ def invoke_native_agent(
             "error": en_err,
             "elapsed_s": 0.0,
         }
+
+    if is_acp_agent(agent):
+        acp_spec = load_custom_agents().get(agent.strip().lower()) or {}
+        acp_res = invoke_acp_agent(
+            url=url,
+            pat=pat,
+            agent=agent,
+            custom_spec=acp_spec,
+            room=room,
+            session_name=session_name,
+            display_model=display_model,
+            clean_model=clean_model,
+            clean_effort=clean_effort,
+            prompt=wrapped_prompt,
+            cwd=cwd,
+            repo_root=repo_root,
+            prev_sid=prev_sid,
+            unified_title=unified_title,
+            session_resolution=resolved.get("resolution", ""),
+            task_id=task_id,
+            conversation_id=conversation_id,
+            timeout_sec=timeout_sec,
+        )
+        if acp_res.get("ok") and rewind_note:
+            xy_rewind.clear_rewind_context_note(room, session_name, agent)
+        return acp_res
 
     cmd = build_official_cli_cmd(
         agent, wrapped_prompt, prev_sid, clean_model, timeout_sec, safe,
@@ -1725,6 +1912,8 @@ def execute_dispatch(
         flush=True,
     )
 
+    meta = msg.get("metadata") if isinstance(msg.get("metadata"), dict) else {}
+    conversation_id = str(msg.get("conversation_id") or meta.get("conversation_id") or "").strip()
     result = invoke_native_agent(
         url, pat, agent, room, session_name, clean_model, task_body, work_dir, repo_dir,
         timeout_sec, safe, enforce_lease_hook,
@@ -1735,6 +1924,7 @@ def execute_dispatch(
         task_id=mid,
         stream_target_id=mid,
         node_id=node_id,
+        conversation_id=conversation_id,
     )
     if result.get("aborted") or xy_rewind.is_task_aborted(mid):
         print(f"[xingyu-relay] ABORTED room={room} session={session_name} @{agent} id={mid}", flush=True)

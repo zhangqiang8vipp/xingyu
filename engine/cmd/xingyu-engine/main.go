@@ -426,6 +426,8 @@ func buildApp(ctx context.Context, cfg config.Config) (*application, func(), err
 	sseHub := events.NewSSEHub()
 	wsHub := collab.NewWSHub()
 	webhookSvc := events.NewWebhookService(appPool, workerPool)
+	webPushSvc := events.NewWebPushService(appPool, cfg.WebPushVAPIDPublicKey, cfg.WebPushVAPIDPrivateKey, cfg.WebPushVAPIDSubject)
+	sseHub.SetBroadcastHook(webPushSvc.HandleSSEEvent)
 	collabSvc := collab.NewService(appPool, adminPool, authSvc, docSvc)
 	ingestSvc := ingest.NewService(appPool, spaceSvc, docSvc, cfg.DoclingURL)
 	artifactSvc := artifacts.NewService(appPool)
@@ -465,6 +467,7 @@ func buildApp(ctx context.Context, cfg config.Config) (*application, func(), err
 		SSE:                sseHub,
 		WSHub:              wsHub,
 		Webhooks:           webhookSvc,
+		WebPush:            webPushSvc,
 		Collab:             collabSvc,
 		Ingest:             ingestSvc,
 		Artifacts:          artifactSvc,
