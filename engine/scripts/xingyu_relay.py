@@ -1555,7 +1555,7 @@ def invoke_native_agent(
     human_only = is_human_only_agent(agent)
     project_brief = ""
     needs_project_bootstrap = False
-    if is_new_session and not human_only:
+    if is_new_session and not human_only and not safe and not is_qa_only_agent(agent):
         try:
             import xingyu_agent_bootstrap as xy_bootstrap
 
