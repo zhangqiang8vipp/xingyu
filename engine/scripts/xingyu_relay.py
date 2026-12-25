@@ -1896,8 +1896,12 @@ def _auto_record_dispatch(
             call_fn=mcp_call,
         )
         if not rec.get("ok"):
+            c_err = str((rec.get("cloud") or {}).get("error") or "")
+            l_err = str((rec.get("local") or {}).get("error") or "")
+            reason = " | ".join(x for x in (f"local_err={l_err}" if l_err else "", f"cloud_err={c_err}" if c_err else "") if x)
             print(
-                f"[xingyu-relay] JOURNAL WARN room={room} @{agent} local={rec.get('local_ok')} cloud={rec.get('cloud_ok')}",
+                f"[xingyu-relay] JOURNAL WARN room={room} @{agent} local={rec.get('local_ok')} cloud={rec.get('cloud_ok')}"
+                + (f" ({reason[:240]})" if reason else ""),
                 flush=True,
             )
 
@@ -2077,9 +2081,12 @@ def execute_dispatch(
 
     meta = msg.get("metadata") if isinstance(msg.get("metadata"), dict) else {}
     conversation_id = str(msg.get("conversation_id") or meta.get("conversation_id") or "").strip()
+    msg_kind = str(msg.get("kind") or "").strip().lower()
+    # Read-only Q&A messages should run safely even for qa_only agents when global Relay safe=False.
+    effective_safe = True if (is_qa_only_agent(agent) and msg_kind == "question") else safe
     result = invoke_native_agent(
         url, pat, agent, room, session_name, clean_model, task_body, work_dir, repo_dir,
-        timeout_sec, safe, enforce_lease_hook,
+        timeout_sec, effective_safe, enforce_lease_hook,
         explicit_native_id=explicit_native_id,
         session_title=session_title,
         auto_attach=auto_attach,

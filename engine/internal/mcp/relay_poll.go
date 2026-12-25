@@ -133,14 +133,14 @@ func (s *Server) RelayPoll(ctx context.Context, pc *domain.PrincipalContext, nod
 			}
 			rwRows.Close()
 
-			// Atomically claim open dispatch/handoff tasks for each ready agent.
+			// Atomically claim open dispatch/handoff/question tasks for each ready agent.
 			for _, agent := range normAgents {
 				rows, err := tx.Query(ctx, `
 					WITH picked AS (
 						SELECT id FROM agent_room_messages
 						WHERE room = $1
 						  AND (LOWER(to_agent) = LOWER($2) OR EXISTS (SELECT 1 FROM unnest(to_agents) ta WHERE LOWER(ta) = LOWER($2)))
-						  AND kind IN ('dispatch', 'handoff')
+						  AND kind IN ('dispatch', 'handoff', 'question')
 						  AND status = 'open'
 						  AND (target_node = '' OR LOWER(target_node) = LOWER($3))
 						  AND COALESCE((metadata->>'compacted')::boolean, FALSE) = FALSE
