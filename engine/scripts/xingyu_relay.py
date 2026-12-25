@@ -814,9 +814,13 @@ def build_official_cli_cmd(
         cmd.append(prompt)
         return cmd
     if agent == "opencode":
-        cmd = [*base, "run"]
+        cmd = [*base, "run", "--format", "json"]
         if m:
             cmd += ["--model", m]
+        if native_session:
+            cmd += ["--session", native_session]
+            if fork_session:
+                cmd += ["--fork"]
         if auto_approve and not safe:
             cmd += ["--auto"]
         cmd.append(prompt)
@@ -850,6 +854,8 @@ def build_official_cli_cmd(
             channels=["server:xingyu"] if os.environ.get("CODEBUDDY_ENABLE_CHANNELS") == "1" else None,
             print_mode=True,
             use_stdin=uses_stdin_prompt(agent, prompt),
+            native_session=native_session or "",
+            fork_session=fork_session,
             safe=safe,
             auto_approve=auto_approve,
         )

@@ -121,6 +121,8 @@ def build_codebuddy_dispatch_cmd(
     channels: list[str] | None = None,
     print_mode: bool = False,
     use_stdin: bool = False,
+    native_session: str = "",
+    fork_session: bool = False,
     safe: bool = False,
     auto_approve: bool = False,
 ) -> list[str]:
@@ -149,6 +151,10 @@ def build_codebuddy_dispatch_cmd(
         cmd += ["--effort", effort.strip()]
     if context_window.strip():
         cmd += ["--context-window", context_window.strip()]
+    if native_session.strip():
+        cmd += ["--resume", native_session.strip()]
+        if fork_session:
+            cmd.append("--fork-session")
     if safe:
         cmd += ["--permission-mode", "plan"]
     elif auto_approve:

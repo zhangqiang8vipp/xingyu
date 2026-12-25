@@ -145,6 +145,26 @@ class TestRelayCircuitBreaker(unittest.TestCase):
         self.assertEqual(sid, "sess-cb-99")
         self.assertNotIn("SECRET_MEM", text)
 
+    def test_codebuddy_and_opencode_resume_flags(self):
+        cb_cmd = xy_adapters.build_codebuddy_dispatch_cmd(
+            "hi",
+            cli_path="codebuddy",
+            bg=False,
+            print_mode=True,
+            use_stdin=True,
+            native_session="sid-cb-123",
+            fork_session=True,
+        )
+        self.assertIn("--resume", cb_cmd)
+        self.assertIn("sid-cb-123", cb_cmd)
+        self.assertIn("--fork-session", cb_cmd)
+
+        oc_cmd = relay.build_official_cli_cmd("opencode", "hi", "ses-oc-1", "", 60, False, fork_session=True)
+        self.assertIn("--session", oc_cmd)
+        self.assertIn("ses-oc-1", oc_cmd)
+        self.assertIn("--fork", oc_cmd)
+        self.assertIn("--format", oc_cmd)
+
 
 if __name__ == "__main__":
     unittest.main()
