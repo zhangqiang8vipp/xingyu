@@ -40,7 +40,9 @@ SECTION_RULES = "3. 今日红线与踩坑"
 
 VALID_SECTIONS = {
     "adr": SECTION_ADR,
+    "milestone": SECTION_MILESTONES,
     "milestones": SECTION_MILESTONES,
+    "rule": SECTION_RULES,
     "rules": SECTION_RULES,
 }
 
