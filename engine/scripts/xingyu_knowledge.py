@@ -55,6 +55,7 @@ SECTION_TYPE_CODES = {
 _NOISE_PATTERNS = (
     re.compile(r"\[smoke\s*test", re.IGNORECASE),
     re.compile(r"^\s*(ok|done|test|wip|tmp|asdf)\s*$", re.IGNORECASE),
+    re.compile(r"(终验冒烟|续聊记忆检查|续聊复用检查|记住口令|口令是什么|首次\s*Relay\s*联测|dev-smoke-|dev-reuse-proof)", re.IGNORECASE),
 )
 
 _DAILY_SLUG_RE = re.compile(r"^daily-(\d{4}-\d{2}-\d{2})$")
