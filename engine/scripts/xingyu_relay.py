@@ -1956,6 +1956,138 @@ def _auto_record_dispatch(
 CIRCUIT_BREAKER_FILE = Path.home() / ".xingyu" / "relay-circuit-breaker.json"
 CIRCUIT_DEFAULT_COOLDOWN_SEC = 1800
 _circuit_lock = threading.Lock()
+FLYWHEEL_STATE_FILE = Path.home() / ".xingyu" / "flywheel-state.json"
+FLYWHEEL_INTERVAL_SEC = 6 * 3600
+_flywheel_lock = threading.Lock()
+
+
+def maybe_run_auto_flywheel(
+    url: str,
+    pat: str,
+    cfg: dict[str, Any],
+    *,
+    now: float | None = None,
+    day: Any = None,
+    state_file: Path | None = None,
+    daily_fn: Any = None,
+    weekly_fn: Any = None,
+) -> list[dict[str, Any]]:
+    """Automatically roll up raw -> daily (every 6h / day change) and daily -> weekly (new ISO week)."""
+    if not cfg.get("auto_knowledge", True) or not url or not pat:
+        return []
+    project_spaces = cfg.get("project_spaces") or {}
+    if not isinstance(project_spaces, dict) or not project_spaces:
+        return []
+    import datetime as _dt
+    import xingyu_knowledge as xy_kb
+
+    cur_ts = float(now if now is not None else time.time())
+    cur_day = day if day is not None else _dt.date.today()
+    cur_day_str = cur_day.isoformat()
+    cur_week = xy_kb.iso_week_label(cur_day)
+    sf = state_file or FLYWHEEL_STATE_FILE
+    d_fn = daily_fn or xy_kb.consolidate_daily_from_raw
+    w_fn = weekly_fn or xy_kb.sync_weekly_summary
+    results: list[dict[str, Any]] = []
+
+    with _flywheel_lock:
+        try:
+            state = json.loads(sf.read_text(encoding="utf-8")) if sf.is_file() else {}
+        except Exception:
+            state = {}
+        if not isinstance(state, dict):
+            state = {}
+        rooms_state = state.setdefault("rooms", {})
+        dirty = False
+        for room, sp in project_spaces.items():
+            if not isinstance(sp, dict):
+                continue
+            proj_id = str(sp.get("project_space_id") or sp.get("space_id") or "").strip()
+            log_id = str(sp.get("log_space_id") or "").strip()
+            if not proj_id or not log_id:
+                continue
+            rs = rooms_state.setdefault(room, {})
+            last_ts = float(rs.get("last_daily_ts") or 0.0)
+            last_day = str(rs.get("last_day") or "")
+            if last_day != cur_day_str or (cur_ts - last_ts) >= FLYWHEEL_INTERVAL_SEC:
+                try:
+                    res = d_fn(url, pat, room=room, project_space_id=proj_id, log_space_id=log_id, day=cur_day)
+                    rs["last_daily_ts"] = cur_ts
+                    rs["last_day"] = cur_day_str
+                    dirty = True
+                    results.append({"room": room, "kind": "daily", "ok": bool(res.get("ok"))})
+                except Exception as exc:
+                    results.append({"room": room, "kind": "daily", "ok": False, "error": str(exc)})
+            if str(rs.get("last_weekly_week") or "") != cur_week:
+                try:
+                    wres = w_fn(url, pat, room=room, log_space_id=log_id, week_label=cur_week)
+                    rs["last_weekly_week"] = cur_week
+                    dirty = True
+                    results.append({"room": room, "kind": "weekly", "ok": bool(wres.get("ok"))})
+                except Exception as exc:
+                    results.append({"room": room, "kind": "weekly", "ok": False, "error": str(exc)})
+        if dirty:
+            try:
+                sf.parent.mkdir(parents=True, exist_ok=True)
+                sf.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
+            except Exception:
+                pass
+    return results
+
+
+def classify_fatal_agent_error(text: str) -> str | None:
+    """Classify non-retryable quota/auth/EOL CLI errors so Relay avoids dispatch storms."""
+    low = (text or "").lower()
+    if not low:
+        return None
+    if any(k in low for k in ("out of credits", "add credits", "insufficient_quota", "credit balance", "quota exceeded")):
+        return "out_of_credits"
+    if any(k in low for k in ("usage exceeds frequency limit", "rate limit exceeded", "too many requests")):
+        return "rate_limit"
+    if any(k in low for k in ("no longer supported", "deprecated client", "please migrate to the antigravity")):
+        return "client_eol"
+    if any(k in low for k in ("not logged in", "please run /login", "authentication required")):
+        return "auth_required"
+    return None
+
+
+def _load_circuit_state() -> dict[str, dict[str, Any]]:
+    try:
+        if CIRCUIT_BREAKER_FILE.is_file():
+            raw = json.loads(CIRCUIT_BREAKER_FILE.read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                return raw
+    except Exception:
+        pass
+    return {}
+
+
+def _save_circuit_state(state: dict[str, dict[str, Any]]) -> None:
+    try:
+        CIRCUIT_BREAKER_FILE.parent.mkdir(parents=True, exist_ok=True)
+        CIRCUIT_BREAKER_FILE.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
+    except Exception:
+        pass
+
+
+def is_agent_circuit_open(agent: str, *, now: float | None = None) -> tuple[bool, str]:
+    a = (agent or "").strip().lower()
+    if not a:
+        return False, ""
+    ts = time.time() if now is None else now
+    with _circuit_lock:
+        state = _load_circuit_state()
+        entry = state.get(a)
+        if not isinstance(entry, dict):
+            return False, ""
+        until = float(entry.get("until") or 0)
+        if ts < until:
+            remain = max(1, int(until - ts))
+            return True, f"{entry.get('reason') or 'fatal_error'} (cooldown {remain}s)"
+        state.pop(a, None)
+        _save_circuit_state(state)
+    return False, ""
+
 
 
 def classify_fatal_agent_error(text: str) -> str | None:
@@ -2527,10 +2659,19 @@ def main() -> int:
     try:
         with concurrent.futures.ThreadPoolExecutor(max_workers=args.workers) as pool:
             futures: list[concurrent.futures.Future] = []
+            last_flywheel_check = 0.0
             while True:
                 sse_woke = wake_event.is_set()
                 wake_event.clear()
                 now = time.time()
+                if not args.once and (last_flywheel_check == 0.0 or now - last_flywheel_check >= 1800.0):
+                    last_flywheel_check = now
+                    try:
+                        saved_cfg = json.loads(CONFIG_PATH.read_text(encoding="utf-8")) if CONFIG_PATH.is_file() else {}
+                        if isinstance(saved_cfg, dict) and saved_cfg.get("auto_knowledge", True):
+                            futures.append(pool.submit(maybe_run_auto_flywheel, args.url, args.pat, saved_cfg))
+                    except Exception:
+                        pass
                 if auto_discover and (last_discover == 0.0 or sse_woke or now - last_discover >= max(5.0, args.discover_interval)):
                     try:
                         api_rooms = fetch_active_rooms(args.url, args.pat, limit=50)

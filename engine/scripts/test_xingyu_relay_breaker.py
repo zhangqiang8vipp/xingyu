@@ -179,6 +179,31 @@ class TestRelayCircuitBreaker(unittest.TestCase):
         self.assertEqual(text, "OC_CLEAN_REPLY")
         self.assertEqual(sid, "ses_abc")
 
+    def test_maybe_run_auto_flywheel_daily_and_weekly_idempotent(self):
+        import datetime as _dt
+        with tempfile.TemporaryDirectory() as tmp:
+            sf = Path(tmp) / "flywheel.json"
+            calls = []
+            def fake_daily(url, pat, **kw):
+                calls.append(("daily", kw["room"], kw["day"].isoformat()))
+                return {"ok": True}
+            def fake_weekly(url, pat, **kw):
+                calls.append(("weekly", kw["room"], kw["week_label"]))
+                return {"ok": True}
+            cfg = {"auto_knowledge": True, "project_spaces": {"xingyu": {"project_space_id": "p1", "log_space_id": "l1"}}}
+            day1 = _dt.date(2026, 12, 25)
+            # First run triggers daily + weekly
+            r1 = relay.maybe_run_auto_flywheel("http://x", "pat", cfg, now=1000.0, day=day1, state_file=sf, daily_fn=fake_daily, weekly_fn=fake_weekly)
+            self.assertEqual(len(r1), 2)
+            self.assertEqual(len(calls), 2)
+            # Within 6h on same day -> skipped (idempotent)
+            r2 = relay.maybe_run_auto_flywheel("http://x", "pat", cfg, now=2000.0, day=day1, state_file=sf, daily_fn=fake_daily, weekly_fn=fake_weekly)
+            self.assertEqual(r2, [])
+            # After 6h on same day -> refreshes daily only (weekly already synced for this ISO week)
+            r3 = relay.maybe_run_auto_flywheel("http://x", "pat", cfg, now=1000.0 + 7 * 3600, day=day1, state_file=sf, daily_fn=fake_daily, weekly_fn=fake_weekly)
+            self.assertEqual(len(r3), 1)
+            self.assertEqual(r3[0]["kind"], "daily")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -119,6 +119,7 @@ def fix_grok_mcp(url: str, pat: str) -> dict[str, Any]:
         encoding="utf-8",
         errors="replace",
         timeout=20,
+        **(getattr(xy_relay, "_NO_WINDOW_KWARGS", {})),
     )
     return {"ok": proc.returncode == 0, "action": "grok_mcp_add", "exit_code": proc.returncode}
 
@@ -185,6 +186,42 @@ def run_doctor(
     agy_st = check_generic_mcp("agy", h / ".gemini" / "antigravity" / "mcp_config.json")
     gemini_st = check_generic_mcp("gemini", h / ".gemini" / "settings.json")
     claude_st = check_generic_mcp("claude", h / ".claude.json")
+    codebuddy_st = check_generic_mcp("codebuddy", h / ".workbuddy-ai" / "mcp.json")
+    if not codebuddy_st["has_xingyu"]:
+        alt_cb = check_generic_mcp("codebuddy", h / ".codebuddy" / "mcp.json")
+        if alt_cb["has_xingyu"] or alt_cb["exists"]:
+            codebuddy_st = alt_cb
+    opencode_st = check_generic_mcp("opencode", h / ".config" / "opencode" / "opencode.json")
+    acp_bin = shutil.which("codebuddy-acp-server") or ""
+
+    # Active Relay circuit breakers
+    open_breakers: dict[str, str] = {}
+    for ag in active_clis:
+        try:
+            is_open, reason = xy_relay.is_agent_circuit_open(ag)
+            if is_open:
+                open_breakers[ag] = reason
+                issues.append({
+                    "severity": "warn",
+                    "code": "CIRCUIT_BREAKER_OPEN",
+                    "message": f"Agent @{ag} 处于熔断冷却中: {reason}",
+                })
+        except Exception:
+            pass
+
+    if "codebuddy" in active_clis and not codebuddy_st["has_xingyu"]:
+        issues.append({
+            "severity": "info",
+            "code": "CODEBUDDY_MCP_MISSING",
+            "message": "未在 ~/.workbuddy-ai/mcp.json 或 ~/.codebuddy/mcp.json 检测到 XINGYU MCP（Relay 派单仍可用，独立 CLI 工具需补配置）。",
+        })
+
+    if "gemini" in probe_report and "client_eol" in str(probe_report.get("gemini") or ""):
+        issues.append({
+            "severity": "info",
+            "code": "GEMINI_CLIENT_EOL",
+            "message": "Gemini CLI 个人版 OAuth 已弃用；如需启用请设置 GEMINI_API_KEY 或改用 agy。",
+        })
 
     if "codex" in active_clis and (not codex_st["has_xingyu"] or not codex_st["auto_approve"]):
         if apply_fix and url and pat:
@@ -221,18 +258,48 @@ def run_doctor(
             "message": f"以下项目尚未绑定两层知识空间: {unbound_projects}，可运行 `xingyu.py init` 补齐。",
         })
 
+    # 5. Optional VPS SSH port-22 check (only when user explicitly configures vps_host)
+    ssh_check: dict[str, Any] = {"skipped": True}
+    vps_host = str(cfg.get("vps_host") or "").strip()
+    if vps_host:
+        import socket
+        vps_port = int(cfg.get("vps_ssh_port") or 22)
+        try:
+            with socket.create_connection((vps_host, vps_port), timeout=4) as sock:
+                sock.settimeout(4)
+                banner = sock.recv(64).decode("utf-8", "ignore").strip()
+            ssh_ok = banner.startswith("SSH-")
+            ssh_check = {"ok": ssh_ok, "host": vps_host, "port": vps_port, "banner": banner[:64]}
+            if not ssh_ok:
+                issues.append({
+                    "severity": "warn",
+                    "code": "SSH_BANNER_TIMEOUT",
+                    "message": f"TCP {vps_host}:{vps_port} 可达但未返回 SSH banner（常见于 TUN/代理接管 22 端口），建议给该 IP 加直连规则。",
+                })
+        except Exception as exc:
+            ssh_check = {"ok": False, "host": vps_host, "port": vps_port, "error": str(exc)}
+            issues.append({
+                "severity": "warn",
+                "code": "SSH_BANNER_TIMEOUT",
+                "message": f"无法完成 {vps_host}:{vps_port} SSH 握手: {exc}（若使用 TUN/代理，请给该 IP 加 DIRECT 规则）。",
+            })
+
     ok = not any(i["severity"] == "error" for i in issues)
     return {
         "ok": ok,
         "node_id": cfg.get("node_id") or "(unset)",
         "cloud": cloud,
-        "local_clis": {"active": active_clis, "probe": probe_report},
+        "local_clis": {"active": active_clis, "probe": probe_report, "acp_server": acp_bin or None},
+        "open_breakers": open_breakers,
+        "ssh": ssh_check,
         "mcp_configs": {
             "codex": codex_st,
             "grok": grok_st,
             "agy": agy_st,
             "gemini": gemini_st,
             "claude": claude_st,
+            "codebuddy": codebuddy_st,
+            "opencode": opencode_st,
         },
         "fixes_applied": fixes_applied,
         "issues": issues,
