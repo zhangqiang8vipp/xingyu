@@ -32,6 +32,20 @@ import argparse
 import json
 import os
 import sys
+
+# Windows OpenSSL builds without OPENSSL_Applink crash with
+# "OPENSSL_Uplink: no OPENSSL_Applink" if SSLKEYLOGFILE is set globally.
+def _sanitize_ssl_env(env: dict[str, str] | None = None, *, is_windows: bool | None = None) -> bool:
+    target = os.environ if env is None else env
+    win = (os.name == "nt") if is_windows is None else is_windows
+    if win and target.get("SSLKEYLOGFILE"):
+        target.pop("SSLKEYLOGFILE", None)
+        return True
+    return False
+
+
+_sanitize_ssl_env()
+
 import urllib.request
 from pathlib import Path
 

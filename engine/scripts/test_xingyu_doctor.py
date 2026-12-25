@@ -69,6 +69,19 @@ class TestXingyuDoctor(unittest.TestCase):
             if sys.platform.startswith("win"):
                 self.assertIn("WIN_SSLKEYLOGFILE", codes)
 
+    def test_sanitize_ssl_env_only_pops_on_windows(self) -> None:
+        import xingyu as xy_cli
+
+        env_win = {"SSLKEYLOGFILE": r"D:\ssl.log", "KEEP": "1"}
+        self.assertTrue(xy_cli._sanitize_ssl_env(env_win, is_windows=True))
+        self.assertNotIn("SSLKEYLOGFILE", env_win)
+        self.assertEqual(env_win["KEEP"], "1")
+        self.assertFalse(xy_cli._sanitize_ssl_env(env_win, is_windows=True))
+
+        env_nix = {"SSLKEYLOGFILE": "/tmp/ssl.log"}
+        self.assertFalse(xy_cli._sanitize_ssl_env(env_nix, is_windows=False))
+        self.assertEqual(env_nix["SSLKEYLOGFILE"], "/tmp/ssl.log")
+
 
 if __name__ == "__main__":
     unittest.main()
