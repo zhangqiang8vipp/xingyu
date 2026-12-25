@@ -657,7 +657,7 @@ def uses_stdin_prompt(agent: str, prompt: str) -> bool:
     key = (agent or "").strip().lower()
     if key == "openclaw":
         return True
-    if key == "codebuddy" and (os.name == "nt" or "\n" in (prompt or "") or len(prompt or "") > 300):
+    if key in ("codebuddy", "opencode") and (os.name == "nt" or "\n" in (prompt or "") or len(prompt or "") > 300):
         return True
     return key in ("codex", "claude-us") and len(prompt or "") > CODEX_STDIN_PROMPT_THRESHOLD
 
@@ -823,7 +823,8 @@ def build_official_cli_cmd(
                 cmd += ["--fork"]
         if auto_approve and not safe:
             cmd += ["--auto"]
-        cmd.append(prompt)
+        if not uses_stdin_prompt("opencode", prompt):
+            cmd.append(prompt)
         return cmd
     if agent == "qwen":
         cmd = [*base, "-p", prompt, "--output-format", "json"]
@@ -918,6 +919,7 @@ def parse_cli_json_output(stdout: str) -> tuple[str, str | None]:
                 cand.get("conversation_id")
                 or cand.get("session_id")
                 or cand.get("sessionId")
+                or cand.get("sessionID")
                 or cand.get("session_key")
                 or cand.get("thread_id")
                 or (cand.get("thread") or {}).get("id")
@@ -939,6 +941,10 @@ def parse_cli_json_output(stdout: str) -> tuple[str, str | None]:
             inner = item.get("text") or item.get("content")
             if isinstance(inner, str) and inner.strip():
                 text = inner
+        # opencode run --format json: {"type":"text","sessionID":"...","part":{"type":"text","text":"..."}}
+        part = obj.get("part")
+        if isinstance(part, dict) and part.get("type") == "text" and isinstance(part.get("text"), str) and part["text"].strip():
+            assistant_chunks.append(part["text"])
         # 采集流式增量正文作为兜底（如 stream-json 尾包尚未返回汇总 result）
         su = obj.get("step_update")
         if isinstance(su, dict) and su.get("step_type") == "agent_response" and isinstance(su.get("text_delta"), str):

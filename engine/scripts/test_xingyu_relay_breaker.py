@@ -165,6 +165,19 @@ class TestRelayCircuitBreaker(unittest.TestCase):
         self.assertIn("--fork", oc_cmd)
         self.assertIn("--format", oc_cmd)
 
+    def test_opencode_ndjson_part_text_session_and_stdin(self):
+        self.assertTrue(relay.uses_stdin_prompt("opencode", "line1\nline2"))
+        oc_cmd = relay.build_official_cli_cmd("opencode", "line1\nline2", "", "", 60, False)
+        self.assertNotIn("line1\nline2", oc_cmd)
+        sample = (
+            '{"type":"step_start","sessionID":"ses_abc","part":{"type":"step-start"}}\n'
+            '{"type":"text","sessionID":"ses_abc","part":{"type":"text","text":"OC_CLEAN_REPLY"}}\n'
+            '{"type":"step_finish","sessionID":"ses_abc","part":{"type":"step-finish"}}\n'
+        )
+        text, sid = relay.parse_cli_json_output(sample)
+        self.assertEqual(text, "OC_CLEAN_REPLY")
+        self.assertEqual(sid, "ses_abc")
+
 
 if __name__ == "__main__":
     unittest.main()
