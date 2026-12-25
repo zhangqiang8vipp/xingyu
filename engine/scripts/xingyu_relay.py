@@ -1409,6 +1409,7 @@ def invoke_acp_agent(
     env["XINGYU_REPO_ROOT"] = str(repo_root)
     if agent.strip().lower() == "codebuddy":
         env.setdefault("CODEBUDDY_FORCE_LITE_WB_BUNDLE", "1")
+        env.setdefault("CODEBUDDY_SKIP_GIT_BASH_CHECK", "1")
 
     approval_cfg = None
     if url and pat and conversation_id and task_id:
@@ -1669,6 +1670,7 @@ def invoke_native_agent(
     env["XINGYU_REPO_ROOT"] = str(repo_root)
     if agent.strip().lower() == "codebuddy":
         env.setdefault("CODEBUDDY_FORCE_LITE_WB_BUNDLE", "1")
+        env.setdefault("CODEBUDDY_SKIP_GIT_BASH_CHECK", "1")
     use_stdin_prompt = uses_stdin_prompt(agent, wrapped_prompt)
     started = time.time()
     proc: subprocess.Popen[str] | None = None
@@ -1963,6 +1965,8 @@ def classify_fatal_agent_error(text: str) -> str | None:
         return None
     if any(k in low for k in ("out of credits", "add credits", "insufficient_quota", "credit balance", "quota exceeded")):
         return "out_of_credits"
+    if any(k in low for k in ("usage exceeds frequency limit", "rate limit exceeded", "too many requests")):
+        return "rate_limit"
     if any(k in low for k in ("no longer supported", "deprecated client", "please migrate to the antigravity")):
         return "client_eol"
     if any(k in low for k in ("not logged in", "please run /login", "authentication required")):

@@ -10,6 +10,7 @@ import xingyu_relay as relay
 class TestRelayCircuitBreaker(unittest.TestCase):
     def test_classify_fatal_agent_error(self):
         self.assertEqual(relay.classify_fatal_agent_error("Your workspace is out of credits. Add credits to continue."), "out_of_credits")
+        self.assertEqual(relay.classify_fatal_agent_error("429 usage exceeds frequency limit, reset at 10:10"), "rate_limit")
         self.assertEqual(relay.classify_fatal_agent_error("This client is no longer supported for Gemini Code Assist"), "client_eol")
         self.assertEqual(relay.classify_fatal_agent_error("Please run /login to continue"), "auth_required")
         self.assertIsNone(relay.classify_fatal_agent_error("temporary network timeout"))
