@@ -53,6 +53,7 @@ func TestRoomCloseAuthorizesGatesAndNotifiesConversation(t *testing.T) {
 		`upsertRoomStatusTx(ctx, tx, pc.TenantID, room, status, fromAgent, reason)`,
 		`INSERT INTO agent_room_messages`,
 		`UPDATE agent_conversations SET updated_at = NOW()`,
+		`closeRoomBlockersTx(ctx, tx, pc.TenantID, room, msgID, fromAgent, status)`,
 		`loadLatestMessageIDTx(ctx, tx, pc.TenantID, room)`,
 	}
 	prev := -1
@@ -82,5 +83,25 @@ func TestRoomCloseAuthorizesGatesAndNotifiesConversation(t *testing.T) {
 	}
 	if !strings.Contains(fn, `"kind":            "close"`) || !strings.Contains(fn, `"from_agent":      fromAgent`) {
 		t.Fatal("conversation.message payload must carry close kind and sender")
+	}
+	if !strings.Contains(fn, `if status == "closed" || status == "archived"`) || !strings.Contains(fn, `out["closed_blockers_count"] = closedBlockers`) || !strings.Contains(fn, `statusPayload["closed_blockers_count"] = closedBlockers`) {
+		t.Fatal("handleRoomClose must auto-close open blockers only on closed/archived and report closed_blockers_count")
+	}
+	helperStart := strings.Index(src, "func closeRoomBlockersTx(")
+	if helperStart < 0 || helperStart > start {
+		t.Fatal("closeRoomBlockersTx helper not found before handleRoomClose")
+	}
+	helper := src[helperStart:start]
+	for _, want := range []string{
+		`SET status = 'done'`,
+		`kind IN ('dispatch', 'handoff', 'question', 'review')`,
+		`status IN ('open', 'claimed')`,
+		`COALESCE((metadata->>'compacted')::boolean, FALSE) = FALSE`,
+		`COALESCE((metadata->>'retracted')::boolean, FALSE) = FALSE`,
+		`"resolved_reason":   "room_" + status`,
+	} {
+		if !strings.Contains(helper, want) {
+			t.Fatalf("closeRoomBlockersTx missing guard %q", want)
+		}
 	}
 }

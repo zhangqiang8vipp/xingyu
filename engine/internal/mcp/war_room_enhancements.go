@@ -481,6 +481,35 @@ func (s *Server) roomReadByIDsTx(ctx context.Context, tx pgx.Tx, tenantID uuid.U
 	return out, rows.Err()
 }
 
+// closeRoomBlockersTx 房间关闭/归档时自动收口仍处于 open/claimed 的阻塞项（dispatch/handoff/question/review）。
+func closeRoomBlockersTx(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, room string, resolvedByID uuid.UUID, byAgent, status string) (int64, error) {
+	now := time.Now().UTC().Format(time.RFC3339)
+	meta := map[string]any{
+		"resolved_by_agent": byAgent,
+		"resolved_at":       now,
+		"resolved_reason":   "room_" + status,
+	}
+	if resolvedByID != uuid.Nil {
+		meta["resolved_by_id"] = resolvedByID.String()
+	}
+	metaJSON, _ := json.Marshal(meta)
+	tag, err := tx.Exec(ctx, `
+		UPDATE agent_room_messages
+		SET status = 'done',
+		    metadata = COALESCE(metadata, '{}'::jsonb) || $3::jsonb,
+		    updated_at = NOW()
+		WHERE tenant_id = $1 AND room = $2
+		  AND kind IN ('dispatch', 'handoff', 'question', 'review')
+		  AND status IN ('open', 'claimed')
+		  AND COALESCE((metadata->>'compacted')::boolean, FALSE) = FALSE
+		  AND COALESCE((metadata->>'retracted')::boolean, FALSE) = FALSE
+	`, tenantID, room, string(metaJSON))
+	if err != nil {
+		return 0, err
+	}
+	return tag.RowsAffected(), nil
+}
+
 // handleRoomClose 显式变更作战室生命周期状态（closed / archived / active），并可选写入一条收官消息。
 func (s *Server) handleRoomClose(ctx context.Context, pc *domain.PrincipalContext, raw json.RawMessage) (any, error) {
 	if !pc.HasProfile("writer") {
@@ -525,6 +554,7 @@ func (s *Server) handleRoomClose(ctx context.Context, pc *domain.PrincipalContex
 	var msgID uuid.UUID
 	var boundConvID uuid.UUID
 	var latestID string
+	var closedBlockers int64
 	err := s.appPool.WithTenantTx(ctx, pc.TenantID, func(tx pgx.Tx) error {
 		// Bound rooms follow the workspace ACL inside the same transaction so a non-member
 		// cannot change room status or post a close summary before authorization completes.
@@ -580,6 +610,13 @@ func (s *Server) handleRoomClose(ctx context.Context, pc *domain.PrincipalContex
 				}
 			}
 		}
+		if status == "closed" || status == "archived" {
+			var cerr error
+			closedBlockers, cerr = closeRoomBlockersTx(ctx, tx, pc.TenantID, room, msgID, fromAgent, status)
+			if cerr != nil {
+				return cerr
+			}
+		}
 		latestID, uerr = loadLatestMessageIDTx(ctx, tx, pc.TenantID, room)
 		return uerr
 	})
@@ -605,6 +642,9 @@ func (s *Server) handleRoomClose(ctx context.Context, pc *domain.PrincipalContex
 		"closed_by":   fromAgent,
 		"reason":      reason,
 	}
+	if status == "closed" || status == "archived" {
+		statusPayload["closed_blockers_count"] = closedBlockers
+	}
 	if s.sse != nil {
 		s.broadcastRoomEvent(ctx, pc, room, warRoomStatusWebhookEvent, statusPayload)
 	}
@@ -616,6 +656,9 @@ func (s *Server) handleRoomClose(ctx context.Context, pc *domain.PrincipalContex
 		"updated_by":        fromAgent,
 		"updated_at":        updatedAt.UTC().Format(time.RFC3339),
 		"latest_message_id": latestID,
+	}
+	if status == "closed" || status == "archived" {
+		out["closed_blockers_count"] = closedBlockers
 	}
 	if reason != "" {
 		out["reason"] = reason
